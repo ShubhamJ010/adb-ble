@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ANDROID="$ROOT/android"
 OUT="$ROOT/build/android"
 LIBS="$ANDROID/libs"
+CONFIG="${CONFIG:-release}"
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 BUILD_TOOLS="${BUILD_TOOLS:-$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)}"
@@ -46,7 +47,7 @@ javac -cp "$CP" -d "$OUT/obj" \
   "$OUT/gen/in/sj010/adbble/R.java" \
   "$ANDROID"/src/main/java/in/sj010/adbble/*.java
 
-echo "📦 [4/5] dex (d8)"
+echo "📦 [4/5] dex (d8: $CONFIG)"
 DEX_INPUT=()
 while IFS= read -r f; do
   [[ -n "$f" ]] && DEX_INPUT+=("$f")
@@ -54,7 +55,13 @@ done < <(find "$OUT/obj" -name '*.class')
 for jar in "$OUT"/unpacked_libs/*/classes.jar "$LIBS/annotation-1.3.0.jar"; do
   DEX_INPUT+=("$jar")
 done
-"$BUILD_TOOLS/d8" --output "$OUT/dex" "${DEX_INPUT[@]}" --lib "$PLATFORM"
+D8_FLAGS=()
+if [[ "$CONFIG" == "release" ]]; then
+  D8_FLAGS+=("--release")
+else
+  D8_FLAGS+=("--debug")
+fi
+"$BUILD_TOOLS/d8" "${D8_FLAGS[@]}" --output "$OUT/dex" "${DEX_INPUT[@]}" --lib "$PLATFORM"
 (cd "$OUT/dex" && zip -q -u ../base.apk classes*.dex)
 
 echo "✍️  [5/5] align + sign"

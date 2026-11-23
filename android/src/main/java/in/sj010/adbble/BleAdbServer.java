@@ -120,13 +120,13 @@ public class BleAdbServer {
         filters.add(new ScanFilter.Builder().setDeviceName("ADB_PROBE").build());
 
         ScanSettings settings = new ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
                 .build();
 
         try {
             scanner.startScan(filters, settings, scanCallback);
             isScanning = true;
-            Log.i(TAG, "BLE listening for Mac probe started (Low Latency with filters)");
+            Log.i(TAG, "BLE listening for Mac probe started (Balanced with filters)");
         } catch (Throwable t) {
             Log.e(TAG, "Error starting scan", t);
         }

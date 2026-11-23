@@ -14,9 +14,12 @@ import android.content.Context;
 import android.os.Build;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -48,6 +51,7 @@ public class BleClipboardServer {
     private BluetoothGattCharacteristic charHistory;
 
     private final Set<BluetoothDevice> subscribedDevices = new HashSet<>();
+    private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
 
     public BleClipboardServer(Context context, ClipboardHistory history) {
         this.context = context;
@@ -120,6 +124,9 @@ public class BleClipboardServer {
             } catch (Exception ignored) {}
             gattServer = null;
             subscribedDevices.clear();
+            synchronized (preparedBuffers) {
+                preparedBuffers.clear();
+            }
             Log.i(TAG, "BLE Clipboard GATT server stopped");
         }
     }
@@ -152,6 +159,9 @@ public class BleClipboardServer {
                 synchronized (BleClipboardServer.this) {
                     subscribedDevices.remove(device);
                 }
+                synchronized (preparedBuffers) {
+                    preparedBuffers.remove(device);
+                }
                 Log.i(TAG, "Device disconnected: " + device.getAddress());
             } else if (newState == BluetoothProfile.STATE_CONNECTED) {
                 Log.i(TAG, "Device connected: " + device.getAddress());
@@ -181,14 +191,27 @@ public class BleClipboardServer {
         @Override
         public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             UUID uuid = characteristic.getUuid();
-            Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " responseNeeded=" + responseNeeded);
+            Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " preparedWrite=" + preparedWrite + " responseNeeded=" + responseNeeded + " offset=" + offset);
             if (CHAR_WRITE_UUID.equals(uuid)) {
-                if (value != null && value.length > 0) {
-                    String text = new String(value, StandardCharsets.UTF_8);
-                    Log.i(TAG, "Received clipboard text from Mac (" + text.length() + " chars): " +
-                            (text.length() > 30 ? text.substring(0, 30) + "..." : text));
-                    if (clipReceivedListener != null) {
-                        clipReceivedListener.onClipReceived(text);
+                if (preparedWrite) {
+                    if (value != null && value.length > 0) {
+                        synchronized (preparedBuffers) {
+                            ByteArrayOutputStream baos = preparedBuffers.get(device);
+                            if (baos == null) {
+                                baos = new ByteArrayOutputStream();
+                                preparedBuffers.put(device, baos);
+                            }
+                            baos.write(value, 0, value.length);
+                        }
+                    }
+                } else {
+                    if (value != null && value.length > 0) {
+                        String text = new String(value, StandardCharsets.UTF_8);
+                        Log.i(TAG, "Received clipboard text from Mac (" + text.length() + " chars): " +
+                                (text.length() > 30 ? text.substring(0, 30) + "..." : text));
+                        if (clipReceivedListener != null) {
+                            clipReceivedListener.onClipReceived(text);
+                        }
                     }
                 }
                 if (responseNeeded) {
@@ -201,7 +224,24 @@ public class BleClipboardServer {
 
         @Override
         public void onExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
-            Log.i(TAG, "onExecuteWrite called: execute=" + execute);
+            Log.i(TAG, "onExecuteWrite called: execute=" + execute + " device=" + (device != null ? device.getAddress() : "null"));
+            byte[] completeBytes = null;
+            if (device != null) {
+                synchronized (preparedBuffers) {
+                    ByteArrayOutputStream baos = preparedBuffers.remove(device);
+                    if (execute && baos != null && baos.size() > 0) {
+                        completeBytes = baos.toByteArray();
+                    }
+                }
+            }
+            if (completeBytes != null) {
+                String text = new String(completeBytes, StandardCharsets.UTF_8);
+                Log.i(TAG, "Received assembled clipboard text from Mac (" + text.length() + " chars): " +
+                        (text.length() > 30 ? text.substring(0, 30) + "..." : text));
+                if (clipReceivedListener != null) {
+                    clipReceivedListener.onClipReceived(text);
+                }
+            }
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
         }
 

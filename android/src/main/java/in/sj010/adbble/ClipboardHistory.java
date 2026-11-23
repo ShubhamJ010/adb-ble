@@ -1,5 +1,6 @@
 package in.sj010.adbble;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
@@ -10,7 +11,8 @@ import java.util.List;
  */
 public class ClipboardHistory {
     public static final int MAX_ITEMS = 10;
-    public static final int MAX_ITEM_LENGTH = 500;
+    public static final int MAX_ITEM_BYTES = 500;
+    public static final int MAX_ITEM_LENGTH = MAX_ITEM_BYTES;
 
     private final LinkedList<String> items = new LinkedList<>();
 
@@ -19,10 +21,8 @@ public class ClipboardHistory {
         String clean = text.trim();
         if (clean.isEmpty()) return false;
 
-        // Hard clamp text length to protect BLE packet queues & memory
-        if (clean.length() > MAX_ITEM_LENGTH) {
-            clean = clean.substring(0, MAX_ITEM_LENGTH) + "…";
-        }
+        // Hard clamp text UTF-8 byte length to protect BLE packet queues & single ATT MTU
+        clean = clampUtf8(clean, MAX_ITEM_BYTES);
 
         // Deduplicate against the most recent item
         if (!items.isEmpty() && items.getFirst().equals(clean)) {
@@ -34,6 +34,53 @@ public class ClipboardHistory {
             items.removeLast();
         }
         return true;
+    }
+
+    /**
+     * Clamps a String to at most maxBytes in UTF-8 representation without
+     * breaking surrogate pairs or multi-byte code points. Appends an ellipsis if truncated.
+     */
+    public static String clampUtf8(String text, int maxBytes) {
+        if (text == null) return "";
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= maxBytes) {
+            return text;
+        }
+
+        // Ellipsis "…" is 3 bytes in UTF-8 (\u2026)
+        int targetBytes = maxBytes - 3;
+        if (targetBytes <= 0) {
+            return "…";
+        }
+
+        StringBuilder sb = new StringBuilder();
+        int currentBytes = 0;
+        int i = 0;
+        int len = text.length();
+        while (i < len) {
+            int cp = text.codePointAt(i);
+            int charCount = Character.charCount(cp);
+
+            int cpBytes;
+            if (cp <= 0x7F) {
+                cpBytes = 1;
+            } else if (cp <= 0x7FF) {
+                cpBytes = 2;
+            } else if (cp <= 0xFFFF) {
+                cpBytes = 3;
+            } else {
+                cpBytes = 4;
+            }
+
+            if (currentBytes + cpBytes > targetBytes) {
+                break;
+            }
+            sb.appendCodePoint(cp);
+            currentBytes += cpBytes;
+            i += charCount;
+        }
+        sb.append("…");
+        return sb.toString();
     }
 
     public synchronized String getTop() {
