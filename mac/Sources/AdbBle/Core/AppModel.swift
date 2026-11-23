@@ -207,16 +207,31 @@ final class AppModel {
         errorText = nil
         appendLog("pulling phone clipboard…")
 
+        // Safety watchdog: reset UI after 7s if BLE hangs
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.isClipOperating else { return }
+            self.isClipOperating = false
+            self.errorText = "Clipboard pull timed out"
+            self.appendLog("clip error: pull timed out")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+
         ble.readLatestClip { [weak self] result in
             guard let self else { return }
+            watchdog.cancel()
             self.isClipOperating = false
             switch result {
             case .success(let text):
-                self.phoneClipboard = text
-                self.copyToMacPasteboard(text)
-                self.lastSync = Date()
-                let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
-                self.appendLog("copied from phone: \"\(preview)\"")
+                if text.isEmpty {
+                    self.phoneClipboard = "(Empty on phone)"
+                    self.appendLog("phone clipboard is empty")
+                } else {
+                    self.phoneClipboard = text
+                    self.copyToMacPasteboard(text)
+                    self.lastSync = Date()
+                    let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+                    self.appendLog("copied from phone: \"\(preview)\"")
+                }
             case .failure(let err):
                 self.errorText = err.localizedDescription
                 self.appendLog("clip error: \(err.localizedDescription)")
@@ -238,8 +253,18 @@ final class AppModel {
         let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
         appendLog("pushing clip to phone: \"\(preview)\"")
 
+        // Safety watchdog: reset UI after 7s if BLE hangs
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.isClipOperating else { return }
+            self.isClipOperating = false
+            self.errorText = "Clipboard push timed out"
+            self.appendLog("push clip error: timed out")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+
         ble.writeClip(text) { [weak self] result in
             guard let self else { return }
+            watchdog.cancel()
             self.isClipOperating = false
             switch result {
             case .success:
@@ -258,13 +283,23 @@ final class AppModel {
         errorText = nil
         appendLog("fetching phone clipboard history…")
 
+        // Safety watchdog: reset UI after 7s if BLE hangs
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.isClipOperating else { return }
+            self.isClipOperating = false
+            self.errorText = "History fetch timed out"
+            self.appendLog("history error: timed out")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+
         ble.readHistory { [weak self] result in
             guard let self else { return }
+            watchdog.cancel()
             self.isClipOperating = false
             switch result {
             case .success(let items):
                 self.clipboardHistory = items
-                self.appendLog("loaded \(items.count) history items")
+                self.appendLog(items.isEmpty ? "phone history is empty" : "loaded \(items.count) history items")
             case .failure(let err):
                 self.errorText = err.localizedDescription
                 self.appendLog("history error: \(err.localizedDescription)")
@@ -338,6 +373,7 @@ final class AppModel {
     }
 
     private func handlePhoneClipNotify(_ text: String) {
+        guard !text.isEmpty else { return }
         phoneClipboard = text
         copyToMacPasteboard(text)
         clipSyncCount += 1

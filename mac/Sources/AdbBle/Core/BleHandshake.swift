@@ -69,7 +69,7 @@ final class BleHandshake: NSObject {
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
 
-    // Queued callbacks while connecting
+    // Queued callbacks
     private var connectCompletionQueue: [(Result<Void, Error>) -> Void] = []
     private var pendingReadLatestQueue: [(Result<String, Error>) -> Void] = []
     private var pendingReadHistoryQueue: [(Result<[String], Error>) -> Void] = []
@@ -127,10 +127,31 @@ final class BleHandshake: NSObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isProbing else { return }
             self.stop()
+            self.failAllPendingQueues(with: BleError.phoneNotFound)
             self.onTimeout?()
         }
         probeTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + pendingTimeout, execute: work)
+    }
+
+    // MARK: - Queue Cleanup
+
+    private func failAllPendingQueues(with error: Error) {
+        let connectCallbacks = connectCompletionQueue
+        connectCompletionQueue.removeAll()
+        connectCallbacks.forEach { $0(.failure(error)) }
+
+        let readLatestCallbacks = pendingReadLatestQueue
+        pendingReadLatestQueue.removeAll()
+        readLatestCallbacks.forEach { $0(.failure(error)) }
+
+        let readHistoryCallbacks = pendingReadHistoryQueue
+        pendingReadHistoryQueue.removeAll()
+        readHistoryCallbacks.forEach { $0(.failure(error)) }
+
+        let writeCallbacks = pendingWriteQueue
+        pendingWriteQueue.removeAll()
+        writeCallbacks.forEach { $0(.failure(error)) }
     }
 
     // MARK: - GATT Connection Management
@@ -170,6 +191,14 @@ final class BleHandshake: NSObject {
 
         // 3. Otherwise probe phone and connect on discovery
         start(timeout: timeout)
+
+        // Arm overall connection timeout fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout + 1.0) { [weak self] in
+            guard let self else { return }
+            if !self.isGattConnected && !self.connectCompletionQueue.isEmpty {
+                self.failAllPendingQueues(with: BleError.phoneNotFound)
+            }
+        }
     }
 
     private func bindAndConnectPeripheral(_ p: CBPeripheral) {
@@ -181,9 +210,7 @@ final class BleHandshake: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             guard let self else { return }
             if !self.isGattConnected {
-                let callbacks = self.connectCompletionQueue
-                self.connectCompletionQueue.removeAll()
-                callbacks.forEach { $0(.failure(BleError.timeout("GATT connection"))) }
+                self.failAllPendingQueues(with: BleError.timeout("GATT connection"))
             }
         }
     }
@@ -201,8 +228,19 @@ final class BleHandshake: NSObject {
                     completion(.failure(BleError.characteristicNotFound))
                     return
                 }
-                self.pendingReadLatestQueue.append(completion)
+                var didFinish = false
+                let safeCompletion: (Result<String, Error>) -> Void = { res in
+                    guard !didFinish else { return }
+                    didFinish = true
+                    completion(res)
+                }
+                self.pendingReadLatestQueue.append(safeCompletion)
                 p.readValue(for: char)
+
+                // 6s operation timeout guard
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                    safeCompletion(.failure(BleError.timeout("reading clipboard")))
+                }
             }
         }
     }
@@ -218,8 +256,19 @@ final class BleHandshake: NSObject {
                     completion(.failure(BleError.characteristicNotFound))
                     return
                 }
-                self.pendingReadHistoryQueue.append(completion)
+                var didFinish = false
+                let safeCompletion: (Result<[String], Error>) -> Void = { res in
+                    guard !didFinish else { return }
+                    didFinish = true
+                    completion(res)
+                }
+                self.pendingReadHistoryQueue.append(safeCompletion)
                 p.readValue(for: char)
+
+                // 6s operation timeout guard
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                    safeCompletion(.failure(BleError.timeout("reading history")))
+                }
             }
         }
     }
@@ -244,8 +293,19 @@ final class BleHandshake: NSObject {
                     return
                 }
                 self.lastKnownClipText = text
-                self.pendingWriteQueue.append(completion)
+                var didFinish = false
+                let safeCompletion: (Result<Void, Error>) -> Void = { res in
+                    guard !didFinish else { return }
+                    didFinish = true
+                    completion(res)
+                }
+                self.pendingWriteQueue.append(safeCompletion)
                 p.writeValue(data, for: char, type: .withResponse)
+
+                // 6s operation timeout guard
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                    safeCompletion(.failure(BleError.timeout("writing clipboard")))
+                }
             }
         }
     }
@@ -317,6 +377,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             charLatest = nil
             charHistory = nil
             charWrite = nil
+            failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
     }
@@ -361,9 +422,7 @@ extension BleHandshake: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         onGattStatusChange?(false)
-        let callbacks = connectCompletionQueue
-        connectCompletionQueue.removeAll()
-        callbacks.forEach { $0(.failure(error ?? BleError.disconnected)) }
+        failAllPendingQueues(with: error ?? BleError.disconnected)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -371,6 +430,8 @@ extension BleHandshake: CBCentralManagerDelegate {
         charHistory = nil
         charWrite = nil
         onGattStatusChange?(false)
+
+        failAllPendingQueues(with: error ?? BleError.disconnected)
 
         if isLiveSyncing {
             // Auto reconnect after brief pause
@@ -398,7 +459,7 @@ extension BleHandshake: CBPeripheralManagerDelegate {
 extension BleHandshake: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let services = peripheral.services, error == nil else {
-            failConnectQueue(with: error ?? BleError.serviceNotFound)
+            failAllPendingQueues(with: error ?? BleError.serviceNotFound)
             return
         }
 
@@ -411,12 +472,12 @@ extension BleHandshake: CBPeripheralDelegate {
             return
         }
 
-        failConnectQueue(with: BleError.serviceNotFound)
+        failAllPendingQueues(with: BleError.serviceNotFound)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard let chars = service.characteristics, error == nil else {
-            failConnectQueue(with: error ?? BleError.characteristicNotFound)
+            failAllPendingQueues(with: error ?? BleError.characteristicNotFound)
             return
         }
 
@@ -488,11 +549,5 @@ extension BleHandshake: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         // Notification state updated
-    }
-
-    private func failConnectQueue(with error: Error) {
-        let callbacks = connectCompletionQueue
-        connectCompletionQueue.removeAll()
-        callbacks.forEach { $0(.failure(error)) }
     }
 }
