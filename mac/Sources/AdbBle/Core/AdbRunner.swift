@@ -4,6 +4,9 @@ import Foundation
 protocol AdbRunning {
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
+    func isDeviceConnected(endpoint: Endpoint) async -> Bool
+    func getConnectedEndpoints() async -> [Endpoint]
+    func fetchDeviceName(endpoint: Endpoint) async -> String?
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -85,6 +88,57 @@ struct AdbRunner: AdbRunning {
 
     func disconnect(_ endpoint: Endpoint) async throws -> String {
         try await run(["disconnect", endpoint.address])
+    }
+
+    func isDeviceConnected(endpoint: Endpoint) async -> Bool {
+        guard let output = try? await run(["devices"]) else { return false }
+        let lines = output.components(separatedBy: "\n")
+        for line in lines {
+            let parts = line.trimmingCharacters(in: .whitespaces)
+                .split(whereSeparator: { $0.isWhitespace })
+            if parts.count >= 2 {
+                let devName = String(parts[0])
+                let devState = String(parts[1])
+                if devName == endpoint.address && devState == "device" {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    func getConnectedEndpoints() async -> [Endpoint] {
+        guard let output = try? await run(["devices"]) else { return [] }
+        var result: [Endpoint] = []
+        let lines = output.components(separatedBy: "\n")
+        for line in lines {
+            let parts = line.trimmingCharacters(in: .whitespaces)
+                .split(whereSeparator: { $0.isWhitespace })
+            if parts.count >= 2 {
+                let devName = String(parts[0])
+                let devState = String(parts[1])
+                if devState == "device", let ep = Endpoint(address: devName) {
+                    result.append(ep)
+                }
+            }
+        }
+        return result
+    }
+
+    func fetchDeviceName(endpoint: Endpoint) async -> String? {
+        if let output = try? await run(["-s", endpoint.address, "shell", "settings get global device_name"]) {
+            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != "null" {
+                return trimmed
+            }
+        }
+        if let model = try? await run(["-s", endpoint.address, "shell", "getprop ro.product.model"]) {
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != "null" {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     private func run(_ arguments: [String]) async throws -> String {

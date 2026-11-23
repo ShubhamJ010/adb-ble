@@ -5,7 +5,7 @@ import Observation
 
 /// The main application tabs.
 enum AppTab: String, CaseIterable, Identifiable {
-    case adb = "ADB"
+    case device = "Device"
     case clipboard = "Clipboard"
     case settings = "Settings"
 
@@ -13,7 +13,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .adb: return "bolt.fill"
+        case .device: return "iphone.gen3"
         case .clipboard: return "doc.on.clipboard.fill"
         case .settings: return "gearshape.fill"
         }
@@ -32,13 +32,16 @@ final class AppModel {
 
     // MARK: - Navigation
 
-    var selectedTab: AppTab = .adb
+    var selectedTab: AppTab = .device
 
     // MARK: - Published state: ADB
 
     private(set) var isProbing = false
     private(set) var probeStarted: Date?
     private(set) var endpoint: Endpoint?
+    private(set) var deviceName: String?
+    private(set) var isAdbConnected = false
+    private(set) var isAdbConnecting = false
     private(set) var rssi: Int?
     private(set) var lastSync: Date?
     private(set) var errorText: String?
@@ -77,8 +80,8 @@ final class AppModel {
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
 
-        ble.onEndpoint = { [weak self] endpoint, rssi in
-            self?.handleReply(endpoint, rssi: rssi)
+        ble.onEndpoint = { [weak self] endpoint, rssi, name in
+            self?.handleReply(endpoint, rssi: rssi, name: name)
         }
         ble.onTimeout = { [weak self] in
             self?.handleTimeout()
@@ -94,7 +97,18 @@ final class AppModel {
         }
 
         ble.prepare()
+
+        // Restore persistent log history from ~/Library/Logs/AdbBle/app.log
+        let historicalLogs = PersistentLogStore.shared.loadRecentEntries(limit: Self.maxLogLines)
+        if !historicalLogs.isEmpty {
+            self.logs = historicalLogs
+        }
+
         appendLog("ready")
+
+        Task { @MainActor [weak self] in
+            await self?.checkInitialAdbState()
+        }
     }
 
     // MARK: - Derived UI state
@@ -126,6 +140,17 @@ final class AppModel {
     var bluetoothOK: Bool { bluetoothState == .poweredOn }
 
     // MARK: - ADB Commands
+
+    func checkInitialAdbState() async {
+        if let first = await adb.getConnectedEndpoints().first {
+            self.endpoint = first
+            self.isAdbConnected = true
+            if let name = await adb.fetchDeviceName(endpoint: first) {
+                self.deviceName = name
+            }
+            appendLog("adb active on \(first.address)")
+        }
+    }
 
     func toggleProbe() {
         isProbing ? cancelProbe() : startProbe()
@@ -160,13 +185,22 @@ final class AppModel {
             errorText = "No endpoint yet — connect first"
             return
         }
+        isAdbConnecting = true
+        errorText = nil
         appendLog("adb connect \(endpoint.address)")
         Task { @MainActor in
             do {
                 let output = try await adb.connect(to: endpoint)
+                isAdbConnected = true
+                isAdbConnecting = false
                 lastSync = Date()
                 appendLog(output.isEmpty ? "adb connected" : output)
+                if let name = await adb.fetchDeviceName(endpoint: endpoint) {
+                    self.deviceName = name
+                }
             } catch {
+                isAdbConnected = false
+                isAdbConnecting = false
                 errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
@@ -179,6 +213,8 @@ final class AppModel {
         Task { @MainActor in
             do {
                 let output = try await adb.disconnect(endpoint)
+                isAdbConnected = false
+                isAdbConnecting = false
                 appendLog(output.isEmpty ? "adb disconnected" : output)
             } catch {
                 errorText = error.localizedDescription
@@ -327,11 +363,12 @@ final class AppModel {
 
     func clearLog() {
         logs.removeAll()
+        PersistentLogStore.shared.clear()
     }
 
     // MARK: - Handshake Results
 
-    private func handleReply(_ endpoint: Endpoint, rssi: Int) {
+    private func handleReply(_ endpoint: Endpoint, rssi: Int, name: String?) {
         stopProbing()
         self.rssi = rssi
 
@@ -342,10 +379,24 @@ final class AppModel {
         }
 
         self.endpoint = endpoint
+        if let name, !name.isEmpty {
+            self.deviceName = name
+        }
         lastSync = Date()
         errorText = nil
         appendLog("found \(endpoint.address) · \(rssi) dBm")
-        if autoConnect { adbConnect() }
+        if autoConnect {
+            adbConnect()
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
+                self.isAdbConnected = connected
+                if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
+                    self.deviceName = resolved
+                }
+            }
+        }
     }
 
     private func handleTimeout() {
@@ -383,9 +434,11 @@ final class AppModel {
     }
 
     private func appendLog(_ text: String) {
-        logs.append(LogEntry(time: Date(), text: text))
+        let entry = LogEntry(time: Date(), text: text)
+        logs.append(entry)
         if logs.count > Self.maxLogLines {
             logs.removeFirst(logs.count - Self.maxLogLines)
         }
+        PersistentLogStore.shared.log(text, time: entry.time)
     }
 }

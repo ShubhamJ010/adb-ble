@@ -192,8 +192,12 @@ public class BleAdbServer {
                 .addServiceData(PARCEL_SERVICE_UUID, payload)
                 .build();
 
+        AdvertiseData scanResponse = new AdvertiseData.Builder()
+                .setIncludeDeviceName(true)
+                .build();
+
         try {
-            advertiser.startAdvertising(settings, data, advertiseCallback);
+            advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
             isAdvertising = true;
             Log.i(TAG, "BLE burst advertising started for " + currentIp + ":" + currentPort + " (" + durationMs + "ms)");
         } catch (Throwable t) {

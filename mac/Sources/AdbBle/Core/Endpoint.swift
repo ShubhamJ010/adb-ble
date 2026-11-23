@@ -19,6 +19,13 @@ struct Endpoint: Equatable, Hashable {
         self.port = port
     }
 
+    /// Parses `ip:port` string format.
+    init?(address: String) {
+        let parts = address.split(separator: ":")
+        guard parts.count == 2, let port = Int(parts[1]) else { return nil }
+        self.init(ip: String(parts[0]), port: port)
+    }
+
     /// Decodes `<4-byte IPv4><2-byte big-endian port>` from BLE service data.
     init?(payload: Data) {
         guard payload.count >= 6 else { return nil }

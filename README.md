@@ -152,7 +152,19 @@ adb shell "am start-foreground-service in.sj010.adbble/.AdbPortService"
 
 # Optional: Add Quick Settings tile to status bar
 adb shell "cmd statusbar add-tile in.sj010.adbble/.AdbTileService"
+
+# Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
+adb shell settings put secure clipboard_show_access_notifications 0
 ```
+
+#### Disable "Shell pasted from your clipboard" Toast (Android 12+)
+- **Kill toast completely?** Yes. Native Android toggle via ADB:
+  ```bash
+  adb shell settings put secure clipboard_show_access_notifications 0
+  ```
+  *(Or Phone UI: **Settings → Security & privacy → More privacy → Show clipboard access → OFF**)*.
+
+  Toast gone. Background clipboard sync stays 100% working.
 
 ### 3. Install macOS App
 ```bash
@@ -166,10 +178,10 @@ make install
 
 Everything is accessible from the menubar icon popover:
 
-- **⚡ ADB Tab**:
-  - `Connect Phone` (⌘K) triggers probe advertisement and scans for reply.
-  - Displays endpoint IP, port, and RSSI with one-click copy buttons.
-  - Direct `adb connect` / `Disconnect` controls.
+- **📱 Device Tab**:
+  - Displays device name (extracted over BLE / ADB), connection status, and endpoint IP:port badge.
+  - One-click `Connect ADB` (⌘K) action that smoothly animates into green `✓ Connected` tick.
+  - Direct disconnect/reconnect control.
 - **📋 Clipboard Tab**:
   - `Pull to Mac`: Fetches phone clipboard (`CB01`) to local pasteboard.
   - `Push to Phone`: Sends local pasteboard to phone (`CB03`).
@@ -181,5 +193,5 @@ Everything is accessible from the menubar icon popover:
   - Launch at login toggle (`SMAppService`).
   - Bluetooth radio and GATT connection status indicators.
 - **Diagnostics**:
-  - Persistent scrolling event log with `Clear` button.
+  - Silent background persistence to `~/Library/Logs/AdbBle/app.log` and Apple Unified Log (`OSLog`).
   - Standard `About` window and `Quit` (⌘Q).

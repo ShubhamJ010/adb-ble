@@ -11,8 +11,6 @@ struct MenuBarView: View {
             Divider()
             tabContent
             Divider()
-            diagnosticsBlock
-            Divider()
             footer
         }
         .padding(14)
@@ -66,8 +64,8 @@ struct MenuBarView: View {
     @ViewBuilder
     private var tabContent: some View {
         switch model.selectedTab {
-        case .adb:
-            adbTab
+        case .device:
+            deviceTab
         case .clipboard:
             clipboardTab
         case .settings:
@@ -75,86 +73,125 @@ struct MenuBarView: View {
         }
     }
 
-    // MARK: - Tab 1: ADB
+    // MARK: - Tab 1: Device
 
-    private var adbTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Connect Button
-            Button {
-                model.toggleProbe()
-            } label: {
-                Label(
-                    model.isProbing ? "Cancel" : "Connect Phone",
-                    systemImage: model.isProbing ? "xmark" : "bolt.fill"
-                )
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .keyboardShortcut("k", modifiers: .command)
+    private var deviceTab: some View {
+        VStack(spacing: 12) {
+            // Device Card
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(model.isAdbConnected ? Color.green.opacity(0.12) : Color.accentColor.opacity(0.12))
+                        .frame(width: 48, height: 48)
 
-            // Probe Progress
-            if let started = model.probeStarted {
-                TimelineView(.periodic(from: started, by: 0.2)) { context in
-                    let elapsed = min(context.date.timeIntervalSince(started), model.timeout)
-                    VStack(alignment: .leading, spacing: 3) {
-                        ProgressView(value: elapsed, total: model.timeout)
-                        Text("probing… \(elapsed, specifier: "%.1f")s of \(Int(model.timeout))s")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    Image(systemName: "iphone.gen3")
+                        .font(.system(size: 24))
+                        .foregroundStyle(model.isAdbConnected ? Color.green : Color.accentColor)
                 }
+                .padding(.top, 2)
+
+                // Device Name
+                Text(model.deviceName ?? (model.endpoint != nil ? "Android Device" : (model.isProbing ? "Searching for phone…" : "No Device Discovered")))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                // Status Subtext
+                Text(model.isAdbConnected ? "Wireless ADB Connected" : "Wireless Debugging")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                // Discovered Endpoint Badge
+                if let endpoint = model.endpoint {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(model.isAdbConnected ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text(endpoint.address)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                        if let rssi = model.rssi {
+                            Text("· \(rssi) dBm")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+
+            // Action Button: Connect ADB -> Animates to Green Tick
+            if model.isAdbConnected {
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                        model.adbDisconnect()
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12.5, weight: .bold))
+                        Text("Connected")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .transition(.scale.combined(with: .opacity))
+                .help("Click to disconnect ADB")
+            } else if model.isAdbConnecting {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Connecting…")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+            } else {
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                        if model.endpoint == nil {
+                            model.toggleProbe()
+                        } else {
+                            model.adbConnect()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 12))
+                        Text("Connect ADB")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .keyboardShortcut("k", modifiers: .command)
+                .transition(.scale.combined(with: .opacity))
             }
 
             if let error = model.errorText {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
             }
-
-            // Endpoint details
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("Endpoint").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(model.endpoint?.address ?? "—")
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                }
-                HStack(spacing: 5) {
-                    Button("Copy") { model.copyAddress() }
-                    Button("IP") { model.copyIP() }
-                    Button("Port") { model.copyPort() }
-                    Spacer()
-                    if let rssi = model.rssi {
-                        Text("\(rssi) dBm")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .controlSize(.small)
-                .disabled(model.endpoint == nil)
-            }
-
-            // ADB Connect / Disconnect Actions
-            HStack(spacing: 8) {
-                Button {
-                    model.adbConnect()
-                } label: {
-                    Label("adb connect", systemImage: "cable.connector")
-                        .frame(maxWidth: .infinity)
-                }
-                Button {
-                    model.adbDisconnect()
-                } label: {
-                    Label("Disconnect", systemImage: "cable.connector.slash")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .controlSize(.small)
-            .disabled(model.endpoint == nil)
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.7), value: model.isAdbConnected)
     }
 
     // MARK: - Tab 2: Clipboard
@@ -316,41 +353,6 @@ struct MenuBarView: View {
         }
         .font(.callout)
         .toggleStyle(.switch)
-    }
-
-    // MARK: - Common Diagnostics & Log
-
-    private var diagnosticsBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Log").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Clear") { model.clearLog() }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .disabled(model.logs.isEmpty)
-            }
-            logList
-        }
-    }
-
-    private var logList: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(model.logs.reversed()) { entry in
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(entry.timeText)
-                            .foregroundStyle(.secondary)
-                        Text(entry.text)
-                    }
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(5)
-        }
-        .frame(height: 52)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: - Footer

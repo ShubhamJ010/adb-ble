@@ -40,7 +40,7 @@ enum BleError: LocalizedError {
 final class BleHandshake: NSObject {
     // MARK: - Callbacks (always dispatched on main queue)
 
-    var onEndpoint: ((Endpoint, Int) -> Void)?
+    var onEndpoint: ((Endpoint, Int, String?) -> Void)?
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
@@ -414,9 +414,11 @@ extension BleHandshake: CBCentralManagerDelegate {
                 self.activePeripheral = peripheral
                 peripheral.delegate = self
 
+                let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
+
                 if isProbing {
                     stop()
-                    onEndpoint?(endpoint, RSSI.intValue)
+                    onEndpoint?(endpoint, RSSI.intValue, devName)
                 }
 
                 // If any GATT requests are waiting or live sync is active, connect!
