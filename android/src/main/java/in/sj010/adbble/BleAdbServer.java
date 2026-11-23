@@ -116,8 +116,6 @@ public class BleAdbServer {
         filters.add(new ScanFilter.Builder().setServiceUuid(PARCEL_PROBE_UUID).build());
         // Filter by 16-bit UUID (0xADB2)
         filters.add(new ScanFilter.Builder().setServiceUuid(ParcelUuid.fromString("0000ADB2-0000-1000-8000-00805F9B34FB")).build());
-        // Filter by local name
-        filters.add(new ScanFilter.Builder().setDeviceName("ADB_PROBE").build());
 
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_BALANCED)

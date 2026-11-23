@@ -44,6 +44,7 @@ final class BleHandshake: NSObject {
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
+    var onClipPushed: ((String) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
@@ -407,6 +408,7 @@ final class BleHandshake: NSObject {
                     return
                 }
                 self.lastKnownClipText = text
+                self.onClipPushed?(text)
 
                 let opId = UUID()
                 let workItem = DispatchWorkItem { [weak self] in

@@ -5,6 +5,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -27,6 +29,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Enumeration;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -134,6 +137,42 @@ public class AdbPortService extends Service {
             }
         });
         clipboardMonitor.start();
+
+        cleanupLegacyBondedDevices();
+    }
+
+    /**
+     * Unpairs/unbonds legacy hardcoded "ADB_PROBE" pairings or stale Mac addresses
+     * to prevent Bluetooth paired device clutter on the phone.
+     */
+    private void cleanupLegacyBondedDevices() {
+        try {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null || !adapter.isEnabled()) return;
+            Set<BluetoothDevice> bondedDevices = adapter.getBondedDevices();
+            if (bondedDevices != null) {
+                for (BluetoothDevice device : bondedDevices) {
+                    String name = null;
+                    String addr = device.getAddress();
+                    try {
+                        name = device.getName();
+                    } catch (SecurityException ignored) {}
+
+                    if ((name != null && name.contains("ADB_PROBE")) || "A0:9A:8E:57:36:DA".equalsIgnoreCase(addr)) {
+                        Log.i(TAG, "Unbonding legacy probe device: " + name + " [" + addr + "]");
+                        try {
+                            java.lang.reflect.Method m = device.getClass().getMethod("removeBond");
+                            Object res = m.invoke(device);
+                            Log.i(TAG, "removeBond result for " + addr + ": " + res);
+                        } catch (Throwable t) {
+                            Log.w(TAG, "Failed reflection removeBond on " + addr, t);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Error cleaning up legacy bonded devices", t);
+        }
     }
 
     private void createSilentNotificationChannel() {

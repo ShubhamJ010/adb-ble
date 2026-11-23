@@ -141,6 +141,8 @@ public class ClipboardMonitor {
         Log.i(TAG, "Clipboard monitor stopped");
     }
 
+    private volatile String lastPushedFromMac = null;
+
     private void checkAndReadClipboardViaShizuku() {
         long now = System.currentTimeMillis();
         if (now - lastClipTime < DEBOUNCE_MS) {
@@ -162,6 +164,11 @@ public class ClipboardMonitor {
                 CharSequence text = clip.getItemAt(0).coerceToText(context);
                 if (text != null && text.length() > 0) {
                     String str = text.toString();
+                    if (str.trim().equals(lastPushedFromMac)) {
+                        lastPushedFromMac = null;
+                        Log.i(TAG, "Skipping echo of clip pushed from Mac");
+                        return;
+                    }
                     if (history.push(str)) {
                         Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
                                 (str.length() > 30 ? str.substring(0, 30) + "..." : str));
@@ -178,7 +185,7 @@ public class ClipboardMonitor {
 
     public void setClipboardText(String text) {
         if (text == null || text.trim().isEmpty()) return;
-        history.push(text);
+        lastPushedFromMac = text.trim();
 
         new Thread(() -> {
             if (shizukuClipboardService == null) {

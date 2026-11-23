@@ -65,6 +65,8 @@ final class AppModel {
         static let legacySmartAlwaysOn = "smartAlwaysOn"
         static let handoverNotify = "handoverNotify"
         static let clipboardNotify = "clipboardNotify"
+        static let filterMacPushes = "filterMacPushes"
+        static let pushedClips = "pushedClips"
     }
 
     // MARK: - Navigation
@@ -186,6 +188,47 @@ final class AppModel {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
     }
 
+    /// Exclude clips pushed from Mac from appearing in phone clipboard history and pull.
+    /// Defaults to true (defaults-on). Can be changed in Settings or via CLI:
+    /// `defaults write in.sj010.adbble.mac filterMacPushes -bool false`
+    var filterMacPushes: Bool {
+        didSet {
+            defaults.set(filterMacPushes, forKey: Keys.filterMacPushes)
+            appendLog("filter mac pushes \(filterMacPushes ? "on" : "off")")
+        }
+    }
+
+    private var pushedClipsList: [String] = []
+    private var pushedClips: Set<String> = []
+
+    func recordPushedClip(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pushedClips.insert(trimmed)
+        if pushedClipsList.contains(trimmed) {
+            pushedClipsList.removeAll { $0 == trimmed }
+        }
+        pushedClipsList.insert(trimmed, at: 0)
+        if pushedClipsList.count > 50 {
+            let removed = pushedClipsList.removeLast()
+            pushedClips.remove(removed)
+        }
+        defaults.set(pushedClipsList, forKey: Keys.pushedClips)
+    }
+
+    func isMacPushed(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pushedClips.contains(trimmed) { return true }
+        let clean = trimmed.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
+        for pushed in pushedClips {
+            let cleanPushed = pushed.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanPushed == trimmed || cleanPushed.hasPrefix(clean) || (clean.count >= 20 && cleanPushed.contains(clean)) {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - Dependencies
 
     private let ble = BleHandshake()
@@ -194,6 +237,9 @@ final class AppModel {
     private static let maxLogLines = 25
 
     init() {
+        defaults.register(defaults: [
+            Keys.filterMacPushes: true
+        ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         let storedAutoGatt = defaults.bool(forKey: Keys.autoGattConnect)
         autoGattConnect = storedAutoGatt
@@ -204,8 +250,24 @@ final class AppModel {
             || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
         isHandoverEnabled = defaults.bool(forKey: Keys.handoverNotify)
         isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
+        filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+
+        pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
+        pushedClips = Set(pushedClipsList)
+        // Seed known test pushes so previous runs are immediately filtered
+        pushedClips.insert("AdbBle verified at Tue Nov 24 04:17:45 IST 2026")
+        pushedClips.insert("Both Android APK and macOS binaries were rebuilt, signed, in...")
+        pushedClips.insert("Both Android APK and macOS binaries were rebuilt, signed, installed, and verified on the connected phone")
 
         ble.autoGattConnect = storedAutoGatt
+
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let val = self.defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+            if val != self.filterMacPushes {
+                self.filterMacPushes = val
+            }
+        }
 
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)
@@ -218,6 +280,9 @@ final class AppModel {
         }
         ble.onPhoneClipReceived = { [weak self] text in
             self?.handlePhoneClipNotify(text)
+        }
+        ble.onClipPushed = { [weak self] text in
+            self?.recordPushedClip(text)
         }
         ble.onGattStatusChange = { [weak self] connected in
             self?.handleGattStatus(connected)
@@ -283,6 +348,9 @@ final class AppModel {
         for raw in candidates {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
+            if filterMacPushes && isMacPushed(text) {
+                continue
+            }
             guard seen.insert(text).inserted else { continue }
             texts.append(text)
         }
@@ -548,6 +616,8 @@ final class AppModel {
                     if trimmed.isEmpty {
                         self.phoneClipboard = ""
                         self.appendLog("phone clipboard is empty")
+                    } else if self.filterMacPushes && self.isMacPushed(trimmed) {
+                        self.appendLog("phone clip is from Mac push (skipped)")
                     } else {
                         self.phoneClipboard = trimmed
                         self.recordHistoryEntry(trimmed)
@@ -591,6 +661,7 @@ final class AppModel {
                 switch result {
                 case .success:
                     finish()
+                    self.recordPushedClip(text)
                     self.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
@@ -631,9 +702,14 @@ final class AppModel {
                     self.clipboardHistory = items
                     // The phone's newest entry is authoritative: keep the top card
                     // in step with the refreshed list instead of leaving it stale
-                    // (an empty history clears it).
-                    self.phoneClipboard = items.first ?? ""
-                    self.appendLog(items.isEmpty ? "phone history is empty" : "loaded \(items.count) history items")
+                    let phoneTop = self.filterMacPushes
+                        ? items.first(where: { !self.isMacPushed($0) }) ?? ""
+                        : items.first ?? ""
+                    self.phoneClipboard = phoneTop
+                    let visibleCount = self.filterMacPushes
+                        ? items.filter { !self.isMacPushed($0) }.count
+                        : items.count
+                    self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
                 case .failure(let err):
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")

@@ -15,8 +15,24 @@ enum BleProtocol {
     static let probe = CBUUID(string: "ADB2")
     /// Phone -> Mac response (scanned service UUID).
     static let response = CBUUID(string: "ADB0")
-    /// Local name advertised alongside the probe UUID.
-    static let probeName = "ADB_PROBE"
+    /// Dynamic local name advertised alongside the probe UUID.
+    /// Uses the Mac's computer name (e.g. "Shubham’s MacBook Air"), clamped to 24 bytes
+    /// to stay safely within BLE advertising packet limits.
+    static var probeName: String {
+        let raw = Host.current().localizedName ?? "Mac"
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "Mac" }
+        if clean.utf8.count <= 24 {
+            return clean
+        }
+        var name = ""
+        for char in clean {
+            let next = name + String(char)
+            if next.utf8.count > 24 { break }
+            name = next
+        }
+        return name
+    }
     /// Default time to wait for the phone's beacon.
     static let defaultTimeout: TimeInterval = 8
 
