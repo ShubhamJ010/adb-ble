@@ -43,6 +43,7 @@ public class ClipboardMonitor {
 
     private Object shizukuClipboardService;
     private java.lang.reflect.Method getPrimaryClipMethod;
+    private java.lang.reflect.Method cachedSetPrimaryClipMethod;
 
     public synchronized void start() {
         if (isStarted) return;
@@ -185,30 +186,36 @@ public class ClipboardMonitor {
                 return;
             }
             try {
-                Class<?> iface = null;
-                for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
-                    if (c.getName().contains("IClipboard")) {
-                        iface = c;
-                        break;
+                if (cachedSetPrimaryClipMethod == null) {
+                    Class<?> iface = null;
+                    for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
+                        if (c.getName().contains("IClipboard")) {
+                            iface = c;
+                            break;
+                        }
+                    }
+                    if (iface != null) {
+                        for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
+                            if ("setPrimaryClip".equals(m.getName())) {
+                                cachedSetPrimaryClipMethod = m;
+                                break;
+                            }
+                        }
                     }
                 }
-                if (iface == null) return;
+
+                if (cachedSetPrimaryClipMethod == null) return;
 
                 ClipData clip = ClipData.newPlainText("mac_ble_sync", text);
-                for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
-                    if ("setPrimaryClip".equals(m.getName())) {
-                        Class<?>[] pTypes = m.getParameterTypes();
-                        Object[] invokeArgs = new Object[pTypes.length];
-                        invokeArgs[0] = clip;
-                        if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                        if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
-                        if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
-                        if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
-                        m.invoke(shizukuClipboardService, invokeArgs);
-                        Log.i(TAG, "Phone clipboard successfully set via Shizuku shell! (" + text.length() + " chars)");
-                        break;
-                    }
-                }
+                Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
+                Object[] invokeArgs = new Object[pTypes.length];
+                invokeArgs[0] = clip;
+                if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
+                if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
+                if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
+                if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
+                cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
+                Log.i(TAG, "Phone clipboard successfully set via Shizuku shell! (" + text.length() + " chars)");
             } catch (Throwable t) {
                 Log.e(TAG, "Failed setting clipboard via Shizuku", t);
             }

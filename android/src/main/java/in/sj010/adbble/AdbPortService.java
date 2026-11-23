@@ -54,9 +54,10 @@ public class AdbPortService extends Service {
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
 
-    private int currentPort = 0;
-    private String currentIp = "0.0.0.0";
-    private boolean isAdbWifiActive = false;
+    private volatile int currentPort = 0;
+    private volatile String currentIp = "0.0.0.0";
+    private volatile boolean isAdbWifiActive = false;
+    private final java.util.concurrent.atomic.AtomicBoolean isHandlingProbe = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /** Listener notified when the resolved IP or port changes. */
     public interface StateListener {
@@ -170,49 +171,59 @@ public class AdbPortService extends Service {
     }
 
     private void handleMacProbe() {
+        if (!isHandlingProbe.compareAndSet(false, true)) {
+            // Drop redundant probe packets while already resolving endpoint
+            return;
+        }
+
         new Thread(() -> {
-            int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
-            Log.i(TAG, "Mac probe check: adb_wifi_enabled=" + isAdbWifiOn + ", currentPort=" + currentPort);
-            if (isAdbWifiOn == 0 || currentPort <= 0) {
-                Log.i(TAG, "WADB disabled or port inactive. Running: settings put global adb_wifi_enabled 1 via Shizuku");
-                enableAdbWifiViaShizuku();
-            }
+            try {
+                int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
+                Log.i(TAG, "Mac probe check: adb_wifi_enabled=" + isAdbWifiOn + ", currentPort=" + currentPort);
+                if (isAdbWifiOn == 0 || currentPort <= 0) {
+                    Log.i(TAG, "WADB disabled or port inactive. Running: settings put global adb_wifi_enabled 1 via Shizuku");
+                    enableAdbWifiViaShizuku();
+                }
 
-            // Wait/poll for active port
-            String ip = getLocalWifiIp();
-            int port = 0;
-            for (int i = 0; i < 15; i++) {
-                port = queryAdbPortViaShizuku();
-                if (port > 0) break;
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException ignored) {}
-            }
+                // Wait/poll for active port
+                String ip = getLocalWifiIp();
+                int port = 0;
+                for (int i = 0; i < 15; i++) {
+                    port = queryAdbPortViaShizuku();
+                    if (port > 0) break;
+                    try {
+                        Thread.sleep(300);
+                    } catch (InterruptedException ignored) {}
+                }
 
-            final int finalPort = port;
-            final String finalIp = ip;
-            final boolean finalAdbWifiActive = (finalPort > 0);
+                final int finalPort = port;
+                final String finalIp = ip;
+                final boolean finalAdbWifiActive = (finalPort > 0);
 
-            handler.post(() -> {
-                currentIp = finalIp;
-                currentPort = finalPort;
-                isAdbWifiActive = finalAdbWifiActive;
+                handler.post(() -> {
+                    currentIp = finalIp;
+                    currentPort = finalPort;
+                    isAdbWifiActive = finalAdbWifiActive;
 
-                if (bleServer != null) {
-                    bleServer.setEndpoint(currentIp, currentPort);
-                    if (currentPort > 0) {
-                        Log.i(TAG, "Broadcasting active WADB endpoint: " + currentIp + ":" + currentPort);
-                        bleServer.burstAdvertise(5000);
-                    } else {
-                        Log.w(TAG, "ADB port still inactive after wake attempt");
+                    if (bleServer != null) {
+                        bleServer.setEndpoint(currentIp, currentPort);
+                        if (currentPort > 0) {
+                            Log.i(TAG, "Broadcasting active WADB endpoint: " + currentIp + ":" + currentPort);
+                            bleServer.burstAdvertise(5000);
+                        } else {
+                            Log.w(TAG, "ADB port still inactive after wake attempt");
+                        }
                     }
-                }
 
-                if (stateListener != null) {
-                    stateListener.onEndpointChanged(currentIp, currentPort);
-                }
-                AdbTileService.requestListeningState(AdbPortService.this);
-            });
+                    if (stateListener != null) {
+                        stateListener.onEndpointChanged(currentIp, currentPort);
+                    }
+                    AdbTileService.requestListeningState(AdbPortService.this);
+                });
+            } finally {
+                // Cooldown: throttle probe bursts to at most once per 2 seconds
+                handler.postDelayed(() -> isHandlingProbe.set(false), 2000);
+            }
         }).start();
     }
 
@@ -387,7 +398,7 @@ public class AdbPortService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "BURST".equals(intent.getAction())) {
-            burstBeaconNow();
+            refreshEndpointAsync(true);
         } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
             String text = intent.getStringExtra("text");
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);

@@ -69,11 +69,17 @@ final class BleHandshake: NSObject {
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
 
+    private struct PendingOp<T> {
+        let id: UUID
+        let completion: (Result<T, Error>) -> Void
+        let workItem: DispatchWorkItem
+    }
+
     // Queued callbacks
     private var connectCompletionQueue: [(Result<Void, Error>) -> Void] = []
-    private var pendingReadLatestQueue: [(Result<String, Error>) -> Void] = []
-    private var pendingReadHistoryQueue: [(Result<[String], Error>) -> Void] = []
-    private var pendingWriteQueue: [(Result<Void, Error>) -> Void] = []
+    private var pendingReadLatestQueue: [PendingOp<String>] = []
+    private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
+    private var pendingWriteQueue: [PendingOp<Void>] = []
 
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
@@ -141,17 +147,26 @@ final class BleHandshake: NSObject {
         connectCompletionQueue.removeAll()
         connectCallbacks.forEach { $0(.failure(error)) }
 
-        let readLatestCallbacks = pendingReadLatestQueue
+        let readLatestOps = pendingReadLatestQueue
         pendingReadLatestQueue.removeAll()
-        readLatestCallbacks.forEach { $0(.failure(error)) }
+        readLatestOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
 
-        let readHistoryCallbacks = pendingReadHistoryQueue
+        let readHistoryOps = pendingReadHistoryQueue
         pendingReadHistoryQueue.removeAll()
-        readHistoryCallbacks.forEach { $0(.failure(error)) }
+        readHistoryOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
 
-        let writeCallbacks = pendingWriteQueue
+        let writeOps = pendingWriteQueue
         pendingWriteQueue.removeAll()
-        writeCallbacks.forEach { $0(.failure(error)) }
+        writeOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
     }
 
     // MARK: - GATT Connection Management
@@ -229,19 +244,18 @@ final class BleHandshake: NSObject {
                     completion(.failure(BleError.characteristicNotFound))
                     return
                 }
-                var didFinish = false
-                let safeCompletion: (Result<String, Error>) -> Void = { res in
-                    guard !didFinish else { return }
-                    didFinish = true
-                    completion(res)
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingReadLatestQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingReadLatestQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("reading clipboard")))
+                    }
                 }
-                self.pendingReadLatestQueue.append(safeCompletion)
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingReadLatestQueue.append(op)
                 p.readValue(for: char)
-
-                // 6s operation timeout guard
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
-                    safeCompletion(.failure(BleError.timeout("reading clipboard")))
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: workItem)
             }
         }
     }
@@ -257,19 +271,18 @@ final class BleHandshake: NSObject {
                     completion(.failure(BleError.characteristicNotFound))
                     return
                 }
-                var didFinish = false
-                let safeCompletion: (Result<[String], Error>) -> Void = { res in
-                    guard !didFinish else { return }
-                    didFinish = true
-                    completion(res)
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingReadHistoryQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingReadHistoryQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("reading history")))
+                    }
                 }
-                self.pendingReadHistoryQueue.append(safeCompletion)
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingReadHistoryQueue.append(op)
                 p.readValue(for: char)
-
-                // 6s operation timeout guard
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
-                    safeCompletion(.failure(BleError.timeout("reading history")))
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: workItem)
             }
         }
     }
@@ -294,19 +307,19 @@ final class BleHandshake: NSObject {
                     return
                 }
                 self.lastKnownClipText = text
-                var didFinish = false
-                let safeCompletion: (Result<Void, Error>) -> Void = { res in
-                    guard !didFinish else { return }
-                    didFinish = true
-                    completion(res)
-                }
-                self.pendingWriteQueue.append(safeCompletion)
-                p.writeValue(data, for: char, type: .withResponse)
 
-                // 6s operation timeout guard
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
-                    safeCompletion(.failure(BleError.timeout("writing clipboard")))
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingWriteQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingWriteQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("writing clipboard")))
+                    }
                 }
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingWriteQueue.append(op)
+                p.writeValue(data, for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: workItem)
             }
         }
     }
@@ -502,28 +515,27 @@ extension BleHandshake: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if characteristic.uuid == BleProtocol.charClipLatest {
+            let ops = pendingReadLatestQueue
+            pendingReadLatestQueue.removeAll()
+            ops.forEach { $0.workItem.cancel() }
+
             if let error = error {
-                let callbacks = pendingReadLatestQueue
-                pendingReadLatestQueue.removeAll()
-                callbacks.forEach { $0(.failure(error)) }
+                ops.forEach { $0.completion(.failure(error)) }
                 return
             }
 
             let text = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             lastKnownClipText = text
 
-            // Fulfill single read queue
-            let callbacks = pendingReadLatestQueue
-            pendingReadLatestQueue.removeAll()
-            callbacks.forEach { $0(.success(text)) }
-
-            // Notify live listener
+            ops.forEach { $0.completion(.success(text)) }
             onPhoneClipReceived?(text)
         } else if characteristic.uuid == BleProtocol.charClipHistory {
+            let ops = pendingReadHistoryQueue
+            pendingReadHistoryQueue.removeAll()
+            ops.forEach { $0.workItem.cancel() }
+
             if let error = error {
-                let callbacks = pendingReadHistoryQueue
-                pendingReadHistoryQueue.removeAll()
-                callbacks.forEach { $0(.failure(error)) }
+                ops.forEach { $0.completion(.failure(error)) }
                 return
             }
 
@@ -532,19 +544,19 @@ extension BleHandshake: CBPeripheralDelegate {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0 != "[Empty]" }
 
-            let callbacks = pendingReadHistoryQueue
-            pendingReadHistoryQueue.removeAll()
-            callbacks.forEach { $0(.success(lines)) }
+            ops.forEach { $0.completion(.success(lines)) }
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        let callbacks = pendingWriteQueue
+        let ops = pendingWriteQueue
         pendingWriteQueue.removeAll()
+        ops.forEach { $0.workItem.cancel() }
+
         if let error = error {
-            callbacks.forEach { $0(.failure(BleError.writeFailed(error.localizedDescription))) }
+            ops.forEach { $0.completion(.failure(BleError.writeFailed(error.localizedDescription))) }
         } else {
-            callbacks.forEach { $0(.success(())) }
+            ops.forEach { $0.completion(.success(())) }
         }
     }
 

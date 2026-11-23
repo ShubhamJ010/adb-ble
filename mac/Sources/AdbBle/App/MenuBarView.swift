@@ -237,9 +237,9 @@ struct MenuBarView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(model.clipboardHistory.enumerated()), id: \.offset) { _, item in
+                            ForEach(Array(zip(model.clipboardHistory.indices, model.clipboardHistory)), id: \.0) { index, item in
                                 HStack {
-                                    Text(item)
+                                    Text("\(index + 1). \(item)")
                                         .font(.system(size: 10, design: .monospaced))
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, alignment: .leading)

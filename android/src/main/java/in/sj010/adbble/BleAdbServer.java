@@ -228,11 +228,12 @@ public class BleAdbServer {
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
-            Log.i(TAG, "PROBE DETECTED FROM MAC! Triggering burst beacon...");
+            Log.i(TAG, "PROBE DETECTED FROM MAC!");
             if (probeListener != null) {
                 probeListener.onProbeReceived();
+            } else {
+                burstAdvertise(5000);
             }
-            burstAdvertise(5000);
         }
 
         @Override

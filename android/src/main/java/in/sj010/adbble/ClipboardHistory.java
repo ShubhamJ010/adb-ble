@@ -49,9 +49,8 @@ public class ClipboardHistory {
             return "[Empty]";
         }
         StringBuilder sb = new StringBuilder();
-        int idx = 1;
         for (String item : items) {
-            sb.append(idx++).append(". ").append(item).append("\n");
+            sb.append(item).append("\n");
         }
         return sb.toString().trim();
     }

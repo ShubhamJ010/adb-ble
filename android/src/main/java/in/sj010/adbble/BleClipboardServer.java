@@ -182,7 +182,7 @@ public class BleClipboardServer {
         public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             UUID uuid = characteristic.getUuid();
             Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " responseNeeded=" + responseNeeded);
-            if (CHAR_WRITE_UUID.equals(uuid) || CHAR_LATEST_UUID.equals(uuid)) {
+            if (CHAR_WRITE_UUID.equals(uuid)) {
                 if (value != null && value.length > 0) {
                     String text = new String(value, StandardCharsets.UTF_8);
                     Log.i(TAG, "Received clipboard text from Mac (" + text.length() + " chars): " +
