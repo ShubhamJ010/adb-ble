@@ -1,120 +1,147 @@
-# ADB BLE
+# adb-ble
 
-Monorepo for wireless Android Debug Bridge (ADB) discovery and bidirectional Clipboard Synchronization over Bluetooth Low Energy (BLE).
+Zero-click wireless ADB connection and two-way clipboard sync over Bluetooth Low Energy.
 
-## Overview
+Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` automates endpoint discovery so you never have to copy-paste ports from Developer Options or type manual commands.
 
-ADB wireless debugging randomizes ports on Android 11+ whenever WiFi reconnects or toggles. `adb-ble` solves this and adds 2-way clipboard sync without cloud servers or typing commands.
+```mermaid
+sequenceDiagram
+    participant M as macOS Menubar App
+    participant P as Android Service
+    participant S as Shizuku
+    participant A as adb binary
 
-- **Android Service (`android/`)**: Headless foreground service monitoring the wireless ADB port via Shizuku. Listens for Mac BLE probes and bursts a 6-byte response beacon with WiFi IPv4 + active ADB port. Auto-wakes wireless ADB via Shizuku (`settings put global adb_wifi_enabled 1`) if off. Hosts a BLE GATT server for clipboard exchange. Quick Settings tile displays live port and triggers instant bursts.
-- **macOS App (`mac/`)**: Native menu bar app built with SwiftUI (`MenuBarExtra(.window)`). Tabbed interface (`ADB`, `Clipboard`, `Settings`). Probes phone, decodes endpoint, connects ADB, and bridges system pasteboards bidirectionally.
+    Note over M,P: 1. ADB Pairing & Connect
+    M->>P: BLE Probe (0xADB2 "ADB_PROBE")
+    P->>S: Check adb_wifi_enabled (wake if off)
+    P->>S: Query /proc/net/tcp6 for listening port
+    S-->>P: IP: 192.168.1.80, Port: 41929
+    P-->>M: BLE Beacon (0xADB0 [IP: 4B, Port: 2B])
+    M->>A: adb connect 192.168.1.80:41929
+    A-->>M: connected to 192.168.1.80:41929
 
-## Wire Protocol & GATT Architecture
-
-```
-┌─────────────────────────────────┐                 ┌─────────────────────────────────┐
-│        macOS Menu Bar App       │                 │       Android Phone Service     │
-│             (SwiftUI)           │                 │         (Shizuku + BLE)         │
-└────────────────┬────────────────┘                 └────────────────┬────────────────┘
-                 │                                                   │
-                 │ 1. Advertises Probe (UUID: 0xADB2)                │
-                 ├──────────────────────────────────────────────────►│ (Scans for probe)
-                 │                                                   │ Auto-wakes WADB if off
-                 │ 2. Scans for Beacon (UUID: 0xADB0)                │
-                 │◄──────────────────────────────────────────────────┤ Bursts beacon:
-                 │    Payload: [IP(4B)][Port(2B)]                    │ [192,168,1,50, 0x55,0x55]
-                 │                                                   │
-                 │ 3. Runs: adb connect 192.168.1.50:21845           │
-                 │                                                   │
-                 │ 4. Connects to GATT Service 0xCB00                │
-                 ├──────────────────────────────────────────────────►│ (Hosts GATT Server)
-                 │    - CB01: Read / Notify Latest Clip              │
-                 │    - CB02: Read Top-10 In-Memory History          │
-                 │    - CB03: Write Mac Clipboard to Phone           │
-                 ▼                                                   ▼
+    Note over M,P: 2. Clipboard Sync (GATT 0xCB00)
+    M->>P: Connect GATT
+    P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
+    M->>P: Write CB03 (Mac copy -> Phone pasteboard via Shizuku)
 ```
 
-### Protocol Specifications
-1. **ADB Probe (Mac -> Phone)**:
-   - Service UUID: `0000ADB2-0000-1000-8000-00805F9B34FB` (16-bit alias `0xADB2`)
-   - Local Name: `ADB_PROBE`
-2. **ADB Response Beacon (Phone -> Mac)**:
-   - Service UUID: `0000ADB0-0000-1000-8000-00805F9B34FB` (16-bit alias `0xADB0`)
-   - Service Data (6 bytes): `[IP byte 0..3][Port Big-Endian 2B]`
-3. **Clipboard GATT Service (`0xCB00`)**:
-   - `CB00`: `0000CB00-0000-1000-8000-00805F9B34FB` (Primary Service)
-   - `CB01`: `0000CB01-0000-1000-8000-00805F9B34FB` (Read, Notify — Latest clip)
-   - `CB02`: `0000CB02-0000-1000-8000-00805F9B34FB` (Read — Top 10 ring buffer)
-   - `CB03`: `0000CB03-0000-1000-8000-00805F9B34FB` (Write with response — Mac to Phone)
+---
+
+## Architecture
+
+```mermaid
+graph TD
+    subgraph macOS ["macOS (SwiftUI Menubar Extra)"]
+        UI["MenuBarView (Tabs: ADB, Clipboard, Settings)"]
+        Model["AppModel (@Observable)"]
+        BLE_Mac["BleHandshake (Central + Peripheral)"]
+        ADB_Run["AdbRunner (Async Process)"]
+
+        UI --> Model
+        Model --> BLE_Mac
+        Model --> ADB_Run
+    end
+
+    subgraph Android ["Android (Background Service + Tile)"]
+        Tile["AdbTileService (Quick Settings)"]
+        Service["AdbPortService (Foreground Service)"]
+        BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
+        GATT["BleClipboardServer (GATT 0xCB00)"]
+        ClipMon["ClipboardMonitor (Shizuku Hook)"]
+        ClipHist["ClipboardHistory (RAM Ring Buffer)"]
+
+        Tile --> Service
+        Service --> BLE_Serv
+        Service --> GATT
+        Service --> ClipMon
+        ClipMon --> ClipHist
+        GATT --> ClipHist
+    end
+
+    BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
+    BLE_Mac <-->|"GATT CB01 (Read/Notify), CB03 (Write)"| GATT
+    ADB_Run -.->|"TCP Socket Connection"| Android
+```
+
+---
+
+## Wire Protocol
+
+| Type | Direction | Identifier | Payload | Notes |
+|------|-----------|------------|---------|-------|
+| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, name `ADB_PROBE`. Broadcast by Mac. |
+| **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. |
+| **Latest Clip** | Phone <-> Mac | `0xCB01` | UTF-8 String | Read or notify on phone clipboard copy. |
+| **History** | Phone -> Mac | `0xCB02` | Newline-delimited text | Read top 10 recent items from phone RAM buffer. |
+| **Write Clip** | Mac -> Phone | `0xCB03` | UTF-8 String | Write with response. Phone sets primary clip via Shizuku shell. |
+
+Circular sync loops are prevented through in-memory deduplication on both platforms.
+
+---
 
 ## Monorepo Layout
 
 ```
 .
-├── Makefile                # Build entry points (android, mac, install, clean)
-├── README.md               # Architecture and setup documentation
-├── .gitignore              # Ignores build/, dist/, caches, and local tooling
+├── Makefile                # Build targets: all, android, mac, install, clean
+├── README.md               # Architecture and protocol reference
+├── .gitignore              # Ignores build artifacts and local tooling
 ├── android/                # Android background service & QS tile
 │   ├── build.gradle        # Standalone Gradle configuration
-│   ├── libs/               # Shizuku runtime libraries and AIDL stubs
-│   └── src/main/           # AndroidManifest, Java sources, resources
-│       └── java/.../
-│           ├── AdbPortService.java       # Foreground service & lifecycle
-│           ├── AdbTileService.java       # Quick Settings tile
+│   ├── libs/               # Shizuku runtime dependencies
+│   └── src/main/           # Manifest, Java source, resources
+│       └── java/in/sj010/adbble/
+│           ├── AdbPortService.java       # Silent foreground daemon
+│           ├── AdbTileService.java       # Quick Settings tile (shows port)
 │           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (CB00 service)
+│           ├── BleClipboardServer.java   # GATT server (0xCB00)
 │           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
-│           ├── ClipboardMonitor.java     # Shizuku clipboard hook & appops
+│           ├── ClipboardMonitor.java     # Shizuku clipboard hook
 │           └── MainActivity.java         # Bootstrap activity
 ├── mac/                    # macOS SwiftUI menubar application
-│   ├── Package.swift       # Swift Package Manager manifest
-│   ├── Resources/          # App Info.plist and bundle settings
+│   ├── Package.swift       # Swift package manifest
+│   ├── Resources/          # Info.plist bundle config
 │   └── Sources/AdbBle/
 │       ├── App/
-│       │   ├── AdbBleApp.swift           # MenuBarExtra main entry point
-│       │   └── MenuBarView.swift         # 3-tab popover interface
+│       │   ├── AdbBleApp.swift           # MenuBarExtra entry point
+│       │   └── MenuBarView.swift         # 3-tab UI layout
 │       └── Core/
-│           ├── AdbRunner.swift           # Process runner for `adb connect`
-│           ├── AppModel.swift            # Main state model (@Observable)
+│           ├── AdbRunner.swift           # Non-shell adb process wrapper
+│           ├── AppModel.swift            # Observable state container
 │           ├── BleHandshake.swift        # CoreBluetooth central & peripheral
-│           ├── BleProtocol.swift         # UUID and wire protocol definitions
-│           ├── Endpoint.swift            # IP:port serialization
-│           ├── LaunchAtLogin.swift       # SMAppService login item helper
-│           └── Log.swift                 # Timestamped in-app logger
-└── scripts/                # Standalone POSIX build and install scripts
-    ├── android-build.sh    # Fast toolchain build (aapt2 + d8 + apksigner)
-    ├── mac-build.sh        # Swift release build + .app bundler + codesign
-    └── mac-install.sh      # Installs AdbBle.app to /Applications and relaunches
+│           ├── BleProtocol.swift         # UUID definitions
+│           ├── Endpoint.swift            # IPv4 + Port binary decoder
+│           ├── LaunchAtLogin.swift       # SMAppService helper
+│           └── Log.swift                 # In-app logging buffer
+└── scripts/
+    ├── android-build.sh    # Direct SDK toolchain (aapt2 + d8 + apksigner)
+    ├── mac-build.sh        # Swift release build + bundle packaging
+    └── mac-install.sh      # Installs app to /Applications and relaunches
 ```
 
-## Quick Start
+---
 
-### Build All
+## Build & Install
+
+### Requirements
+- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`).
+- **Android**: Android SDK (`build-tools`, `platforms`), Shizuku installed on test device.
+
+### 1. Build Both Targets
 ```bash
 make all
 # Outputs:
-# - build/android/adb-ble.apk
-# - build/mac/AdbBle.app
+#   build/android/adb-ble.apk
+#   build/mac/AdbBle.app
 ```
 
-### macOS App
+### 2. Install & Setup Android
 ```bash
-# Build release app bundle
-make mac
-
-# Build and install to /Applications
-make install
-```
-
-### Android App
-```bash
-# Build signed debug APK
-make android
-
-# Install APK to connected device
+# Install debug APK
 adb install -r build/android/adb-ble.apk
 
-# Grant required permissions (Shizuku + Bluetooth)
+# Grant Shizuku + Bluetooth permissions
 adb shell "pm grant in.sj010.adbble moe.shizuku.manager.permission.API_V23"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_CONNECT"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_SCAN"
@@ -123,28 +150,36 @@ adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
 # Start the foreground service
 adb shell "am start-foreground-service in.sj010.adbble/.AdbPortService"
 
-# Add Quick Settings tile (optional)
+# Optional: Add Quick Settings tile to status bar
 adb shell "cmd statusbar add-tile in.sj010.adbble/.AdbTileService"
 ```
 
-## macOS Menubar UI Features
+### 3. Install macOS App
+```bash
+# Build and copy AdbBle.app to /Applications
+make install
+```
 
-The redesigned UI uses a clean 3-tab popover panel with persistent header, live diagnostic log, and controls:
+---
 
-1. **Header (Persistent)**: Live status dot (orange probing, green connected, gray idle), active endpoint or status text, GATT link indicator, Bluetooth radio state.
-2. **Tab 1: ⚡ ADB**:
-   - Prominent **Connect Phone** action button (Cmd+K) with animated probe countdown timer.
-   - Endpoint inspection (`IP:port`), one-click copy buttons (Full Address, IP, Port), and signal strength (RSSI in dBm).
-   - Direct `adb connect` and `adb disconnect` action buttons.
-3. **Tab 2: 📋 Clipboard**:
-   - Preview box with selectable monospace text of the latest phone clipboard item.
-   - **Pull to Mac**: Reads `CB01` and copies to macOS pasteboard.
-   - **Push to Phone**: Writes current macOS clipboard to phone `CB03` via Shizuku shell IPC.
-   - **Live Auto-Sync (2-Way)** toggle: Automatically syncs phone copy events to Mac, and Mac copy events to phone with circular-echo suppression.
-   - **History (Top 10)**: Queries `CB02` ring buffer, displays scrollable list with 1-click copy per item.
-4. **Tab 3: ⚙ Settings**:
-   - `Auto-connect when found`: Runs `adb connect` automatically upon receiving beacon.
-   - `Probe Timeout`: Configurable stepper (2s to 15s).
-   - `Launch at login`: Uses macOS `SMAppService`.
-   - Radio state inspection (Bluetooth, GATT connection, Last sync time).
-5. **Footer & Log (Persistent)**: Live rolling log list with clear button, standard About panel, and Quit (Cmd+Q).
+## macOS Features
+
+Everything is accessible from the menubar icon popover:
+
+- **⚡ ADB Tab**:
+  - `Connect Phone` (⌘K) triggers probe advertisement and scans for reply.
+  - Displays endpoint IP, port, and RSSI with one-click copy buttons.
+  - Direct `adb connect` / `Disconnect` controls.
+- **📋 Clipboard Tab**:
+  - `Pull to Mac`: Fetches phone clipboard (`CB01`) to local pasteboard.
+  - `Push to Phone`: Sends local pasteboard to phone (`CB03`).
+  - `Live Auto-Sync`: Background two-way pasteboard synchronization.
+  - `History`: Reads top 10 in-memory items (`CB02`) with individual copy buttons.
+- **⚙ Settings Tab**:
+  - Auto-connect when phone answers probe.
+  - Probe timeout stepper (2s to 15s).
+  - Launch at login toggle (`SMAppService`).
+  - Bluetooth radio and GATT connection status indicators.
+- **Diagnostics**:
+  - Persistent scrolling event log with `Clear` button.
+  - Standard `About` window and `Quit` (⌘Q).
