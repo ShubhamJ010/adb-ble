@@ -58,6 +58,7 @@ enum SmartLinkPhase: Equatable {
 final class AppModel {
     private enum Keys {
         static let autoConnect = "autoConnect"
+        static let autoGattConnect = "autoGattConnect"
         static let timeout = "timeout"
         static let smartAutoSync = "smartAutoSync"
         /// Older builds stored the always-on toggle separately; kept for migration.
@@ -123,8 +124,8 @@ final class AppModel {
         }
     }
 
-    /// The link policy is needed by two-way sync and by clip notifications.
-    private var wantsLiveLink: Bool { isSmartAutoSync || isClipboardNotifyEnabled }
+    /// The link policy is needed by two-way sync, clip notifications, and auto GATT connect.
+    private var wantsLiveLink: Bool { isSmartAutoSync || isClipboardNotifyEnabled || autoGattConnect }
 
     // MARK: - Published state: Device telemetry
 
@@ -165,6 +166,21 @@ final class AppModel {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
     }
 
+    /// Automatically connect to Phone GATT server (CB00) when discovered.
+    var autoGattConnect: Bool {
+        didSet {
+            defaults.set(autoGattConnect, forKey: Keys.autoGattConnect)
+            ble.autoGattConnect = autoGattConnect
+            applySmartSyncState()
+            if autoGattConnect && !isGattConnected {
+                connectGatt()
+            } else if !wantsLiveLink && isGattConnected {
+                ble.disconnectGatt()
+            }
+            appendLog("auto gatt connect \(autoGattConnect ? "on" : "off")")
+        }
+    }
+
     /// Seconds to wait for the phone's beacon.
     var timeout: Double {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
@@ -179,6 +195,8 @@ final class AppModel {
 
     init() {
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
+        let storedAutoGatt = defaults.bool(forKey: Keys.autoGattConnect)
+        autoGattConnect = storedAutoGatt
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
         // The old standalone always-on toggle is folded into Smart Auto Sync.
@@ -186,6 +204,8 @@ final class AppModel {
             || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
         isHandoverEnabled = defaults.bool(forKey: Keys.handoverNotify)
         isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
+
+        ble.autoGattConnect = storedAutoGatt
 
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)
@@ -513,15 +533,17 @@ final class AppModel {
         }
     }
 
-    func pullClipboard() {
-        appendLog("pulling phone clipboard…")
+    func pullClipboard(isRetry: Bool = false) {
+        if !isRetry {
+            appendLog("pulling phone clipboard…")
+        }
         withClipWatchdog(actionName: "Clipboard pull") { [weak self] finish in
             guard let self else { finish(); return }
             self.ble.readLatestClip { [weak self] result in
                 guard let self else { finish(); return }
-                finish()
                 switch result {
                 case .success(let text):
+                    finish()
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
                         self.phoneClipboard = ""
@@ -535,14 +557,21 @@ final class AppModel {
                         self.appendLog("copied from phone: \"\(preview)\"")
                     }
                 case .failure(let err):
-                    self.errorText = err.localizedDescription
-                    self.appendLog("clip error: \(err.localizedDescription)")
+                    if !isRetry {
+                        self.appendLog("re-connecting to phone…")
+                        finish()
+                        self.pullClipboard(isRetry: true)
+                    } else {
+                        finish()
+                        self.errorText = err.localizedDescription
+                        self.appendLog("clip error: \(err.localizedDescription)")
+                    }
                 }
             }
         }
     }
 
-    func pushClipboard() {
+    func pushClipboard(isRetry: Bool = false) {
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
         else {
@@ -550,28 +579,37 @@ final class AppModel {
             return
         }
 
-        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
-        appendLog("pushing clip to phone: \"\(preview)\"")
+        if !isRetry {
+            let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+            appendLog("pushing clip to phone: \"\(preview)\"")
+        }
 
         withClipWatchdog(actionName: "Clipboard push") { [weak self] finish in
             guard let self else { finish(); return }
             self.ble.writeClip(text) { [weak self] result in
                 guard let self else { finish(); return }
-                finish()
                 switch result {
                 case .success:
+                    finish()
                     self.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
-                    self.errorText = err.localizedDescription
-                    self.appendLog("push clip error: \(err.localizedDescription)")
+                    if !isRetry {
+                        self.appendLog("re-connecting to phone…")
+                        finish()
+                        self.pushClipboard(isRetry: true)
+                    } else {
+                        finish()
+                        self.errorText = err.localizedDescription
+                        self.appendLog("push clip error: \(err.localizedDescription)")
+                    }
                 }
             }
         }
     }
 
     /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
-    func refreshClipboard() {
+    func refreshClipboard(isRetry: Bool = false) {
         guard bluetoothOK else {
             errorText = "Bluetooth is \(bluetoothText)"
             return
@@ -579,15 +617,17 @@ final class AppModel {
         guard !isClipOperating else { return }
 
         isRefreshing = true
-        appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+        if !isRetry {
+            appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+        }
         withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
             guard let self else { finish(); return }
             self.ble.readHistory { [weak self] result in
                 guard let self else { finish(); return }
-                finish()
-                self.isRefreshing = false
                 switch result {
                 case .success(let items):
+                    finish()
+                    self.isRefreshing = false
                     self.clipboardHistory = items
                     // The phone's newest entry is authoritative: keep the top card
                     // in step with the refreshed list instead of leaving it stale
@@ -595,8 +635,16 @@ final class AppModel {
                     self.phoneClipboard = items.first ?? ""
                     self.appendLog(items.isEmpty ? "phone history is empty" : "loaded \(items.count) history items")
                 case .failure(let err):
-                    self.errorText = err.localizedDescription
-                    self.appendLog("refresh error: \(err.localizedDescription)")
+                    if !isRetry {
+                        self.appendLog("re-connecting to phone…")
+                        finish()
+                        self.refreshClipboard(isRetry: true)
+                    } else {
+                        finish()
+                        self.isRefreshing = false
+                        self.errorText = err.localizedDescription
+                        self.appendLog("refresh error: \(err.localizedDescription)")
+                    }
                 }
             }
         }
@@ -641,7 +689,8 @@ final class AppModel {
             smartLinkPhase = .connected
             nextReconnectAt = nil
         } else if reconnectWork == nil, smartLinkPhase != .reconnecting {
-            beginLinkSession(reason: isSmartAutoSync ? "always-on" : "clip notifications")
+            let reason = isSmartAutoSync ? "always-on" : (autoGattConnect ? "auto gatt" : "clip notifications")
+            beginLinkSession(reason: reason)
         }
     }
 
@@ -945,6 +994,16 @@ final class AppModel {
                 }
                 self.refreshDeviceMetrics()
             }
+        }
+        if autoGattConnect && !isGattConnected {
+            connectGatt()
+        }
+    }
+
+    /// Explicitly connect GATT link to phone
+    func connectGatt() {
+        ble.ensureAdaptiveLink(timeout: 4) { [weak self] ok in
+            self?.appendLog("auto gatt: \(ok ? "connected" : "failed")")
         }
     }
 

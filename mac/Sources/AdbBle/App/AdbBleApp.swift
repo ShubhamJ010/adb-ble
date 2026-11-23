@@ -29,6 +29,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.statusItem = item
 
         observeMenuIcon()
+        setupDistributedNotifications()
+    }
+
+    private func setupDistributedNotifications() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.pull"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.pullClipboard()
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.push"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.pushClipboard()
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.refreshClipboard()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch url.host {
+            case "pull":
+                model.pullClipboard()
+            case "push":
+                model.pushClipboard()
+            case "refresh":
+                model.refreshClipboard()
+            default:
+                break
+            }
+        }
     }
 
     private func observeMenuIcon() {

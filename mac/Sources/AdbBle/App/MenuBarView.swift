@@ -743,117 +743,218 @@ struct MenuBarView: View {
     // MARK: - Tab 3: Settings
 
     private var settingsTab: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Auto-connect when found", isOn: $model.autoConnect)
-            HStack {
-                Text("Probe Timeout")
-                Spacer()
-                Stepper(value: $model.timeout, in: 2...15, step: 1) {
-                    Text("\(Int(model.timeout))s")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            connectionCategory
+            clipboardCategory
+            systemCategory
+            statusCategory
+        }
+        .toggleStyle(.switch)
+    }
+
+    // MARK: - Settings Categories
+
+    private var connectionCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "WIRELESS & ADB", icon: "antenna.radiowaves.left.and.right")
+            SettingCard {
+                SettingRow(
+                    title: "Auto-connect ADB",
+                    tooltip: "Automatically run adb connect to pair wirelessly when your phone's Bluetooth beacon is detected."
+                ) {
+                    Toggle("", isOn: $model.autoConnect)
+                        .labelsHidden()
+                        .controlSize(.small)
                 }
-                .fixedSize()
-            }
-            Toggle(
-                "Launch at login",
-                isOn: Binding(
-                    get: { model.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                )
-            )
 
-            Divider()
+                SettingDivider()
 
-            // Handover
-            Toggle(isOn: Binding(
-                get: { model.isHandoverEnabled },
-                set: { model.setHandover($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Handover")
-                    Text("Sleep sends your last copy to the phone; wake shows the phone's latest copy")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                SettingRow(
+                    title: "Auto-connect GATT",
+                    tooltip: "Automatically establish and maintain the Bluetooth LE GATT connection when the phone is nearby for instant clipboard sync."
+                ) {
+                    Toggle("", isOn: $model.autoGattConnect)
+                        .labelsHidden()
+                        .controlSize(.small)
                 }
-            }
 
-            // Clipboard change alerts (independent of handover)
-            Toggle(isOn: Binding(
-                get: { model.isClipboardNotifyEnabled },
-                set: { model.setClipboardNotify($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Notify Clipboard Changes")
-                    Text("Popup on the Mac every time the clipboard changes on the Mac or the phone")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+                SettingDivider()
 
-            Divider()
-
-            // Smart clipboard
-            Toggle(isOn: Binding(
-                get: { model.isSmartAutoSync },
-                set: { model.setSmartAutoSync($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Smart Auto Sync Clipboard")
-                    Text("Bi-directional · at desk 24/7 · away back-off 5s → 30s → sleep")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                SettingRow(
+                    title: "Probe Timeout",
+                    tooltip: "Duration in seconds the Mac broadcasts and listens for the phone's beacon before timing out."
+                ) {
+                    Stepper(value: $model.timeout, in: 2...15, step: 1) {
+                        Text("\(Int(model.timeout))s")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
                 }
             }
+        }
+    }
 
-            if model.isSmartAutoSync {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(smartLinkColor)
-                        .frame(width: 5, height: 5)
-                    Text("Link")
-                    Spacer()
-                    Text(model.smartLinkText)
-                        .foregroundStyle(.secondary)
+    private var clipboardCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "CLIPBOARD SYNC", icon: "doc.on.clipboard")
+            SettingCard {
+                SettingRow(
+                    title: "Smart Auto Sync",
+                    tooltip: "Bi-directional clipboard synchronization keeping GATT link active 24/7 at your desk, with adaptive power back-off (5s → 30s → sleep) when away."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isSmartAutoSync },
+                            set: { model.setSmartAutoSync($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
                 }
-                .font(.caption2)
-            }
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Bluetooth Radio")
-                    Spacer()
-                    Circle()
-                        .fill(model.bluetoothOK ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                    Text(model.bluetoothText)
-                }
-                HStack {
-                    Text("GATT Connection")
-                    Spacer()
-                    Circle()
-                        .fill(model.isGattConnected ? Color.green : Color.secondary)
-                        .frame(width: 6, height: 6)
-                    Text(model.isGattConnected ? "connected" : "idle")
-                }
-                if let lastSync = model.lastSync {
-                    HStack {
-                        Text("Last Sync")
+                if model.isSmartAutoSync {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(smartLinkColor)
+                            .frame(width: 5, height: 5)
+                        Text("Link status")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
                         Spacer()
-                        Text(lastSync, format: .dateTime.hour().minute().second())
+                        Text(model.smartLinkText)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.bottom, 2)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Clipboard Handover",
+                    tooltip: "Sleep pushes last Mac copy to phone; wake surfaces phone's latest copy as a notification."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isHandoverEnabled },
+                            set: { model.setHandover($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Notify on Changes",
+                    tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isClipboardNotifyEnabled },
+                            set: { model.setClipboardNotify($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private var systemCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "SYSTEM", icon: "gearshape")
+            SettingCard {
+                SettingRow(
+                    title: "Launch at Login",
+                    tooltip: "Automatically start ADB BLE in your menu bar when you log into your Mac."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.launchAtLogin },
+                            set: { model.setLaunchAtLogin($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private var statusCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "STATUS", icon: "waveform.path.ecg")
+            SettingCard {
+                HStack(spacing: 5) {
+                    Text("Bluetooth Radio")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "State of your Mac's Bluetooth adapter.")
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.bluetoothOK ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text(model.bluetoothText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
+
+                SettingDivider()
+
+                HStack(spacing: 5) {
+                    Text("GATT Connection")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy GATT link state with the phone.")
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.isGattConnected ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                        Text(model.isGattConnected ? "connected" : "idle")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
+
+                SettingDivider()
+
+                HStack(spacing: 5) {
+                    Text("Last Sync")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "Timestamp of the last successful Bluetooth handshake or sync.")
+                    Spacer()
+                    if let lastSync = model.lastSync {
+                        Text(lastSync, format: .dateTime.hour().minute().second())
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Never")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
-        .font(.callout)
-        .toggleStyle(.switch)
     }
 
     private var smartLinkColor: Color {
@@ -865,6 +966,92 @@ struct MenuBarView: View {
         }
     }
 
+}
+
+// MARK: - Settings Helper Views
+
+private struct SettingSectionHeader: View {
+    let title: String
+    var icon: String? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.leading, 3)
+    }
+}
+
+private struct SettingCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+    }
+}
+
+private struct SettingRow<Control: View>: View {
+    let title: String
+    var tooltip: String? = nil
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+
+            if let tooltip, !tooltip.isEmpty {
+                HelpTooltip(tooltip: tooltip)
+            }
+
+            Spacer(minLength: 8)
+
+            control
+        }
+        .frame(minHeight: 27)
+        .padding(.vertical, 2)
+    }
+}
+
+private struct SettingDivider: View {
+    var body: some View {
+        Divider()
+            .opacity(0.4)
+            .padding(.vertical, 1)
+    }
+}
+
+private struct HelpTooltip: View {
+    let tooltip: String
+    @State private var isHovered = false
+
+    var body: some View {
+        Image(systemName: "questionmark.circle")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.55))
+            .contentShape(Circle())
+            .help(tooltip)
+            .onHover { isHovered = $0 }
+    }
 }
 
 // MARK: - Clipboard glass buttons
