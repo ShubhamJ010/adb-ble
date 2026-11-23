@@ -30,7 +30,57 @@ struct AdbRunner: AdbRunning {
     }
 
     func connect(to endpoint: Endpoint) async throws -> String {
-        try await run(["connect", endpoint.address])
+        // 1. Check existing connected devices
+        if let devicesOutput = try? await run(["devices"]) {
+            let lines = devicesOutput.components(separatedBy: "\n")
+            var isAlreadyConnected = false
+
+            for line in lines {
+                let parts = line.trimmingCharacters(in: .whitespaces)
+                    .split(whereSeparator: { $0.isWhitespace })
+                if parts.count >= 2 {
+                    let devName = String(parts[0])
+                    let devState = String(parts[1])
+                    if devName == endpoint.address && devState == "device" {
+                        isAlreadyConnected = true
+                        break
+                    }
+                }
+            }
+
+            if isAlreadyConnected {
+                return "already connected to \(endpoint.address)"
+            }
+
+            // Disconnect any stale sockets for the same IP with a different port
+            for line in lines {
+                let parts = line.trimmingCharacters(in: .whitespaces)
+                    .split(whereSeparator: { $0.isWhitespace })
+                if parts.count >= 2 {
+                    let devName = String(parts[0])
+                    if devName.hasPrefix("\(endpoint.ip):") && devName != endpoint.address {
+                        _ = try? await run(["disconnect", devName])
+                    }
+                }
+            }
+        }
+
+        // 2. Initial connection attempt
+        var output = try await run(["connect", endpoint.address])
+
+        // 3. Self-heal: detect stale daemon socket failure ("No route to host" / "failed to connect")
+        if output.contains("failed to connect") || output.contains("No route to host") || output.contains("Connection refused") {
+            _ = try? await run(["kill-server"])
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            output = try await run(["connect", endpoint.address])
+        }
+
+        // 4. Validate output string (adb connect exits 0 even on connection errors)
+        if output.contains("failed to connect") || output.contains("No route to host") {
+            throw AdbError.failed(output)
+        }
+
+        return output
     }
 
     func disconnect(_ endpoint: Endpoint) async throws -> String {
