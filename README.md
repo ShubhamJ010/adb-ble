@@ -60,7 +60,7 @@ graph TD
     end
 
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT CB01 (Read/Notify), CB03 (Write)"| GATT
+    BLE_Mac <-->|"GATT CB01 (Read/Notify), CB03 (Write), CB04 (Handover)"| GATT
     ADB_Run -.->|"TCP Socket Connection"| Android
 ```
 
@@ -75,8 +75,11 @@ graph TD
 | **Latest Clip** | Phone <-> Mac | `0xCB01` | UTF-8 String | Read or notify on phone clipboard copy. |
 | **History** | Phone -> Mac | `0xCB02` | Newline-delimited text | Read top 10 recent items from phone RAM buffer. |
 | **Write Clip** | Mac -> Phone | `0xCB03` | UTF-8 String | Write with response. Phone sets primary clip via Shizuku shell. |
+| **Handover Notify** | Mac -> Phone | `0xCB04` | `link` or `text`, newline, then the body | Write with response. Phone posts a "Handover" notification; links are tappable. |
 
 Circular sync loops are prevented through in-memory deduplication on both platforms.
+
+The GATT service is unauthenticated: any central that connects can write `CB03`/`CB04`. The bridge assumes a trusted nearby device and ships no pairing or auth layer.
 
 ---
 
@@ -183,15 +186,43 @@ Everything is accessible from the menubar icon popover:
   - One-click `Connect ADB` (⌘K) action that smoothly animates into green `✓ Connected` tick.
   - Direct disconnect/reconnect control.
 - **📋 Clipboard Tab**:
-  - `Pull to Mac`: Fetches phone clipboard (`CB01`) to local pasteboard.
-  - `Push to Phone`: Sends local pasteboard to phone (`CB03`).
-  - `Live Auto-Sync`: Background two-way pasteboard synchronization.
-  - `History`: Reads top 10 in-memory items (`CB02`) with individual copy buttons.
+  - Two minimal Liquid Glass buttons with SF Symbols only — `Pull` (`arrow.down.doc.fill`, phone → Mac) and `Push` (`arrow.up.doc.fill`, Mac → phone). No labels, just a tiny subtext under each symbol.
+  - Smart mode is **off by default**: nothing moves until you tap Pull or Push, exactly as before.
+  - When Smart mode is on, a `Smart mode is on` subtext appears below the buttons.
+  - Dynamic entry cards, one per clipboard entry (`×N` count in the header). Long clips truncate to two lines with an ellipsis.
+  - The newest entry sits above the scrolling history container, unnumbered and marked with a `heart.text.clipboard.fill` symbol on the right. It is visually prominent with a static white glow and drop shadow — no animation or gradients.
+  - History cards are numbered and carry an interactive copy button that copies that entry to the Mac pasteboard, animating the symbol to a `checkmark.seal.fill` (`.symbolEffect(.replace)`).
+  - **Link cards**: history entries that are `http(s)` URLs render with a parsed title (the humanised last path segment, otherwise the site name) and the link itself as small subtext below. Safari becomes the primary action, with the copy button next to it.
+  - **Pull to refresh**: two-finger pull down anywhere in the popover. Nothing reloads mid-pull — the ring fills and the label turns into “Release to refresh”; the refresh starts only when you let go past the threshold (`CB02`). A half-finished pull springs back, and the indicator floats above the list (arrow → spinner → gone). Refreshed cards animate in with a short spring and a slight stagger.
 - **⚙ Settings Tab**:
   - Auto-connect when phone answers probe.
   - Probe timeout stepper (2s to 15s).
+  - **Handover** — on Mac sleep, pushes your last copy to the phone and asks the Android app to post it as a notification; on wake, shows the phone's latest copy as a Mac notification.
+  - **Notify Clipboard Changes** — independent of handover: a Mac notification every time the clipboard changes on the Mac or on the phone. Alert-only, it never moves clipboard data by itself.
   - Launch at login toggle (`SMAppService`).
-  - Bluetooth radio and GATT connection status indicators.
+  - `Smart Auto Sync Clipboard` — single bi-directional toggle (replaces the old clipboard-tab `Live Auto-Sync (2-Way)` and the temporary standalone always-on toggle). Always-on link policy, see below.
+  - Bluetooth radio, GATT connection, smart link phase and last-sync indicators.
+
+## Smart Clipboard
+
+### Smart Auto Sync Clipboard
+
+The bi-directional toggle moved from the Clipboard tab into **Settings** and was renamed. When enabled, phone clipboard notifications (`CB01` notify) are pushed straight into the Mac pasteboard and Mac pasteboard changes are written back to the phone (`CB03`). Loop prevention is unchanged: both sides de-duplicate the last known value. The same toggle also owns the always-on link policy below — there is only one smart switch.
+
+When Smart mode is on, the Clipboard tab shows a small `Smart mode is on` subtext under the glass buttons, plus the live link state.
+
+### Always-on link policy
+
+While Smart Auto Sync is enabled:
+
+| Situation | Behaviour |
+|-----------|-----------|
+| **At desk** | GATT stays connected 24/7 — instant two-way sync, no polling. |
+| **Walk away** | Link drop is detected, aggressive scanning stops. Reconnect back-off: **5s → 30s → sleep**. |
+| **Phone returns** | The next back-off probe (or a manual Pull/Push) re-establishes the link. |
+| **Mac wake / unlock** | `NSWorkspace` screen-wake, system-wake and session-active notifications trigger a quiet quick probe (~4s) for an instant relink. |
+
+While sleeping, no BLE scanning happens, so the radio and battery stay quiet until the Mac wakes or you sync manually. All probes used by always-on are quiet: failures advance the back-off instead of raising a timeout error. Settings shows the current phase (`linked · 24/7`, `retry in Ns`, `sleeping · wake Mac to relink`).
 - **Diagnostics**:
   - Silent background persistence to `~/Library/Logs/AdbBle/app.log` and Apple Unified Log (`OSLog`).
-  - Standard `About` window and `Quit` (⌘Q).
+  - Boxed `power` quit control at the right end of the title row (⌘Q).

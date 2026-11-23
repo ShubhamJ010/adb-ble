@@ -20,6 +20,37 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// One row of the clipboard list. `index` is 1-based; index 1 is the freshest entry.
+struct ClipEntry: Identifiable {
+    let id: Int
+    let text: String
+
+    var index: Int { id + 1 }
+}
+
+extension String {
+    /// The URL when the whole string is a single-token `http(s)` link — the only
+    /// shape the UI treats as a link (openable on the Mac, tappable on the phone).
+    var singleLinkURL: URL? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains(" "), !trimmed.contains("\n"),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
+    }
+}
+
+/// Lifecycle of the always-on BLE link (only meaningful when Smart Always-On is enabled).
+enum SmartLinkPhase: Equatable {
+    case off
+    case connected
+    case reconnecting
+    case sleeping
+}
+
 /// Menu bar state and commands. All access happens on the main thread:
 /// CoreBluetooth callbacks arrive on the main queue, and SwiftUI invokes
 /// the views on it.
@@ -28,6 +59,11 @@ final class AppModel {
     private enum Keys {
         static let autoConnect = "autoConnect"
         static let timeout = "timeout"
+        static let smartAutoSync = "smartAutoSync"
+        /// Older builds stored the always-on toggle separately; kept for migration.
+        static let legacySmartAlwaysOn = "smartAlwaysOn"
+        static let handoverNotify = "handoverNotify"
+        static let clipboardNotify = "clipboardNotify"
     }
 
     // MARK: - Navigation
@@ -40,7 +76,9 @@ final class AppModel {
     private(set) var probeStarted: Date?
     private(set) var endpoint: Endpoint?
     private(set) var deviceName: String?
-    private(set) var isAdbConnected = false
+    private(set) var isAdbConnected = false {
+        didSet { updateMetricsPolling() }
+    }
     private(set) var isAdbConnecting = false
     private(set) var rssi: Int?
     private(set) var lastSync: Date?
@@ -53,10 +91,74 @@ final class AppModel {
 
     private(set) var phoneClipboard: String = ""
     private(set) var clipboardHistory: [String] = []
-    private(set) var isClipWatching = false
     private(set) var isClipOperating = false
+    private(set) var isRefreshing = false
     private(set) var clipSyncCount = 0
     private(set) var isGattConnected = false
+
+    /// Smart Auto Sync Clipboard — bi-directional pasteboard bridge that keeps the
+    /// GATT link alive 24/7 at the desk, backs off (5s → 30s → sleep) when the phone
+    /// walks away, and quick-probes on Mac wake / unlock.
+    /// Off by default: Pull / Push stay manual.
+    private(set) var isSmartAutoSync: Bool {
+        didSet {
+            defaults.set(isSmartAutoSync, forKey: Keys.smartAutoSync)
+            applySmartSyncState()
+        }
+    }
+
+    /// “Handover” — off by default: when on, Mac sleep pushes the last copy to
+    /// the phone (with a phone notification) and Mac wake surfaces the phone's
+    /// latest copy as a Mac notification. Independent of clipboard alerts.
+    private(set) var isHandoverEnabled: Bool {
+        didSet { defaults.set(isHandoverEnabled, forKey: Keys.handoverNotify) }
+    }
+
+    /// “Notify Clipboard Changes” — a Mac notification every time the clipboard
+    /// changes on either side. Independent of handover.
+    private(set) var isClipboardNotifyEnabled: Bool {
+        didSet {
+            defaults.set(isClipboardNotifyEnabled, forKey: Keys.clipboardNotify)
+            updateClipboardWatch()
+        }
+    }
+
+    /// The link policy is needed by two-way sync and by clip notifications.
+    private var wantsLiveLink: Bool { isSmartAutoSync || isClipboardNotifyEnabled }
+
+    // MARK: - Published state: Device telemetry
+
+    /// Battery percentage last read from the phone, `nil` before the first read.
+    private(set) var batteryPct: Int?
+    /// Whether the phone is charging / plugged in.
+    private(set) var isCharging = false
+    /// Current sound profile of the phone.
+    private(set) var ringerMode: RingerMode?
+    /// Number of active notifications on the phone.
+    private(set) var notificationCount = 0
+    /// A telemetry read is in flight.
+    private(set) var isRefreshingMetrics = false
+    /// The clear-notifications call is in flight.
+    private(set) var isClearingNotifications = false
+    /// Background poll so the menu-bar readout can't go stale between opens.
+    private var metricsPollTask: Task<Void, Never>?
+    /// Last phone clipboard surfaced by handover, so repeated wakes stay quiet.
+    private var lastSurfacedHandover: String?
+    /// Pasteboard polling for “Notify Clipboard Changes”.
+    private var clipboardWatchTask: Task<Void, Never>?
+    private var lastMacClipboardChange = NSPasteboard.general.changeCount
+    /// Last clip announced (either side), so a phone copy isn't echoed as a Mac one.
+    private var lastNotifiedClip: String?
+
+    // MARK: - Smart link state
+
+    private(set) var smartLinkPhase: SmartLinkPhase = .off
+    private(set) var nextReconnectAt: Date?
+
+    private var backoffStep = 0
+    private let backoffDelays: [TimeInterval] = [5, 30]
+    private var reconnectWork: DispatchWorkItem?
+    private var linkGeneration = 0
 
     /// Run `adb connect` automatically when the phone replies.
     var autoConnect: Bool {
@@ -79,6 +181,11 @@ final class AppModel {
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
+        // The old standalone always-on toggle is folded into Smart Auto Sync.
+        isSmartAutoSync = defaults.bool(forKey: Keys.smartAutoSync)
+            || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
+        isHandoverEnabled = defaults.bool(forKey: Keys.handoverNotify)
+        isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
 
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)
@@ -93,7 +200,10 @@ final class AppModel {
             self?.handlePhoneClipNotify(text)
         }
         ble.onGattStatusChange = { [weak self] connected in
-            self?.isGattConnected = connected
+            self?.handleGattStatus(connected)
+        }
+        ble.onLinkLost = { [weak self] in
+            self?.handleLinkLost()
         }
 
         ble.prepare()
@@ -106,6 +216,11 @@ final class AppModel {
 
         appendLog("ready")
 
+        observeSystemWake()
+        observeHandoverLifecycle()
+        updateClipboardWatch()
+        applySmartSyncState()
+
         Task { @MainActor [weak self] in
             await self?.checkInitialAdbState()
         }
@@ -114,7 +229,7 @@ final class AppModel {
     // MARK: - Derived UI state
 
     var menuIcon: String {
-        if isClipWatching {
+        if isSmartAutoSync {
             return "arrow.triangle.2.circlepath.circle.fill"
         }
         return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
@@ -139,6 +254,40 @@ final class AppModel {
 
     var bluetoothOK: Bool { bluetoothState == .poweredOn }
 
+    /// Clipboard list: freshest phone clip first, then de-duplicated history.
+    var clipboardEntries: [ClipEntry] {
+        var seen = Set<String>()
+        var texts: [String] = []
+
+        let candidates = ([phoneClipboard] + clipboardHistory)
+        for raw in candidates {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            guard seen.insert(text).inserted else { continue }
+            texts.append(text)
+        }
+
+        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
+    }
+
+    var smartLinkText: String {
+        guard isSmartAutoSync else { return "manual" }
+        switch smartLinkPhase {
+        case .connected:
+            return "linked · 24/7"
+        case .reconnecting:
+            if let next = nextReconnectAt {
+                let secs = Int(next.timeIntervalSinceNow.rounded())
+                return secs > 0 ? "retry in \(secs)s" : "reconnecting…"
+            }
+            return "reconnecting…"
+        case .sleeping:
+            return "sleeping · wake Mac to relink"
+        case .off:
+            return "idle"
+        }
+    }
+
     // MARK: - ADB Commands
 
     func checkInitialAdbState() async {
@@ -149,6 +298,7 @@ final class AppModel {
                 self.deviceName = name
             }
             appendLog("adb active on \(first.address)")
+            refreshDeviceMetrics()
         }
     }
 
@@ -198,6 +348,7 @@ final class AppModel {
                 if let name = await adb.fetchDeviceName(endpoint: endpoint) {
                     self.deviceName = name
                 }
+                refreshDeviceMetrics()
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
@@ -215,6 +366,7 @@ final class AppModel {
                 let output = try await adb.disconnect(endpoint)
                 isAdbConnected = false
                 isAdbConnecting = false
+                resetTelemetry()
                 appendLog(output.isEmpty ? "adb disconnected" : output)
             } catch {
                 errorText = error.localizedDescription
@@ -235,6 +387,110 @@ final class AppModel {
         copy(endpoint.map { String($0.port) }, label: "port")
     }
 
+    // MARK: - Device Telemetry
+
+    /// Reads battery, charging state, sound profile and notification count in
+    /// one adb shell roundtrip.
+    func refreshDeviceMetrics() {
+        guard let endpoint, isAdbConnected, !isRefreshingMetrics else { return }
+        isRefreshingMetrics = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
+            self.isRefreshingMetrics = false
+            guard let metrics else { return }
+            self.batteryPct = min(100, max(0, metrics.batteryPct))
+            self.isCharging = metrics.isCharging
+            self.ringerMode = metrics.ringerMode
+            self.notificationCount = metrics.notificationCount
+        }
+    }
+
+    /// Dismisses every notification on the phone, then re-reads telemetry to
+    /// confirm the cleared state.
+    func clearNotifications() {
+        guard let endpoint, isAdbConnected, !isClearingNotifications else { return }
+        isClearingNotifications = true
+        errorText = nil
+        appendLog("clearing phone notifications…")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.adb.clearAllNotifications(endpoint: endpoint)
+                self.isClearingNotifications = false
+                self.appendLog("cleared phone notifications")
+                self.refreshDeviceMetrics()
+            } catch {
+                self.isClearingNotifications = false
+                self.errorText = "Clear notifications: \(error.localizedDescription)"
+                self.appendLog("clear notifications error · \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func resetTelemetry() {
+        batteryPct = nil
+        isCharging = false
+        ringerMode = nil
+        notificationCount = 0
+    }
+
+    /// Repeats `tick` on the main actor every `interval` seconds until the task
+    /// is cancelled. Both background pollers below share this shape.
+    private func repeatingTask(every interval: TimeInterval, _ tick: @escaping @MainActor () -> Void) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            while !Task.isCancelled, self != nil {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                guard !Task.isCancelled, self != nil else { return }
+                tick()
+            }
+        }
+    }
+
+    /// Polls the Mac pasteboard while “Notify Clipboard Changes” is on. The
+    /// phone side arrives through `CB01` notifications instead.
+    private func updateClipboardWatch() {
+        guard isClipboardNotifyEnabled else {
+            clipboardWatchTask?.cancel()
+            clipboardWatchTask = nil
+            return
+        }
+        lastMacClipboardChange = NSPasteboard.general.changeCount
+        guard clipboardWatchTask == nil else { return }
+        clipboardWatchTask = repeatingTask(every: 0.8) { [weak self] in
+            self?.checkMacClipboardForNotification()
+        }
+    }
+
+    private func checkMacClipboardForNotification() {
+        let count = NSPasteboard.general.changeCount
+        guard count != lastMacClipboardChange else { return }
+        lastMacClipboardChange = count
+        guard isClipboardNotifyEnabled else { return }
+        guard let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !text.isEmpty
+        else { return }
+        // A phone copy already announced itself; don't echo it as a Mac copy.
+        guard text != lastNotifiedClip else { return }
+        lastNotifiedClip = text
+        ClipboardNotifier.shared.notify(title: "Mac clipboard", body: text)
+    }
+
+    /// Polls telemetry while ADB is connected (the menu bar is the only always
+    /// visible surface, so it may not wait for the popover to open).
+    private func updateMetricsPolling() {
+        guard isAdbConnected else {
+            metricsPollTask?.cancel()
+            metricsPollTask = nil
+            return
+        }
+        guard metricsPollTask == nil else { return }
+        metricsPollTask = repeatingTask(every: 90) { [weak self] in
+            self?.refreshDeviceMetrics()
+        }
+    }
+
     // MARK: - Clipboard Commands
 
     private func withClipWatchdog(actionName: String, execute: @escaping (@escaping () -> Void) -> Void) {
@@ -245,6 +501,7 @@ final class AppModel {
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.isClipOperating else { return }
             self.isClipOperating = false
+            self.isRefreshing = false
             self.errorText = "\(actionName) timed out"
             self.appendLog("clip error: \(actionName.lowercased()) timed out")
         }
@@ -265,14 +522,16 @@ final class AppModel {
                 finish()
                 switch result {
                 case .success(let text):
-                    if text.isEmpty {
-                        self.phoneClipboard = "(Empty on phone)"
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        self.phoneClipboard = ""
                         self.appendLog("phone clipboard is empty")
                     } else {
-                        self.phoneClipboard = text
-                        self.copyToMacPasteboard(text)
+                        self.phoneClipboard = trimmed
+                        self.recordHistoryEntry(trimmed)
+                        self.copyToMacPasteboard(trimmed)
                         self.lastSync = Date()
-                        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+                        let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
                         self.appendLog("copied from phone: \"\(preview)\"")
                     }
                 case .failure(let err):
@@ -311,40 +570,329 @@ final class AppModel {
         }
     }
 
-    func fetchClipboardHistory() {
-        appendLog("fetching phone clipboard history…")
-        withClipWatchdog(actionName: "History fetch") { [weak self] finish in
+    /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
+    func refreshClipboard() {
+        guard bluetoothOK else {
+            errorText = "Bluetooth is \(bluetoothText)"
+            return
+        }
+        guard !isClipOperating else { return }
+
+        isRefreshing = true
+        appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+        withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
             guard let self else { finish(); return }
             self.ble.readHistory { [weak self] result in
                 guard let self else { finish(); return }
                 finish()
+                self.isRefreshing = false
                 switch result {
                 case .success(let items):
                     self.clipboardHistory = items
+                    // The phone's newest entry is authoritative: keep the top card
+                    // in step with the refreshed list instead of leaving it stale
+                    // (an empty history clears it).
+                    self.phoneClipboard = items.first ?? ""
                     self.appendLog(items.isEmpty ? "phone history is empty" : "loaded \(items.count) history items")
                 case .failure(let err):
                     self.errorText = err.localizedDescription
-                    self.appendLog("history error: \(err.localizedDescription)")
+                    self.appendLog("refresh error: \(err.localizedDescription)")
                 }
             }
-        }
-    }
-
-    func toggleClipWatch() {
-        if isClipWatching {
-            ble.stopLiveSync()
-            isClipWatching = false
-            appendLog("live clipboard sync: OFF")
-        } else {
-            ble.startLiveSync()
-            isClipWatching = true
-            appendLog("live clipboard sync: ON")
         }
     }
 
     func copyHistoryItem(_ item: String) {
         copyToMacPasteboard(item)
         appendLog("copied item to clipboard")
+    }
+
+    // MARK: - Smart Clipboard Settings
+
+    func setSmartAutoSync(_ enabled: Bool) {
+        guard enabled != isSmartAutoSync else { return }
+        isSmartAutoSync = enabled
+        appendLog("smart auto sync: \(enabled ? "ON" : "OFF")")
+    }
+
+    func toggleSmartAutoSync() {
+        setSmartAutoSync(!isSmartAutoSync)
+    }
+
+    // MARK: - Smart Link Management
+
+    /// Two-way sync additionally starts the pasteboard bridge; clip notifications
+    /// only need the link and the `CB01` subscription.
+    private func applySmartSyncState() {
+        ble.setClipNotifications(isClipboardNotifyEnabled)
+        guard wantsLiveLink else {
+            ble.stopLiveSync()
+            cancelReconnect()
+            smartLinkPhase = .off
+            nextReconnectAt = nil
+            return
+        }
+        if isSmartAutoSync {
+            ble.startLiveSync()
+        } else {
+            ble.stopLiveSync()
+        }
+        if isGattConnected {
+            smartLinkPhase = .connected
+            nextReconnectAt = nil
+        } else if reconnectWork == nil, smartLinkPhase != .reconnecting {
+            beginLinkSession(reason: isSmartAutoSync ? "always-on" : "clip notifications")
+        }
+    }
+
+    private func beginLinkSession(reason: String) {
+        guard wantsLiveLink else { return }
+        cancelReconnect()
+        backoffStep = 0
+        smartLinkPhase = .reconnecting
+        nextReconnectAt = Date()
+        appendLog("smart link: probing (\(reason))")
+        probeSmartLink(timeout: max(4, timeout), successLog: "connected")
+    }
+
+    /// One probe shared by the initial session and every back-off retry, so the
+    /// success/failure handling lives in a single place.
+    private func probeSmartLink(timeout: TimeInterval, successLog: String) {
+        let gen = linkGeneration
+        ble.ensureAdaptiveLink(timeout: timeout) { [weak self] ok in
+            guard let self, gen == self.linkGeneration else { return }
+            guard ok else {
+                self.scheduleSmartReconnect()
+                return
+            }
+            self.backoffStep = 0
+            self.smartLinkPhase = .connected
+            self.nextReconnectAt = nil
+            self.appendLog("smart link: \(successLog)")
+        }
+    }
+
+    private func scheduleSmartReconnect() {
+        guard wantsLiveLink else {
+            smartLinkPhase = .off
+            return
+        }
+
+        guard backoffStep < backoffDelays.count else {
+            smartLinkPhase = .sleeping
+            nextReconnectAt = nil
+            reconnectWork = nil
+            appendLog("smart link: sleeping · waiting for wake/unlock")
+            return
+        }
+
+        let delay = backoffDelays[backoffStep]
+        backoffStep += 1
+        smartLinkPhase = .reconnecting
+        nextReconnectAt = Date().addingTimeInterval(delay)
+        appendLog("smart link: next probe in \(Int(delay))s")
+
+        let gen = linkGeneration
+        reconnectWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.linkGeneration else { return }
+            self.reconnectWork = nil
+            self.probeSmartLink(timeout: 4, successLog: "reconnected")
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelReconnect() {
+        linkGeneration += 1
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        nextReconnectAt = nil
+    }
+
+    private func handleGattStatus(_ connected: Bool) {
+        let wasConnected = isGattConnected
+        isGattConnected = connected
+        // Log the transition only once, not on every repeated status callback.
+        if connected, !wasConnected, isRefreshing {
+            appendLog("link up · reading history…")
+        }
+        guard isSmartAutoSync else {
+            smartLinkPhase = .off
+            return
+        }
+        if connected {
+            cancelReconnect()
+            backoffStep = 0
+            smartLinkPhase = .connected
+            nextReconnectAt = nil
+        } else if wasConnected, smartLinkPhase == .connected {
+            // The link dropped: start the back-off chain here, because a failed
+            // reconnect does not always produce a link-lost callback.
+            smartLinkPhase = .reconnecting
+            appendLog("smart link: link dropped")
+            if reconnectWork == nil {
+                scheduleSmartReconnect()
+            }
+        }
+    }
+
+    private func handleLinkLost() {
+        guard !isGattConnected else { return }
+        guard isSmartAutoSync else {
+            smartLinkPhase = .off
+            return
+        }
+        // The status callback usually schedules the chain first; never let a
+        // duplicate drop callback skip a back-off step.
+        guard reconnectWork == nil else { return }
+        appendLog("smart link: link dropped")
+        scheduleSmartReconnect()
+    }
+
+    // MARK: - Handover
+
+    /// Toggles the handover flow and asks macOS for notification permission
+    /// the first time it is switched on.
+    func setHandover(_ enabled: Bool) {
+        guard enabled != isHandoverEnabled else { return }
+        isHandoverEnabled = enabled
+        if enabled {
+            ClipboardNotifier.shared.requestAuthorization()
+            appendLog("handover: on")
+        } else {
+            appendLog("handover: off")
+        }
+    }
+
+    /// Toggles clipboard-change alerts and, when on, brings up the link they
+    /// need (the phone only notifies `CB01` while a GATT link exists).
+    func setClipboardNotify(_ enabled: Bool) {
+        guard enabled != isClipboardNotifyEnabled else { return }
+        isClipboardNotifyEnabled = enabled
+        if enabled {
+            ClipboardNotifier.shared.requestAuthorization()
+        }
+        applySmartSyncState()
+        appendLog("clipboard notifications: \(enabled ? "on" : "off")")
+    }
+
+    private func observeHandoverLifecycle() {
+        // Restored-on default: ask at launch, not only when the toggle flips.
+        if isHandoverEnabled || isClipboardNotifyEnabled {
+            ClipboardNotifier.shared.requestAuthorization()
+        }
+
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleHandoverSleep() }
+        }
+        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleHandoverWake("system wake") }
+        }
+    }
+
+    /// Sleep: push the last copied Mac item to the phone and ask the Android
+    /// app to post a handover notification for it.
+    private func handleHandoverSleep() {
+        guard isHandoverEnabled else { return }
+        guard let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !text.isEmpty
+        else {
+            appendLog("handover: nothing copied, skipped")
+            return
+        }
+
+        let isLink = text.singleLinkURL != nil
+        // The phone clipboard becomes this text, so the next wake must not
+        // notify about a copy the Mac itself just pushed.
+        lastSurfacedHandover = text
+        appendLog("handover: sending last copy to phone…")
+
+        ble.ensureAdaptiveLink(timeout: 3) { [weak self] ok in
+            guard let self else { return }
+            guard ok else {
+                self.appendLog("handover: phone unreachable at sleep")
+                return
+            }
+            self.ble.writeClip(text) { [weak self] result in
+                guard let self else { return }
+                if case .failure(let err) = result {
+                    self.appendLog("handover: clipboard push failed · \(err.localizedDescription)")
+                }
+                self.ble.postHandoverNotification(text, isLink: isLink) { result in
+                    switch result {
+                    case .success:
+                        self.appendLog("handover: phone notified")
+                    case .failure(let err):
+                        self.appendLog("handover: phone notification failed · \(err.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wake: read the phone's latest clipboard and surface it as a Mac
+    /// notification.
+    private func handleHandoverWake(_ reason: String) {
+        guard isHandoverEnabled else { return }
+        appendLog("handover: reading phone clipboard…")
+
+        ble.ensureAdaptiveLink(timeout: 4) { [weak self] ok in
+            guard let self else { return }
+            guard ok else {
+                self.appendLog("handover: phone unreachable after \(reason)")
+                return
+            }
+            self.ble.readLatestClip { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let text):
+                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, trimmed != "[Empty]" else {
+                        self.appendLog("handover: phone clipboard is empty")
+                        return
+                    }
+                    guard trimmed != self.lastSurfacedHandover else {
+                        self.appendLog("handover: phone copy unchanged, skipped")
+                        return
+                    }
+                    self.lastSurfacedHandover = trimmed
+                    self.phoneClipboard = trimmed
+                    self.recordHistoryEntry(trimmed)
+                    ClipboardNotifier.shared.notify(title: "From your phone", body: trimmed)
+                    self.appendLog("handover: phone copy surfaced")
+                case .failure(let err):
+                    self.appendLog("handover: read failed · \(err.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func handleSystemWake(_ reason: String) {
+        guard wantsLiveLink else { return }
+        cancelReconnect()
+        backoffStep = 0
+        smartLinkPhase = .reconnecting
+        appendLog("smart link: \(reason) · quick probe")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self, self.wantsLiveLink, !self.isGattConnected else { return }
+            self.beginLinkSession(reason: reason)
+        }
+    }
+
+    private func observeSystemWake() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSystemWake("screen wake") }
+        }
+        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSystemWake("system wake") }
+        }
+        center.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSystemWake("Mac unlock") }
+        }
     }
 
     // MARK: - Settings Commands
@@ -395,6 +943,7 @@ final class AppModel {
                 if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
                     self.deviceName = resolved
                 }
+                self.refreshDeviceMetrics()
             }
         }
     }
@@ -408,6 +957,15 @@ final class AppModel {
     private func handlePhoneClipNotify(_ text: String) {
         guard !text.isEmpty else { return }
         phoneClipboard = text
+        recordHistoryEntry(text)
+
+        // “Notify Clipboard Changes” is alert-only; it never moves clipboard data.
+        if isClipboardNotifyEnabled, text != lastNotifiedClip {
+            lastNotifiedClip = text
+            ClipboardNotifier.shared.notify(title: "Phone clipboard", body: text)
+        }
+        guard isSmartAutoSync else { return }
+
         copyToMacPasteboard(text)
         clipSyncCount += 1
         lastSync = Date()
@@ -421,6 +979,12 @@ final class AppModel {
     }
 
     // MARK: - Pasteboard Helpers
+
+    private func recordHistoryEntry(_ text: String) {
+        var items = clipboardHistory.filter { $0 != text }
+        items.insert(text, at: 0)
+        clipboardHistory = Array(items.prefix(10))
+    }
 
     private func copyToMacPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()

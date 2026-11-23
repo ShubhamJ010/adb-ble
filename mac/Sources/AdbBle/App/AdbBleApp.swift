@@ -33,14 +33,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func observeMenuIcon() {
         withObservationTracking {
-            let iconName = model.menuIcon
-            if let button = statusItem?.button {
-                button.image = NSImage(systemSymbolName: iconName, accessibilityDescription: "ADB BLE")
-            }
+            applyStatusItem()
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.observeMenuIcon()
             }
+        }
+    }
+
+    /// Menu bar treatment, driven by the phone's charging state:
+    /// - charging: battery glyph with bolt + percentage
+    /// - on battery with alerts: phone glyph + alert count
+    /// - on battery without alerts: battery glyph + percentage
+    /// - no telemetry yet: the connection glyph only
+    private func applyStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let style = MenuBarIconStyle.resolve(for: model)
+
+        let image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
+        image?.isTemplate = true
+        button.image = image
+        button.imagePosition = .imageLeading
+
+        if let title = style.title {
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                ]
+            )
+        } else {
+            button.attributedTitle = NSAttributedString()
         }
     }
 
@@ -65,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
 
         self.popover = popover
+        model.refreshDeviceMetrics()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -80,5 +105,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         popover?.contentViewController = nil
         popover = nil
+    }
+}
+
+// MARK: - Menu bar icon rules
+
+/// Maps telemetry to the status-item glyph and optional title.
+private enum MenuBarIconStyle {
+    struct Style {
+        let symbol: String
+        let title: String?
+    }
+
+    static func resolve(for model: AppModel) -> Style {
+        guard model.isAdbConnected else {
+            return Style(symbol: model.menuIcon, title: nil)
+        }
+
+        let pct = model.batteryPct
+        let alerts = model.notificationCount
+
+        if let pct {
+            if model.isCharging {
+                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%")
+            }
+            if alerts > 0 {
+                return Style(symbol: "iphone", title: "\(alerts)")
+            }
+            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%")
+        }
+
+        return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)
+    }
+
+    /// Closest valid SF Symbol for a battery percentage.
+    private static func batterySymbol(for pct: Int, charging: Bool) -> String {
+        let symbol: String
+        switch pct {
+        case 0..<13:   symbol = "battery.0percent"
+        case 13..<38:  symbol = "battery.25percent"
+        case 38..<63:  symbol = "battery.50percent"
+        case 63..<88:  symbol = "battery.75percent"
+        default:       symbol = "battery.100percent"
+        }
+        if charging && symbol == "battery.100percent" {
+            return "battery.100percent.bolt"
+        }
+        return symbol
     }
 }

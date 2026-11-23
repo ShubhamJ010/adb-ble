@@ -9,6 +9,7 @@ import CoreBluetooth
 /// - `CB01`: latest phone clipboard (read, notify)
 /// - `CB02`: clipboard history ring buffer (read)
 /// - `CB03`: write clipboard to phone (write)
+/// - `CB04`: ask the Android app to post a handover notification (write)
 enum BleProtocol {
     /// Mac -> phone probe (advertised service UUID).
     static let probe = CBUUID(string: "ADB2")
@@ -29,4 +30,6 @@ enum BleProtocol {
     static let charClipHistory  = CBUUID(string: "0000CB02-0000-1000-8000-00805F9B34FB")
     /// Write clipboard characteristic (Write).
     static let charClipWrite    = CBUUID(string: "0000CB03-0000-1000-8000-00805F9B34FB")
+    /// Handover notification characteristic (Write).
+    static let charClipNotify   = CBUUID(string: "0000CB04-0000-1000-8000-00805F9B34FB")
 }

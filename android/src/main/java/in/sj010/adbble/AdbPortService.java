@@ -3,10 +3,12 @@ package in.sj010.adbble;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.net.Uri;
@@ -25,6 +27,8 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Enumeration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -41,12 +45,18 @@ import rikka.shizuku.Shizuku;
 public class AdbPortService extends Service {
     private static final String TAG = "AdbPortService";
     private static final String CHANNEL_ID = "adb_silent_channel";
+    private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
+    private static final int HANDOVER_NOTIF_ID = 2001;
 
     private static AdbPortService sInstance;
 
     private NotificationManager notificationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /** Handover work runs off the BLE binder thread: a Shizuku grant can block. */
+    private final ExecutorService handoverExecutor = Executors.newSingleThreadExecutor();
+    /** The `pm grant` bridge is attempted once per service run, not per notification. */
+    private boolean notificationGrantAttempted;
     private ContentObserver settingsObserver;
     private BleAdbServer bleServer;
 
@@ -83,6 +93,7 @@ public class AdbPortService extends Service {
         sInstance = this;
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         createSilentNotificationChannel();
+        createHandoverChannel();
 
         Notification silentNotif = buildSilentNotification();
         if (Build.VERSION.SDK_INT >= 34) {
@@ -110,6 +121,10 @@ public class AdbPortService extends Service {
                 clipboardMonitor.setClipboardText(text);
             }
         });
+        // Mac sleep handover: post the clipboard / link as a phone notification,
+        // off the BLE binder thread so a slow permission grant can't stall the write.
+        bleClipboardServer.setNotificationListener((kind, body) ->
+                handoverExecutor.execute(() -> postHandoverNotification(kind, body)));
         bleClipboardServer.start();
 
         clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
@@ -125,16 +140,114 @@ public class AdbPortService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "Silent Service",
+                    "ADB Bridge",
                     NotificationManager.IMPORTANCE_MIN
             );
-            channel.setDescription("Background monitor");
+            channel.setDescription("Background ADB & clipboard service");
             channel.setShowBadge(false);
             channel.enableLights(false);
             channel.enableVibration(false);
             channel.setSound(null, null);
             notificationManager.createNotificationChannel(channel);
         }
+    }
+
+    /**
+     * Visible, quiet channel for the Mac handover notification. The old
+     * `adb_silent_channel` stays MIN (its notifications are effectively hidden),
+     * so handover gets its own renamed channel instead of being swallowed.
+     */
+    private void createHandoverChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    HANDOVER_CHANNEL_ID,
+                    "Handover",
+                    NotificationManager.IMPORTANCE_DEFAULT
+            );
+            channel.setDescription("Clipboard and links handed over from the Mac");
+            channel.setShowBadge(true);
+            channel.enableLights(false);
+            channel.enableVibration(false);
+            channel.setSound(null, null);
+            notificationManager.createNotificationChannel(channel);
+        }
+    }
+
+    /**
+     * Posts the Mac -> phone handover notification. `kind` is `link` or `text`;
+     * links become tappable and open in the browser.
+     */
+    public void postHandoverNotification(String kind, String body) {
+        if (body == null || body.trim().isEmpty()) return;
+        String text = body.trim();
+        boolean isLink = "link".equalsIgnoreCase(kind)
+                && (text.startsWith("http://") || text.startsWith("https://"));
+
+        if (!hasNotificationPermission() && !notificationGrantAttempted) {
+            notificationGrantAttempted = true;
+            grantNotificationPermissionViaShizuku();
+        }
+
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, HANDOVER_CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+
+        builder.setSmallIcon(R.drawable.ic_adb)
+                .setContentTitle(isLink ? "Link from Mac" : "Clipboard from Mac")
+                .setContentText(text.length() > 300 ? text.substring(0, 300) + "…" : text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setShowWhen(true);
+
+        if (isLink) {
+            Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(text));
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            builder.setContentIntent(PendingIntent.getActivity(
+                    this, 0, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        }
+
+        try {
+            notificationManager.notify(HANDOVER_NOTIF_ID, builder.build());
+            Log.i(TAG, "Handover notification posted (" + kind + ")");
+        } catch (SecurityException e) {
+            Log.w(TAG, "Handover notification blocked by POST_NOTIFICATIONS", e);
+        }
+    }
+
+    private boolean hasNotificationPermission() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * Shell has no POST_NOTIFICATIONS grant of its own; run `pm grant` through
+     * Shizuku so handover notifications can surface on Android 13+. Uses a
+     * throwaway thread because `waitFor` on a remote process can block forever,
+     * and this must never stall the single handover thread.
+     */
+    private void grantNotificationPermissionViaShizuku() {
+        new Thread(() -> {
+            if (!Shizuku.pingBinder()) {
+                Log.w(TAG, "Shizuku not running, cannot grant POST_NOTIFICATIONS");
+                return;
+            }
+            try {
+                IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+                if (service == null) return;
+                IRemoteProcess process = service.newProcess(
+                        new String[]{"sh", "-c", "pm grant " + getPackageName() + " android.permission.POST_NOTIFICATIONS"},
+                        null, null
+                );
+                process.waitFor();
+                Log.i(TAG, "Granted POST_NOTIFICATIONS via Shizuku");
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to grant POST_NOTIFICATIONS via Shizuku", t);
+            }
+        }, "post-notifications-grant").start();
     }
 
     private Notification buildSilentNotification() {
@@ -426,6 +539,7 @@ public class AdbPortService extends Service {
         if (bleServer != null) {
             bleServer.stopAll();
         }
+        handoverExecutor.shutdownNow();
         super.onDestroy();
     }
 

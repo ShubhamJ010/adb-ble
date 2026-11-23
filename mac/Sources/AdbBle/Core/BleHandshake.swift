@@ -45,6 +45,9 @@ final class BleHandshake: NSObject {
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
+    /// Fired when the GATT link drops while live sync is active. The owner decides
+    /// whether to retry now, back off, or sleep.
+    var onLinkLost: (() -> Void)?
 
     // MARK: - CoreBluetooth Objects
 
@@ -57,6 +60,7 @@ final class BleHandshake: NSObject {
     private var charLatest: CBCharacteristic?
     private var charHistory: CBCharacteristic?
     private var charWrite: CBCharacteristic?
+    private var charNotify: CBCharacteristic?
 
     // MARK: - State
 
@@ -64,7 +68,13 @@ final class BleHandshake: NSObject {
     private var probeTimeoutWork: DispatchWorkItem?
     private var pendingTimeout: TimeInterval = BleProtocol.defaultTimeout
 
+    /// A quiet probe: failures are reported only through the completion handler,
+    /// never as a user-facing timeout.
+    private var isLinkProbe = false
+
     private(set) var isLiveSyncing = false
+    /// `CB01` is watched for alerts even when the two-way bridge is off.
+    private(set) var isClipboardNotifySubscribed = false
     private var liveSyncTimer: Timer?
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
@@ -134,7 +144,9 @@ final class BleHandshake: NSObject {
             guard let self, self.isProbing else { return }
             self.stop()
             self.failAllPendingQueues(with: BleError.phoneNotFound)
-            self.onTimeout?()
+            if !self.isLinkProbe {
+                self.onTimeout?()
+            }
         }
         probeTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + pendingTimeout, execute: work)
@@ -221,6 +233,29 @@ final class BleHandshake: NSObject {
         }
     }
 
+    /// Quiet reconnect used by Smart Always-On: probes for the phone without
+    /// surfacing a timeout, then reports success/failure exactly once.
+    func ensureAdaptiveLink(timeout: TimeInterval = 4.0, completion: ((Bool) -> Void)? = nil) {
+        prepare()
+
+        if isGattConnected {
+            completion?(true)
+            return
+        }
+
+        isLinkProbe = true
+        ensureGattConnected(timeout: timeout) { [weak self] result in
+            guard let self else { return }
+            self.isLinkProbe = false
+            switch result {
+            case .success:
+                completion?(true)
+            case .failure:
+                completion?(false)
+            }
+        }
+    }
+
     private func bindAndConnectPeripheral(_ p: CBPeripheral) {
         activePeripheral = p
         p.delegate = self
@@ -287,6 +322,50 @@ final class BleHandshake: NSObject {
         }
     }
 
+    /// Asks the Android app to post a handover notification (`CB04`). Links are
+    /// tappable on the phone; plain text is shown as the body.
+    func postHandoverNotification(_ text: String, isLink: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
+        let flattened = text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !flattened.isEmpty else {
+            completion(.success(()))
+            return
+        }
+        let bounded = flattened.count > 500 ? String(flattened.prefix(500)) + "…" : flattened
+
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charNotify, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let payload = (isLink ? "link\n" : "text\n") + bounded
+                guard let data = payload.data(using: .utf8) else {
+                    completion(.failure(BleError.writeFailed("Encoding error")))
+                    return
+                }
+
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingWriteQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingWriteQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("posting handover notification")))
+                    }
+                }
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingWriteQueue.append(op)
+                p.writeValue(data, for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: workItem)
+            }
+        }
+    }
+
     func writeClip(_ text: String, completion: @escaping (Result<Void, Error>) -> Void) {
         guard !text.isEmpty else {
             completion(.success(()))
@@ -329,6 +408,7 @@ final class BleHandshake: NSObject {
     func startLiveSync() {
         guard !isLiveSyncing else { return }
         isLiveSyncing = true
+        isLinkProbe = false
         startPasteboardWatcher()
 
         ensureGattConnected { [weak self] result in
@@ -343,8 +423,16 @@ final class BleHandshake: NSObject {
         isLiveSyncing = false
         stopPasteboardWatcher()
         if let char = charLatest, let p = activePeripheral, p.state == .connected {
-            p.setNotifyValue(false, for: char)
+            // Clip notifications may still want `CB01`.
+            p.setNotifyValue(isClipboardNotifySubscribed, for: char)
         }
+    }
+
+    /// Subscribes to `CB01` without starting the two-way clipboard bridge.
+    func setClipNotifications(_ enabled: Bool) {
+        isClipboardNotifySubscribed = enabled
+        guard let char = charLatest, let p = activePeripheral, p.state == .connected else { return }
+        p.setNotifyValue(enabled || isLiveSyncing, for: char)
     }
 
     private func startPasteboardWatcher() {
@@ -391,6 +479,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             charLatest = nil
             charHistory = nil
             charWrite = nil
+            charNotify = nil
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -421,8 +510,9 @@ extension BleHandshake: CBCentralManagerDelegate {
                     onEndpoint?(endpoint, RSSI.intValue, devName)
                 }
 
-                // If any GATT requests are waiting or live sync is active, connect!
-                if !connectCompletionQueue.isEmpty || isLiveSyncing {
+                // If any GATT requests are waiting, live sync or clip alerts
+                // need us, connect!
+                if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed {
                     central.connect(peripheral, options: nil)
                 }
                 return
@@ -445,16 +535,15 @@ extension BleHandshake: CBCentralManagerDelegate {
         charLatest = nil
         charHistory = nil
         charWrite = nil
+        charNotify = nil
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
 
-        if isLiveSyncing {
-            // Auto reconnect after brief pause
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                guard let self, self.isLiveSyncing else { return }
-                self.ensureGattConnected { _ in }
-            }
+        // The owner (AppModel) owns the reconnect policy: instant retry while at
+        // the desk, back-off 5s → 30s → sleep when the phone walks away.
+        if isLiveSyncing || isClipboardNotifySubscribed {
+            onLinkLost?()
         }
     }
 }
@@ -484,6 +573,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charClipLatest,
                 BleProtocol.charClipHistory,
                 BleProtocol.charClipWrite,
+                BleProtocol.charClipNotify,
             ], for: service)
             return
         }
@@ -500,13 +590,15 @@ extension BleHandshake: CBPeripheralDelegate {
         for char in chars {
             if char.uuid == BleProtocol.charClipLatest {
                 charLatest = char
-                if isLiveSyncing {
+                if isLiveSyncing || isClipboardNotifySubscribed {
                     peripheral.setNotifyValue(true, for: char)
                 }
             } else if char.uuid == BleProtocol.charClipHistory {
                 charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
+            } else if char.uuid == BleProtocol.charClipNotify {
+                charNotify = char
             }
         }
 
