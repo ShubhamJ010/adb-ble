@@ -3,6 +3,23 @@ import CoreBluetooth
 import Foundation
 import Observation
 
+/// The main application tabs.
+enum AppTab: String, CaseIterable, Identifiable {
+    case adb = "ADB"
+    case clipboard = "Clipboard"
+    case settings = "Settings"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .adb: return "bolt.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
 /// Menu bar state and commands. All access happens on the main thread:
 /// CoreBluetooth callbacks arrive on the main queue, and SwiftUI invokes
 /// the views on it.
@@ -13,7 +30,11 @@ final class AppModel {
         static let timeout = "timeout"
     }
 
-    // MARK: - Published state
+    // MARK: - Navigation
+
+    var selectedTab: AppTab = .adb
+
+    // MARK: - Published state: ADB
 
     private(set) var isProbing = false
     private(set) var probeStarted: Date?
@@ -24,6 +45,15 @@ final class AppModel {
     private(set) var bluetoothState: CBManagerState = .unknown
     private(set) var logs: [LogEntry] = []
     private(set) var launchAtLogin = LaunchAtLogin.isEnabled
+
+    // MARK: - Published state: Clipboard
+
+    private(set) var phoneClipboard: String = ""
+    private(set) var clipboardHistory: [String] = []
+    private(set) var isClipWatching = false
+    private(set) var isClipOperating = false
+    private(set) var clipSyncCount = 0
+    private(set) var isGattConnected = false
 
     /// Run `adb connect` automatically when the phone replies.
     var autoConnect: Bool {
@@ -40,7 +70,7 @@ final class AppModel {
     private let ble = BleHandshake()
     private let adb: AdbRunning = AdbRunner()
     private let defaults = UserDefaults.standard
-    private static let maxLogLines = 20
+    private static let maxLogLines = 25
 
     init() {
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
@@ -56,6 +86,13 @@ final class AppModel {
         ble.onStateChange = { [weak self] state in
             self?.bluetoothState = state
         }
+        ble.onPhoneClipReceived = { [weak self] text in
+            self?.handlePhoneClipNotify(text)
+        }
+        ble.onGattStatusChange = { [weak self] connected in
+            self?.isGattConnected = connected
+        }
+
         ble.prepare()
         appendLog("ready")
     }
@@ -63,9 +100,10 @@ final class AppModel {
     // MARK: - Derived UI state
 
     var menuIcon: String {
-        // `antenna.radiowaves.left.and.right` renders empty in the macOS 27
-        // menu bar, so use the compact dot variant for idle and probing.
-        endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
+        if isClipWatching {
+            return "arrow.triangle.2.circlepath.circle.fill"
+        }
+        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
     }
 
     var statusText: String {
@@ -87,7 +125,7 @@ final class AppModel {
 
     var bluetoothOK: Bool { bluetoothState == .poweredOn }
 
-    // MARK: - Commands
+    // MARK: - ADB Commands
 
     func toggleProbe() {
         isProbing ? cancelProbe() : startProbe()
@@ -161,6 +199,103 @@ final class AppModel {
         copy(endpoint.map { String($0.port) }, label: "port")
     }
 
+    // MARK: - Clipboard Commands
+
+    func pullClipboard() {
+        guard !isClipOperating else { return }
+        isClipOperating = true
+        errorText = nil
+        appendLog("pulling phone clipboard…")
+
+        ble.readLatestClip { [weak self] result in
+            guard let self else { return }
+            self.isClipOperating = false
+            switch result {
+            case .success(let text):
+                self.phoneClipboard = text
+                self.copyToMacPasteboard(text)
+                self.lastSync = Date()
+                let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+                self.appendLog("copied from phone: \"\(preview)\"")
+            case .failure(let err):
+                self.errorText = err.localizedDescription
+                self.appendLog("clip error: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    func pushClipboard() {
+        guard !isClipOperating else { return }
+        guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else {
+            errorText = "Mac clipboard is empty"
+            return
+        }
+
+        isClipOperating = true
+        errorText = nil
+        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+        appendLog("pushing clip to phone: \"\(preview)\"")
+
+        ble.writeClip(text) { [weak self] result in
+            guard let self else { return }
+            self.isClipOperating = false
+            switch result {
+            case .success:
+                self.lastSync = Date()
+                self.appendLog("pushed to phone clipboard ✅")
+            case .failure(let err):
+                self.errorText = err.localizedDescription
+                self.appendLog("push clip error: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    func fetchClipboardHistory() {
+        guard !isClipOperating else { return }
+        isClipOperating = true
+        errorText = nil
+        appendLog("fetching phone clipboard history…")
+
+        ble.readHistory { [weak self] result in
+            guard let self else { return }
+            self.isClipOperating = false
+            switch result {
+            case .success(let items):
+                self.clipboardHistory = items
+                self.appendLog("loaded \(items.count) history items")
+            case .failure(let err):
+                self.errorText = err.localizedDescription
+                self.appendLog("history error: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    func toggleClipWatch() {
+        if isClipWatching {
+            ble.stopLiveSync()
+            isClipWatching = false
+            appendLog("live clipboard sync: OFF")
+        } else {
+            ble.startLiveSync()
+            isClipWatching = true
+            appendLog("live clipboard sync: ON")
+        }
+    }
+
+    func copyHistoryItem(_ rawItem: String) {
+        var clean = rawItem
+        if let dotIndex = rawItem.firstIndex(of: ".") {
+            let nextIndex = rawItem.index(after: dotIndex)
+            clean = String(rawItem[nextIndex...]).trimmingCharacters(in: .whitespaces)
+        }
+        copyToMacPasteboard(clean)
+        appendLog("copied item to clipboard")
+    }
+
+    // MARK: - Settings Commands
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             try LaunchAtLogin.set(enabled)
@@ -177,7 +312,7 @@ final class AppModel {
         logs.removeAll()
     }
 
-    // MARK: - Handshake results
+    // MARK: - Handshake Results
 
     private func handleReply(_ endpoint: Endpoint, rssi: Int) {
         stopProbing()
@@ -202,17 +337,30 @@ final class AppModel {
         appendLog("timeout · no reply")
     }
 
+    private func handlePhoneClipNotify(_ text: String) {
+        phoneClipboard = text
+        copyToMacPasteboard(text)
+        clipSyncCount += 1
+        lastSync = Date()
+        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+        appendLog("auto-synced from phone: \"\(preview)\"")
+    }
+
     private func stopProbing() {
         isProbing = false
         probeStarted = nil
     }
 
-    // MARK: - Helpers
+    // MARK: - Pasteboard Helpers
+
+    private func copyToMacPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
 
     private func copy(_ text: String?, label: String) {
         guard let text, !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        copyToMacPasteboard(text)
         appendLog("copied \(label)")
     }
 

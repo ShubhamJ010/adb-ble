@@ -15,6 +15,7 @@ mac/.build/
 
 # Local tooling
 .DS_Store
+.vscode/
 *.xcuserstate
 xcuserdata/
 .swiftpm/

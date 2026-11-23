@@ -1,81 +1,304 @@
+import AppKit
 import CoreBluetooth
 import Foundation
 
-/// Runs the BLE handshake: advertise the `ADB2` probe and listen for the
-/// phone's `ADB0` beacon. Managers are created once and reused; scanning
-/// stops the moment an endpoint arrives or the attempt is cancelled.
+/// BLE Error definitions for handshake and clipboard GATT communication.
+enum BleError: LocalizedError {
+    case bluetoothUnavailable
+    case phoneNotFound
+    case timeout(String)
+    case disconnected
+    case serviceNotFound
+    case characteristicNotFound
+    case writeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .bluetoothUnavailable:
+            return "Bluetooth is not powered on"
+        case .phoneNotFound:
+            return "Phone not found — ensure Bluetooth & AdbBle service active on phone"
+        case .timeout(let op):
+            return "Timeout during \(op)"
+        case .disconnected:
+            return "Disconnected from phone GATT server"
+        case .serviceNotFound:
+            return "Clipboard GATT service (CB00) not found on phone"
+        case .characteristicNotFound:
+            return "Required clipboard characteristic not found"
+        case .writeFailed(let msg):
+            return "Failed writing clipboard to phone: \(msg)"
+        }
+    }
+}
+
+/// Manages all BLE operations:
+/// 1. Broadcasts Mac `ADB2` probe and scans for Phone `ADB0` response beacon (ADB IP:port).
+/// 2. Connects to Phone GATT Server for Clipboard service `CB00`.
+/// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
+/// 4. Subscribes to live clipboard notifications from phone (`CB01` notify).
 final class BleHandshake: NSObject {
-    /// Called on the main queue when the phone replies.
+    // MARK: - Callbacks (always dispatched on main queue)
+
     var onEndpoint: ((Endpoint, Int) -> Void)?
-    /// Called on the main queue when no reply arrived in time.
     var onTimeout: (() -> Void)?
-    /// Called on the main queue whenever Bluetooth availability changes.
     var onStateChange: ((CBManagerState) -> Void)?
+    var onPhoneClipReceived: ((String) -> Void)?
+    var onGattStatusChange: ((Bool) -> Void)?
+
+    // MARK: - CoreBluetooth Objects
 
     private var central: CBCentralManager?
-    private var peripheral: CBPeripheralManager?
-    private var timeoutWork: DispatchWorkItem?
-    private var pendingTimeout: TimeInterval = BleProtocol.defaultTimeout
-    private var isRunning = false
+    private var peripheralManager: CBPeripheralManager?
+    private(set) var activePeripheral: CBPeripheral?
 
-    /// Creates the Bluetooth managers so the app can show the radio state
-    /// before the first probe.
+    // MARK: - GATT Characteristics
+
+    private var charLatest: CBCharacteristic?
+    private var charHistory: CBCharacteristic?
+    private var charWrite: CBCharacteristic?
+
+    // MARK: - State
+
+    private var isProbing = false
+    private var probeTimeoutWork: DispatchWorkItem?
+    private var pendingTimeout: TimeInterval = BleProtocol.defaultTimeout
+
+    private(set) var isLiveSyncing = false
+    private var liveSyncTimer: Timer?
+    private var lastMacChangeCount = NSPasteboard.general.changeCount
+    private var lastKnownClipText: String = ""
+
+    // Queued callbacks while connecting
+    private var connectCompletionQueue: [(Result<Void, Error>) -> Void] = []
+    private var pendingReadLatestQueue: [(Result<String, Error>) -> Void] = []
+    private var pendingReadHistoryQueue: [(Result<[String], Error>) -> Void] = []
+    private var pendingWriteQueue: [(Result<Void, Error>) -> Void] = []
+
+    var isGattConnected: Bool {
+        activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
+    }
+
+    // MARK: - Lifecycle
+
     func prepare() {
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main)
         }
-        if peripheral == nil {
-            peripheral = CBPeripheralManager(delegate: self, queue: .main)
+        if peripheralManager == nil {
+            peripheralManager = CBPeripheralManager(delegate: self, queue: .main)
         }
     }
 
-    /// Starts advertising and scanning. A later call while running restarts
-    /// the timeout only.
+    // MARK: - ADB Probe Handshake
+
     func start(timeout: TimeInterval) {
         prepare()
-        guard !isRunning else { return }
-        isRunning = true
+        guard !isProbing else { return }
+        isProbing = true
         pendingTimeout = timeout
 
-        guard central?.state == .poweredOn, peripheral?.state == .poweredOn else {
-            return // begin once both report poweredOn
+        guard central?.state == .poweredOn, peripheralManager?.state == .poweredOn else {
+            return
         }
-        begin()
+        beginProbe()
     }
 
-    /// Stops advertising, scanning, and the timeout.
     func stop() {
-        isRunning = false
-        timeoutWork?.cancel()
-        timeoutWork = nil
+        isProbing = false
+        probeTimeoutWork?.cancel()
+        probeTimeoutWork = nil
         central?.stopScan()
-        peripheral?.stopAdvertising()
+        peripheralManager?.stopAdvertising()
     }
 
-    private func begin() {
-        guard isRunning, let central, let peripheral else { return }
+    private func beginProbe() {
+        guard isProbing, let central, let peripheralManager else { return }
 
-        peripheral.startAdvertising([
+        peripheralManager.startAdvertising([
             CBAdvertisementDataServiceUUIDsKey: [BleProtocol.probe],
             CBAdvertisementDataLocalNameKey: BleProtocol.probeName,
         ])
         central.scanForPeripherals(
-            withServices: [BleProtocol.response],
+            withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
 
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.isRunning else { return }
+            guard let self, self.isProbing else { return }
             self.stop()
             self.onTimeout?()
         }
-        timeoutWork = work
+        probeTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + pendingTimeout, execute: work)
     }
 
-    private func finish(with endpoint: Endpoint, rssi: Int) {
-        stop()
-        onEndpoint?(endpoint, rssi)
+    // MARK: - GATT Connection Management
+
+    func ensureGattConnected(timeout: TimeInterval = 8.0, completion: @escaping (Result<Void, Error>) -> Void) {
+        prepare()
+
+        guard let central, central.state == .poweredOn else {
+            completion(.failure(BleError.bluetoothUnavailable))
+            return
+        }
+
+        if isGattConnected {
+            completion(.success(()))
+            return
+        }
+
+        connectCompletionQueue.append(completion)
+
+        // If peripheral is already connecting or discovering, let it proceed
+        if let p = activePeripheral, p.state == .connecting {
+            return
+        }
+
+        // 1. Try retrieving already connected peripheral with CB00
+        let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
+        if let p = connected.first {
+            bindAndConnectPeripheral(p)
+            return
+        }
+
+        // 2. If known active peripheral exists, reconnect it
+        if let p = activePeripheral {
+            bindAndConnectPeripheral(p)
+            return
+        }
+
+        // 3. Otherwise probe phone and connect on discovery
+        start(timeout: timeout)
+    }
+
+    private func bindAndConnectPeripheral(_ p: CBPeripheral) {
+        activePeripheral = p
+        p.delegate = self
+        central?.connect(p, options: nil)
+
+        // Arm timeout for GATT connection & service discovery
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            guard let self else { return }
+            if !self.isGattConnected {
+                let callbacks = self.connectCompletionQueue
+                self.connectCompletionQueue.removeAll()
+                callbacks.forEach { $0(.failure(BleError.timeout("GATT connection"))) }
+            }
+        }
+    }
+
+    // MARK: - Clipboard Operations
+
+    func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charLatest, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                self.pendingReadLatestQueue.append(completion)
+                p.readValue(for: char)
+            }
+        }
+    }
+
+    func readHistory(completion: @escaping (Result<[String], Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charHistory, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                self.pendingReadHistoryQueue.append(completion)
+                p.readValue(for: char)
+            }
+        }
+    }
+
+    func writeClip(_ text: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard !text.isEmpty else {
+            completion(.success(()))
+            return
+        }
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charWrite, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                guard let data = text.data(using: .utf8) else {
+                    completion(.failure(BleError.writeFailed("Encoding error")))
+                    return
+                }
+                self.lastKnownClipText = text
+                self.pendingWriteQueue.append(completion)
+                p.writeValue(data, for: char, type: .withResponse)
+            }
+        }
+    }
+
+    // MARK: - Live Clipboard Sync (Phone <-> Mac)
+
+    func startLiveSync() {
+        guard !isLiveSyncing else { return }
+        isLiveSyncing = true
+        startPasteboardWatcher()
+
+        ensureGattConnected { [weak self] result in
+            guard let self, self.isLiveSyncing else { return }
+            if case .success = result, let char = self.charLatest, let p = self.activePeripheral {
+                p.setNotifyValue(true, for: char)
+            }
+        }
+    }
+
+    func stopLiveSync() {
+        isLiveSyncing = false
+        stopPasteboardWatcher()
+        if let char = charLatest, let p = activePeripheral, p.state == .connected {
+            p.setNotifyValue(false, for: char)
+        }
+    }
+
+    private func startPasteboardWatcher() {
+        lastMacChangeCount = NSPasteboard.general.changeCount
+        liveSyncTimer?.invalidate()
+        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            self?.checkMacPasteboard()
+        }
+    }
+
+    private func stopPasteboardWatcher() {
+        liveSyncTimer?.invalidate()
+        liveSyncTimer = nil
+    }
+
+    private func checkMacPasteboard() {
+        guard isLiveSyncing else { return }
+        let currentCount = NSPasteboard.general.changeCount
+        guard currentCount != lastMacChangeCount else { return }
+        lastMacChangeCount = currentCount
+
+        guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty,
+              text != lastKnownClipText
+        else { return }
+
+        lastKnownClipText = text
+        writeClip(text) { _ in }
     }
 }
 
@@ -85,9 +308,16 @@ extension BleHandshake: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         onStateChange?(central.state)
         if central.state == .poweredOn {
-            beginIfReady()
-        } else if isRunning {
+            if isProbing {
+                beginProbe()
+            }
+        } else {
             stop()
+            activePeripheral = nil
+            charLatest = nil
+            charHistory = nil
+            charWrite = nil
+            onGattStatusChange?(false)
         }
     }
 
@@ -97,14 +327,57 @@ extension BleHandshake: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard isRunning,
-              let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
-        else { return }
-
-        for (uuid, data) in serviceData where uuid == BleProtocol.response {
-            guard let endpoint = Endpoint(payload: data) else { continue }
-            finish(with: endpoint, rssi: RSSI.intValue)
+        guard let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] else {
             return
+        }
+
+        for (uuid, data) in serviceData {
+            if uuid == BleProtocol.response || uuid.uuidString.uppercased().contains("ADB0") {
+                guard let endpoint = Endpoint(payload: data) else { continue }
+
+                // Retain peripheral for GATT connection
+                self.activePeripheral = peripheral
+                peripheral.delegate = self
+
+                if isProbing {
+                    stop()
+                    onEndpoint?(endpoint, RSSI.intValue)
+                }
+
+                // If any GATT requests are waiting or live sync is active, connect!
+                if !connectCompletionQueue.isEmpty || isLiveSyncing {
+                    central.connect(peripheral, options: nil)
+                }
+                return
+            }
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        stop()
+        onGattStatusChange?(true)
+        peripheral.discoverServices([BleProtocol.clipboardService])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        onGattStatusChange?(false)
+        let callbacks = connectCompletionQueue
+        connectCompletionQueue.removeAll()
+        callbacks.forEach { $0(.failure(error ?? BleError.disconnected)) }
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        charLatest = nil
+        charHistory = nil
+        charWrite = nil
+        onGattStatusChange?(false)
+
+        if isLiveSyncing {
+            // Auto reconnect after brief pause
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, self.isLiveSyncing else { return }
+                self.ensureGattConnected { _ in }
+            }
         }
     }
 }
@@ -114,15 +387,112 @@ extension BleHandshake: CBCentralManagerDelegate {
 extension BleHandshake: CBPeripheralManagerDelegate {
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         onStateChange?(peripheral.state)
-        if peripheral.state == .poweredOn {
-            beginIfReady()
-        } else if isRunning {
-            stop()
+        if peripheral.state == .poweredOn && isProbing {
+            beginProbe()
+        }
+    }
+}
+
+// MARK: - CBPeripheralDelegate
+
+extension BleHandshake: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard let services = peripheral.services, error == nil else {
+            failConnectQueue(with: error ?? BleError.serviceNotFound)
+            return
+        }
+
+        for service in services where service.uuid == BleProtocol.clipboardService {
+            peripheral.discoverCharacteristics([
+                BleProtocol.charClipLatest,
+                BleProtocol.charClipHistory,
+                BleProtocol.charClipWrite,
+            ], for: service)
+            return
+        }
+
+        failConnectQueue(with: BleError.serviceNotFound)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard let chars = service.characteristics, error == nil else {
+            failConnectQueue(with: error ?? BleError.characteristicNotFound)
+            return
+        }
+
+        for char in chars {
+            if char.uuid == BleProtocol.charClipLatest {
+                charLatest = char
+                if isLiveSyncing {
+                    peripheral.setNotifyValue(true, for: char)
+                }
+            } else if char.uuid == BleProtocol.charClipHistory {
+                charHistory = char
+            } else if char.uuid == BleProtocol.charClipWrite {
+                charWrite = char
+            }
+        }
+
+        let callbacks = connectCompletionQueue
+        connectCompletionQueue.removeAll()
+        callbacks.forEach { $0(.success(())) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        if characteristic.uuid == BleProtocol.charClipLatest {
+            if let error = error {
+                let callbacks = pendingReadLatestQueue
+                pendingReadLatestQueue.removeAll()
+                callbacks.forEach { $0(.failure(error)) }
+                return
+            }
+
+            let text = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            lastKnownClipText = text
+
+            // Fulfill single read queue
+            let callbacks = pendingReadLatestQueue
+            pendingReadLatestQueue.removeAll()
+            callbacks.forEach { $0(.success(text)) }
+
+            // Notify live listener
+            onPhoneClipReceived?(text)
+        } else if characteristic.uuid == BleProtocol.charClipHistory {
+            if let error = error {
+                let callbacks = pendingReadHistoryQueue
+                pendingReadHistoryQueue.removeAll()
+                callbacks.forEach { $0(.failure(error)) }
+                return
+            }
+
+            let raw = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let lines = raw.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0 != "[Empty]" }
+
+            let callbacks = pendingReadHistoryQueue
+            pendingReadHistoryQueue.removeAll()
+            callbacks.forEach { $0(.success(lines)) }
         }
     }
 
-    private func beginIfReady() {
-        guard central?.state == .poweredOn, peripheral?.state == .poweredOn else { return }
-        begin()
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        let callbacks = pendingWriteQueue
+        pendingWriteQueue.removeAll()
+        if let error = error {
+            callbacks.forEach { $0(.failure(BleError.writeFailed(error.localizedDescription))) }
+        } else {
+            callbacks.forEach { $0(.success(())) }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        // Notification state updated
+    }
+
+    private func failConnectQueue(with error: Error) {
+        let callbacks = connectCompletionQueue
+        connectCompletionQueue.removeAll()
+        callbacks.forEach { $0(.failure(error)) }
     }
 }

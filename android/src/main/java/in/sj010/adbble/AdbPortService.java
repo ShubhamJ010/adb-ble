@@ -4,6 +4,8 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
@@ -29,7 +31,8 @@ import moe.shizuku.server.IShizukuService;
 import rikka.shizuku.Shizuku;
 
 /**
- * Background foreground service managing ADB wireless port detection and BLE beacon bursts.
+ * Background foreground service managing ADB wireless port detection,
+ * BLE beacon bursts, and bidirectional BLE clipboard synchronization.
  *
  * Runs silently with MIN priority notification (hidden from shade on modern Android).
  * Observes Global Settings (`adb_wifi_enabled`) and queries open TCP sockets via Shizuku
@@ -46,6 +49,10 @@ public class AdbPortService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private ContentObserver settingsObserver;
     private BleAdbServer bleServer;
+
+    private final ClipboardHistory clipboardHistory = new ClipboardHistory();
+    private ClipboardMonitor clipboardMonitor;
+    private BleClipboardServer bleClipboardServer;
 
     private int currentPort = 0;
     private String currentIp = "0.0.0.0";
@@ -87,13 +94,30 @@ public class AdbPortService extends Service {
 
         bleServer = new BleAdbServer(this);
         bleServer.setProbeListener(() -> {
-            Log.i(TAG, "Mac probe received. Re-checking endpoint before reply...");
-            refreshEndpointAsync(false);
+            Log.i(TAG, "Mac probe received. Handling wake & endpoint verification...");
+            handleMacProbe();
         });
 
         bleServer.startListeningForProbes();
         registerSettingsObserver();
         refreshEndpointAsync(false);
+
+        // Start BLE Clipboard GATT Server and Monitor
+        bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
+        bleClipboardServer.setClipReceivedListener(text -> {
+            if (clipboardMonitor != null) {
+                clipboardMonitor.setClipboardText(text);
+            }
+        });
+        bleClipboardServer.start();
+
+        clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
+        clipboardMonitor.setListener(item -> {
+            if (bleClipboardServer != null) {
+                bleClipboardServer.notifyNewClip(item);
+            }
+        });
+        clipboardMonitor.start();
     }
 
     private void createSilentNotificationChannel() {
@@ -101,7 +125,7 @@ public class AdbPortService extends Service {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "Silent Service",
-                    NotificationManager.IMPORTANCE_MIN // completely silent, no popup, minimal/hidden
+                    NotificationManager.IMPORTANCE_MIN
             );
             channel.setDescription("Background monitor");
             channel.setShowBadge(false);
@@ -142,6 +166,75 @@ public class AdbPortService extends Service {
 
         if (adbWifiUri != null) {
             getContentResolver().registerContentObserver(adbWifiUri, false, settingsObserver);
+        }
+    }
+
+    private void handleMacProbe() {
+        new Thread(() -> {
+            int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
+            Log.i(TAG, "Mac probe check: adb_wifi_enabled=" + isAdbWifiOn + ", currentPort=" + currentPort);
+            if (isAdbWifiOn == 0 || currentPort <= 0) {
+                Log.i(TAG, "WADB disabled or port inactive. Running: settings put global adb_wifi_enabled 1 via Shizuku");
+                enableAdbWifiViaShizuku();
+            }
+
+            // Wait/poll for active port
+            String ip = getLocalWifiIp();
+            int port = 0;
+            for (int i = 0; i < 15; i++) {
+                port = queryAdbPortViaShizuku();
+                if (port > 0) break;
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ignored) {}
+            }
+
+            final int finalPort = port;
+            final String finalIp = ip;
+            final boolean finalAdbWifiActive = (finalPort > 0);
+
+            handler.post(() -> {
+                currentIp = finalIp;
+                currentPort = finalPort;
+                isAdbWifiActive = finalAdbWifiActive;
+
+                if (bleServer != null) {
+                    bleServer.setEndpoint(currentIp, currentPort);
+                    if (currentPort > 0) {
+                        Log.i(TAG, "Broadcasting active WADB endpoint: " + currentIp + ":" + currentPort);
+                        bleServer.burstAdvertise(5000);
+                    } else {
+                        Log.w(TAG, "ADB port still inactive after wake attempt");
+                    }
+                }
+
+                if (stateListener != null) {
+                    stateListener.onEndpointChanged(currentIp, currentPort);
+                }
+                AdbTileService.requestListeningState(AdbPortService.this);
+            });
+        }).start();
+    }
+
+    private void enableAdbWifiViaShizuku() {
+        if (!Shizuku.pingBinder()) {
+            Log.e(TAG, "Shizuku not running, cannot enable adb_wifi");
+            return;
+        }
+        try {
+            IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+            if (service == null) {
+                Log.e(TAG, "IShizukuService binder is null");
+                return;
+            }
+            IRemoteProcess process = service.newProcess(
+                    new String[]{"sh", "-c", "settings put global adb_wifi_enabled 1"},
+                    null, null
+            );
+            int exitCode = process.waitFor();
+            Log.i(TAG, "Executed settings put global adb_wifi_enabled 1 (exit code: " + exitCode + ")");
+        } catch (Throwable t) {
+            Log.e(TAG, "Error enabling adb_wifi via Shizuku", t);
         }
     }
 
@@ -220,6 +313,14 @@ public class AdbPortService extends Service {
         return isAdbWifiActive;
     }
 
+    public ClipboardHistory getClipboardHistory() {
+        return clipboardHistory;
+    }
+
+    public ClipboardMonitor getClipboardMonitor() {
+        return clipboardMonitor;
+    }
+
     private String getLocalWifiIp() {
         try {
             Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
@@ -287,6 +388,12 @@ public class AdbPortService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "BURST".equals(intent.getAction())) {
             burstBeaconNow();
+        } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
+            String text = intent.getStringExtra("text");
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null && text != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("text", text));
+            }
         } else {
             refreshEndpointAsync(false);
         }
@@ -298,6 +405,12 @@ public class AdbPortService extends Service {
         sInstance = null;
         if (settingsObserver != null) {
             getContentResolver().unregisterContentObserver(settingsObserver);
+        }
+        if (clipboardMonitor != null) {
+            clipboardMonitor.stop();
+        }
+        if (bleClipboardServer != null) {
+            bleClipboardServer.stop();
         }
         if (bleServer != null) {
             bleServer.stopAll();

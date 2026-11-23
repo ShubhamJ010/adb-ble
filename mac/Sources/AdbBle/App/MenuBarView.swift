@@ -1,27 +1,22 @@
 import SwiftUI
 
-/// The entire UI: one menu bar panel with every option visible at once.
+/// Popover menu bar UI with tabbed layout: [ ⚡ ADB ]  [ 📋 Clipboard ]  [ ⚙ Settings ]
 struct MenuBarView: View {
     @Bindable var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            tabSelector
             Divider()
-            connectBlock
-            Divider()
-            endpointBlock
-            Divider()
-            adbActions
-            Divider()
-            settingsBlock
+            tabContent
             Divider()
             diagnosticsBlock
             Divider()
             footer
         }
         .padding(14)
-        .frame(width: 330)
+        .frame(width: 340)
     }
 
     // MARK: - Header
@@ -39,8 +34,15 @@ struct MenuBarView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Image(systemName: model.bluetoothOK ? "bluetooth" : "bluetooth.slash")
-                .foregroundStyle(model.bluetoothOK ? Color.accentColor : .secondary)
+            HStack(spacing: 6) {
+                if model.isGattConnected {
+                    Image(systemName: "link")
+                        .foregroundStyle(Color.green)
+                        .help("Phone GATT Connected")
+                }
+                Image(systemName: model.bluetoothOK ? "bluetooth" : "bluetooth.slash")
+                    .foregroundStyle(model.bluetoothOK ? Color.accentColor : .secondary)
+            }
         }
     }
 
@@ -49,15 +51,40 @@ struct MenuBarView: View {
         return model.endpoint == nil ? .secondary : .green
     }
 
-    // MARK: - Connect
+    // MARK: - Tabs
 
-    private var connectBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private var tabSelector: some View {
+        Picker("Mode", selection: $model.selectedTab) {
+            ForEach(AppTab.allCases) { tab in
+                Label(tab.rawValue, systemImage: tab.icon).tag(tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch model.selectedTab {
+        case .adb:
+            adbTab
+        case .clipboard:
+            clipboardTab
+        case .settings:
+            settingsTab
+        }
+    }
+
+    // MARK: - Tab 1: ADB
+
+    private var adbTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Connect Button
             Button {
                 model.toggleProbe()
             } label: {
                 Label(
-                    model.isProbing ? "Cancel" : "Connect phone",
+                    model.isProbing ? "Cancel" : "Connect Phone",
                     systemImage: model.isProbing ? "xmark" : "bolt.fill"
                 )
                 .frame(maxWidth: .infinity)
@@ -66,6 +93,7 @@ struct MenuBarView: View {
             .controlSize(.large)
             .keyboardShortcut("k", modifiers: .command)
 
+            // Probe Progress
             if let started = model.probeStarted {
                 TimelineView(.periodic(from: started, by: 0.2)) { context in
                     let elapsed = min(context.date.timeIntervalSince(started), model.timeout)
@@ -84,29 +112,44 @@ struct MenuBarView: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
 
-    // MARK: - Endpoint
-
-    private var endpointBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Endpoint").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Text(model.endpoint?.address ?? "—")
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
+            // Endpoint details
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Endpoint").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(model.endpoint?.address ?? "—")
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                HStack(spacing: 5) {
+                    Button("Copy") { model.copyAddress() }
+                    Button("IP") { model.copyIP() }
+                    Button("Port") { model.copyPort() }
+                    Spacer()
+                    if let rssi = model.rssi {
+                        Text("\(rssi) dBm")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .controlSize(.small)
+                .disabled(model.endpoint == nil)
             }
-            HStack(spacing: 6) {
-                Button("Copy address") { model.copyAddress() }
-                Button("IP") { model.copyIP() }
-                Button("Port") { model.copyPort() }
-                Spacer()
-                if let rssi = model.rssi {
-                    Text("\(rssi) dBm")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+
+            // ADB Connect / Disconnect Actions
+            HStack(spacing: 8) {
+                Button {
+                    model.adbConnect()
+                } label: {
+                    Label("adb connect", systemImage: "cable.connector")
+                        .frame(maxWidth: .infinity)
+                }
+                Button {
+                    model.adbDisconnect()
+                } label: {
+                    Label("Disconnect", systemImage: "cable.connector.slash")
+                        .frame(maxWidth: .infinity)
                 }
             }
             .controlSize(.small)
@@ -114,34 +157,117 @@ struct MenuBarView: View {
         }
     }
 
-    // MARK: - ADB actions
+    // MARK: - Tab 2: Clipboard
 
-    private var adbActions: some View {
-        HStack(spacing: 8) {
-            Button {
-                model.adbConnect()
-            } label: {
-                Label("adb connect", systemImage: "cable.connector")
-                    .frame(maxWidth: .infinity)
+    private var clipboardTab: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            // Latest Phone Clip Display
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Phone Clipboard").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if model.isClipOperating {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                }
+                ScrollView {
+                    Text(model.phoneClipboard.isEmpty ? "(Empty or not fetched yet)" : model.phoneClipboard)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(model.phoneClipboard.isEmpty ? .secondary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(5)
+                }
+                .frame(height: 48)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             }
-            Button {
-                model.adbDisconnect()
-            } label: {
-                Label("Disconnect", systemImage: "cable.connector.slash")
-                    .frame(maxWidth: .infinity)
+
+            // Action Buttons: Pull & Push
+            HStack(spacing: 8) {
+                Button {
+                    model.pullClipboard()
+                } label: {
+                    Label("Pull to Mac", systemImage: "arrow.down.doc.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                Button {
+                    model.pushClipboard()
+                } label: {
+                    Label("Push to Phone", systemImage: "arrow.up.doc.fill")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!model.bluetoothOK || model.isClipOperating)
+
+            // Live Sync Toggle
+            Toggle(isOn: Binding(
+                get: { model.isClipWatching },
+                set: { _ in model.toggleClipWatch() }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Live Auto-Sync (2-Way)")
+                        .font(.callout)
+                    Text(model.isClipWatching ? "Active · \(model.clipSyncCount) synced" : "Background pasteboard bridge")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .disabled(!model.bluetoothOK)
+
+            // History Section
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("History (Top 10)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Refresh") { model.fetchClipboardHistory() }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .disabled(!model.bluetoothOK || model.isClipOperating)
+                }
+
+                if model.clipboardHistory.isEmpty {
+                    Text("No history loaded. Click Refresh to query phone.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(model.clipboardHistory.enumerated()), id: \.offset) { _, item in
+                                HStack {
+                                    Text(item)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Button("Copy") {
+                                        model.copyHistoryItem(item)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption2)
+                                }
+                                .padding(.horizontal, 4)
+                            }
+                        }
+                        .padding(4)
+                    }
+                    .frame(height: 64)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                }
             }
         }
-        .controlSize(.small)
-        .disabled(model.endpoint == nil)
     }
 
-    // MARK: - Settings
+    // MARK: - Tab 3: Settings
 
-    private var settingsBlock: some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private var settingsTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Toggle("Auto-connect when found", isOn: $model.autoConnect)
             HStack {
-                Text("Timeout")
+                Text("Probe Timeout")
                 Spacer()
                 Stepper(value: $model.timeout, in: 2...15, step: 1) {
                     Text("\(Int(model.timeout))s")
@@ -157,36 +283,45 @@ struct MenuBarView: View {
                     set: { model.setLaunchAtLogin($0) }
                 )
             )
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Bluetooth Radio")
+                    Spacer()
+                    Circle()
+                        .fill(model.bluetoothOK ? Color.green : Color.orange)
+                        .frame(width: 6, height: 6)
+                    Text(model.bluetoothText)
+                }
+                HStack {
+                    Text("GATT Connection")
+                    Spacer()
+                    Circle()
+                        .fill(model.isGattConnected ? Color.green : Color.secondary)
+                        .frame(width: 6, height: 6)
+                    Text(model.isGattConnected ? "connected" : "idle")
+                }
+                if let lastSync = model.lastSync {
+                    HStack {
+                        Text("Last Sync")
+                        Spacer()
+                        Text(lastSync, format: .dateTime.hour().minute().second())
+                    }
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .font(.callout)
         .toggleStyle(.switch)
     }
 
-    // MARK: - Diagnostics
+    // MARK: - Common Diagnostics & Log
 
     private var diagnosticsBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("Bluetooth")
-                Spacer()
-                Circle()
-                    .fill(model.bluetoothOK ? Color.green : Color.orange)
-                    .frame(width: 6, height: 6)
-                Text(model.bluetoothText)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-            if let lastSync = model.lastSync {
-                HStack {
-                    Text("Last sync")
-                    Spacer()
-                    Text(lastSync, format: .dateTime.hour().minute().second())
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Log").font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -208,14 +343,14 @@ struct MenuBarView: View {
                             .foregroundStyle(.secondary)
                         Text(entry.text)
                     }
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 9.5, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(6)
+            .padding(5)
         }
-        .frame(height: 78)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+        .frame(height: 52)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
     }
 
     // MARK: - Footer
