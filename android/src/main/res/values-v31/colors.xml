@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launcher Icon Colors (Material You Monet Dynamic Palette API 31+) -->
+    <color name="ic_launcher_background">@android:color/system_neutral1_900</color>
+    <color name="ic_launcher_foreground_color">@android:color/system_accent1_100</color>
+    <color name="ic_launcher_body">@android:color/system_accent1_200</color>
+    <color name="ic_launcher_accent">@android:color/system_accent3_200</color>
+</resources>

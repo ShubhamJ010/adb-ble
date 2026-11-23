@@ -1,0 +1,18 @@
+repositories {
+    google()
+    mavenCentral()
+}
+
+configurations {
+    shizuku
+}
+
+dependencies {
+    shizuku 'dev.rikka.shizuku:api:13.1.5'
+    shizuku 'dev.rikka.shizuku:provider:13.1.5'
+}
+
+tasks.register('getDeps', Copy) {
+    from configurations.shizuku
+    into 'libs'
+}

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Install the built menubar app into /Applications and relaunch it.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="$ROOT/build/mac/AdbBle.app"
+DEST="/Applications/AdbBle.app"
+
+[[ -d "$SRC" ]] || { echo "error: run 'make mac' first ($SRC missing)" >&2; exit 1; }
+
+osascript -e 'quit app "AdbBle"' >/dev/null 2>&1 || true
+rm -rf "$DEST"
+cp -R "$SRC" "$DEST"
+open "$DEST"
+echo "✅ installed: $DEST"

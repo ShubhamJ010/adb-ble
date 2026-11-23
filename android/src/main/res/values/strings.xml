@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ADB BLE</string>
+    <string name="tile_name">ADB</string>
+</resources>

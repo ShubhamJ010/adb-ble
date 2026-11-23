@@ -1,0 +1,24 @@
+# Build output (never committed)
+build/
+dist/
+android/build/
+mac/.build/
+
+# Android artifacts
+*.apk
+*.apk.idsig
+*.dex
+
+# macOS artifacts
+*.app
+*.dSYM
+
+# Local tooling
+.DS_Store
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+
+# Python (legacy helpers, if any)
+__pycache__/
+*.pyc
