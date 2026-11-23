@@ -9,6 +9,8 @@ DEST="/Applications/AdbBle.app"
 [[ -d "$SRC" ]] || { echo "error: run 'make mac' first ($SRC missing)" >&2; exit 1; }
 
 osascript -e 'quit app "AdbBle"' >/dev/null 2>&1 || true
+killall AdbBle >/dev/null 2>&1 || true
+sleep 0.5
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
 open "$DEST"

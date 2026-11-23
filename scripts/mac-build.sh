@@ -18,6 +18,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/AdbBle"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
+[[ -f "$ROOT/mac/Resources/AppIcon.icns" ]] && cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 echo "✍️  [3/3] sign (ad-hoc)"
