@@ -207,14 +207,14 @@ final class AppModel {
         errorText = nil
         appendLog("pulling phone clipboard…")
 
-        // Safety watchdog: reset UI after 7s if BLE hangs
+        // Safety watchdog: reset UI after 10s if BLE hangs
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.isClipOperating else { return }
             self.isClipOperating = false
             self.errorText = "Clipboard pull timed out"
             self.appendLog("clip error: pull timed out")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: watchdog)
 
         ble.readLatestClip { [weak self] result in
             guard let self else { return }
@@ -253,14 +253,14 @@ final class AppModel {
         let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
         appendLog("pushing clip to phone: \"\(preview)\"")
 
-        // Safety watchdog: reset UI after 7s if BLE hangs
+        // Safety watchdog: reset UI after 10s if BLE hangs
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.isClipOperating else { return }
             self.isClipOperating = false
             self.errorText = "Clipboard push timed out"
             self.appendLog("push clip error: timed out")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: watchdog)
 
         ble.writeClip(text) { [weak self] result in
             guard let self else { return }
@@ -283,14 +283,14 @@ final class AppModel {
         errorText = nil
         appendLog("fetching phone clipboard history…")
 
-        // Safety watchdog: reset UI after 7s if BLE hangs
+        // Safety watchdog: reset UI after 10s if BLE hangs
         let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.isClipOperating else { return }
             self.isClipOperating = false
             self.errorText = "History fetch timed out"
             self.appendLog("history error: timed out")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7.0, execute: watchdog)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: watchdog)
 
         ble.readHistory { [weak self] result in
             guard let self else { return }

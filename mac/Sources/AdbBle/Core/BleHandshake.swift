@@ -176,24 +176,29 @@ final class BleHandshake: NSObject {
             return
         }
 
-        // 1. Try retrieving already connected peripheral with CB00
+        // 1. If peripheral is already connected at system level, discover services
         let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
-        if let p = connected.first {
+        if let p = connected.first, p.state == .connected {
             bindAndConnectPeripheral(p)
             return
         }
 
-        // 2. If known active peripheral exists, reconnect it
+        if let p = activePeripheral, p.state == .connected {
+            bindAndConnectPeripheral(p)
+            return
+        }
+
+        // 2. If known active peripheral exists, queue connection
         if let p = activePeripheral {
-            bindAndConnectPeripheral(p)
-            return
+            p.delegate = self
+            central.connect(p, options: nil)
         }
 
-        // 3. Otherwise probe phone and connect on discovery
+        // 3. Always broadcast probe to wake phone and trigger connectable response beacon
         start(timeout: timeout)
 
         // Arm overall connection timeout fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout + 1.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout + 0.5) { [weak self] in
             guard let self else { return }
             if !self.isGattConnected && !self.connectCompletionQueue.isEmpty {
                 self.failAllPendingQueues(with: BleError.phoneNotFound)
@@ -204,14 +209,10 @@ final class BleHandshake: NSObject {
     private func bindAndConnectPeripheral(_ p: CBPeripheral) {
         activePeripheral = p
         p.delegate = self
-        central?.connect(p, options: nil)
-
-        // Arm timeout for GATT connection & service discovery
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
-            guard let self else { return }
-            if !self.isGattConnected {
-                self.failAllPendingQueues(with: BleError.timeout("GATT connection"))
-            }
+        if p.state == .connected {
+            p.discoverServices([BleProtocol.clipboardService])
+        } else {
+            central?.connect(p, options: nil)
         }
     }
 
