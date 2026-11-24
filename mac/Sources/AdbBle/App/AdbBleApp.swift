@@ -29,18 +29,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.statusItem = item
 
         observeMenuIcon()
+        setupDistributedNotifications()
+    }
+
+    private func setupDistributedNotifications() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.pull"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.pullClipboard()
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.push"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.pushClipboard()
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.refreshClipboard()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch url.host {
+            case "pull":
+                model.pullClipboard()
+            case "push":
+                model.pushClipboard()
+            case "refresh":
+                model.refreshClipboard()
+            default:
+                break
+            }
+        }
     }
 
     private func observeMenuIcon() {
         withObservationTracking {
-            let iconName = model.menuIcon
-            if let button = statusItem?.button {
-                button.image = NSImage(systemSymbolName: iconName, accessibilityDescription: "ADB BLE")
-            }
+            applyStatusItem()
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.observeMenuIcon()
             }
+        }
+    }
+
+    /// Menu bar treatment, driven by the phone's charging state:
+    /// - charging: battery glyph with bolt + percentage
+    /// - on battery with alerts: phone glyph + alert count
+    /// - on battery without alerts: battery glyph + percentage
+    /// - no telemetry yet: the connection glyph only
+    private func applyStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let style = MenuBarIconStyle.resolve(for: model)
+
+        let image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
+        image?.isTemplate = true
+        button.image = image
+        button.imagePosition = .imageLeading
+
+        if let title = style.title {
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                ]
+            )
+        } else {
+            button.attributedTitle = NSAttributedString()
         }
     }
 
@@ -65,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
 
         self.popover = popover
+        model.refreshDeviceMetrics()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -80,5 +134,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         popover?.contentViewController = nil
         popover = nil
+    }
+}
+
+// MARK: - Menu bar icon rules
+
+/// Maps telemetry to the status-item glyph and optional title.
+private enum MenuBarIconStyle {
+    struct Style {
+        let symbol: String
+        let title: String?
+    }
+
+    static func resolve(for model: AppModel) -> Style {
+        guard model.bluetoothOK else {
+            return Style(symbol: "bluetooth.slash", title: "BT Off")
+        }
+
+        if model.isSmartAutoSync {
+            switch model.smartLinkPhase {
+            case .reconnecting:
+                return Style(symbol: "arrow.triangle.2.circlepath", title: "Syncing…")
+            case .sleeping, .off:
+                if !model.isGattConnected {
+                    return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+                }
+            case .connected:
+                break
+            }
+        } else if !model.isGattConnected && !model.isAdbConnected {
+            return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+        }
+
+        guard model.isAdbConnected else {
+            return Style(symbol: model.menuIcon, title: nil)
+        }
+
+        let pct = model.batteryPct
+        let alerts = model.notificationCount
+
+        if let pct {
+            if model.isCharging {
+                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%")
+            }
+            if alerts > 0 {
+                return Style(symbol: "iphone", title: "\(alerts)")
+            }
+            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%")
+        }
+
+        if model.isCharging {
+            return Style(symbol: "battery.100percent.bolt", title: nil)
+        }
+
+        return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)
+    }
+
+    /// Closest valid SF Symbol for a battery percentage.
+    private static func batterySymbol(for pct: Int, charging: Bool) -> String {
+        if charging {
+            return "battery.100percent.bolt"
+        }
+        switch pct {
+        case 0..<13:   return "battery.0percent"
+        case 13..<38:  return "battery.25percent"
+        case 38..<63:  return "battery.50percent"
+        case 63..<88:  return "battery.75percent"
+        default:       return "battery.100percent"
+        }
     }
 }

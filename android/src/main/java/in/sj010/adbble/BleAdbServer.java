@@ -57,9 +57,11 @@ public class BleAdbServer {
     private boolean isScanning = false;
     private Runnable stopBurstRunnable;
 
-    /** Callback invoked when a Mac probe BLE packet is received. */
+    /** Callback invoked when a Mac probe BLE packet is received.
+     * The Mac advertises its computer name alongside the probe UUID; it is empty
+     * when the scan record carried none. */
     public interface OnProbeReceivedListener {
-        void onProbeReceived();
+        void onProbeReceived(String deviceName);
     }
     private OnProbeReceivedListener probeListener;
 
@@ -71,7 +73,11 @@ public class BleAdbServer {
     public BleAdbServer(Context context) {
         this.context = context;
         this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
-        this.bluetoothAdapter = bluetoothManager != null ? bluetoothManager.getAdapter() : null;
+        this.bluetoothAdapter = bluetoothManager != null ? bluetoothManager.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+    }
+
+    private BluetoothAdapter getAdapter() {
+        return bluetoothManager != null ? bluetoothManager.getAdapter() : BluetoothAdapter.getDefaultAdapter();
     }
 
     /**
@@ -99,15 +105,19 @@ public class BleAdbServer {
      * Starts scanning for Mac probe advertisement packets (UUID 0xADB2).
      */
     public synchronized void startListeningForProbes() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
+        BluetoothAdapter adapter = getAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
             Log.e(TAG, "Bluetooth not available");
+            isScanning = false;
             return;
         }
-        if (isScanning) return;
+        if (isScanning && scanner != null) return;
+        isScanning = false;
 
-        scanner = bluetoothAdapter.getBluetoothLeScanner();
+        scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) {
-            Log.e(TAG, "BluetoothLeScanner not available");
+            Log.e(TAG, "BluetoothLeScanner not available, retrying in 1s");
+            handler.postDelayed(this::startListeningForProbes, 1000);
             return;
         }
 
@@ -116,8 +126,6 @@ public class BleAdbServer {
         filters.add(new ScanFilter.Builder().setServiceUuid(PARCEL_PROBE_UUID).build());
         // Filter by 16-bit UUID (0xADB2)
         filters.add(new ScanFilter.Builder().setServiceUuid(ParcelUuid.fromString("0000ADB2-0000-1000-8000-00805F9B34FB")).build());
-        // Filter by local name
-        filters.add(new ScanFilter.Builder().setDeviceName("ADB_PROBE").build());
 
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
@@ -140,9 +148,10 @@ public class BleAdbServer {
             try {
                 scanner.stopScan(scanCallback);
             } catch (Exception ignored) {}
-            isScanning = false;
-            Log.i(TAG, "BLE listening stopped");
         }
+        isScanning = false;
+        scanner = null;
+        Log.i(TAG, "BLE listening stopped");
     }
 
     /**
@@ -151,15 +160,14 @@ public class BleAdbServer {
      * @param durationMs Duration of active advertising in milliseconds
      */
     public synchronized void burstAdvertise(long durationMs) {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) return;
+        BluetoothAdapter adapter = getAdapter();
+        if (adapter == null || !adapter.isEnabled()) return;
         if (currentPort <= 0) {
             Log.w(TAG, "Port not ready, skip burst");
             return;
         }
 
-        if (advertiser == null) {
-            advertiser = bluetoothAdapter.getBluetoothLeAdvertiser();
-        }
+        advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {
             Log.e(TAG, "BluetoothLeAdvertiser not supported");
             return;
@@ -204,21 +212,35 @@ public class BleAdbServer {
             Log.e(TAG, "Error starting burst advertising", t);
         }
 
-        stopBurstRunnable = () -> stopAdvertising();
+        stopBurstRunnable = () -> {
+            stopAdvertising();
+            if (context != null) {
+                AdbTileService.requestListeningState(context);
+            }
+        };
         handler.postDelayed(stopBurstRunnable, durationMs);
+    }
+
+    public synchronized boolean isAdvertising() {
+        return isAdvertising;
     }
 
     /**
      * Immediately stops active BLE advertisement.
      */
     public synchronized void stopAdvertising() {
+        if (stopBurstRunnable != null) {
+            handler.removeCallbacks(stopBurstRunnable);
+            stopBurstRunnable = null;
+        }
         if (advertiser != null && isAdvertising) {
             try {
                 advertiser.stopAdvertising(advertiseCallback);
             } catch (Exception ignored) {}
-            isAdvertising = false;
-            Log.i(TAG, "BLE burst advertising stopped");
         }
+        isAdvertising = false;
+        advertiser = null;
+        Log.i(TAG, "BLE burst advertising stopped");
     }
 
     /**
@@ -232,9 +254,10 @@ public class BleAdbServer {
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
-            Log.i(TAG, "PROBE DETECTED FROM MAC!");
+            String name = advertisedName(result);
+            Log.i(TAG, "PROBE DETECTED FROM MAC: " + name);
             if (probeListener != null) {
-                probeListener.onProbeReceived();
+                probeListener.onProbeReceived(name);
             } else {
                 burstAdvertise(5000);
             }
@@ -259,6 +282,19 @@ public class BleAdbServer {
             isAdvertising = false;
         }
     };
+
+    /** The Mac's advertised computer name, or "" when the scan record has none. */
+    private static String advertisedName(ScanResult result) {
+        ScanRecord record = result.getScanRecord();
+        String name = record != null ? record.getDeviceName() : null;
+        if ((name == null || name.trim().isEmpty()) && result.getDevice() != null) {
+            try {
+                name = result.getDevice().getName();
+            } catch (SecurityException ignored) {
+            }
+        }
+        return name != null ? name.trim() : "";
+    }
 
     /**
      * Serializes an IPv4 address and port into a 6-byte payload.

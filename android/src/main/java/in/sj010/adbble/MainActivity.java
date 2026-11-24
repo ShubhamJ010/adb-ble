@@ -4,42 +4,30 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.IBinder;
-import android.util.Log;
-import rikka.shizuku.Shizuku;
 
 /**
- * Bootstrap activity that binds to Shizuku and launches {@link AdbPortService}.
+ * Bootstrap activity that launches {@link AdbPortService}.
  * Automatically finishes itself immediately after starting the foreground service.
  */
 public class MainActivity extends Activity {
-    private static final String TAG = "AdbMainActivity";
-
-    private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> {
-        Log.i(TAG, "Shizuku binder received!");
-        startAdbService();
-        finish();
-    };
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
-        if (Shizuku.pingBinder()) {
-            startAdbService();
+        if (getIntent() != null && getIntent().getBooleanExtra("restart", false)) {
+            AdbPortService.forceStopAndRestart(this);
             finish();
             return;
         }
+        startAdbService();
+        finish();
+    }
 
-        try {
-            IBinder binder = Shizuku.getBinder();
-            if (binder != null) {
-                startAdbService();
-                finish();
-                return;
-            }
-        } catch (Throwable ignored) {}
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!isFinishing()) {
+            finish();
+        }
     }
 
     private void startAdbService() {
@@ -49,11 +37,5 @@ public class MainActivity extends Activity {
         } else {
             startService(intent);
         }
-    }
-
-    @Override
-    protected void onDestroy() {
-        Shizuku.removeBinderReceivedListener(binderReceivedListener);
-        super.onDestroy();
     }
 }

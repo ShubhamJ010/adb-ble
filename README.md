@@ -12,7 +12,7 @@ sequenceDiagram
     participant A as adb binary
 
     Note over M,P: 1. ADB Pairing & Connect
-    M->>P: BLE Probe (0xADB2 "ADB_PROBE")
+    M->>P: BLE Probe (0xADB2, Mac computer name)
     P->>S: Check adb_wifi_enabled (wake if off)
     P->>S: Query /proc/net/tcp6 for listening port
     S-->>P: IP: 192.168.1.80, Port: 41929
@@ -20,7 +20,7 @@ sequenceDiagram
     M->>A: adb connect 192.168.1.80:41929
     A-->>M: connected to 192.168.1.80:41929
 
-    Note over M,P: 2. Clipboard Sync (GATT 0xCB00)
+    Note over M,P: 2. Clipboard Sync (GATT ADBB…CB00)
     M->>P: Connect GATT
     P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
     M->>P: Write CB03 (Mac copy -> Phone pasteboard via Shizuku)
@@ -47,7 +47,7 @@ graph TD
         Tile["AdbTileService (Quick Settings)"]
         Service["AdbPortService (Foreground Service)"]
         BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
-        GATT["BleClipboardServer (GATT 0xCB00)"]
+        GATT["BleClipboardServer (GATT ADBB…CB00)"]
         ClipMon["ClipboardMonitor (Shizuku Hook)"]
         ClipHist["ClipboardHistory (RAM Ring Buffer)"]
 
@@ -60,7 +60,7 @@ graph TD
     end
 
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT CB01 (Read/Notify), CB03 (Write)"| GATT
+    BLE_Mac <-->|"GATT ADBB…CB00: CB01 (Read/Notify), CB02 (Read), CB03 (Write)"| GATT
     ADB_Run -.->|"TCP Socket Connection"| Android
 ```
 
@@ -70,13 +70,19 @@ graph TD
 
 | Type | Direction | Identifier | Payload | Notes |
 |------|-----------|------------|---------|-------|
-| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, name `ADB_PROBE`. Broadcast by Mac. |
+| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, with the Mac's computer name as the local name (clamped to 20 UTF-8 bytes so the legacy advertisement still fits). |
 | **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. |
-| **Latest Clip** | Phone <-> Mac | `0xCB01` | UTF-8 String | Read or notify on phone clipboard copy. |
-| **History** | Phone -> Mac | `0xCB02` | Newline-delimited text | Read top 10 recent items from phone RAM buffer. |
-| **Write Clip** | Mac -> Phone | `0xCB03` | UTF-8 String | Write with response. Phone sets primary clip via Shizuku shell. |
+| **Latest Clip** | Phone -> Mac | `ADBB0000-CB01-4400-8000-ADB0CB000001` | UTF-8 String | Read, or notify on phone clipboard copy once the `0x2902` CCCD is subscribed. Truncated to 500 bytes with `…`. |
+| **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from the phone RAM buffer, each truncated to 500 bytes with `…`. Long reads honour offset requests. |
+| **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long (prepared) writes are assembled per device. Phone sets its primary clip via Shizuku shell, appends to history, and stages the clip for handover. |
+
+All three characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
 
 Circular sync loops are prevented through in-memory deduplication on both platforms.
+
+Handover is behaviour on the Write Clip path, not a separate characteristic: the phone stages the last clip it received over `CB03` and posts a "From Mac" notification when the Mac disconnects or sleeps. A link that arrives while the Mac link is live is surfaced immediately, and is tappable.
+
+The GATT service is unauthenticated: any central that connects can write `CB03`. The bridge assumes a trusted nearby device and ships no pairing or auth layer.
 
 ---
 
@@ -95,7 +101,7 @@ Circular sync loops are prevented through in-memory deduplication on both platfo
 │           ├── AdbPortService.java       # Silent foreground daemon
 │           ├── AdbTileService.java       # Quick Settings tile (shows port)
 │           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (0xCB00)
+│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00)
 │           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
 │           ├── ClipboardMonitor.java     # Shizuku clipboard hook
 │           └── MainActivity.java         # Bootstrap activity
@@ -183,15 +189,43 @@ Everything is accessible from the menubar icon popover:
   - One-click `Connect ADB` (⌘K) action that smoothly animates into green `✓ Connected` tick.
   - Direct disconnect/reconnect control.
 - **📋 Clipboard Tab**:
-  - `Pull to Mac`: Fetches phone clipboard (`CB01`) to local pasteboard.
-  - `Push to Phone`: Sends local pasteboard to phone (`CB03`).
-  - `Live Auto-Sync`: Background two-way pasteboard synchronization.
-  - `History`: Reads top 10 in-memory items (`CB02`) with individual copy buttons.
+  - Two minimal Liquid Glass buttons with SF Symbols only — `Pull` (`arrow.down.doc.fill`, phone → Mac) and `Push` (`arrow.up.doc.fill`, Mac → phone). No labels, just a tiny subtext under each symbol.
+  - Smart mode is **off by default**: nothing moves until you tap Pull or Push, exactly as before.
+  - When Smart mode is on, a `Smart mode is on` subtext appears below the buttons.
+  - Dynamic entry cards, one per clipboard entry (`×N` count in the header). Long clips truncate to two lines with an ellipsis.
+  - The newest entry sits above the scrolling history container, unnumbered and marked with a `heart.text.clipboard.fill` symbol on the right. It is visually prominent with a static white glow and drop shadow — no animation or gradients.
+  - History cards are numbered and carry an interactive copy button that copies that entry to the Mac pasteboard, animating the symbol to a `checkmark.seal.fill` (`.symbolEffect(.replace)`).
+  - **Link cards**: history entries that are `http(s)` URLs render with a parsed title (the humanised last path segment, otherwise the site name) and the link itself as small subtext below. Safari becomes the primary action, with the copy button next to it.
+  - **Pull to refresh**: two-finger pull down anywhere in the popover. Nothing reloads mid-pull — the ring fills and the label turns into “Release to refresh”; the refresh starts only when you let go past the threshold (`CB02`). A half-finished pull springs back, and the indicator floats above the list (arrow → spinner → gone). Refreshed cards animate in with a short spring and a slight stagger.
 - **⚙ Settings Tab**:
   - Auto-connect when phone answers probe.
   - Probe timeout stepper (2s to 15s).
+  - **Handover** — on Mac sleep, pushes your last copy to the phone and asks the Android app to post it as a notification; on wake, shows the phone's latest copy as a Mac notification.
+  - **Notify Clipboard Changes** — independent of handover: a Mac notification every time the clipboard changes on the Mac or on the phone. Alert-only, it never moves clipboard data by itself.
   - Launch at login toggle (`SMAppService`).
-  - Bluetooth radio and GATT connection status indicators.
+  - `Smart Auto Sync Clipboard` — single bi-directional toggle (replaces the old clipboard-tab `Live Auto-Sync (2-Way)` and the temporary standalone always-on toggle). Always-on link policy, see below.
+  - Bluetooth radio, GATT connection, smart link phase and last-sync indicators.
+
+## Smart Clipboard
+
+### Smart Auto Sync Clipboard
+
+The bi-directional toggle moved from the Clipboard tab into **Settings** and was renamed. When enabled, phone clipboard notifications (`CB01` notify) are pushed straight into the Mac pasteboard and Mac pasteboard changes are written back to the phone (`CB03`). Loop prevention is unchanged: both sides de-duplicate the last known value. The same toggle also owns the always-on link policy below — there is only one smart switch.
+
+When Smart mode is on, the Clipboard tab shows a small `Smart mode is on` subtext under the glass buttons, plus the live link state.
+
+### Always-on link policy
+
+While Smart Auto Sync is enabled:
+
+| Situation | Behaviour |
+|-----------|-----------|
+| **At desk** | GATT stays connected 24/7 — instant two-way sync, no polling. |
+| **Walk away** | Link drop is detected, aggressive scanning stops. Reconnect back-off: **5s → 30s → sleep**. |
+| **Phone returns** | The next back-off probe (or a manual Pull/Push) re-establishes the link. |
+| **Mac wake / unlock** | `NSWorkspace` screen-wake, system-wake and session-active notifications trigger a quiet quick probe (~4s) for an instant relink. |
+
+While sleeping, no BLE scanning happens, so the radio and battery stay quiet until the Mac wakes or you sync manually. All probes used by always-on are quiet: failures advance the back-off instead of raising a timeout error. Settings shows the current phase (`linked · 24/7`, `retry in Ns`, `sleeping · wake Mac to relink`).
 - **Diagnostics**:
   - Silent background persistence to `~/Library/Logs/AdbBle/app.log` and Apple Unified Log (`OSLog`).
-  - Standard `About` window and `Quit` (⌘Q).
+  - Boxed `power` quit control at the right end of the title row (⌘Q).

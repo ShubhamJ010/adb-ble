@@ -7,6 +7,8 @@ protocol AdbRunning {
     func isDeviceConnected(endpoint: Endpoint) async -> Bool
     func getConnectedEndpoints() async -> [Endpoint]
     func fetchDeviceName(endpoint: Endpoint) async -> String?
+    func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics?
+    func clearAllNotifications(endpoint: Endpoint) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -15,6 +17,7 @@ struct AdbRunner: AdbRunning {
     enum AdbError: LocalizedError {
         case notFound
         case failed(String)
+        case timedOut
 
         var errorDescription: String? {
             switch self {
@@ -22,9 +25,14 @@ struct AdbRunner: AdbRunning {
                 return "adb not found — install platform-tools or set $ADB"
             case .failed(let output):
                 return output.isEmpty ? "adb failed" : output
+            case .timedOut:
+                return "adb timed out — device stopped responding"
             }
         }
     }
+
+    /// One roundtrip: battery + sound profile + notification records.
+    private static let metricsCommand = "dumpsys battery; echo \"---ADBBLE_RINGER---\"; settings get global mode_ringer; echo \"---ADBBLE_NOTIF---\"; dumpsys notification --noredact | grep \"NotificationRecord(\" || true"
 
     private let executable: String?
 
@@ -141,12 +149,48 @@ struct AdbRunner: AdbRunning {
         return nil
     }
 
-    private func run(_ arguments: [String]) async throws -> String {
+    func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics? {
+        guard let output = try? await run(["-s", endpoint.address, "shell", Self.metricsCommand]) else {
+            return nil
+        }
+        return DeviceMetricsParser().parse(output)
+    }
+
+    /// Dismisses every notification on the phone via the notification service.
+    func clearAllNotifications(endpoint: Endpoint) async throws -> String {
+        let output = try await run(["-s", endpoint.address, "shell", "service call notification 1"])
+        // `service call` exits 0 even when the binder call throws, so the failure
+        // is only visible in the parcel text.
+        let lower = output.lowercased()
+        if lower.contains("exception") || lower.contains("error") {
+            throw AdbError.failed(output)
+        }
+        return output
+    }
+
+    /// Ensures exactly one continuation resume, whichever fires first: the
+    /// process exiting or the deadline.
+    private final class RunLatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+
+        func finish() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+
+    /// Runs `adb` with a deadline; a wedged device can otherwise hang a call forever.
+    private func run(_ arguments: [String], timeout: TimeInterval = 10) async throws -> String {
         guard let executable else { throw AdbError.notFound }
 
         return try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let pipe = Pipe()
+            let latch = RunLatch()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
             process.standardOutput = pipe
@@ -157,6 +201,7 @@ struct AdbRunner: AdbRunning {
             process.environment = environment
 
             process.terminationHandler = { process in
+                guard latch.finish() else { return }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 let output = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,7 +215,16 @@ struct AdbRunner: AdbRunning {
             do {
                 try process.run()
             } catch {
-                continuation.resume(throwing: error)
+                if latch.finish() {
+                    continuation.resume(throwing: error)
+                }
+                return
+            }
+
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                guard latch.finish() else { return }
+                if process.isRunning { process.terminate() }
+                continuation.resume(throwing: AdbError.timedOut)
             }
         }
     }

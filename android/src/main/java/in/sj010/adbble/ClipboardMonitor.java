@@ -62,24 +62,12 @@ public class ClipboardMonitor {
                 shizukuClipboardService = asInterface.invoke(null, new rikka.shizuku.ShizukuBinderWrapper(baseBinder));
                 Log.i(TAG, "Created shizukuClipboardService: " + shizukuClipboardService);
 
-                Class<?> iface = null;
-                for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
-                    if (c.getName().contains("IClipboard")) {
-                        iface = c;
-                        break;
-                    }
-                }
+                Class<?> iface = clipboardInterface();
                 if (iface == null) {
                     Log.e(TAG, "IClipboard interface not found");
                     return;
                 }
-
-                for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
-                    if ("getPrimaryClip".equals(m.getName())) {
-                        getPrimaryClipMethod = m;
-                        break;
-                    }
-                }
+                getPrimaryClipMethod = findMethod(iface, "getPrimaryClip");
 
                 // Register listener via Shizuku shell identity
                 Class<?> listenerIface = Class.forName("android.content.IOnPrimaryClipChangedListener", true, Context.class.getClassLoader());
@@ -141,6 +129,28 @@ public class ClipboardMonitor {
         Log.i(TAG, "Clipboard monitor stopped");
     }
 
+    private volatile String lastPushedFromMac = null;
+
+    /** The `IClipboard` interface exposed by the Shizuku clipboard binder, if bound. */
+    private Class<?> clipboardInterface() {
+        if (shizukuClipboardService == null) return null;
+        for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
+            if (c.getName().contains("IClipboard")) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    private static java.lang.reflect.Method findMethod(Class<?> iface, String name) {
+        for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
+            if (name.equals(m.getName())) {
+                return m;
+            }
+        }
+        return null;
+    }
+
     private void checkAndReadClipboardViaShizuku() {
         long now = System.currentTimeMillis();
         if (now - lastClipTime < DEBOUNCE_MS) {
@@ -162,6 +172,13 @@ public class ClipboardMonitor {
                 CharSequence text = clip.getItemAt(0).coerceToText(context);
                 if (text != null && text.length() > 0) {
                     String str = text.toString();
+                    // Only the change right after a Mac push can be that push's echo.
+                    String echo = lastPushedFromMac;
+                    lastPushedFromMac = null;
+                    if (echo != null && str.trim().equals(echo)) {
+                        Log.i(TAG, "Skipping echo of clip pushed from Mac");
+                        return;
+                    }
                     if (history.push(str)) {
                         Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
                                 (str.length() > 30 ? str.substring(0, 30) + "..." : str));
@@ -178,7 +195,7 @@ public class ClipboardMonitor {
 
     public void setClipboardText(String text) {
         if (text == null || text.trim().isEmpty()) return;
-        history.push(text);
+        lastPushedFromMac = text.trim();
 
         new Thread(() -> {
             if (shizukuClipboardService == null) {
@@ -187,21 +204,8 @@ public class ClipboardMonitor {
             }
             try {
                 if (cachedSetPrimaryClipMethod == null) {
-                    Class<?> iface = null;
-                    for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
-                        if (c.getName().contains("IClipboard")) {
-                            iface = c;
-                            break;
-                        }
-                    }
-                    if (iface != null) {
-                        for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
-                            if ("setPrimaryClip".equals(m.getName())) {
-                                cachedSetPrimaryClipMethod = m;
-                                break;
-                            }
-                        }
-                    }
+                    Class<?> iface = clipboardInterface();
+                    cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
                 }
 
                 if (cachedSetPrimaryClipMethod == null) return;

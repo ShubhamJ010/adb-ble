@@ -1,52 +1,173 @@
+import AppKit
+import Observation
 import SwiftUI
 
 /// Popover menu bar UI with tabbed layout: [ ⚡ ADB ]  [ 📋 Clipboard ]  [ ⚙ Settings ]
 struct MenuBarView: View {
     @Bindable var model: AppModel
+    @State private var swipe = SwipeRefreshGate()
+    @State private var isOverHistory = false
+    @State private var historyScroll: NSScrollView?
+    /// One-shot highlight on the auto-sync lane when a clip arrives.
+    @State private var syncFlash = false
+
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            statusBanner
+                .animation(.easeInOut(duration: 0.22), value: showsStatusBanner)
             tabSelector
-            Divider()
             tabContent
-            Divider()
-            footer
+                .id(model.selectedTab)
+                // Fade the incoming tab in; the outgoing one leaves immediately so
+                // the popover never flashes the height of both tabs at once.
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
+                    removal: .identity
+                ))
         }
         .padding(14)
         .frame(width: 340)
+        .animation(.easeInOut(duration: 0.18), value: model.selectedTab)
+    }
+
+    // MARK: - Status Banner
+
+    /// Every state that shows or hides the banner, so one animation covers all of them.
+    private var showsStatusBanner: Bool {
+        !model.bluetoothOK || (model.isSmartAutoSync && !model.isGattConnected)
+    }
+
+    @ViewBuilder
+    private var statusBanner: some View {
+        if !model.bluetoothOK {
+            HStack(spacing: 8) {
+                Image(systemName: "bluetooth.slash")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Mac Bluetooth is Off")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Turn on to connect phone")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.3), lineWidth: 1))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        } else if model.isSmartAutoSync && !model.isGattConnected {
+            HStack(spacing: 8) {
+                Image(systemName: model.smartLinkPhase == .reconnecting ? "arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.smartLinkPhase == .reconnecting ? "Reconnecting…" : "Sync Paused")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(model.smartLinkText)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Reconnect") {
+                    model.forceReconnectSmartLink()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
     }
 
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("ADB BLE").font(.headline)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.deviceName ?? "ADB BLE")
+                    .font(.system(size: 16, weight: .bold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(model.statusText)
-                    .font(.caption)
+                    .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer()
-            HStack(spacing: 6) {
-                if model.isGattConnected {
-                    Image(systemName: "link")
-                        .foregroundStyle(Color.green)
-                        .help("Phone GATT Connected")
+            Spacer(minLength: 6)
+            HStack(spacing: 8) {
+                if !model.bluetoothOK {
+                    Image(systemName: "bluetooth.slash")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.red)
+                        .help("Mac Bluetooth is off")
+                } else if model.isGattConnected {
+                    gattConnectedIcon
+                } else if model.isSmartAutoSync {
+                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .help("Phone Bluetooth disconnected")
                 }
-                Image(systemName: model.bluetoothOK ? "bluetooth" : "bluetooth.slash")
-                    .foregroundStyle(model.bluetoothOK ? Color.accentColor : .secondary)
+                quitButton
             }
+        }
+        .animation(.easeInOut(duration: 0.45), value: model.isGattConnected)
+    }
+
+    /// Successful GATT link: dotted checkmark that draws itself in.
+    @ViewBuilder
+    private var gattConnectedIcon: some View {
+        if #available(macOS 26.0, *) {
+            Image(systemName: "checkmark.circle.dotted")
+                .transition(.symbolEffect(.drawOn))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.green)
+                .frame(width: 26, height: 26)
+                .help("Phone Bluetooth Connected")
+        } else {
+            Image(systemName: "checkmark.circle.dotted")
+                .transition(.opacity)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.green)
+                .frame(width: 26, height: 26)
+                .help("Phone Bluetooth Connected")
         }
     }
 
-    private var statusColor: Color {
-        if model.isProbing { return .orange }
-        return model.endpoint == nil ? .secondary : .green
+    /// Boxed quit control at the far right of the title row.
+    private var quitButton: some View {
+        Button { NSApp.terminate(nil) } label: {
+            Image(systemName: "power")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.07))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("q", modifiers: .command)
+        .help("Quit")
     }
 
     // MARK: - Tabs
@@ -77,55 +198,12 @@ struct MenuBarView: View {
 
     private var deviceTab: some View {
         VStack(spacing: 12) {
-            // Device Card
-            VStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(model.isAdbConnected ? Color.green.opacity(0.12) : Color.accentColor.opacity(0.12))
-                        .frame(width: 48, height: 48)
+            // Live telemetry: battery, sound profile, notifications.
+            telemetryCard
 
-                    Image(systemName: "iphone.gen3")
-                        .font(.system(size: 24))
-                        .foregroundStyle(model.isAdbConnected ? Color.green : Color.accentColor)
-                }
-                .padding(.top, 2)
-
-                // Device Name
-                Text(model.deviceName ?? (model.endpoint != nil ? "Android Device" : (model.isProbing ? "Searching for phone…" : "No Device Discovered")))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                // Status Subtext
-                Text(model.isAdbConnected ? "Wireless ADB Connected" : "Wireless Debugging")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                // Discovered Endpoint Badge
-                if let endpoint = model.endpoint {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(model.isAdbConnected ? Color.green : Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(endpoint.address)
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                        if let rssi = model.rssi {
-                            Text("· \(rssi) dBm")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.05), in: Capsule())
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            // Discovery strip: stands in for the old device card while no
+            // device is connected, then collapses away once connected.
+            discoveryStrip
 
             // Action Button: Connect ADB -> Animates to Green Tick
             if model.isAdbConnected {
@@ -138,12 +216,13 @@ struct MenuBarView: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12.5, weight: .bold))
                         Text("Connected")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(Color.green, in: RoundedRectangle(cornerRadius: 7))
+                    .frame(height: 34)
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .transition(.scale.combined(with: .opacity))
@@ -169,17 +248,21 @@ struct MenuBarView: View {
                         }
                     }
                 } label: {
+                    // Explicit blue fill with a white label: the system prominent
+                    // style was drawing the fill without a visible title.
                     HStack(spacing: 6) {
                         Image(systemName: "bolt.fill")
-                            .font(.system(size: 12))
+                            .font(.system(size: 12, weight: .semibold))
                         Text("Connect ADB")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                     }
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
+                    .frame(height: 34)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.plain)
                 .keyboardShortcut("k", modifiers: .command)
                 .transition(.scale.combined(with: .opacity))
             }
@@ -192,181 +275,1239 @@ struct MenuBarView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: model.isAdbConnected)
+        .onAppear { model.refreshDeviceMetrics() }
+    }
+
+    // MARK: - Discovery strip
+
+    /// Shown only while nothing is connected: reports the scan result so the
+    /// device-info space still says whether a phone answered the probe.
+    @ViewBuilder
+    private var discoveryStrip: some View {
+        if !model.isAdbConnected {
+            HStack(spacing: 9) {
+                Image(systemName: discoveryIcon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(discoveryTint)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        discoveryTint.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(discoveryTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Text(discoverySubtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                if model.isProbing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            .transition(.opacity)
+        }
+    }
+
+    private var discoveryIcon: String {
+        if model.isProbing { return "dot.radiowaves.left.and.right" }
+        return model.endpoint == nil ? "iphone.slash" : "iphone.gen3"
+    }
+
+    private var discoveryTint: Color {
+        if model.isProbing { return .orange }
+        return model.endpoint == nil ? .secondary : .green
+    }
+
+    private var discoveryTitle: String {
+        if model.isProbing { return "Scanning for phone…" }
+        if model.endpoint != nil { return model.deviceName ?? "Device found" }
+        return "No device found"
+    }
+
+    private var discoverySubtitle: String {
+        if let endpoint = model.endpoint {
+            if let rssi = model.rssi {
+                return "\(endpoint.address) · \(rssi) dBm"
+            }
+            return endpoint.address
+        }
+        return model.isProbing
+            ? "Phone accepted the probe scan"
+            : "Tap Connect ADB to scan"
+    }
+
+    // MARK: - Device telemetry
+
+    /// Big battery readout on the left, sound-profile symbols on the right,
+    /// then a code-styled notification count with the clear button beside it.
+    private var telemetryCard: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 1) {
+                        Text(model.batteryPct.map(String.init) ?? "—")
+                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.snappy(duration: 0.3), value: model.batteryPct)
+                            .foregroundStyle(model.batteryPct == nil ? Color.secondary : Color.primary)
+                        Text("%")
+                            .font(.system(size: 18, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Label(
+                        model.isCharging ? "Charging" : "On battery",
+                        systemImage: model.isCharging ? "bolt.fill" : "battery.100percent"
+                    )
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(model.isCharging ? Color.green : Color.secondary)
+                }
+
+                Spacer(minLength: 0)
+
+                soundProfileSymbol
+            }
+
+            HStack(spacing: 8) {
+                notificationCountBox
+                clearNotificationsButton
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// SF Symbol for the phone's current sound profile.
+    private var soundProfileSymbol: some View {
+        VStack(spacing: 3) {
+            Image(systemName: soundProfileIcon)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(soundProfileTint)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 34, height: 34)
+                .background(soundProfileTint.opacity(0.12), in: Circle())
+                .help(soundProfileLabel)
+
+            Text(soundProfileLabel)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    private var soundProfileIcon: String {
+        switch model.ringerMode {
+        case .normal:  return "speaker.wave.2.fill"
+        case .vibrate: return "iphone.radiowaves.left.and.right"
+        case .silent:  return "speaker.slash.fill"
+        case .none:    return "speaker.wave.2"
+        }
+    }
+
+    private var soundProfileLabel: String {
+        switch model.ringerMode {
+        case .normal:  return "Ring"
+        case .vibrate: return "Vibrate"
+        case .silent:  return "Silent"
+        case .none:    return "Sound"
+        }
+    }
+
+    private var soundProfileTint: Color {
+        switch model.ringerMode {
+        case .normal:  return .green
+        case .vibrate: return .indigo
+        case .silent:  return .orange
+        case .none:    return .secondary
+        }
+    }
+
+    /// Rectangular, code-styled notification counter.
+    private var notificationCountBox: some View {
+        HStack(spacing: 7) {
+            Image(systemName: model.notificationCount > 0 ? "bell.badge.fill" : "bell")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(model.notificationCount > 0 ? Color.orange : Color.secondary)
+
+            Text(model.isAdbConnected ? "\(model.notificationCount)" : "—")
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.3), value: model.notificationCount)
+                .foregroundStyle(.primary)
+
+            Text("NOTIFICATIONS")
+                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08))
+        )
+    }
+
+    /// Square clear button: dismisses every notification on the phone.
+    private var clearNotificationsButton: some View {
+        Button { model.clearNotifications() } label: {
+            Group {
+                if model.isClearingNotifications {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: "bell.slash.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundStyle(Color.orange)
+            .frame(width: 34, height: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.orange.opacity(0.12))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.22))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.isAdbConnected || model.isClearingNotifications)
+        .opacity(model.isAdbConnected ? 1 : 0.45)
+        .help("Clear all notifications on the phone")
     }
 
     // MARK: - Tab 2: Clipboard
 
     private var clipboardTab: some View {
         VStack(alignment: .leading, spacing: 9) {
-            // Latest Phone Clip Display
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Phone Clipboard").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if model.isClipOperating {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-                }
-                ScrollView {
-                    Text(model.phoneClipboard.isEmpty ? "(Empty or not fetched yet)" : model.phoneClipboard)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(model.phoneClipboard.isEmpty ? .secondary : .primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(5)
-                }
-                .frame(height: 48)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+            if model.isSmartAutoSync {
+                autoSyncDeck
+                    .transition(.opacity)
+            } else {
+                clipActionDeck
+                    .transition(.opacity)
             }
 
-            // Action Buttons: Pull & Push
-            HStack(spacing: 8) {
-                Button {
-                    model.pullClipboard()
-                } label: {
-                    Label("Pull to Mac", systemImage: "arrow.down.doc.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                Button {
-                    model.pushClipboard()
-                } label: {
-                    Label("Push to Phone", systemImage: "arrow.up.doc.fill")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .controlSize(.small)
-            .disabled(!model.bluetoothOK || model.isClipOperating)
+            clipEntryList
+        }
+        .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
+        .onAppear { startSwipeMonitor() }
+        .onDisappear { stopSwipeMonitor() }
+    }
 
-            // Live Sync Toggle
-            Toggle(isOn: Binding(
-                get: { model.isClipWatching },
-                set: { _ in model.toggleClipWatch() }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Live Auto-Sync (2-Way)")
-                        .font(.callout)
-                    Text(model.isClipWatching ? "Active · \(model.clipSyncCount) synced" : "Background pasteboard bridge")
+    /// Top section: two minimal glass buttons — Pull (phone → Mac) and Push (Mac → phone).
+    private var clipActionDeck: some View {
+        HStack(spacing: 10) {
+            ClipGlassButton(
+                systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
+                subtext: "Pull",
+                tint: .cyan
+            ) {
+                model.pullClipboard()
+            }
+            .help("Pull the newest phone clipboard to this Mac")
+
+            ClipGlassButton(
+                systemImage: "arrow.up.page.on.clipboard",
+                subtext: "Push",
+                tint: .indigo
+            ) {
+                model.pushClipboard()
+            }
+            .help("Push this Mac's clipboard to the phone")
+        }
+        .disabled(!model.bluetoothOK || model.isClipOperating)
+        .opacity(model.bluetoothOK ? 1 : 0.5)
+        .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
+    }
+
+    /// Composite auto-sync card: replaces Pull / Push while Smart Auto Sync is on
+    /// and carries the live link status. The Mac ⇄ phone lane fills the row and
+    /// reacts to the link instead of showing a spinner.
+    private var autoSyncDeck: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Auto Sync")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(model.smartLinkText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: model.smartLinkText)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 7) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help("This Mac")
+
+                SyncFlowLane(
+                    tint: autoSyncTint,
+                    isLive: model.isGattConnected,
+                    isFlashing: syncFlash
+                )
+
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(autoSyncTint)
+                    .help(model.deviceName ?? "Phone")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .background(
+            Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
+        )
+        .onChange(of: model.clipSyncCount) { _, _ in
+            // A clip just arrived from the phone: flash the lane briefly.
+            withAnimation(.easeOut(duration: 0.18)) { syncFlash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                withAnimation(.easeOut(duration: 0.35)) { syncFlash = false }
+            }
+        }
+        .help("Auto Sync is on — links and clips move both ways automatically")
+    }
+
+    private var autoSyncTint: Color {
+        switch model.smartLinkPhase {
+        case .connected:    return .green
+        case .reconnecting: return .orange
+        case .sleeping, .off: return .secondary
+        }
+    }
+
+    private var clipEntryList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Clipboard Entries")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !model.clipboardEntries.isEmpty {
+                    Text("×\(model.clipboardEntries.count)")
+                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Label("pull to refresh", systemImage: "arrow.down")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if model.clipboardEntries.isEmpty {
+                VStack(spacing: 4) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.tertiary)
+                    Text("No clipboard entries yet")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    Text("Pull from the phone or pull to refresh")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
                 }
-            }
-            .toggleStyle(.switch)
-            .disabled(!model.bluetoothOK)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 18)
+                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                let entries = model.clipboardEntries
+                let history = Array(entries.dropFirst())
+                let entriesKey = entries.map(\.text)
 
-            // History Section
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("History (Top 10)").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Refresh") { model.fetchClipboardHistory() }
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .disabled(!model.bluetoothOK || model.isClipOperating)
-                }
-
-                if model.clipboardHistory.isEmpty {
-                    Text("No history loaded. Click Refresh to query phone.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 8)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(zip(model.clipboardHistory.indices, model.clipboardHistory)), id: \.0) { index, item in
-                                HStack {
-                                    Text("\(index + 1). \(item)")
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Button("Copy") {
-                                        model.copyHistoryItem(item)
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .font(.caption2)
-                                }
-                                .padding(.horizontal, 4)
-                            }
+                VStack(spacing: 7) {
+                    // The newest entry sits above the scrolling history container.
+                    if let latest = entries.first {
+                        ClipEntryCard(entry: latest, isTop: true) {
+                            model.copyHistoryItem(latest.text)
                         }
-                        .padding(4)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
+                            removal: .opacity
+                        ))
                     }
-                    .frame(height: 64)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+
+                    if history.isEmpty {
+                        Text("Older clips will appear here")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 10)
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 7) {
+                                ForEach(Array(history.enumerated()), id: \.element.text) { offset, entry in
+                                    ClipEntryCard(entry: entry, isTop: false) {
+                                        model.copyHistoryItem(entry.text)
+                                    }
+                                    .transition(.opacity)
+                                    .animation(
+                                        .spring(response: 0.24, dampingFraction: 0.92)
+                                            .delay(Double(offset) * 0.012),
+                                        value: entriesKey
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 3)
+                            .background(ScrollViewLocator { historyScroll = $0 })
+                        }
+                        .frame(height: 164)
+                        .scrollIndicators(.never)
+                        .onHover { isOverHistory = $0 }
+                    }
+                }
+                .animation(.spring(response: 0.24, dampingFraction: 0.92), value: entriesKey)
+            }
+        }
+        .overlay(alignment: .top) {
+            // Floats over the list, so refreshing never shifts the cards.
+            refreshBanner
+        }
+        .overlay(alignment: .bottom) {
+            if let error = model.errorText {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .offset(y: 14)
+            }
+        }
+    }
+
+    /// Classic macOS-style pull indicator: the arrow rotates with the pull, then
+    /// becomes a spinner while the list reloads and collapses when done.
+    private var isPullIndicatorVisible: Bool {
+        swipe.pullProgress > 0 || model.isRefreshing
+    }
+
+    /// Stage wording while the gesture travels: the ring fills, the arrow turns,
+    /// and the instruction changes once the pull is far enough to release.
+    private var pullStageText: String {
+        if swipe.pullProgress >= 1 { return "Release to refresh" }
+        if swipe.pullProgress >= 0.55 { return "Keep pulling…" }
+        return "Pull to refresh"
+    }
+
+    /// While the pull runs, show what the link is actually doing. A live log
+    /// sentence stands in for "Refreshing…" until the GATT link is up.
+    private var busyStatusText: String {
+        if model.isGattConnected { return "Refreshing…" }
+        return model.logs.last?.text ?? "Connecting to phone…"
+    }
+
+    private var refreshBanner: some View {
+        HStack(spacing: 6) {
+            if model.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(busyStatusText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 240, alignment: .leading)
+                    .contentTransition(.opacity)
+            } else {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
+                    Circle()
+                        .trim(from: 0, to: swipe.pullProgress)
+                        .stroke(
+                            Color.primary.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 7, weight: .bold))
+                        .rotationEffect(.degrees(Double(swipe.pullProgress) * 180))
+                }
+                .frame(width: 14, height: 14)
+                Text(pullStageText)
+                    .contentTransition(.opacity)
+            }
+        }
+        .font(.system(size: 9, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+        .opacity(isPullIndicatorVisible ? 1 : 0)
+        .scaleEffect(isPullIndicatorVisible ? 1 : 0.9, anchor: .top)
+        .offset(y: 4 + swipe.pullProgress * 10)
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.12), value: swipe.pullProgress)
+        .animation(.spring(response: 0.26, dampingFraction: 0.9), value: isPullIndicatorVisible)
+        .animation(.easeInOut(duration: 0.2), value: model.isRefreshing)
+        .animation(.easeInOut(duration: 0.2), value: busyStatusText)
+    }
+
+    // MARK: - Two-finger pull down → release to refresh
+
+    private func startSwipeMonitor() {
+        guard swipe.monitor == nil else { return }
+        swipe.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            handleScrollEvent(event)
+            return event
+        }
+    }
+
+    private func stopSwipeMonitor() {
+        if let monitor = swipe.monitor {
+            NSEvent.removeMonitor(monitor)
+            swipe.monitor = nil
+        }
+        swipe.reset()
+    }
+
+    private func handleScrollEvent(_ event: NSEvent) {
+        guard model.selectedTab == .clipboard else { return }
+
+
+        // Inside the scrolling history, the pull only counts once the list is back at
+        // its top; anywhere else in the popover it works regardless.
+        if isOverHistory, !isAtHistoryTop() {
+            swipe.reset()
+            return
+        }
+
+        let now = Date()
+        if now.timeIntervalSince(swipe.lastEvent) > 0.4 {
+            swipe.accumulator = 0
+            swipe.armed = false
+        }
+        swipe.lastEvent = now
+
+        // Two fingers moving down resolve to a negative vertical intent in either
+        // scrolling mode (AppKit flips the sign for natural scrolling).
+        let direction: CGFloat = event.isDirectionInvertedFromDevice ? -1 : 1
+        let delta = event.scrollingDeltaY * direction
+
+        // A lift ends the gesture even when the final event carries no delta.
+        let released = event.phase == .ended
+            || event.phase == .cancelled
+            || event.momentumPhase == .began
+        if released {
+            releasePull()
+            return
+        }
+
+        if delta < 0 {
+            swipe.accumulator += delta
+            if swipe.accumulator <= -PullThreshold {
+                if !swipe.armed {
+                    // Tick once when the pull arms, so the release point is felt.
+                    haptic(.alignment)
+                }
+                swipe.armed = true
+            }
+            // Legacy wheels report no gesture phases, so silence means the user
+            // let go; phased trackpad gestures wait for the real `.ended` event.
+            if event.phase.isEmpty {
+                scheduleReleaseCheck()
+            }
+        } else if delta > 0 {
+            // Moving back up cancels the pull; refresh only ever happens on release.
+            swipe.reset()
+        }
+    }
+
+    /// Waits for the fingers to lift (or the gesture to go quiet). A pull that never
+    /// reached the threshold springs back; an armed one refreshes on release.
+    private func scheduleReleaseCheck() {
+        swipe.resetWork?.cancel()
+        // Views are structs: capture the gate and model by value, not `self` weakly.
+        let gate = swipe
+        let this = self
+        let work = DispatchWorkItem {
+            if gate.armed {
+                this.releasePull()
+            } else {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    gate.reset()
                 }
             }
         }
+        swipe.resetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+    }
+
+    /// True when the history list cannot scroll (empty or short) or is at its top.
+    private func isAtHistoryTop() -> Bool {
+        guard let scroll = historyScroll, let doc = scroll.documentView else { return true }
+        let clip = scroll.contentView
+        let scrollable = doc.frame.height > clip.frame.height + 0.5
+        return !scrollable || clip.bounds.origin.y <= 0.5
+    }
+
+    /// Refreshes on release, provided the pull reached the threshold.
+    private func releasePull() {
+        guard swipe.armed, Date().timeIntervalSince(swipe.lastFire) > 1.2 else {
+            swipe.reset()
+            return
+        }
+        swipe.lastFire = Date()
+        swipe.reset()
+        haptic(.levelChange)
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+            model.refreshClipboard()
+        }
+    }
+
+    /// Light trackpad tick; the pull gesture feels mechanical without any
+    /// visible change to the animation.
+    private func haptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 
     // MARK: - Tab 3: Settings
 
     private var settingsTab: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Auto-connect when found", isOn: $model.autoConnect)
-            HStack {
-                Text("Probe Timeout")
-                Spacer()
-                Stepper(value: $model.timeout, in: 2...15, step: 1) {
-                    Text("\(Int(model.timeout))s")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                .fixedSize()
-            }
-            Toggle(
-                "Launch at login",
-                isOn: Binding(
-                    get: { model.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                )
-            )
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Bluetooth Radio")
-                    Spacer()
-                    Circle()
-                        .fill(model.bluetoothOK ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                    Text(model.bluetoothText)
-                }
-                HStack {
-                    Text("GATT Connection")
-                    Spacer()
-                    Circle()
-                        .fill(model.isGattConnected ? Color.green : Color.secondary)
-                        .frame(width: 6, height: 6)
-                    Text(model.isGattConnected ? "connected" : "idle")
-                }
-                if let lastSync = model.lastSync {
-                    HStack {
-                        Text("Last Sync")
-                        Spacer()
-                        Text(lastSync, format: .dateTime.hour().minute().second())
-                    }
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            connectionCategory
+            clipboardCategory
+            systemCategory
+            statusCategory
         }
-        .font(.callout)
         .toggleStyle(.switch)
     }
 
-    // MARK: - Footer
+    // MARK: - Settings Categories
 
-    private var footer: some View {
-        HStack {
-            Button("About") {
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.orderFrontStandardAboutPanel(nil)
+    private var connectionCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "WIRELESS & ADB", icon: "antenna.radiowaves.left.and.right")
+            SettingCard {
+                SettingRow(
+                    title: "Auto-connect ADB",
+                    tooltip: "Automatically run adb connect to pair wirelessly when your phone's Bluetooth beacon is detected."
+                ) {
+                    Toggle("", isOn: $model.autoConnect)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Auto-connect Bluetooth",
+                    tooltip: "Automatically maintain a direct Bluetooth link with the phone when nearby for instant sync."
+                ) {
+                    Toggle("", isOn: $model.autoGattConnect)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Probe Timeout",
+                    tooltip: "Duration in seconds the Mac broadcasts and listens for the phone's beacon before timing out."
+                ) {
+                    Stepper(value: $model.timeout, in: 2...15, step: 1) {
+                        Text("\(Int(model.timeout))s")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
             }
-            Spacer()
-            Button("Quit") { NSApp.terminate(nil) }
-                .keyboardShortcut("q", modifiers: .command)
         }
-        .controlSize(.small)
+    }
+
+    private var clipboardCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "CLIPBOARD SYNC", icon: "doc.on.clipboard")
+            SettingCard {
+                SettingRow(
+                    title: "Smart Auto Sync",
+                    tooltip: "Instant two-way clipboard sync with automatic handover on sleep and wake."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isSmartAutoSync },
+                            set: { model.setSmartAutoSync($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Notify on Changes",
+                    tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isClipboardNotifyEnabled },
+                            set: { model.setClipboardNotify($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Notify on Links",
+                    tooltip: "Show domain title and Open Link button whenever a link is copied. Replaces previous link notification."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isLinkNotifyEnabled },
+                            set: { model.setLinkNotify($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private var systemCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "SYSTEM", icon: "gearshape")
+            SettingCard {
+                SettingRow(
+                    title: "Launch at Login",
+                    tooltip: "Automatically start ADB BLE in your menu bar when you log into your Mac."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.launchAtLogin },
+                            set: { model.setLaunchAtLogin($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private var statusCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "STATUS", icon: "waveform.path.ecg")
+            SettingCard {
+                HStack(spacing: 5) {
+                    Text("Bluetooth Radio")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "State of your Mac's Bluetooth adapter.")
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.bluetoothOK ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text(model.bluetoothText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
+
+                SettingDivider()
+
+                HStack(spacing: 5) {
+                    Text("Bluetooth Link")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy connection state with the phone.")
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(model.isGattConnected ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                        Text(model.isGattConnected ? "Connected" : "Disconnected")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
+
+                SettingDivider()
+
+                HStack(spacing: 5) {
+                    Text("Last Sync")
+                        .font(.system(size: 11.5, weight: .medium))
+                    HelpTooltip(tooltip: "Timestamp of the last successful Bluetooth handshake or sync.")
+                    Spacer()
+                    if let lastSync = model.lastSync {
+                        Text(lastSync, format: .dateTime.hour().minute().second())
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Never")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: 24)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+}
+
+// MARK: - Settings Helper Views
+
+private struct SettingSectionHeader: View {
+    let title: String
+    var icon: String? = nil
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            Text(title)
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.leading, 3)
+    }
+}
+
+private struct SettingCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+    }
+}
+
+private struct SettingRow<Control: View>: View {
+    let title: String
+    var tooltip: String? = nil
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+
+            if let tooltip, !tooltip.isEmpty {
+                HelpTooltip(tooltip: tooltip)
+            }
+
+            Spacer(minLength: 8)
+
+            control
+        }
+        .frame(minHeight: 27)
+        .padding(.vertical, 2)
+    }
+}
+
+private struct SettingDivider: View {
+    var body: some View {
+        Divider()
+            .opacity(0.4)
+            .padding(.vertical, 1)
+    }
+}
+
+private struct HelpTooltip: View {
+    let tooltip: String
+    @State private var isHovered = false
+
+    var body: some View {
+        Image(systemName: "questionmark.circle")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.55))
+            .contentShape(Circle())
+            .help(tooltip)
+            .onHover { isHovered = $0 }
+    }
+}
+
+// MARK: - Clipboard glass buttons
+
+/// Minimal glass surface: icon + subtext only.
+private struct ClipGlassButton: View {
+    let systemImage: String
+    let subtext: String
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .shadow(color: tint.opacity(0.35), radius: 4)
+                Text(subtext)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .modifier(GlassSurface(tint: tint))
+    }
+}
+
+private struct GlassSurface: ViewModifier {
+    let tint: Color
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular.tint(tint.opacity(0.16)).interactive(), in: shape)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(tint.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+        }
+    }
+}
+
+// MARK: - Auto-sync flow lane
+
+/// Three bobbing dots over a faint rail: a two-way data lane between the two
+/// device glyphs. Static and dim when the link is down, brighter on a sync.
+private struct SyncFlowLane: View {
+    let tint: Color
+    let isLive: Bool
+    let isFlashing: Bool
+
+    @State private var travel = false
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
+                .frame(height: 2)
+
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 3, height: 3)
+                        .opacity(isLive ? 1 : 0.35)
+                        .offset(y: isLive && travel ? -2 : 2)
+                        .animation(
+                            isLive
+                                ? .easeInOut(duration: 0.9)
+                                    .repeatForever(autoreverses: true)
+                                    .delay(Double(index) * 0.15)
+                                : .default,
+                            value: travel
+                        )
+                }
+            }
+        }
+        .frame(width: 54, height: 10)
+        .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
+        .animation(.easeOut(duration: 0.3), value: isFlashing)
+        .onAppear { travel = true }
+    }
+}
+
+// MARK: - Clipboard entry cards
+
+/// Square, high-contrast action control shared by every clipboard card so the
+/// Safari and copy affordances read as one family at a single 26pt size.
+private struct ClipCardIconButton: View {
+    let systemImage: String
+    let tint: Color
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 26, height: 26)
+                .background(
+                    tint.opacity(isHovered ? 0.2 : 0.12),
+                    in: shape
+                )
+                .overlay(shape.strokeBorder(tint.opacity(isHovered ? 0.4 : 0.22), lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .help(help)
+    }
+}
+
+private struct ClipEntryCard: View {
+    let entry: ClipEntry
+    let isTop: Bool
+    let onCopy: () -> Void
+
+    @State private var copied = false
+
+    @ViewBuilder
+    var body: some View {
+        if isTop {
+            cardBody
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture(perform: onCopy)
+        } else {
+            cardBody
+        }
+    }
+
+    private var cardBody: some View {
+        HStack(alignment: .top, spacing: 8) {
+            if !isTop {
+                Text("\(entry.index)")
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 17, height: 17)
+                    .background(Circle().fill(Color.primary.opacity(0.07)))
+            }
+
+            if linkURL != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(linkTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(entry.text)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                Text(entry.text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.primary)
+                    .padding(.top, isTop ? 1 : 0)
+            }
+
+            Spacer(minLength: 0)
+
+            // Every card carries the same 26pt action slots: Safari for links,
+            // copy for everything.
+            HStack(spacing: 6) {
+                if let url = linkURL {
+                    ClipCardIconButton(
+                        systemImage: "safari",
+                        tint: .blue,
+                        help: "Open link in Safari"
+                    ) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+
+                ClipCardIconButton(
+                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                    tint: copied ? .green : Color.primary.opacity(0.8),
+                    help: "Copy to clipboard",
+                    action: copyTapped
+                )
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+        .overlay(cardBorder)
+        .shadow(
+            color: isTop ? Color.white.opacity(0.28) : .clear,
+            radius: isTop ? 12 : 0,
+            y: isTop ? 3 : 0
+        )
+    }
+
+    // MARK: Link cards
+
+    /// History entries that are plain http(s) URLs render as link cards.
+    private var linkURL: URL? { entry.text.singleLinkURL }
+
+    /// Title parsed from the link: the humanised last path segment, else the site name.
+    private var linkTitle: String {
+        guard let url = linkURL else { return entry.text }
+        let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
+        let site = host.split(separator: ".").first.map(String.init) ?? host
+
+        let segments = url.path.split(separator: "/").map(String.init)
+        if let slug = segments.last(where: { segment in
+            let decoded = segment.removingPercentEncoding ?? segment
+            return !decoded.isEmpty && !decoded.allSatisfy(\.isNumber)
+        }) {
+            let decoded = slug.removingPercentEncoding ?? slug
+            let words = decoded
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            if words.count > 1, words.count < 60 {
+                return words.capitalized
+            }
+        }
+        return site.capitalized
+    }
+
+    private func copyTapped() {
+        onCopy()
+        withAnimation(.snappy(duration: 0.25)) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.snappy(duration: 0.25)) { copied = false }
+        }
+    }
+
+    /// The newest entry floats above the rest: plain surface lifted by a soft white
+    /// glow and drop shadow, no colour gradient.
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(
+                isTop
+                    ? AnyShapeStyle(Color.white.opacity(0.10))
+                    : AnyShapeStyle(Color.primary.opacity(0.045))
+            )
+    }
+
+    private var cardBorder: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(
+                isTop
+                    ? AnyShapeStyle(Color.white.opacity(0.5))
+                    : AnyShapeStyle(Color.primary.opacity(0.05)),
+                lineWidth: isTop ? 1.2 : 0.8
+            )
+    }
+}
+
+/// Resolves the NSScrollView behind the history list so the pull gate can read
+/// the real scroll position.
+private struct ScrollViewLocator: NSViewRepresentable {
+    let onResolve: (NSScrollView?) -> Void
+
+    final class Coordinator {
+        var resolved: NSScrollView?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { resolve(view, coordinator: coordinator) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { resolve(nsView, coordinator: coordinator) }
+    }
+
+    /// Publishes only when the enclosing scroll view actually changes, so a
+    /// body refresh can't bounce back through @State forever.
+    private func resolve(_ view: NSView, coordinator: Coordinator) {
+        let scroll = view.enclosingScrollView
+        guard coordinator.resolved !== scroll else { return }
+        coordinator.resolved = scroll
+        onResolve(scroll)
+    }
+}
+
+// MARK: - Swipe tracking
+
+/// How far the two-finger pull has to travel before a refresh fires. Longer
+/// than before so the gesture reads as deliberate rather than accidental.
+private let PullThreshold: CGFloat = 170
+
+/// Holds the local scroll-event monitor and the gesture accumulator so it
+/// survives SwiftUI view re-renders. Observable so the pull indicator can follow
+/// the gesture live.
+@Observable
+private final class SwipeRefreshGate {
+    var monitor: Any?
+    var accumulator: CGFloat = 0
+    var lastEvent = Date.distantPast
+    var lastFire = Date.distantPast
+    var resetWork: DispatchWorkItem?
+    /// True once the pull is far enough that releasing should refresh.
+    var armed = false
+
+    /// 0 at rest, 1 once the pull is far enough to refresh.
+    var pullProgress: CGFloat {
+        min(1, max(0, -accumulator / PullThreshold))
+    }
+
+    func reset() {
+        resetWork?.cancel()
+        resetWork = nil
+        accumulator = 0
+        armed = false
     }
 }
