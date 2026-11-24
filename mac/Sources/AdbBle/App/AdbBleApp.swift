@@ -154,7 +154,7 @@ private enum MenuBarIconStyle {
         if model.isSmartAutoSync {
             switch model.smartLinkPhase {
             case .reconnecting:
-                return Style(symbol: "arrow.triangle.2.circlepath", title: "Linking…")
+                return Style(symbol: "arrow.triangle.2.circlepath", title: "Syncing…")
             case .sleeping, .off:
                 if !model.isGattConnected {
                     return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)

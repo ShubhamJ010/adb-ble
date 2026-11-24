@@ -56,6 +56,7 @@ public class AdbPortService extends Service {
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
     private static final int HANDOVER_NOTIF_ID = 2001;
+    private static final int LINK_NOTIF_ID = 2002;
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
@@ -91,6 +92,7 @@ public class AdbPortService extends Service {
     private BleClipboardServer bleClipboardServer;
     private volatile String stagedMacHandoverClip = null;
     private volatile boolean stagedMacClipNotified = false;
+    private volatile long lastMacClipReceivedAt = 0;
     private volatile boolean isMacConnected = false;
     private volatile boolean hasMacConnectedOnce = false;
     private volatile long lastMacDisconnectTime = 0;
@@ -158,11 +160,18 @@ public class AdbPortService extends Service {
         bleClipboardServer.setClipReceivedListener(text -> {
             stagedMacHandoverClip = text;
             stagedMacClipNotified = false;
+            lastMacClipReceivedAt = System.currentTimeMillis();
             clipboardHistory.push(text);
             if (clipboardMonitor != null) {
                 clipboardMonitor.setClipboardText(text);
             }
             Log.i(TAG, "Staged Mac handover clip (" + text.length() + " chars)");
+            // If it is a link shared live, post rich replacing link notification
+            String trimmed = text != null ? text.trim() : "";
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                stagedMacClipNotified = true;
+                handoverExecutor.execute(() -> postHandoverNotification("link", trimmed));
+            }
         });
         bleClipboardServer.setConnectionStateListener(new BleClipboardServer.OnConnectionStateListener() {
             @Override
@@ -183,8 +192,9 @@ public class AdbPortService extends Service {
             public void onDisconnected(BluetoothDevice device) {
                 isMacConnected = false;
                 lastMacDisconnectTime = System.currentTimeMillis();
-                // Mac sleep / disconnected: post the staged clip as handover notification!
-                if (stagedMacHandoverClip != null && !stagedMacClipNotified) {
+                // Mac sleep / disconnected: post the staged clip as handover notification if fresh (< 15 min)!
+                long clipAge = System.currentTimeMillis() - lastMacClipReceivedAt;
+                if (stagedMacHandoverClip != null && !stagedMacClipNotified && clipAge < 15 * 60 * 1000) {
                     stagedMacClipNotified = true;
                     String text = stagedMacHandoverClip;
                     boolean isLink = text.startsWith("http://") || text.startsWith("https://");
@@ -273,10 +283,10 @@ public class AdbPortService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     HANDOVER_CHANNEL_ID,
-                    "Handover",
+                    "Shared Links & Clipboard",
                     NotificationManager.IMPORTANCE_DEFAULT
             );
-            channel.setDescription("Clipboard and links handed over from the Mac");
+            channel.setDescription("Links and clipboard shared from Mac");
             channel.setShowBadge(true);
             channel.enableLights(false);
             channel.enableVibration(false);
@@ -293,7 +303,7 @@ public class AdbPortService extends Service {
         if (body == null || body.trim().isEmpty()) return;
         String text = body.trim();
         boolean isLink = "link".equalsIgnoreCase(kind)
-                && (text.startsWith("http://") || text.startsWith("https://"));
+                || text.startsWith("http://") || text.startsWith("https://");
 
         // Ensure text is immediately in phone clipboard and history
         clipboardHistory.push(text);
@@ -313,19 +323,37 @@ public class AdbPortService extends Service {
             builder = new Notification.Builder(this);
         }
 
+        String host = null;
+        if (isLink) {
+            try {
+                Uri uri = Uri.parse(text);
+                host = uri.getHost();
+            } catch (Exception ignored) {}
+        }
+        String title = isLink
+                ? ((host != null && !host.isEmpty()) ? host + " · From Mac" : "Link from Mac")
+                : "From your Mac";
+
         builder.setSmallIcon(R.drawable.ic_adb)
-                .setContentTitle(isLink ? "Link from Mac" : "From your Mac")
+                .setContentTitle(title)
                 .setContentText(text.length() > 300 ? text.substring(0, 300) + "…" : text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .setShowWhen(true);
 
+        int notifId = isLink ? LINK_NOTIF_ID : HANDOVER_NOTIF_ID;
+
         if (isLink) {
             Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(text));
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            builder.setContentIntent(PendingIntent.getActivity(
+            PendingIntent pi = PendingIntent.getActivity(
                     this, 0, open,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.setContentIntent(pi);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                builder.addAction(new Notification.Action.Builder(
+                        R.drawable.ic_adb, "Open Link", pi).build());
+            }
         } else {
             Intent share = new Intent(Intent.ACTION_SEND);
             share.setType("text/plain");
@@ -338,10 +366,10 @@ public class AdbPortService extends Service {
         }
 
         try {
-            notificationManager.notify(HANDOVER_NOTIF_ID, builder.build());
-            Log.i(TAG, "Handover notification posted (" + kind + ")");
+            notificationManager.notify(notifId, builder.build());
+            Log.i(TAG, "Notification posted (" + (isLink ? "link" : "text") + ", id=" + notifId + ")");
         } catch (SecurityException e) {
-            Log.w(TAG, "Handover notification blocked by POST_NOTIFICATIONS", e);
+            Log.w(TAG, "Notification blocked by POST_NOTIFICATIONS", e);
         }
     }
 
@@ -755,10 +783,19 @@ public class AdbPortService extends Service {
                 if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
                     int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
                     handleBluetoothStateChange(state);
+                } else if ("in.sj010.adbble.PUSH_CLIP".equals(action)) {
+                    String clipText = intent.getStringExtra("text");
+                    if (clipText != null && !clipText.isEmpty()) {
+                        clipboardHistory.push(clipText);
+                        if (bleClipboardServer != null) {
+                            bleClipboardServer.notifyNewClip(clipText);
+                        }
+                    }
                 }
             }
         };
         IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+        filter.addAction("in.sj010.adbble.PUSH_CLIP");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {

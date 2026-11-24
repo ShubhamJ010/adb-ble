@@ -55,7 +55,7 @@ struct MenuBarView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(model.smartLinkPhase == .reconnecting ? "Reconnecting to Phone…" : "Phone Link Dropped")
+                    Text(model.smartLinkPhase == .reconnecting ? "Reconnecting…" : "Sync Paused")
                         .font(.system(size: 11, weight: .semibold))
                     Text(model.smartLinkText)
                         .font(.system(size: 9.5))
@@ -102,7 +102,7 @@ struct MenuBarView: View {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.orange)
-                        .help("Phone GATT disconnected")
+                        .help("Phone Bluetooth disconnected")
                 }
                 quitButton
             }
@@ -119,14 +119,14 @@ struct MenuBarView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.green)
                 .frame(width: 26, height: 26)
-                .help("Phone GATT Connected")
+                .help("Phone Bluetooth Connected")
         } else {
             Image(systemName: "checkmark.circle.dotted")
                 .transition(.opacity)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.green)
                 .frame(width: 26, height: 26)
-                .help("Phone GATT Connected")
+                .help("Phone Bluetooth Connected")
         }
     }
 
@@ -517,7 +517,7 @@ struct MenuBarView: View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles")
                 .font(.system(size: 9))
-            Text("Smart mode is on")
+            Text("Smart Auto Sync")
             Spacer()
             Text(model.smartLinkText)
                 .foregroundStyle(.tertiary)
@@ -834,8 +834,8 @@ struct MenuBarView: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Auto-connect GATT",
-                    tooltip: "Automatically establish and maintain the Bluetooth LE GATT connection when the phone is nearby for instant clipboard sync."
+                    title: "Auto-connect Bluetooth",
+                    tooltip: "Automatically maintain a direct Bluetooth link with the phone when nearby for instant sync."
                 ) {
                     Toggle("", isOn: $model.autoGattConnect)
                         .labelsHidden()
@@ -867,7 +867,7 @@ struct MenuBarView: View {
             SettingCard {
                 SettingRow(
                     title: "Smart Auto Sync",
-                    tooltip: "Bi-directional clipboard synchronization keeping GATT link active 24/7 at your desk, with adaptive power back-off (5s → 30s → sleep) when away."
+                    tooltip: "Instant two-way clipboard sync with automatic handover on sleep and wake."
                 ) {
                     Toggle(
                         "",
@@ -885,7 +885,7 @@ struct MenuBarView: View {
                         Circle()
                             .fill(smartLinkColor)
                             .frame(width: 5, height: 5)
-                        Text("Link status")
+                        Text("Status")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -902,14 +902,14 @@ struct MenuBarView: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Handover",
-                    tooltip: "Sleep pushes last Mac copy to phone; wake surfaces phone's latest copy as a notification."
+                    title: "Notify on Changes",
+                    tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
                 ) {
                     Toggle(
                         "",
                         isOn: Binding(
-                            get: { model.isHandoverEnabled },
-                            set: { model.setHandover($0) }
+                            get: { model.isClipboardNotifyEnabled },
+                            set: { model.setClipboardNotify($0) }
                         )
                     )
                     .labelsHidden()
@@ -919,14 +919,14 @@ struct MenuBarView: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Notify on Changes",
-                    tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
+                    title: "Notify on Links",
+                    tooltip: "Show domain title and Open Link button whenever a link is copied. Replaces previous link notification."
                 ) {
                     Toggle(
                         "",
                         isOn: Binding(
-                            get: { model.isClipboardNotifyEnabled },
-                            set: { model.setClipboardNotify($0) }
+                            get: { model.isLinkNotifyEnabled },
+                            set: { model.setLinkNotify($0) }
                         )
                     )
                     .labelsHidden()
@@ -982,15 +982,15 @@ struct MenuBarView: View {
                 SettingDivider()
 
                 HStack(spacing: 5) {
-                    Text("GATT Connection")
+                    Text("Bluetooth Link")
                         .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy GATT link state with the phone.")
+                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy connection state with the phone.")
                     Spacer()
                     HStack(spacing: 5) {
                         Circle()
                             .fill(model.isGattConnected ? Color.green : Color.secondary)
                             .frame(width: 6, height: 6)
-                        Text(model.isGattConnected ? "connected" : "idle")
+                        Text(model.isGattConnected ? "Connected" : "Disconnected")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
