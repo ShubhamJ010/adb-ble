@@ -114,8 +114,10 @@ struct MenuBarView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.red)
                         .help("Mac Bluetooth is off")
+                } else if model.isAdbConnected {
+                    statusPill(text: model.endpoint != nil && model.endpoint!.port > 0 ? ":\(String(model.endpoint!.port))" : "ADB Active", icon: "bolt.fill", color: .green)
                 } else if model.isGattConnected {
-                    gattConnectedIcon
+                    statusPill(text: "BLE Linked", icon: "link", color: .accentColor)
                 } else if model.isSmartAutoSync {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.system(size: 14, weight: .medium))
@@ -125,27 +127,21 @@ struct MenuBarView: View {
                 quitButton
             }
         }
-        .animation(.easeInOut(duration: 0.45), value: model.isGattConnected)
+        .animation(.easeInOut(duration: 0.35), value: model.isAdbConnected)
+        .animation(.easeInOut(duration: 0.35), value: model.isGattConnected)
     }
 
-    /// Successful GATT link: dotted checkmark that draws itself in.
-    @ViewBuilder
-    private var gattConnectedIcon: some View {
-        if #available(macOS 26.0, *) {
-            Image(systemName: "checkmark.circle.dotted")
-                .transition(.symbolEffect(.drawOn))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.green)
-                .frame(width: 26, height: 26)
-                .help("Phone Bluetooth Connected")
-        } else {
-            Image(systemName: "checkmark.circle.dotted")
-                .transition(.opacity)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.green)
-                .frame(width: 26, height: 26)
-                .help("Phone Bluetooth Connected")
+    private func statusPill(text: String, icon: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .bold))
+            Text(verbatim: text)
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
         }
+        .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(color.opacity(0.12), in: Capsule())
     }
 
     /// Boxed quit control at the far right of the title row.
@@ -942,17 +938,6 @@ struct MenuBarView: View {
                     tooltip: "Automatically run adb connect to pair wirelessly when your phone's Bluetooth beacon is detected."
                 ) {
                     Toggle("", isOn: $model.autoConnect)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Auto-connect Bluetooth",
-                    tooltip: "Automatically maintain a direct Bluetooth link with the phone when nearby for instant sync."
-                ) {
-                    Toggle("", isOn: $model.autoGattConnect)
                         .labelsHidden()
                         .controlSize(.small)
                 }
