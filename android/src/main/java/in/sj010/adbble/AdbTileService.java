@@ -50,6 +50,16 @@ public class AdbTileService extends TileService {
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
             updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "Bluetooth off");
+            Intent btIntent = new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS);
+            btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 0, btIntent, android.app.PendingIntent.FLAG_IMMUTABLE);
+                    startActivityAndCollapse(pi);
+                } else {
+                    startActivityAndCollapse(btIntent);
+                }
+            } catch (Exception ignored) {}
             return;
         }
 
@@ -122,10 +132,10 @@ public class AdbTileService extends TileService {
             if (service.hasStagedHandoverClip()) {
                 updateTile(Tile.STATE_ACTIVE, "Mac Asleep", "Clip ready");
             } else {
-                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", "Standby");
+                updateTile(Tile.STATE_INACTIVE, "Mac Standby", "Tap to wake");
             }
         } else {
-            updateTile(Tile.STATE_ACTIVE, DEFAULT_LABEL, "Waiting for Mac…");
+            updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to wake Mac");
         }
     }
 

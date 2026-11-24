@@ -317,8 +317,18 @@ final class AppModel {
     // MARK: - Derived UI state
 
     var menuIcon: String {
+        if !bluetoothOK {
+            return "bluetooth.slash"
+        }
         if isSmartAutoSync {
-            return "arrow.triangle.2.circlepath.circle.fill"
+            switch smartLinkPhase {
+            case .connected:
+                return "arrow.triangle.2.circlepath.circle.fill"
+            case .reconnecting:
+                return "arrow.triangle.2.circlepath"
+            case .sleeping, .off:
+                return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
+            }
         }
         return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
     }
@@ -846,6 +856,13 @@ final class AppModel {
         reconnectWork?.cancel()
         reconnectWork = nil
         nextReconnectAt = nil
+    }
+
+    func forceReconnectSmartLink() {
+        cancelReconnect()
+        smartLinkPhase = .reconnecting
+        appendLog("smart link: manual reconnect")
+        beginLinkSession(reason: "manual")
     }
 
     private func handleGattStatus(_ connected: Bool) {

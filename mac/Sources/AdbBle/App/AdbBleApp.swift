@@ -147,6 +147,25 @@ private enum MenuBarIconStyle {
     }
 
     static func resolve(for model: AppModel) -> Style {
+        guard model.bluetoothOK else {
+            return Style(symbol: "bluetooth.slash", title: "BT Off")
+        }
+
+        if model.isSmartAutoSync {
+            switch model.smartLinkPhase {
+            case .reconnecting:
+                return Style(symbol: "arrow.triangle.2.circlepath", title: "Linking…")
+            case .sleeping, .off:
+                if !model.isGattConnected {
+                    return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+                }
+            case .connected:
+                break
+            }
+        } else if !model.isGattConnected && !model.isAdbConnected {
+            return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+        }
+
         guard model.isAdbConnected else {
             return Style(symbol: model.menuIcon, title: nil)
         }

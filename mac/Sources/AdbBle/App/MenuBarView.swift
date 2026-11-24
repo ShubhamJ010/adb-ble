@@ -13,11 +13,65 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            statusBanner
             tabSelector
             tabContent
         }
         .padding(14)
         .frame(width: 340)
+    }
+
+    // MARK: - Status Banner
+
+    @ViewBuilder
+    private var statusBanner: some View {
+        if !model.bluetoothOK {
+            HStack(spacing: 8) {
+                Image(systemName: "bluetooth.slash")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Mac Bluetooth is Off")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Turn on to connect phone")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Settings") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.3), lineWidth: 1))
+        } else if model.isSmartAutoSync && !model.isGattConnected {
+            HStack(spacing: 8) {
+                Image(systemName: model.smartLinkPhase == .reconnecting ? "arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.smartLinkPhase == .reconnecting ? "Reconnecting to Phone…" : "Phone Link Dropped")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(model.smartLinkText)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Reconnect") {
+                    model.forceReconnectSmartLink()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(8)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+        }
     }
 
     // MARK: - Header
@@ -37,8 +91,18 @@ struct MenuBarView: View {
             }
             Spacer(minLength: 6)
             HStack(spacing: 8) {
-                if model.isGattConnected {
+                if !model.bluetoothOK {
+                    Image(systemName: "bluetooth.slash")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.red)
+                        .help("Mac Bluetooth is off")
+                } else if model.isGattConnected {
                     gattConnectedIcon
+                } else if model.isSmartAutoSync {
+                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .help("Phone GATT disconnected")
                 }
                 quitButton
             }

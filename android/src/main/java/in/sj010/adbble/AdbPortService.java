@@ -385,28 +385,65 @@ public class AdbPortService extends Service {
             builder = new Notification.Builder(this);
         }
 
-        String statusText = isMacConnected
-                ? "Connected to Mac"
-                : ((isAdbWifiActive && currentPort > 0)
-                        ? "Ready for Mac · :" + currentPort
-                        : "Ready for Mac");
+        BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
+        boolean btEnabled = bt != null && bt.isEnabled();
 
+        String title;
+        String statusText;
+        int priority = Notification.PRIORITY_MIN;
+
+        if (!btEnabled) {
+            title = "⚠️ Bluetooth Off";
+            statusText = "Turn on Bluetooth to sync with Mac";
+            priority = Notification.PRIORITY_LOW;
+        } else if (isMacConnected) {
+            title = "Mac Link · Connected";
+            statusText = "Mac active · Live sync" + (currentPort > 0 ? " (:" + currentPort + ")" : "");
+        } else if (isAdbWifiActive && currentPort > 0) {
+            title = "Mac Link · Standby";
+            statusText = "Waiting for Mac · Ready on :" + currentPort;
+        } else {
+            title = "Mac Link · Waiting";
+            statusText = "Starting ADB Wireless…";
+        }
+
+        builder.setSmallIcon(R.drawable.ic_adb)
+                .setContentTitle(title)
+                .setContentText(statusText)
+                .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_SECRET)
+                .setPriority(priority);
+
+        // Action 1: If BT is OFF, provide one-tap shortcut to open Bluetooth settings
+        if (!btEnabled) {
+            Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+            btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            PendingIntent btPi = PendingIntent.getActivity(
+                    this, 103, btIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+            );
+            builder.addAction(new Notification.Action.Builder(null, "Turn on BT", btPi).build());
+        } else if (!isMacConnected && isAdbWifiActive && currentPort > 0) {
+            // Action 1: If BT is ON but Mac is disconnected, provide "Wake Mac" burst beacon
+            Intent burstIntent = new Intent(this, AdbPortService.class);
+            burstIntent.setAction("BURST");
+            PendingIntent burstPi = PendingIntent.getService(
+                    this, 102, burstIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+            );
+            builder.addAction(new Notification.Action.Builder(null, "Wake Mac", burstPi).build());
+        }
+
+        // Action 2: Always have Restart action
         Intent restartIntent = new Intent(this, AdbPortService.class);
         restartIntent.setAction(ACTION_FORCE_STOP_RESTART);
         PendingIntent restartPi = PendingIntent.getService(
                 this, 101, restartIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
         );
+        builder.addAction(new Notification.Action.Builder(null, "Restart", restartPi).build());
 
-        return builder
-                .setSmallIcon(R.drawable.ic_adb)
-                .setContentTitle("Mac Link")
-                .setContentText(statusText)
-                .addAction(new Notification.Action.Builder(null, "Restart", restartPi).build())
-                .setOngoing(true)
-                .setVisibility(Notification.VISIBILITY_SECRET)
-                .setPriority(Notification.PRIORITY_MIN)
-                .build();
+        return builder.build();
     }
 
     private void registerSettingsObserver() {
