@@ -13,6 +13,10 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let linkNotificationId = "adbble-link"
     private static let textNotificationId = "adbble-text"
 
+    private static let imageCategoryId = "ADBBLE_IMAGE_CATEGORY"
+    public static let saveImageActionId = "ADBBLE_SAVE_IMAGE_ACTION"
+    private static let imageNotificationId = "adbble-image"
+
     private var hasRequestedAuthorization = false
 
     private var center: UNUserNotificationCenter? {
@@ -39,7 +43,20 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([linkCategory])
+
+        let saveImageAction = UNNotificationAction(
+            identifier: Self.saveImageActionId,
+            title: "Save to Downloads",
+            options: [.foreground]
+        )
+        let imageCategory = UNNotificationCategory(
+            identifier: Self.imageCategoryId,
+            actions: [saveImageAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        center.setNotificationCategories([linkCategory, imageCategory])
     }
 
     func requestAuthorization() {
@@ -64,8 +81,47 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         let userInfo = response.notification.request.content.userInfo
         if let urlStr = userInfo["url"] as? String, let url = URL(string: urlStr) {
             NSWorkspace.shared.open(url)
+        } else if let path = userInfo["imagePath"] as? String {
+            if response.actionIdentifier == Self.saveImageActionId {
+                let source = URL(fileURLWithPath: path)
+                if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                    let dest = downloads.appendingPathComponent(source.lastPathComponent)
+                    try? FileManager.default.copyItem(at: source, to: dest)
+                    NSSound(named: "Glass")?.play()
+                }
+            } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            }
         }
         completionHandler()
+    }
+
+    /// Displays an image received notification with preview attachment and "Save to Downloads" action.
+    func notifyImage(tempFileURL: URL, source: String, sizeBytes: Int) {
+        guard let center else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Image from \(source)"
+        content.subtitle = "\(sizeBytes / 1024) KB • Copied to clipboard"
+        content.body = "Tap to open or click Save to Downloads"
+        content.categoryIdentifier = Self.imageCategoryId
+        content.userInfo = ["imagePath": tempFileURL.path]
+
+        if let ext = tempFileURL.pathExtension.isEmpty ? "png" : tempFileURL.pathExtension as String? {
+            let scratchURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("adbble_notif_\(UUID().uuidString).\(ext)")
+            // Copy because UNNotificationAttachment moves the provided URL out of place.
+            if (try? FileManager.default.copyItem(at: tempFileURL, to: scratchURL)) != nil,
+               let attachment = try? UNNotificationAttachment(identifier: "preview", url: scratchURL, options: nil) {
+                content.attachments = [attachment]
+            }
+        }
+
+        let request = UNNotificationRequest(
+            identifier: "\(Self.imageNotificationId)-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        center.add(request, withCompletionHandler: nil)
     }
 
     /// Displays a rich link notification: domain title, origin as subtitle, URL as body.

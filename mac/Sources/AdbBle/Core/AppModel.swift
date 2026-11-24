@@ -1,5 +1,6 @@
 import AppKit
 import CoreBluetooth
+import CryptoKit
 import Foundation
 import Observation
 
@@ -65,6 +66,8 @@ final class AppModel {
         static let legacySmartAlwaysOn = "smartAlwaysOn"
         static let clipboardNotify = "clipboardNotify"
         static let linkNotify = "linkNotify"
+        static let syncClipboardImages = "syncClipboardImages"
+        static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let pushedClips = "pushedClips"
     }
@@ -99,6 +102,16 @@ final class AppModel {
     private(set) var clipSyncCount = 0
     private(set) var isGattConnected = false
 
+    // MARK: - Published state: Image Clipboard
+
+    private(set) var phoneClipboardImageURL: URL?
+    private(set) var phoneClipboardImageThumbnail: NSImage?
+    private(set) var phoneClipboardImageDimensions: CGSize?
+    private(set) var phoneClipboardImageSize: Int?
+    private(set) var phoneClipboardImageDate: Date?
+    private(set) var lastSyncedImageSha256: String?
+    private static let maxImageBytes = 12 * 1024 * 1024
+
     /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and phone
     /// with intelligent standby and automatic handover on sleep and wake.
     /// Off by default: Pull / Push stay manual.
@@ -124,6 +137,25 @@ final class AppModel {
         didSet {
             defaults.set(isLinkNotifyEnabled, forKey: Keys.linkNotify)
             applySmartSyncState()
+        }
+    }
+
+    /// “Sync Clipboard Images” — automatically syncs images copied to clipboard between
+    /// Mac and phone. Defaults to ON.
+    private(set) var isSyncClipboardImagesEnabled: Bool {
+        didSet {
+            defaults.set(isSyncClipboardImagesEnabled, forKey: Keys.syncClipboardImages)
+            ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
+            ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
+        }
+    }
+
+    /// “Auto-Sync Screenshots” — watches phone OEM screenshot folders via MediaStore
+    /// and syncs newly captured screenshots without tapping Copy. Off by default.
+    private(set) var isAutoSyncScreenshotsEnabled: Bool {
+        didSet {
+            defaults.set(isAutoSyncScreenshotsEnabled, forKey: Keys.autoSyncScreenshots)
+            ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
         }
     }
 
@@ -239,10 +271,13 @@ final class AppModel {
     init() {
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
-            Keys.linkNotify: true
+            Keys.linkNotify: true,
+            Keys.syncClipboardImages: true,
+            Keys.autoGattConnect: true,
+            Keys.autoConnect: false
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
-        let storedAutoGatt = defaults.bool(forKey: Keys.autoGattConnect)
+        let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
@@ -251,12 +286,15 @@ final class AppModel {
             || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
         isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
         isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
+        isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
+        isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
         pushedClips = Set(pushedClipsList)
 
         ble.autoGattConnect = storedAutoGatt
+        ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
 
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -277,6 +315,12 @@ final class AppModel {
         }
         ble.onPhoneClipReceived = { [weak self] text in
             self?.handlePhoneClipNotify(text)
+        }
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256 in
+            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256)
+        }
+        ble.onMacImageDetected = { [weak self] rawData, mimeType in
+            self?.handleMacImageDetected(rawData, mimeType: mimeType)
         }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
@@ -302,8 +346,10 @@ final class AppModel {
         updateClipboardWatch()
         applySmartSyncState()
 
-        Task { @MainActor [weak self] in
-            await self?.checkInitialAdbState()
+        if !CommandLine.arguments.contains("--snapshot") {
+            Task { @MainActor [weak self] in
+                await self?.checkInitialAdbState()
+            }
         }
     }
 
@@ -327,8 +373,10 @@ final class AppModel {
     }
 
     var statusText: String {
-        if isProbing { return "Searching for phone…" }
-        if let endpoint { return endpoint.address }
+        if isProbing { return "Searching…" }
+        if isAdbConnected, let endpoint { return endpoint.address }
+        if isGattConnected { return "Connected" }
+        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
         return "No phone yet"
     }
 
@@ -463,10 +511,18 @@ final class AppModel {
                 resetTelemetry()
                 appendLog(output.isEmpty ? "adb disconnected" : output)
             } catch {
+                isAdbConnected = false
+                isAdbConnecting = false
+                resetTelemetry()
                 errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Disconnects wireless ADB enhancement while keeping the BLE GATT connection alive.
+    func disconnectAdbEnhancement() {
+        adbDisconnect()
     }
 
     func copyAddress() {
@@ -492,7 +548,14 @@ final class AppModel {
             guard let self else { return }
             let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
             self.isRefreshingMetrics = false
-            guard let metrics else { return }
+            guard let metrics else {
+                if self.isAdbConnected {
+                    self.appendLog("adb connection lost · falling back to basic link")
+                    self.isAdbConnected = false
+                    self.resetTelemetry()
+                }
+                return
+            }
             self.batteryPct = min(100, max(0, metrics.batteryPct))
             self.isCharging = metrics.isCharging
             self.ringerMode = metrics.ringerMode
@@ -560,6 +623,7 @@ final class AppModel {
         let count = NSPasteboard.general.changeCount
         guard count != lastMacClipboardChange else { return }
         lastMacClipboardChange = count
+
         guard let text = NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
             !text.isEmpty
@@ -658,6 +722,11 @@ final class AppModel {
     }
 
     func pushClipboard(isRetry: Bool = false) {
+        if let picked = BleHandshake.readPasteboardImage(maxBytes: Self.maxImageBytes) {
+            prepareAndPushMacImage(picked.data, mimeType: picked.mimeType, ignoreShaMatch: true)
+            return
+        }
+
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
         else {
@@ -693,6 +762,283 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    // MARK: - Image Synchronization & Management
+
+    func handlePhoneImageAvailable(port: Int, size: Int, sha256: String) {
+        guard isSyncClipboardImagesEnabled || isAutoSyncScreenshotsEnabled else { return }
+        guard size > 0, size <= Self.maxImageBytes else {
+            appendLog("skipped oversized image (\(size / 1024) KB)")
+            return
+        }
+        guard sha256 != lastSyncedImageSha256 else { return }
+        guard let endpoint = self.endpoint, endpoint.isDiscovered else { return }
+        appendLog("downloading image from phone (\(size / 1024) KB)…")
+
+        let urlStr = "http://\(endpoint.ip):\(port)/clip/image"
+        guard let url = URL(string: urlStr) else { return }
+
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+
+        URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, _, error in
+            guard let self else { return }
+            if let downloadedURL {
+                let mime = Self.detectImageMime(at: downloadedURL)
+                let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
+                DispatchQueue.main.async {
+                    if let stagedURL {
+                        self.lastSyncedImageSha256 = sha256
+                        self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
+                    } else {
+                        self.appendLog("image download failed: empty payload")
+                    }
+                }
+            } else if let error = error {
+                DispatchQueue.main.async {
+                    if self.isAdbConnected {
+                        self.appendLog("direct Wi-Fi failed, trying ADB forward fallback…")
+                        self.downloadImageViaAdbForward(phonePort: port, sha256: sha256)
+                    } else {
+                        self.appendLog("image download failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+        }.resume()
+    }
+
+    private func downloadImageViaAdbForward(phonePort: Int, sha256: String) {
+        Task {
+            guard let endpoint else { return }
+            do {
+                _ = try await adb.forward(localPort: 41931, remotePort: phonePort, endpoint: endpoint)
+                let localUrl = URL(string: "http://127.0.0.1:41931/clip/image")!
+                let (downloadedURL, _) = try await URLSession.shared.download(from: localUrl)
+                let mime = Self.detectImageMime(at: downloadedURL)
+                let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
+                await MainActor.run {
+                    if let stagedURL {
+                        self.lastSyncedImageSha256 = sha256
+                        self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.appendLog("ADB image forward failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func applyDownloadedImageFile(_ fileURL: URL, wireSha256: String, mimeType: String) {
+        if let oldURL = phoneClipboardImageURL, oldURL != fileURL {
+            try? FileManager.default.removeItem(at: oldURL)
+        }
+
+        let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        phoneClipboardImageURL = fileURL
+        phoneClipboardImageSize = fileSize
+        phoneClipboardImageDate = Date()
+
+        // Generate thumbnail + read pixel dimensions & original bytes off main thread.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var thumb: NSImage?
+            var fullDims: CGSize?
+            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) {
+                if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                   let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                   let h = props[kCGImagePropertyPixelHeight] as? CGFloat {
+                    fullDims = CGSize(width: w, height: h)
+                }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 160
+                ]
+                if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    let size = NSSize(width: cgThumb.width, height: cgThumb.height)
+                    thumb = NSImage(cgImage: cgThumb, size: size)
+                    if fullDims == nil {
+                        fullDims = CGSize(width: cgThumb.width, height: cgThumb.height)
+                    }
+                }
+            }
+            let pbData = try? Data(contentsOf: fileURL)
+
+            DispatchQueue.main.async {
+                guard let self, self.phoneClipboardImageURL == fileURL else { return }
+                self.phoneClipboardImageThumbnail = thumb
+                self.phoneClipboardImageDimensions = fullDims
+
+                if let pbData, !pbData.isEmpty {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setData(pbData, forType: Self.pasteboardType(for: mimeType))
+                    self.lastMacClipboardChange = NSPasteboard.general.changeCount
+                    self.ble.markLocalPasteboardChange()
+                }
+                // Keep exact wire hash so identical phone notifications remain deduplicated.
+                self.lastSyncedImageSha256 = wireSha256
+                self.lastSync = Date()
+                self.appendLog("copied image from phone (\(fileSize / 1024) KB) ✅")
+
+                ClipboardNotifier.shared.notifyImage(tempFileURL: fileURL, source: self.deviceName ?? "Phone", sizeBytes: fileSize)
+            }
+        }
+    }
+
+    func copySyncedImageToPasteboard() {
+        guard let url = phoneClipboardImageURL,
+              let data = try? Data(contentsOf: url) else { return }
+        let mime = Self.detectImageMime(at: url)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(data, forType: Self.pasteboardType(for: mime))
+        lastMacClipboardChange = NSPasteboard.general.changeCount
+        ble.markLocalPasteboardChange()
+        NSSound(named: "Tink")?.play()
+    }
+
+    func saveImageToDownloads() {
+        guard let url = phoneClipboardImageURL, FileManager.default.fileExists(atPath: url.path) else {
+            errorText = "No image to save"
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension
+        let filename = "SyncedImage_\(formatter.string(from: Date())).\(ext)"
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
+        let dest = downloads.appendingPathComponent(filename)
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+            appendLog("saved image to Downloads: \(filename) ⬇️")
+            NSSound(named: "Glass")?.play()
+        } catch {
+            appendLog("failed saving image to Downloads: \(error.localizedDescription)")
+        }
+    }
+
+    func openImageInPreview() {
+        guard let url = phoneClipboardImageURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func handleMacImageDetected(_ rawData: Data, mimeType: String) {
+        guard isSyncClipboardImagesEnabled else { return }
+        prepareAndPushMacImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
+    }
+
+    private func prepareAndPushMacImage(_ rawData: Data, mimeType: String, ignoreShaMatch: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outData: Data
+            let outMime: String
+            if mimeType == "image/tiff" {
+                outData = Self.convertToPNG(rawData) ?? rawData
+                outMime = "image/png"
+            } else {
+                outData = rawData
+                outMime = mimeType
+            }
+            guard !outData.isEmpty, outData.count <= Self.maxImageBytes else {
+                DispatchQueue.main.async {
+                    self?.appendLog("skipped oversized image (\(outData.count / 1024) KB)")
+                }
+                return
+            }
+            let sha256 = Self.sha256Hex(outData)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !ignoreShaMatch && sha256 == self.lastSyncedImageSha256 { return }
+                self.lastSyncedImageSha256 = sha256
+                self.appendLog("pushing image to phone (\(outData.count / 1024) KB)…")
+                self.pushImageToPhone(outData, mimeType: outMime, sha256: sha256)
+            }
+        }
+    }
+
+    func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String) {
+        ble.requestImagePushPort { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let port):
+                guard let endpoint = self.endpoint, endpoint.isDiscovered else { return }
+                self.uploadImageToPhone(imageData, mimeType: mimeType, ip: endpoint.ip, port: port, sha256: sha256)
+            case .failure(let err):
+                self.appendLog("failed getting image push port: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    private func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, sha256: String) {
+        let urlStr = "http://\(ip):\(port)/clip/image"
+        guard let url = URL(string: urlStr) else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
+        request.setValue(sha256, forHTTPHeaderField: "X-SHA256")
+        request.timeoutInterval = 8
+
+        URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
+                    self.lastSyncedImageSha256 = sha256
+                    self.lastSync = Date()
+                    self.appendLog("pushed image to phone (\(imageData.count / 1024) KB) ✅")
+                } else if let error = error {
+                    self.appendLog("failed uploading image: \(error.localizedDescription)")
+                }
+            }
+        }.resume()
+    }
+
+    private static func persistTempImageFile(from downloadedURL: URL, mimeType: String) -> URL? {
+        let fileSize = (try? downloadedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 0 else { return nil }
+        let ext = mimeType == "image/jpeg" ? "jpg" : (mimeType == "image/webp" ? "webp" : "png")
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("synced_clip_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).\(ext)")
+        do {
+            try FileManager.default.moveItem(at: downloadedURL, to: dest)
+            return dest
+        } catch {
+            return nil
+        }
+    }
+
+    private static func detectImageMime(at url: URL) -> String {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return "image/png" }
+        defer { try? handle.close() }
+        let header = (try? handle.read(upToCount: 12)) ?? Data()
+        if header.count >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
+            return "image/jpeg"
+        }
+        if header.count >= 12,
+           let riff = String(data: header.prefix(4), encoding: .ascii), riff == "RIFF",
+           let webp = String(data: header.suffix(4), encoding: .ascii), webp == "WEBP" {
+            return "image/webp"
+        }
+        return "image/png"
+    }
+
+    private static func pasteboardType(for mimeType: String) -> NSPasteboard.PasteboardType {
+        switch mimeType {
+        case "image/jpeg": return NSPasteboard.PasteboardType("public.jpeg")
+        case "image/webp": return NSPasteboard.PasteboardType("org.webmproject.webp")
+        default: return .png
+        }
+    }
+
+    private static func convertToPNG(_ data: Data) -> Data? {
+        if let rep = NSBitmapImageRep(data: data) {
+            return rep.representation(using: .png, properties: [:])
+        }
+        return nil
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        let hash = SHA256.hash(data: data)
+        return hash.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
@@ -887,6 +1233,10 @@ final class AppModel {
         if connected, isSmartAutoSync {
             pullLatestPhoneClipOnReconnect()
         }
+        if connected {
+            ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
+            ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+        }
         guard wantsLiveLink else {
             smartLinkPhase = .off
             return
@@ -933,6 +1283,18 @@ final class AppModel {
         updateClipboardWatch()
         applySmartSyncState()
         appendLog("clipboard notifications: \(enabled ? "on" : "off")")
+    }
+
+    func setSyncClipboardImages(_ enabled: Bool) {
+        guard enabled != isSyncClipboardImagesEnabled else { return }
+        isSyncClipboardImagesEnabled = enabled
+        appendLog("sync clipboard images: \(enabled ? "on" : "off")")
+    }
+
+    func setAutoSyncScreenshots(_ enabled: Bool) {
+        guard enabled != isAutoSyncScreenshotsEnabled else { return }
+        isAutoSyncScreenshotsEnabled = enabled
+        appendLog("auto-sync phone screenshots: \(enabled ? "on" : "off")")
     }
 
     /// Toggles link-specific notifications with rich domain and "Open Link" button.
@@ -1022,34 +1384,77 @@ final class AppModel {
         stopProbing()
         self.rssi = rssi
 
-        guard endpoint.isUsable else {
-            errorText = "Phone replied without ADB port — enable wireless debugging"
-            appendLog("reply · wireless ADB off (\(rssi) dBm)")
-            return
-        }
-
         self.endpoint = endpoint
         if let name, !name.isEmpty {
             self.deviceName = name
         }
         lastSync = Date()
         errorText = nil
-        appendLog("found \(endpoint.address) · \(rssi) dBm")
-        if autoConnect {
-            adbConnect()
-        } else {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
-                self.isAdbConnected = connected
-                if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
-                    self.deviceName = resolved
+
+        if endpoint.hasAdb {
+            appendLog("found \(endpoint.address) · \(rssi) dBm")
+            if autoConnect {
+                adbConnect()
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
+                    self.isAdbConnected = connected
+                    if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
+                        self.deviceName = resolved
+                    }
+                    self.refreshDeviceMetrics()
                 }
-                self.refreshDeviceMetrics()
             }
+        } else {
+            appendLog("found \(endpoint.ip) · \(rssi) dBm")
         }
+
         if autoGattConnect && !isGattConnected {
             connectGatt()
+        }
+    }
+
+    func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
+        self.bluetoothState = .poweredOn
+        self.deviceName = name
+        self.endpoint = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
+        self.isGattConnected = true
+        self.isAdbConnected = hasAdb
+        if hasAdb {
+            self.batteryPct = 85
+            self.isCharging = true
+            self.ringerMode = .normal
+            self.notificationCount = 3
+        }
+    }
+
+    /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
+    func enableAdb() {
+        guard !isAdbConnecting else { return }
+        isAdbConnecting = true
+        errorText = nil
+        appendLog("requesting ADB from phone…")
+
+        ble.requestAdbPort { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let port):
+                self.appendLog("received ADB port: \(port)")
+                guard let currentIp = self.endpoint?.ip, currentIp != "0.0.0.0", !currentIp.isEmpty else {
+                    self.isAdbConnecting = false
+                    self.errorText = "Phone IP unresolved"
+                    self.appendLog("adb connect failed · phone IP missing")
+                    return
+                }
+                let updated = Endpoint(ip: currentIp, port: port)
+                self.endpoint = updated
+                self.adbConnect()
+            case .failure(let err):
+                self.isAdbConnecting = false
+                self.errorText = err.localizedDescription
+                self.appendLog("adb request failed · \(err.localizedDescription)")
+            }
         }
     }
 

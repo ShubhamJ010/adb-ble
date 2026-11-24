@@ -20,6 +20,9 @@
                      android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application
@@ -27,12 +30,17 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
 
-        <!-- Hidden setup activity (no launcher category -> invisible in app drawer) -->
-        <activity
-            android:name=".MainActivity"
-            android:label="ADB BLE"
+        <!-- Boot Receiver for Headless Auto-Start (Zero UI) -->
+        <receiver
+            android:name=".BootReceiver"
             android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Foreground Service (Silent notification) -->
         <service
@@ -62,6 +70,22 @@
                 <action android:name="in.sj010.adbble.RESTART" />
             </intent-filter>
         </receiver>
+
+        <!-- Image Save to Downloads Receiver -->
+        <receiver
+            android:name=".SaveImageReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="in.sj010.adbble.SAVE_IMAGE_DOWNLOAD" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Image Clip File Provider for sharing/pasting images -->
+        <provider
+            android:name=".ClipFileProvider"
+            android:authorities="in.sj010.adbble.clipfiles"
+            android:exported="true"
+            android:grantUriPermissions="true" />
 
         <!-- Shizuku IPC Provider -->
         <provider

@@ -11,11 +11,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastCloseTime: Date = .distantPast
 
     static func main() {
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
+            let outPath = CommandLine.arguments[idx + 1]
+            let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
+            takeSnapshot(to: basicPath, hasAdb: false)
+            takeSnapshot(to: outPath, hasAdb: true)
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.instance = delegate
         app.delegate = delegate
         app.run()
+    }
+
+    private static func takeSnapshot(to path: String, hasAdb: Bool = false) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel()
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
+        let view = MenuBarView(model: model)
+            .preferredColorScheme(.dark)
+            .frame(width: 340)
+            .padding(10)
+            .background(Color(nsColor: NSColor(calibratedRed: 0.14, green: 0.14, blue: 0.15, alpha: 1.0)))
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 360, height: 460)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.14, blue: 0.15, alpha: 1.0)
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+
+        if let windowNumber = CGWindowID(exactly: window.windowNumber),
+           let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowNumber, [.boundsIgnoreFraming, .bestResolution]) {
+            let bitmap = NSBitmapImageRep(cgImage: cgImage)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+                window.orderOut(nil)
+                return
+            }
+        }
+
+        guard let bitmap = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
+            window.orderOut(nil)
+            return
+        }
+        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            window.orderOut(nil)
+            return
+        }
+        try? png.write(to: URL(fileURLWithPath: path))
+        window.orderOut(nil)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -79,19 +137,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button else { return }
         let style = MenuBarIconStyle.resolve(for: model)
 
-        let image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
-        image?.isTemplate = true
+        var image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
+        if let tint = style.tintColor {
+            let config = NSImage.SymbolConfiguration(paletteColors: [tint])
+            image = image?.withSymbolConfiguration(config)
+            image?.isTemplate = false
+        } else {
+            image?.isTemplate = true
+        }
         button.image = image
         button.imagePosition = .imageLeading
 
         if let title = style.title {
-            button.attributedTitle = NSAttributedString(
-                string: title,
-                attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                    .baselineOffset: 0.5,
-                ]
-            )
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .baselineOffset: 0.5,
+            ]
+            if let tint = style.tintColor {
+                attrs[.foregroundColor] = tint
+            }
+            button.attributedTitle = NSAttributedString(string: title, attributes: attrs)
         } else {
             button.attributedTitle = NSAttributedString()
         }
@@ -144,11 +209,18 @@ private enum MenuBarIconStyle {
     struct Style {
         let symbol: String
         let title: String?
+        let tintColor: NSColor?
+
+        init(symbol: String, title: String?, tintColor: NSColor? = nil) {
+            self.symbol = symbol
+            self.title = title
+            self.tintColor = tintColor
+        }
     }
 
     static func resolve(for model: AppModel) -> Style {
         guard model.bluetoothOK else {
-            return Style(symbol: "bluetooth.slash", title: "BT Off")
+            return Style(symbol: "bluetooth.slash", title: "BT Off", tintColor: .systemRed)
         }
 
         if model.isSmartAutoSync {
@@ -174,17 +246,18 @@ private enum MenuBarIconStyle {
         let alerts = model.notificationCount
 
         if let pct {
+            let tint: NSColor? = model.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
             if model.isCharging {
-                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%")
+                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%", tintColor: tint)
             }
             if alerts > 0 {
-                return Style(symbol: "iphone", title: "\(alerts)")
+                return Style(symbol: "iphone", title: "\(alerts)", tintColor: tint)
             }
-            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%")
+            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%", tintColor: tint)
         }
 
         if model.isCharging {
-            return Style(symbol: "battery.100percent.bolt", title: nil)
+            return Style(symbol: "battery.100percent.bolt", title: nil, tintColor: .systemGreen)
         }
 
         return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)

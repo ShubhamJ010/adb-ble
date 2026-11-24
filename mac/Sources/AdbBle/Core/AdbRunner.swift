@@ -9,6 +9,7 @@ protocol AdbRunning {
     func fetchDeviceName(endpoint: Endpoint) async -> String?
     func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics?
     func clearAllNotifications(endpoint: Endpoint) async throws -> String
+    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -166,6 +167,10 @@ struct AdbRunner: AdbRunning {
             throw AdbError.failed(output)
         }
         return output
+    }
+
+    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {
+        try await run(["-s", endpoint.address, "forward", "tcp:\(localPort)", "tcp:\(remotePort)"])
     }
 
     /// Ensures exactly one continuation resume, whichever fires first: the

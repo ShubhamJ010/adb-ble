@@ -13,6 +13,10 @@ struct Endpoint: Equatable, Hashable {
 
     /// True when the phone reported a usable endpoint (ADB wireless is on).
     var isUsable: Bool { port > 0 && ip != "0.0.0.0" }
+    /// True when wireless ADB port is active.
+    var hasAdb: Bool { isUsable }
+    /// True when device IP has been discovered over BLE, even if ADB port is 0.
+    var isDiscovered: Bool { !ip.isEmpty && ip != "0.0.0.0" }
 
     init(ip: String, port: Int) {
         self.ip = ip
