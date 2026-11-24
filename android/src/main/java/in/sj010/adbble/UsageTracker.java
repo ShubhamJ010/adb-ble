@@ -50,13 +50,16 @@ public class UsageTracker {
     private static final String KEY_LAST_REFRESH_MS = "last_refresh_ms";
     private static final String KEY_LAST_DECAY_MS = "last_decay_ms";
     private static final String KEY_LAST_EVENTS_SCAN_MS = "last_events_scan_ms";
+    private static final String KEY_MAX_TOP_APPS = "max_top_apps";
 
     private static final long REFRESH_INTERVAL_MS = 6L * 60 * 60 * 1000;
     private static final long WEEKLY_WINDOW_MS = 7L * 24 * 60 * 60 * 1000;
     private static final long POST_OPEN_MIN_MS = 1_500L;
     private static final long POST_OPEN_MAX_MS = 45_000L;
     private static final int MAX_TRACKED_PKGS = 120;
-    public static final int MAX_TOP_APPS = 5;
+    public static final int DEFAULT_MAX_TOP_APPS = 5;
+    private static final int MIN_TOP_APPS = 1;
+    private static final int MAX_TOP_APPS_CAP = 12;
 
     private static final class PkgStat {
         int rawPoints;
@@ -161,11 +164,30 @@ public class UsageTracker {
     private final Map<Integer, String> hashToPkg = new HashMap<>();
     private final Map<String, PkgStat> statsMap = new HashMap<>();
     private Set<String> launchableCache = new HashSet<>();
+    private volatile int maxTopApps;
 
     public UsageTracker(Context context) {
         this.context = context.getApplicationContext();
         this.prefs = this.context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.maxTopApps = clampMaxApps(this.prefs.getInt(KEY_MAX_TOP_APPS, DEFAULT_MAX_TOP_APPS));
         loadCached();
+    }
+
+    private static int clampMaxApps(int n) {
+        return Math.max(MIN_TOP_APPS, Math.min(MAX_TOP_APPS_CAP, n));
+    }
+
+    public int getMaxTopApps() {
+        return maxTopApps;
+    }
+
+    public synchronized boolean setMaxTopApps(int max) {
+        int clamped = clampMaxApps(max);
+        if (clamped == this.maxTopApps) return false;
+        this.maxTopApps = clamped;
+        prefs.edit().putInt(KEY_MAX_TOP_APPS, clamped).apply();
+        refreshNow();
+        return true;
     }
 
     public boolean hasUsagePermission() {
@@ -290,7 +312,7 @@ public class UsageTracker {
             if (!e.pinned && e.score < minUnpinnedScore) minUnpinnedScore = e.score;
         }
 
-        if (inTop || currentApps.size() < MAX_TOP_APPS || newEff >= minUnpinnedScore) {
+        if (inTop || currentApps.size() < maxTopApps || newEff >= minUnpinnedScore) {
             refreshNow();
             return true;
         }
@@ -347,7 +369,8 @@ public class UsageTracker {
             } catch (PackageManager.NameNotFoundException ignored) {}
         }
 
-        final boolean requireMultiClick = interactedCount >= MAX_TOP_APPS;
+        final int limit = maxTopApps;
+        final boolean requireMultiClick = interactedCount >= limit;
         eligible.sort((a, b) -> {
             PkgStat sa = statsMap.get(a);
             PkgStat sb = statsMap.get(b);
@@ -368,22 +391,22 @@ public class UsageTracker {
             PkgStat st = statsMap.get(pkg);
             if (st.effectiveScore() <= 0 && !st.interactiveHint) continue;
             ranked.add(pkg);
-            if (ranked.size() >= MAX_TOP_APPS) break;
+            if (ranked.size() >= limit) break;
         }
 
         // Fill remaining slots from the already-ranked eligible pool before
         // falling back to known installed messaging apps.
-        if (ranked.size() < MAX_TOP_APPS) {
+        if (ranked.size() < limit) {
             for (String pkg : eligible) {
-                if (ranked.size() >= MAX_TOP_APPS) break;
+                if (ranked.size() >= limit) break;
                 if (ranked.contains(pkg) || disabled.contains(pkg)) continue;
                 ranked.add(pkg);
             }
         }
 
-        if (ranked.size() < MAX_TOP_APPS) {
+        if (ranked.size() < limit) {
             for (String pkg : commonMessagingPackages()) {
-                if (ranked.size() >= MAX_TOP_APPS) break;
+                if (ranked.size() >= limit) break;
                 if (ranked.contains(pkg)) continue;
                 try {
                     ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
@@ -399,7 +422,7 @@ public class UsageTracker {
         for (String p : pinned) {
             if (disabled.contains(p)) continue;
             if (!ranked.contains(p)) {
-                if (ranked.size() >= MAX_TOP_APPS) {
+                if (ranked.size() >= limit) {
                     for (int i = ranked.size() - 1; i >= 0; i--) {
                         if (!pinned.contains(ranked.get(i))) {
                             ranked.remove(i);
@@ -407,7 +430,7 @@ public class UsageTracker {
                         }
                     }
                 }
-                if (ranked.size() < MAX_TOP_APPS) {
+                if (ranked.size() < limit) {
                     ranked.add(0, p);
                 }
             }
@@ -515,7 +538,7 @@ public class UsageTracker {
                 ps.lastUpdatedMs = now;
             }
         }
-        if (statsMap.size() < MAX_TOP_APPS) {
+        if (statsMap.size() < maxTopApps) {
             for (String pkg : commonMessagingPackages()) {
                 if (statsMap.containsKey(pkg)) continue;
                 try {

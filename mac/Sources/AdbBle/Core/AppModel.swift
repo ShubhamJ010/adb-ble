@@ -7,7 +7,7 @@ import Observation
 /// The main application tabs.
 enum AppTab: String, CaseIterable, Identifiable {
     case device = "Device"
-    case alerts = "Alerts"
+    case alerts = "Notification"
     case clipboard = "Clip"
     case settings = "Settings"
 
@@ -80,11 +80,18 @@ final class AppModel {
         static let quietEndHour = "quietEndHour"
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
+        static let topAppLimit = "topAppLimit"
     }
 
     // MARK: - Navigation
 
-    var selectedTab: AppTab = .device
+    var selectedTab: AppTab = .device {
+        didSet {
+            if selectedTab == .alerts {
+                clearMenuBarAlerts()
+            }
+        }
+    }
 
     // MARK: - Published state: ADB
 
@@ -215,6 +222,7 @@ final class AppModel {
         didSet { defaults.set(quietEndHour, forKey: Keys.quietEndHour) }
     }
 
+    private(set) var topAppLimit: Int = 5
     private(set) var topApps: [TopAppInfo] = []
     private(set) var notifHistory: [NotifEntry] = []
     var notifFilterAppHash: UInt16? = nil
@@ -228,6 +236,9 @@ final class AppModel {
     private(set) var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     private(set) var iconCacheEpoch = 0
+    /// Temporary menubar badge count; auto-clears after 20s or when opening Alerts tab.
+    private(set) var menuBarAlertCount = 0
+    private var menuBarAlertTask: Task<Void, Never>?
     private var appSounds: [String: String] = [:]
 
     // MARK: - Published state: Device telemetry
@@ -366,6 +377,8 @@ final class AppModel {
         let qe = defaults.object(forKey: Keys.quietEndHour) as? Int
         quietStartHour = qs ?? 22
         quietEndHour = qe ?? 7
+        let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
+        topAppLimit = min(12, max(1, storedLimit ?? 5))
         appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
@@ -1499,7 +1512,7 @@ final class AppModel {
             ClipboardNotifier.shared.requestAuthorization()
             syncPhoneNotifSettings()
         }
-        appendLog("phone alerts forwarding: \(enabled ? "on" : "off")")
+        appendLog("notification forwarding: \(enabled ? "on" : "off")")
     }
 
     func setScreenGateEnabled(_ enabled: Bool) {
@@ -1515,6 +1528,14 @@ final class AppModel {
     func setQuietHoursEnabled(_ enabled: Bool) {
         guard enabled != isQuietHoursEnabled else { return }
         isQuietHoursEnabled = enabled
+    }
+
+    func setTopAppLimit(_ limit: Int) {
+        let clamped = min(12, max(1, limit))
+        guard clamped != topAppLimit else { return }
+        topAppLimit = clamped
+        defaults.set(clamped, forKey: Keys.topAppLimit)
+        syncPhoneNotifSettings()
     }
 
     func sound(forPkg pkg: String) -> NotifSound {
@@ -1570,6 +1591,7 @@ final class AppModel {
             notifHistory[idx].dismissed = true
             persistNotifHistory()
         }
+        decrementMenuBarAlert()
         NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
     }
 
@@ -1579,12 +1601,39 @@ final class AppModel {
             notifHistory[idx].dismissed = true
             persistNotifHistory()
         }
+        decrementMenuBarAlert()
         NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
     }
 
     func clearNotifHistory() {
         notifHistory.removeAll()
         persistNotifHistory()
+        clearMenuBarAlerts()
+    }
+
+    func clearMenuBarAlerts() {
+        menuBarAlertTask?.cancel()
+        menuBarAlertTask = nil
+        menuBarAlertCount = 0
+    }
+
+    private func bumpMenuBarAlert() {
+        guard selectedTab != .alerts, !isInQuietHours else { return }
+        menuBarAlertCount += 1
+        menuBarAlertTask?.cancel()
+        menuBarAlertTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.menuBarAlertCount = 0
+        }
+    }
+
+    private func decrementMenuBarAlert() {
+        if menuBarAlertCount > 1 {
+            menuBarAlertCount -= 1
+        } else {
+            clearMenuBarAlerts()
+        }
     }
 
     func respondToCall(_ action: String) {
@@ -1619,6 +1668,7 @@ final class AppModel {
         ble.writeNotifCommand(opcode: 0x06, body: [
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
+            "maxApps": topAppLimit,
         ])
     }
 
@@ -1710,6 +1760,7 @@ final class AppModel {
             notifHistory = Array(notifHistory.prefix(100))
         }
         persistNotifHistory()
+        bumpMenuBarAlert()
 
         NotificationForwarder.shared.presentNotification(
             entry,
@@ -1747,6 +1798,7 @@ final class AppModel {
             notifHistory[idx].dismissed = true
             persistNotifHistory()
         }
+        decrementMenuBarAlert()
         NotificationForwarder.shared.removeDelivered(notifKey: nk)
     }
 

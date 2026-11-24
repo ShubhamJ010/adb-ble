@@ -46,9 +46,9 @@ struct AlertsTabView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.blue)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Top-5 App Alerts Bridge")
+                    Text("Notification Forwarding")
                         .font(.system(size: 12, weight: .semibold))
-                    Text("Forward phone alerts over BLE with cached icons, inline reply, media & calls.")
+                    Text("Forward phone notifications over BLE with cached icons, inline reply, media & calls.")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -57,7 +57,7 @@ struct AlertsTabView: View {
             Button {
                 model.setNotifForwardEnabled(true)
             } label: {
-                Text("Enable Alerts Bridge")
+                Text("Enable Notification Forwarding")
                     .font(.system(size: 11.5, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -75,7 +75,7 @@ struct AlertsTabView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 1) {
-                Text(!model.phoneNotifPermGranted ? "Notification Access needed on phone" : "Usage Access needed for Top-5")
+                Text(!model.phoneNotifPermGranted ? "Notification Access needed on phone" : "Usage Access needed for top apps")
                     .font(.system(size: 10.5, weight: .semibold))
                 Text("Tap Grant to authorize via Shizuku or open phone settings.")
                     .font(.system(size: 9.5))
@@ -152,7 +152,7 @@ struct AlertsTabView: View {
     private var topAppsStrip: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("TOP 5 APPS")
+                Text("TOP \(model.topAppLimit) APPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                 if model.isPhoneScreenOn && model.isScreenGateEnabled {
@@ -161,7 +161,7 @@ struct AlertsTabView: View {
                         .foregroundStyle(.orange)
                         .padding(4)
                         .background(Color.orange.opacity(0.12), in: Circle())
-                        .help("Alerts paused while the phone screen is on")
+                        .help("Notifications paused while the phone screen is on")
                 } else if model.isInQuietHours {
                     Image(systemName: "moon.zzz.fill")
                         .font(.system(size: 9, weight: .semibold))
@@ -172,12 +172,12 @@ struct AlertsTabView: View {
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
-                    .help("Pull down to refresh Top-5 apps")
-                    .accessibilityLabel("Pull to refresh Top-5 apps")
+                    .help("Pull down to refresh forwarded apps")
+                    .accessibilityLabel("Pull to refresh forwarded apps")
             }
 
             if model.topApps.filter(\.enabled).isEmpty {
-                Text("Waiting for phone Top-5 apps…")
+                Text("Waiting for forwarded phone apps…")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
@@ -221,7 +221,7 @@ struct AlertsTabView: View {
 
     private var historyHeader: some View {
         HStack(spacing: 6) {
-            Text("ALERT HISTORY")
+            Text("NOTIFICATIONS")
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -243,7 +243,7 @@ struct AlertsTabView: View {
                     Image(systemName: "bell.slash")
                         .font(.system(size: 18))
                         .foregroundStyle(.secondary.opacity(0.6))
-                    Text("No alerts yet")
+                    Text("No notifications yet")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -541,8 +541,8 @@ private struct ClearAllIconButton: View {
         .scaleEffect(isHovered ? 1.06 : 1.0)
         .animation(.easeInOut(duration: 0.14), value: isHovered)
         .onHover { isHovered = $0 }
-        .help("Clear all alerts")
-        .accessibilityLabel("Clear all alerts")
+        .help("Clear all notifications")
+        .accessibilityLabel("Clear all notifications")
     }
 }
 

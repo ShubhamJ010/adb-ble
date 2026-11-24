@@ -940,6 +940,7 @@ public class AdbPortService extends Service {
         root.put("psm", psm);
         NotificationForwarder nf = NotificationForwarder.getInstance();
         root.put("dnd", nf != null ? nf.getCurrentDndFilter() : 1);
+        root.put("maxApps", usageTracker != null ? usageTracker.getMaxTopApps() : UsageTracker.DEFAULT_MAX_TOP_APPS);
         return root;
     }
 
@@ -985,6 +986,12 @@ public class AdbPortService extends Service {
                 }
                 if (map.get("dndSync") instanceof Boolean) {
                     nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
+                }
+            }
+            if (map.get("maxApps") instanceof Number && usageTracker != null) {
+                int maxApps = ((Number) map.get("maxApps")).intValue();
+                if (usageTracker.setMaxTopApps(maxApps) && bleClipboardServer != null) {
+                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
                 }
             }
             return;

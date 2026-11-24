@@ -1023,11 +1023,11 @@ struct MenuBarView: View {
 
     private var alertsCategory: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "TOP-5 PHONE ALERTS", icon: "bell.badge")
+            SettingSectionHeader(title: "NOTIFICATION FORWARDING", icon: "bell.badge")
             SettingCard {
                 SettingRow(
-                    title: "Forward Top-5 Alerts",
-                    tooltip: "Mirror notifications from your 5 most-interacted Android apps over BLE CB06 with cached app icons."
+                    title: "Notification Forwarding",
+                    tooltip: "Forward notifications from your top \(model.topAppLimit) most-interacted Android apps over BLE CB06 with cached app icons."
                 ) {
                     Toggle(
                         "",
@@ -1041,6 +1041,26 @@ struct MenuBarView: View {
                 }
 
                 if model.isNotifForwardEnabled {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Forwarded Apps",
+                        tooltip: "Number of top-interacted Android apps to forward (default 5)."
+                    ) {
+                        Stepper(
+                            value: Binding(
+                                get: { model.topAppLimit },
+                                set: { model.setTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.topAppLimit)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.mini)
+                    }
+
                     SettingDivider()
 
                     SettingRow(
@@ -1062,7 +1082,7 @@ struct MenuBarView: View {
 
                     SettingRow(
                         title: "Sync Phone DND",
-                        tooltip: "Respect Android Do Not Disturb filter before forwarding alerts."
+                        tooltip: "Respect Android Do Not Disturb filter before forwarding notifications."
                     ) {
                         Toggle(
                             "",
@@ -1079,7 +1099,7 @@ struct MenuBarView: View {
 
                     SettingRow(
                         title: "Quiet Hours",
-                        tooltip: "Batch non-urgent alerts silently during configured night hours."
+                        tooltip: "Batch non-urgent notifications silently during configured night hours."
                     ) {
                         Toggle(
                             "",
@@ -1114,7 +1134,7 @@ struct MenuBarView: View {
                         SettingDivider()
 
                         HStack {
-                            Text("Top-5 Apps & Sounds")
+                            Text("Top \(model.topAppLimit) Apps & Sounds")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
