@@ -7,10 +7,12 @@ Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-b
 * **Enhanced Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
 * **Auto-Fallback**: If ADB socket disconnects (Wi-Fi drop, sleep), Mac falls back to Basic BLE link. GATT connection and clipboard sync stay alive.
 
+### 1. Basic & Image Modes (`CB01`–`CB05`)
 ```mermaid
 sequenceDiagram
     participant M as macOS Menubar App
     participant P as Android Headless Daemon
+    participant H as ClipImageServer (HTTP :port)
     participant S as Shizuku (Optional)
     participant A as adb binary
 
@@ -21,7 +23,15 @@ sequenceDiagram
     P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
     M->>P: Write CB03 (Mac copy -> Phone pasteboard)
 
-    Note over M,P: 2. Enhanced Mode (On-Demand ADB via CB04)
+    Note over M,H: 2. Bidirectional Image & Screenshot Sync (CB05 + HTTP)
+    P-->>M: Notify CB05 (0x01 + port + size + sha256)
+    M->>H: GET /clip/image (LAN Wi-Fi, or adb forward fallback)
+    H-->>M: Streamed image bytes -> pasteboard + macOS notification
+    M->>P: Write CB05 (0x02: Request HTTP push port)
+    P-->>M: Notify CB05 (0x03 + port)
+    M->>H: POST /clip/image (Mac copy -> Phone notification & clipboard)
+
+    Note over M,P: 3. Enhanced Mode (On-Demand ADB via CB04)
     M->>P: Write CB04 (0x01: Request ADB Port)
     P->>S: Check & enable adb_wifi
     P->>S: Query /proc/net/tcp6 for listening port
@@ -38,13 +48,15 @@ sequenceDiagram
 ```mermaid
 graph TD
     subgraph macOS ["macOS (SwiftUI Menubar Extra)"]
-        UI["MenuBarView (Tabs: Device, Clipboard, Settings)"]
+        UI["MenuBarView (Tabs: ADB, Clipboard, Settings)"]
         Model["AppModel (@Observable)"]
         BLE_Mac["BleHandshake (Central + Peripheral)"]
+        Notif["ClipboardNotifier (Links & Stacked Images)"]
         ADB_Run["AdbRunner (Async Process)"]
 
         UI --> Model
         Model --> BLE_Mac
+        Model --> Notif
         Model --> ADB_Run
     end
 
@@ -54,20 +66,25 @@ graph TD
         Service["AdbPortService (Foreground Service)"]
         BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
         GATT["BleClipboardServer (GATT ADBB…CB00)"]
-        ClipMon["ClipboardMonitor (Shizuku Hook)"]
+        ImgServ["ClipImageServer (Streaming HTTP :port)"]
+        ClipMon["ClipboardMonitor (Shizuku + OEM Screenshot Observer)"]
         ClipHist["ClipboardHistory (RAM Ring Buffer)"]
+        FileProv["ClipFileProvider & SaveImageReceiver"]
 
         Boot --> Service
         Tile --> Service
         Service --> BLE_Serv
         Service --> GATT
+        Service --> ImgServ
         Service --> ClipMon
+        Service --> FileProv
         ClipMon --> ClipHist
         GATT --> ClipHist
     end
 
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT: CB01 (Read/Notify), CB02 (Read), CB03 (Write), CB04 (Control)"| GATT
+    BLE_Mac <-->|"GATT: CB01–CB05"| GATT
+    Model <-->|"LAN HTTP /clip/image (or adb forward)"| ImgServ
     ADB_Run -.->|"TCP Socket Connection (Enhanced Mode)"| Android
 ```
 
@@ -83,14 +100,15 @@ graph TD
 | **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from phone RAM buffer, each truncated to 500 bytes. |
 | **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long writes assembled per device. Triggers handover notification on disconnect. |
 | **ADB Control** | Bidirectional | `ADBB0000-CB04-4400-8000-ADB0CB000001` | Byte command / result | Mac writes `0x01` (Request ADB) or `0x02` (Stop ADB). Phone notifies `[status (1B)][port (2B BE)]` (`0x01`=OK, `0x02`=No Shizuku, `0x03`=Error). |
+| **Image Sync** | Bidirectional | `ADBB0000-CB05-4400-8000-ADB0CB000001` | Binary frame / opcodes | Phone notifies `0x01` + `[port (2B BE)][size (4B BE)][sha256 (32B)]` for `GET /clip/image`, or `0x03` + `[port (2B BE)]` after Mac writes `0x02` to push via `POST /clip/image`. Mac writes `[0x04, 0\|1]` (Auto-Sync Screenshots) and `[0x05, 0\|1]` (Sync Clipboard Images). |
 
-All four characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
+All five characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`. Large image binaries never traverse BLE GATT — `CB05` carries compact metadata while pixels stream over raw LAN HTTP (`ClipImageServer`, capped at 12 MB) with automatic `adb forward` fallback.
 
-Circular sync loops are prevented through in-memory deduplication on both platforms.
+Circular sync loops are prevented through in-memory deduplication (text values + SHA-256 image digests) on both platforms.
 
 Handover is behaviour on the Write Clip path, not a separate characteristic: the phone stages the last clip it received over `CB03` and posts a "From Mac" notification when the Mac disconnects or sleeps. A link that arrives while the Mac link is live is surfaced immediately, and is tappable.
 
-The GATT service is unauthenticated: any central that connects can write `CB03`. The bridge assumes a trusted nearby device and ships no pairing or auth layer.
+The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: any central that connects can write `CB03`/`CB05`. The bridge assumes a trusted nearby device and local Wi-Fi network, shipping no pairing or auth layer.
 
 ---
 
@@ -100,31 +118,39 @@ The GATT service is unauthenticated: any central that connects can write `CB03`.
 .
 ├── Makefile                # Build targets: all, android, mac, install, clean
 ├── README.md               # Architecture and protocol reference
+├── docs/
+│   └── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
 ├── .gitignore              # Ignores build artifacts and local tooling
 ├── android/                # Android background service & QS tile
 │   ├── build.gradle        # Standalone Gradle configuration
 │   ├── libs/               # Shizuku runtime dependencies
 │   └── src/main/           # Manifest, Java source, resources
 │       └── java/in/sj010/adbble/
-│           ├── AdbPortService.java       # Silent foreground daemon
+│           ├── AdbPortService.java       # Silent foreground daemon & rich notifications
 │           ├── AdbTileService.java       # Quick Settings tile (shows port)
 │           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00)
+│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00, CB01–CB05)
+│           ├── ClipFileProvider.java     # ContentProvider (in.sj010.adbble.clipfiles)
+│           ├── ClipImageServer.java      # Bounded HTTP image server (POST/GET /clip/image)
 │           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
-│           ├── ClipboardMonitor.java     # Shizuku clipboard hook
-│           └── BootReceiver.java         # Headless boot autostart receiver
+│           ├── ClipboardMonitor.java     # Shizuku clipboard & OEM screenshot monitor
+│           ├── BootReceiver.java         # Headless boot autostart receiver
+│           ├── RestartReceiver.java      # Force-stop & restart broadcast receiver
+│           └── SaveImageReceiver.java    # Saves synced images to MediaStore Downloads
 ├── mac/                    # macOS SwiftUI menubar application
 │   ├── Package.swift       # Swift package manifest
-│   ├── Resources/          # Info.plist bundle config
+│   ├── Resources/          # Info.plist bundle config & AppIcon.icns
 │   └── Sources/AdbBle/
 │       ├── App/
 │       │   ├── AdbBleApp.swift           # MenuBarExtra entry point
-│       │   └── MenuBarView.swift         # 3-tab UI layout
+│       │   └── MenuBarView.swift         # 3-tab UI layout (ADB, Clipboard, Settings)
 │       └── Core/
-│           ├── AdbRunner.swift           # Non-shell adb process wrapper
-│           ├── AppModel.swift            # Observable state container
+│           ├── AdbRunner.swift           # Non-shell adb process & forward wrapper
+│           ├── AppModel.swift            # Observable state, image sync & pasteboard
 │           ├── BleHandshake.swift        # CoreBluetooth central & peripheral
-│           ├── BleProtocol.swift         # UUID definitions
+│           ├── BleProtocol.swift         # UUID definitions (ADB0/ADB2, CB01–CB05)
+│           ├── ClipboardNotifier.swift   # macOS banners (links & stacked image previews)
+│           ├── DeviceMetrics.swift       # Optional ADB device battery/status metrics
 │           ├── Endpoint.swift            # IPv4 + Port binary decoder
 │           ├── LaunchAtLogin.swift       # SMAppService helper
 │           └── Log.swift                 # In-app logging buffer
@@ -158,10 +184,12 @@ The Android app is **100% headless** (daemon only, zero UI activities). It auto-
 # 1. Install APK
 adb install -r build/android/adb-ble.apk
 
-# 2. Grant Bluetooth permissions
+# 2. Grant Bluetooth, notification & media image permissions
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_CONNECT"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_SCAN"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
+adb shell "pm grant in.sj010.adbble android.permission.POST_NOTIFICATIONS"
+adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"   # Required on Android 13+ for screenshot auto-sync
 
 # 3. (Optional) Enable Shizuku for Enhanced wireless ADB
 # Terminal method (zero UI):
@@ -197,50 +225,26 @@ make install
 
 ## macOS Features
 
-Everything is accessible from the menubar icon popover:
+Everything is accessible from the menubar icon popover (`⚡ ADB`, `📋 Clipboard`, `⚙ Settings`):
 
-- **📱 Device Tab**:
-  - Displays device name (extracted over BLE / ADB), connection status, and endpoint IP:port badge.
+- **⚡ ADB Tab**:
+  - Displays device name (extracted over BLE / ADB), connection status, and endpoint `IP:port` badge.
   - One-click `Connect ADB` (⌘K) action that smoothly animates into green `✓ Connected` tick.
   - Direct disconnect/reconnect control.
 - **📋 Clipboard Tab**:
-  - Two minimal Liquid Glass buttons with SF Symbols only — `Pull` (`arrow.down.doc.fill`, phone → Mac) and `Push` (`arrow.up.doc.fill`, Mac → phone). No labels, just a tiny subtext under each symbol.
-  - Smart mode is **off by default**: nothing moves until you tap Pull or Push, exactly as before.
-  - When Smart mode is on, a `Smart mode is on` subtext appears below the buttons.
+  - Two minimal Liquid Glass buttons with SF Symbols only — `Pull` (`arrow.down.doc.fill`, phone → Mac) and `Push` (`arrow.up.doc.fill`, Mac → phone), plus live `Auto Sync` lane indicator when Smart Auto Sync is active.
+  - **Synced Image Card (`ImageClipCard`)**: When an image is synced between phone and Mac, displays a clickable `44×44` thumbnail preview (opens full resolution in macOS **Preview**), byte size & dimensions metadata, and icon buttons to **Save to Downloads** (`arrow.down.circle`) or **Copy to Clipboard** (`doc.on.doc`).
   - Dynamic entry cards, one per clipboard entry (`×N` count in the header). Long clips truncate to two lines with an ellipsis.
-  - The newest entry sits above the scrolling history container, unnumbered and marked with a `heart.text.clipboard.fill` symbol on the right. It is visually prominent with a static white glow and drop shadow — no animation or gradients.
-  - History cards are numbered and carry an interactive copy button that copies that entry to the Mac pasteboard, animating the symbol to a `checkmark.seal.fill` (`.symbolEffect(.replace)`).
-  - **Link cards**: history entries that are `http(s)` URLs render with a parsed title (the humanised last path segment, otherwise the site name) and the link itself as small subtext below. Safari becomes the primary action, with the copy button next to it.
-  - **Pull to refresh**: two-finger pull down anywhere in the popover. Nothing reloads mid-pull — the ring fills and the label turns into “Release to refresh”; the refresh starts only when you let go past the threshold (`CB02`). A half-finished pull springs back, and the indicator floats above the list (arrow → spinner → gone). Refreshed cards animate in with a short spring and a slight stagger.
+  - The newest entry sits above the scrolling history container, unnumbered and marked with a `heart.text.clipboard.fill` symbol on the right.
+  - History cards are numbered and carry an interactive copy button that copies that entry to the Mac pasteboard, animating the symbol to `checkmark.seal.fill` (`.symbolEffect(.replace)`).
+  - **Link cards**: history entries that are `http(s)` URLs render with a parsed title (humanised domain/path) and the link itself as subtext, with primary click opening in browser and copy button beside it.
+  - **Pull to refresh**: two-finger pull down anywhere in the popover refreshes phone history via `CB02` once released past the threshold.
 - **⚙ Settings Tab**:
-  - Auto-connect when phone answers probe.
-  - Probe timeout stepper (2s to 15s).
-  - **Handover** — on Mac sleep, pushes your last copy to the phone and asks the Android app to post it as a notification; on wake, shows the phone's latest copy as a Mac notification.
-  - **Notify Clipboard Changes** — independent of handover: a Mac notification every time the clipboard changes on the Mac or on the phone. Alert-only, it never moves clipboard data by itself.
-  - Launch at login toggle (`SMAppService`).
-  - `Smart Auto Sync Clipboard` — single bi-directional toggle (replaces the old clipboard-tab `Live Auto-Sync (2-Way)` and the temporary standalone always-on toggle). Always-on link policy, see below.
-  - Bluetooth radio, GATT connection, smart link phase and last-sync indicators.
+  - **Wireless & ADB**: Auto-connect ADB when phone answers probe; Probe timeout stepper (`2s` to `15s`).
+  - **Smart Auto Sync**: Instant two-way text clipboard sync + handover on sleep/wake (default ON) with always-on backoff (`5s → 30s → sleep`).
+  - **Notify on Changes** & **Notify on Links**: Independent alerts on Mac clipboard/phone changes and rich domain banners with an **Open Link** action.
+  - **Sync Clipboard Images** *(Default ON, `CB05` `0x05`)*: Automatically syncs copied images (PNG/JPEG/TIFF) bidirectionally over LAN HTTP / `adb forward`, posting rich stacked macOS notifications (`UUID`-keyed so consecutive screenshots `X → Y → Z` remain stacked) and Android `BigPictureStyle` notifications with **Save to Downloads** and **Share** actions.
+  - **Auto-Sync Screenshots** *(Default OFF, `CB05` `0x04`)*: Monitors phone `MediaStore.Images` with 300 ms debounce + OEM folder detection based on `Build.MANUFACTURER` (Samsung, Xiaomi/Redmi/Poco, Vivo/iQOO, OnePlus, Pixel/AOSP) and streams new screenshots straight to Mac without touching phone clipboard.
+  - **System & Status**: Launch at login (`SMAppService`), Bluetooth radio state, GATT connection state, smart link phase, and diagnostics (`~/Library/Logs/AdbBle/app.log` + `OSLog`).
 
-## Smart Clipboard
-
-### Smart Auto Sync Clipboard
-
-The bi-directional toggle moved from the Clipboard tab into **Settings** and was renamed. When enabled, phone clipboard notifications (`CB01` notify) are pushed straight into the Mac pasteboard and Mac pasteboard changes are written back to the phone (`CB03`). Loop prevention is unchanged: both sides de-duplicate the last known value. The same toggle also owns the always-on link policy below — there is only one smart switch.
-
-When Smart mode is on, the Clipboard tab shows a small `Smart mode is on` subtext under the glass buttons, plus the live link state.
-
-### Always-on link policy
-
-While Smart Auto Sync is enabled:
-
-| Situation | Behaviour |
-|-----------|-----------|
-| **At desk** | GATT stays connected 24/7 — instant two-way sync, no polling. |
-| **Walk away** | Link drop is detected, aggressive scanning stops. Reconnect back-off: **5s → 30s → sleep**. |
-| **Phone returns** | The next back-off probe (or a manual Pull/Push) re-establishes the link. |
-| **Mac wake / unlock** | `NSWorkspace` screen-wake, system-wake and session-active notifications trigger a quiet quick probe (~4s) for an instant relink. |
-
-While sleeping, no BLE scanning happens, so the radio and battery stay quiet until the Mac wakes or you sync manually. All probes used by always-on are quiet: failures advance the back-off instead of raising a timeout error. Settings shows the current phase (`linked · 24/7`, `retry in Ns`, `sleeping · wake Mac to relink`).
-- **Diagnostics**:
-  - Silent background persistence to `~/Library/Logs/AdbBle/app.log` and Apple Unified Log (`OSLog`).
-  - Boxed `power` quit control at the right end of the title row (⌘Q).
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for full macOS + Android footprint metrics, HTTP image benchmarks, and streaming safeguards.

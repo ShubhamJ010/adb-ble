@@ -40,6 +40,7 @@ public class BleClipboardServer {
     public static final UUID CHAR_HISTORY_UUID = UUID.fromString("adbb0000-cb02-4400-8000-adb0cb000001");
     public static final UUID CHAR_WRITE_UUID = UUID.fromString("adbb0000-cb03-4400-8000-adb0cb000001");
     public static final UUID CHAR_CONTROL_UUID = UUID.fromString("adbb0000-cb04-4400-8000-adb0cb000001");
+    public static final UUID CHAR_IMAGE_UUID = UUID.fromString("adbb0000-cb05-4400-8000-adb0cb000001");
     public static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
 
     public static final byte STATUS_ADB_OK = 0x01;
@@ -60,6 +61,33 @@ public class BleClipboardServer {
         this.adbRequestListener = listener;
     }
 
+    public interface OnImagePushRequestedListener {
+        void onImagePushRequested(BluetoothDevice device);
+    }
+
+    public interface OnScreenshotSyncToggleListener {
+        void onScreenshotSyncToggled(boolean enabled);
+    }
+    private OnScreenshotSyncToggleListener screenshotSyncToggleListener;
+
+    public void setScreenshotSyncToggleListener(OnScreenshotSyncToggleListener listener) {
+        this.screenshotSyncToggleListener = listener;
+    }
+
+    public interface OnClipboardImageSyncToggleListener {
+        void onClipboardImageSyncToggled(boolean enabled);
+    }
+    private OnClipboardImageSyncToggleListener clipboardImageSyncToggleListener;
+
+    public void setClipboardImageSyncToggleListener(OnClipboardImageSyncToggleListener listener) {
+        this.clipboardImageSyncToggleListener = listener;
+    }
+    private OnImagePushRequestedListener imagePushRequestedListener;
+
+    public void setImagePushRequestedListener(OnImagePushRequestedListener listener) {
+        this.imagePushRequestedListener = listener;
+    }
+
     public interface OnConnectionStateListener {
         void onConnected(BluetoothDevice device);
         void onDisconnected(BluetoothDevice device);
@@ -75,11 +103,14 @@ public class BleClipboardServer {
     private BluetoothGattCharacteristic charLatest;
     private BluetoothGattCharacteristic charHistory;
     private BluetoothGattCharacteristic charControl;
+    private BluetoothGattCharacteristic charImage;
     private volatile byte lastAdbStatus = 0;
     private volatile int lastAdbPort = 0;
+    private volatile byte[] lastImagePayload = null;
 
     private final Set<BluetoothDevice> subscribedClipDevices = new HashSet<>();
     private final Set<BluetoothDevice> subscribedControlDevices = new HashSet<>();
+    private final Set<BluetoothDevice> subscribedImageDevices = new HashSet<>();
     /** Long (prepared) writes still being assembled, per device. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
     private final Object preparedLock = new Object();
@@ -160,6 +191,20 @@ public class BleClipboardServer {
             charControl.addDescriptor(controlCccd);
             service.addCharacteristic(charControl);
 
+            // 5. Image Sync Notification & Trigger (CB05)
+            charImage = new BluetoothGattCharacteristic(
+                    CHAR_IMAGE_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
+                            | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE
+            );
+            BluetoothGattDescriptor imageCccd = new BluetoothGattDescriptor(
+                    CLIENT_CONFIG_DESC_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
+            );
+            charImage.addDescriptor(imageCccd);
+            service.addCharacteristic(charImage);
+
             gattServer.addService(service);
             Log.i(TAG, "BLE Clipboard GATT server active with CB00 service");
         } catch (Throwable t) {
@@ -237,8 +282,10 @@ public class BleClipboardServer {
         charLatest = null;
         charHistory = null;
         charControl = null;
+        charImage = null;
         subscribedClipDevices.clear();
         subscribedControlDevices.clear();
+        subscribedImageDevices.clear();
         synchronized (preparedLock) {
             preparedBuffers.clear();
         }
@@ -298,6 +345,62 @@ public class BleClipboardServer {
         }
     }
 
+    public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes) {
+        // [Action: 0x01][Port (2B BE)][Size (4B BE)][SHA256 (32B)]
+        byte[] payload = new byte[1 + 2 + 4 + 32];
+        payload[0] = 0x01;
+        payload[1] = (byte) ((port >> 8) & 0xFF);
+        payload[2] = (byte) (port & 0xFF);
+        payload[3] = (byte) ((size >> 24) & 0xFF);
+        payload[4] = (byte) ((size >> 16) & 0xFF);
+        payload[5] = (byte) ((size >> 8) & 0xFF);
+        payload[6] = (byte) (size & 0xFF);
+        if (sha256Bytes != null && sha256Bytes.length == 32) {
+            System.arraycopy(sha256Bytes, 0, payload, 7, 32);
+        }
+        lastImagePayload = payload;
+
+        if (gattServer == null || charImage == null || subscribedImageDevices.isEmpty()) {
+            return;
+        }
+
+        charImage.setValue(payload);
+        for (BluetoothDevice device : subscribedImageDevices) {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    gattServer.notifyCharacteristicChanged(device, charImage, false, payload);
+                } else {
+                    gattServer.notifyCharacteristicChanged(device, charImage, false);
+                }
+                Log.i(TAG, "Notified image available (port=" + port + ", size=" + size + ") to " + device.getAddress());
+            } catch (Exception e) {
+                Log.w(TAG, "Failed notifying image to " + device.getAddress(), e);
+            }
+        }
+    }
+
+    public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port) {
+        if (gattServer == null || charImage == null) return;
+        byte[] payload = new byte[]{
+                0x03, // Action: Server Ready
+                (byte) ((port >> 8) & 0xFF),
+                (byte) (port & 0xFF)
+        };
+        charImage.setValue(payload);
+        Set<BluetoothDevice> targets = targetDevice != null ?
+                java.util.Collections.singleton(targetDevice) : subscribedImageDevices;
+        for (BluetoothDevice device : targets) {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    gattServer.notifyCharacteristicChanged(device, charImage, false, payload);
+                } else {
+                    gattServer.notifyCharacteristicChanged(device, charImage, false);
+                }
+                Log.i(TAG, "Notified image server ready on port " + port + " to " + device.getAddress());
+            } catch (Exception ignored) {}
+        }
+    }
+
     private final BluetoothGattServerCallback gattServerCallback = new BluetoothGattServerCallback() {
         @Override
         public void onConnectionStateChange(BluetoothDevice device, int status, int newState) {
@@ -307,6 +410,7 @@ public class BleClipboardServer {
                 synchronized (BleClipboardServer.this) {
                     subscribedClipDevices.remove(device);
                     subscribedControlDevices.remove(device);
+                    subscribedImageDevices.remove(device);
                 }
                 dropPrepared(device);
                 Log.i(TAG, "Device disconnected: " + (device != null ? device.getAddress() : "null"));
@@ -336,6 +440,8 @@ public class BleClipboardServer {
                         (byte) ((lastAdbPort >> 8) & 0xFF),
                         (byte) (lastAdbPort & 0xFF)
                 };
+            } else if (CHAR_IMAGE_UUID.equals(uuid)) {
+                fullData = lastImagePayload != null ? lastImagePayload : new byte[]{0x00};
             }
 
             if (offset > fullData.length) {
@@ -370,6 +476,30 @@ public class BleClipboardServer {
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
                 }
+            } else if (CHAR_IMAGE_UUID.equals(uuid)) {
+                if (value != null && value.length > 0) {
+                    if (value[0] == 0x02) {
+                        Log.i(TAG, "Image push port requested by Mac on CB05");
+                        if (imagePushRequestedListener != null) {
+                            imagePushRequestedListener.onImagePushRequested(device);
+                        }
+                    } else if (value[0] == 0x04 && value.length >= 2) {
+                        boolean enabled = value[1] != 0x00;
+                        Log.i(TAG, "Screenshot auto-sync toggled via CB05 -> " + enabled);
+                        if (screenshotSyncToggleListener != null) {
+                            screenshotSyncToggleListener.onScreenshotSyncToggled(enabled);
+                        }
+                    } else if (value[0] == 0x05 && value.length >= 2) {
+                        boolean enabled = value[1] != 0x00;
+                        Log.i(TAG, "Clipboard image sync toggled via CB05 -> " + enabled);
+                        if (clipboardImageSyncToggleListener != null) {
+                            clipboardImageSyncToggleListener.onClipboardImageSyncToggled(enabled);
+                        }
+                    }
+                }
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
+                }
             } else if (responseNeeded) {
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
             }
@@ -390,9 +520,16 @@ public class BleClipboardServer {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
                 BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
                 boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
+                boolean isImage = parent != null && CHAR_IMAGE_UUID.equals(parent.getUuid());
                 boolean subscribed;
                 synchronized (BleClipboardServer.this) {
-                    subscribed = isControl ? subscribedControlDevices.contains(device) : subscribedClipDevices.contains(device);
+                    if (isControl) {
+                        subscribed = subscribedControlDevices.contains(device);
+                    } else if (isImage) {
+                        subscribed = subscribedImageDevices.contains(device);
+                    } else {
+                        subscribed = subscribedClipDevices.contains(device);
+                    }
                 }
                 byte[] response = subscribed ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, response);
@@ -406,6 +543,7 @@ public class BleClipboardServer {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
                 BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
                 boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
+                boolean isImage = parent != null && CHAR_IMAGE_UUID.equals(parent.getUuid());
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 synchronized (BleClipboardServer.this) {
                     if (isControl) {
@@ -415,6 +553,14 @@ public class BleClipboardServer {
                         } else {
                             subscribedControlDevices.remove(device);
                             Log.i(TAG, "Device unsubscribed from ADB control: " + device.getAddress());
+                        }
+                    } else if (isImage) {
+                        if (enable) {
+                            subscribedImageDevices.add(device);
+                            Log.i(TAG, "Device subscribed to Image notifications: " + device.getAddress());
+                        } else {
+                            subscribedImageDevices.remove(device);
+                            Log.i(TAG, "Device unsubscribed from Image notifications: " + device.getAddress());
                         }
                     } else {
                         if (enable) {

@@ -17,6 +17,8 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -90,6 +92,7 @@ public class AdbPortService extends Service {
     private final ClipboardHistory clipboardHistory = new ClipboardHistory();
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
+    private ClipImageServer clipImageServer;
     private volatile String stagedMacHandoverClip = null;
     private volatile boolean stagedMacClipNotified = false;
     private volatile long lastMacClipReceivedAt = 0;
@@ -213,7 +216,34 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbRequestListener(this::handleAdbRequestFromMac);
+        bleClipboardServer.setImagePushRequestedListener(device -> {
+            if (bleClipboardServer != null && clipImageServer != null) {
+                int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+                bleClipboardServer.notifyImageServerReady(device, port);
+            }
+        });
+        bleClipboardServer.setScreenshotSyncToggleListener(enabled -> {
+            if (clipboardMonitor != null) {
+                clipboardMonitor.setAutoSyncScreenshots(enabled);
+                syncImageServerState();
+            }
+        });
+        bleClipboardServer.setClipboardImageSyncToggleListener(enabled -> {
+            if (clipboardMonitor != null) {
+                clipboardMonitor.setSyncClipboardImages(enabled);
+                syncImageServerState();
+            }
+        });
         bleClipboardServer.start();
+
+        clipImageServer = new ClipImageServer(this);
+        clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
+            if (clipboardMonitor != null) {
+                clipboardMonitor.setLastPushedFromMacSha256(sha256);
+                clipboardMonitor.setClipboardImage(imageFile, mimeType);
+            }
+            postImageNotification(imageFile, mimeType);
+        });
 
         clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
         clipboardMonitor.setListener(item -> {
@@ -221,7 +251,16 @@ public class AdbPortService extends Service {
                 bleClipboardServer.notifyNewClip(item);
             }
         });
+        clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) -> {
+            if (clipImageServer != null && bleClipboardServer != null) {
+                int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+                clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
+                byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
+                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes);
+            }
+        });
         clipboardMonitor.start();
+        syncImageServerState();
 
         cleanupLegacyBondedDevices();
     }
@@ -372,6 +411,90 @@ public class AdbPortService extends Service {
         try {
             notificationManager.notify(notifId, builder.build());
             Log.i(TAG, "Notification posted (" + (link ? "link" : "text") + ", id=" + notifId + ")");
+        } catch (SecurityException e) {
+            Log.w(TAG, "Notification blocked by POST_NOTIFICATIONS", e);
+        }
+    }
+
+    public void postImageNotification(java.io.File imageFile, String mimeType) {
+        if (imageFile == null || !imageFile.exists()) return;
+        if (!hasNotificationPermission() && !notificationGrantAttempted) {
+            notificationGrantAttempted = true;
+            grantNotificationPermissionViaShizuku();
+        }
+
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, HANDOVER_CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+
+        String title = macDeviceName != null ? macDeviceName : "Image from Mac";
+        builder.setContentTitle(title)
+                .setContentText("Image copied to clipboard")
+                .setSmallIcon(R.drawable.ic_adb)
+                .setAutoCancel(true)
+                .setShowWhen(true);
+
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(imageFile.getAbsolutePath(), bounds);
+
+            int sample = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / (sample * 2) >= 512) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap bitmap = BitmapFactory.decodeFile(imageFile.getAbsolutePath(), opts);
+            if (bitmap != null) {
+                Notification.BigPictureStyle style = new Notification.BigPictureStyle()
+                        .bigPicture(bitmap)
+                        .setSummaryText("Tap to open • Copied to clipboard");
+                builder.setStyle(style);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not decode image for notification", t);
+        }
+
+        Uri contentUri = Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
+        Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+        viewIntent.setDataAndType(contentUri, mimeType);
+        viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent viewPending = PendingIntent.getActivity(this, 101, viewIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        builder.setContentIntent(viewPending);
+
+        // Action 1: "Save to Downloads"
+        Intent saveIntent = new Intent(this, SaveImageReceiver.class);
+        saveIntent.setAction(SaveImageReceiver.ACTION_SAVE_DOWNLOAD);
+        saveIntent.putExtra(SaveImageReceiver.EXTRA_FILE_PATH, imageFile.getAbsolutePath());
+        saveIntent.putExtra(SaveImageReceiver.EXTRA_MIME_TYPE, mimeType);
+        PendingIntent savePending = PendingIntent.getBroadcast(this, 102, saveIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            builder.addAction(new Notification.Action.Builder(
+                    R.drawable.ic_adb, "Save to Downloads", savePending).build());
+        }
+
+        // Action 2: "Share"
+        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+        shareIntent.setType(mimeType);
+        shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+        shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(shareIntent, "Share image");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent sharePending = PendingIntent.getActivity(this, 103, chooser, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            builder.addAction(new Notification.Action.Builder(
+                    R.drawable.ic_adb, "Share", sharePending).build());
+        }
+
+        try {
+            notificationManager.notify(HANDOVER_NOTIF_ID, builder.build());
+            Log.i(TAG, "Image notification posted: " + imageFile.getName());
         } catch (SecurityException e) {
             Log.w(TAG, "Notification blocked by POST_NOTIFICATIONS", e);
         }
@@ -780,10 +903,39 @@ public class AdbPortService extends Service {
             if (cm != null && text != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("text", text));
             }
+        } else if (intent != null && intent.getAction() != null && intent.getAction().endsWith("SET_CLIP_IMAGE")) {
+            Log.i(TAG, "SET_CLIP_IMAGE action received");
+            String uriStr = intent.getStringExtra("uri");
+            String pathStr = intent.getStringExtra("path");
+            String mime = intent.getStringExtra("mime");
+            if (mime == null) mime = "image/jpeg";
+            if (uriStr != null && clipboardMonitor != null) {
+                clipboardMonitor.setClipboardUri(Uri.parse(uriStr), mime);
+            } else if (pathStr != null && clipboardMonitor != null) {
+                java.io.File f = new java.io.File(pathStr);
+                clipboardMonitor.setClipboardFileOrUri(f, mime);
+            }
+        } else if (intent != null && intent.getAction() != null && intent.getAction().endsWith("SET_AUTO_SYNC_SCREENSHOTS")) {
+            boolean enabled = intent.getBooleanExtra("enabled", false);
+            if (clipboardMonitor != null) {
+                clipboardMonitor.setAutoSyncScreenshots(enabled);
+                syncImageServerState();
+            }
         } else {
             refreshEndpointAsync(false);
         }
         return START_STICKY;
+    }
+
+    private void syncImageServerState() {
+        if (clipImageServer == null || clipboardMonitor == null) return;
+        boolean needImageServer = clipboardMonitor.isSyncClipboardImagesEnabled()
+                || clipboardMonitor.isAutoSyncScreenshotsEnabled();
+        if (needImageServer && !clipImageServer.isRunning()) {
+            clipImageServer.start();
+        } else if (!needImageServer && clipImageServer.isRunning()) {
+            clipImageServer.stop();
+        }
     }
 
     private void registerBluetoothReceiver() {
@@ -910,6 +1062,9 @@ public class AdbPortService extends Service {
         }
         if (bleClipboardServer != null) {
             bleClipboardServer.stop();
+        }
+        if (clipImageServer != null) {
+            clipImageServer.stop();
         }
         if (bleServer != null) {
             bleServer.stopAll();

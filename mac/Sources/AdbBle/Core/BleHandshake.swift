@@ -44,6 +44,9 @@ final class BleHandshake: NSObject {
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
+    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String) -> Void)?
+    var onImagePushPortReady: ((_ port: Int) -> Void)?
+    var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onClipPushed: ((String) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
@@ -62,6 +65,7 @@ final class BleHandshake: NSObject {
     private var charHistory: CBCharacteristic?
     private var charWrite: CBCharacteristic?
     private var charControl: CBCharacteristic?
+    private var charImage: CBCharacteristic?
 
     // MARK: - State
 
@@ -76,6 +80,8 @@ final class BleHandshake: NSObject {
     private var isLinkProbe = false
 
     private(set) var isLiveSyncing = false
+    /// Gates whether Mac pasteboard image changes are read & pushed.
+    var syncClipboardImagesEnabled = true
     /// `CB01` is watched for alerts even when the two-way bridge is off.
     private(set) var isClipboardNotifySubscribed = false
     /// Automatically connects to phone GATT server when discovered
@@ -96,6 +102,7 @@ final class BleHandshake: NSObject {
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
     private var pendingAdbPortQueue: [PendingOp<Int>] = []
+    private var pendingImagePortQueue: [PendingOp<Int>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -225,6 +232,13 @@ final class BleHandshake: NSObject {
         let adbOps = pendingAdbPortQueue
         pendingAdbPortQueue.removeAll()
         adbOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
+
+        let imageOps = pendingImagePortQueue
+        pendingImagePortQueue.removeAll()
+        imageOps.forEach {
             $0.workItem.cancel()
             $0.completion(.failure(error))
         }
@@ -497,6 +511,7 @@ final class BleHandshake: NSObject {
                     guard let self else { return }
                     if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
                         let op = self.pendingAdbPortQueue.remove(at: index)
+                        self.invalidateDeadLink(reason: "timeout requesting ADB port")
                         op.completion(.failure(BleError.timeout("requesting ADB port from phone")))
                     }
                 }
@@ -506,6 +521,50 @@ final class BleHandshake: NSObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
             }
         }
+    }
+
+    func requestImagePushPort(completion: @escaping (Result<Int, Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charImage, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingImagePortQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingImagePortQueue.remove(at: index)
+                        self.invalidateDeadLink(reason: "timeout requesting image push port")
+                        op.completion(.failure(BleError.timeout("requesting image push port from phone")))
+                    }
+                }
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingImagePortQueue.append(op)
+                p.writeValue(Data([0x02]), for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
+            }
+        }
+    }
+
+    /// Tells the phone whether to auto-sync new OEM screenshots via MediaStore observer.
+    func writeScreenshotSyncEnabled(_ enabled: Bool) {
+        writeImageFeatureFlag(opcode: 0x04, enabled: enabled)
+    }
+
+    /// Tells the phone whether to sync images copied to the clipboard.
+    func writeClipboardImageSyncEnabled(_ enabled: Bool) {
+        writeImageFeatureFlag(opcode: 0x05, enabled: enabled)
+    }
+
+    private func writeImageFeatureFlag(opcode: UInt8, enabled: Bool) {
+        guard let char = charImage, let p = activePeripheral, p.state == .connected else { return }
+        let payload = Data([opcode, enabled ? 0x01 : 0x00])
+        p.writeValue(payload, for: char, type: .withResponse)
     }
 
     // MARK: - Live Clipboard Sync (Phone <-> Mac)
@@ -548,6 +607,12 @@ final class BleHandshake: NSObject {
         }
     }
 
+    /// Syncs the watcher's changeCount after AppModel writes a phone-synced clip/image
+    /// into NSPasteboard so the incoming payload is never bounced back as a Mac copy.
+    func markLocalPasteboardChange() {
+        lastMacChangeCount = NSPasteboard.general.changeCount
+    }
+
     private func stopPasteboardWatcher() {
         liveSyncTimer?.invalidate()
         liveSyncTimer = nil
@@ -559,6 +624,11 @@ final class BleHandshake: NSObject {
         guard currentCount != lastMacChangeCount else { return }
         lastMacChangeCount = currentCount
 
+        if syncClipboardImagesEnabled, let picked = Self.readPasteboardImage() {
+            onMacImageDetected?(picked.data, picked.mimeType)
+            return
+        }
+
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty,
               text != lastKnownClipText
@@ -566,6 +636,24 @@ final class BleHandshake: NSObject {
 
         lastKnownClipText = text
         writeClip(text) { _ in }
+    }
+
+    /// Reads the lightest available image representation from NSPasteboard without forced transcoding.
+    static func readPasteboardImage(maxBytes: Int = 12 * 1024 * 1024) -> (data: Data, mimeType: String)? {
+        let pb = NSPasteboard.general
+        guard let types = pb.types else { return nil }
+        let jpegType = NSPasteboard.PasteboardType("public.jpeg")
+
+        if types.contains(.png), let data = pb.data(forType: .png), !data.isEmpty, data.count <= maxBytes {
+            return (data, "image/png")
+        }
+        if types.contains(jpegType), let data = pb.data(forType: jpegType), !data.isEmpty, data.count <= maxBytes {
+            return (data, "image/jpeg")
+        }
+        if types.contains(.tiff), let data = pb.data(forType: .tiff), !data.isEmpty, data.count <= maxBytes * 3 {
+            return (data, "image/tiff")
+        }
+        return nil
     }
 }
 
@@ -586,6 +674,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             charHistory = nil
             charWrite = nil
             charControl = nil
+            charImage = nil
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -657,6 +746,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         charHistory = nil
         charWrite = nil
         charControl = nil
+        charImage = nil
         onGattStatusChange?(false)
         failAllPendingQueues(with: error ?? BleError.disconnected)
     }
@@ -670,6 +760,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         charHistory = nil
         charWrite = nil
         charControl = nil
+        charImage = nil
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
@@ -709,6 +800,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charClipHistory,
                 BleProtocol.charClipWrite,
                 BleProtocol.charAdbControl,
+                BleProtocol.charClipImage,
             ], for: service)
             return
         }
@@ -736,6 +828,9 @@ extension BleHandshake: CBPeripheralDelegate {
                 charWrite = char
             } else if char.uuid == BleProtocol.charAdbControl {
                 charControl = char
+                peripheral.setNotifyValue(true, for: char)
+            } else if char.uuid == BleProtocol.charClipImage {
+                charImage = char
                 peripheral.setNotifyValue(true, for: char)
             }
         }
@@ -810,6 +905,29 @@ extension BleHandshake: CBPeripheralDelegate {
                 ops.forEach { $0.completion(.failure(BleError.writeFailed("Shizuku is not running on phone"))) }
             } else {
                 ops.forEach { $0.completion(.failure(BleError.writeFailed("Failed to activate ADB on phone"))) }
+            }
+        } else if characteristic.uuid == BleProtocol.charClipImage {
+            guard let data = characteristic.value, !data.isEmpty else { return }
+            let bytes = [UInt8](data)
+            let action = bytes[0]
+            if action == 0x01 && bytes.count >= 7 { // Image Available
+                let port = Int(bytes[1]) << 8 | Int(bytes[2])
+                let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
+                var shaHex = ""
+                if bytes.count >= 39 {
+                    let shaSlice = bytes[7..<39]
+                    shaHex = shaSlice.map { String(format: "%02x", $0) }.joined()
+                }
+                onPhoneImageAvailable?(port, size, shaHex)
+            } else if action == 0x03 && bytes.count >= 3 { // Server Ready for Push
+                let port = Int(bytes[1]) << 8 | Int(bytes[2])
+                let ops = pendingImagePortQueue
+                pendingImagePortQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.success(port))
+                }
+                onImagePushPortReady?(port)
             }
         }
     }

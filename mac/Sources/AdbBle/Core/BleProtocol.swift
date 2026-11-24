@@ -48,4 +48,6 @@ enum BleProtocol {
     static let charClipWrite    = CBUUID(string: "ADBB0000-CB03-4400-8000-ADB0CB000001")
     /// ADB control & port request characteristic (Write, Notify, Read).
     static let charAdbControl   = CBUUID(string: "ADBB0000-CB04-4400-8000-ADB0CB000001")
+    /// Image sync characteristic (Write, Notify, Read).
+    static let charClipImage    = CBUUID(string: "ADBB0000-CB05-4400-8000-ADB0CB000001")
 }

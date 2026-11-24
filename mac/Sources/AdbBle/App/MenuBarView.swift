@@ -567,11 +567,21 @@ struct MenuBarView: View {
                     .transition(.opacity)
             }
 
+            if model.phoneClipboardImageURL != nil && model.phoneClipboardImageThumbnail != nil {
+                imageClipDeck
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            }
+
             clipEntryList
         }
         .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
+        .animation(.easeInOut(duration: 0.22), value: model.phoneClipboardImageURL != nil)
         .onAppear { startSwipeMonitor() }
         .onDisappear { stopSwipeMonitor() }
+    }
+
+    private var imageClipDeck: some View {
+        ImageClipCard(model: model)
     }
 
     /// Top section: two minimal glass buttons — Pull (phone → Mac) and Push (Mac → phone).
@@ -1045,6 +1055,40 @@ struct MenuBarView: View {
                     .labelsHidden()
                     .controlSize(.small)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Sync Clipboard Images",
+                    tooltip: "Automatically sync images copied to the clipboard between Mac and phone. On by default."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isSyncClipboardImagesEnabled },
+                            set: { model.setSyncClipboardImages($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Auto-Sync Screenshots",
+                    tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Off by default."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isAutoSyncScreenshotsEnabled },
+                            set: { model.setAutoSyncScreenshots($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
             }
         }
     }
@@ -1316,6 +1360,104 @@ private struct SyncFlowLane: View {
 
 /// Square, high-contrast action control shared by every clipboard card so the
 /// Safari and copy affordances read as one family at a single 26pt size.
+/// Compact card for synced image clips; thumbnail opens Preview, right slots use
+/// the same SF-symbol `ClipCardIconButton` style as link cards.
+private struct ImageClipCard: View {
+    let model: AppModel
+
+    @State private var copied = false
+    @State private var saved = false
+    @State private var isThumbHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        HStack(alignment: .center, spacing: 9) {
+            if let thumb = model.phoneClipboardImageThumbnail {
+                let thumbShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                Button {
+                    model.openImageInPreview()
+                } label: {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 44, height: 44)
+                        .clipShape(thumbShape)
+                        .overlay(
+                            thumbShape.strokeBorder(
+                                Color.primary.opacity(isThumbHovered ? 0.35 : 0.12),
+                                lineWidth: 1
+                            )
+                        )
+                        .scaleEffect(isThumbHovered ? 1.03 : 1.0)
+                        .contentShape(thumbShape)
+                }
+                .buttonStyle(.plain)
+                .onHover { isThumbHovered = $0 }
+                .animation(.easeOut(duration: 0.14), value: isThumbHovered)
+                .help("Open image in Preview")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("Synced Image")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    if let size = model.phoneClipboardImageSize {
+                        Text("• \(size / 1024) KB")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let dim = model.phoneClipboardImageDimensions {
+                    Text("\(Int(dim.width)) × \(Int(dim.height))")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 6) {
+                ClipCardIconButton(
+                    systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                    tint: saved ? .green : .blue,
+                    help: "Save image to Downloads",
+                    action: saveTapped
+                )
+
+                ClipCardIconButton(
+                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                    tint: copied ? .green : Color.primary.opacity(0.8),
+                    help: "Copy image to clipboard",
+                    action: copyTapped
+                )
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(Color.primary.opacity(0.045)))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8))
+    }
+
+    private func saveTapped() {
+        model.saveImageToDownloads()
+        withAnimation(.snappy(duration: 0.25)) { saved = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.snappy(duration: 0.25)) { saved = false }
+        }
+    }
+
+    private func copyTapped() {
+        model.copySyncedImageToPasteboard()
+        withAnimation(.snappy(duration: 0.25)) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.snappy(duration: 0.25)) { copied = false }
+        }
+    }
+}
+
 private struct ClipCardIconButton: View {
     let systemImage: String
     let tint: Color
