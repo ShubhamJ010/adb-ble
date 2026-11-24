@@ -1,5 +1,6 @@
 package in.sj010.adbble;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -7,9 +8,12 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
@@ -19,6 +23,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -52,6 +57,9 @@ public class AdbPortService extends Service {
     private static final int NOTIF_ID = 1001;
     private static final int HANDOVER_NOTIF_ID = 2001;
 
+    public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
+    public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
+
     private static AdbPortService sInstance;
 
     private NotificationManager notificationManager;
@@ -62,6 +70,21 @@ public class AdbPortService extends Service {
     private boolean notificationGrantAttempted;
     private ContentObserver settingsObserver;
     private BleAdbServer bleServer;
+
+    private BroadcastReceiver bluetoothReceiver;
+    private final Runnable reinitBleRunnable = new Runnable() {
+        @Override
+        public void run() {
+            Log.i(TAG, "Re-initializing BLE stack after Bluetooth turned ON");
+            if (bleClipboardServer != null) {
+                bleClipboardServer.start();
+            }
+            if (bleServer != null) {
+                bleServer.startListeningForProbes();
+            }
+            refreshEndpointAsync(false);
+        }
+    };
 
     private final ClipboardHistory clipboardHistory = new ClipboardHistory();
     private ClipboardMonitor clipboardMonitor;
@@ -99,6 +122,13 @@ public class AdbPortService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+
+        // Auto-restart on any unhandled crash
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            Log.e(TAG, "Fatal crash on thread: " + thread.getName(), throwable);
+            forceStopAndRestart(getApplicationContext());
+        });
+
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         createSilentNotificationChannel();
         createHandoverChannel();
@@ -120,6 +150,7 @@ public class AdbPortService extends Service {
 
         bleServer.startListeningForProbes();
         registerSettingsObserver();
+        registerBluetoothReceiver();
         refreshEndpointAsync(false);
 
         // Start BLE Clipboard GATT Server and Monitor
@@ -360,10 +391,18 @@ public class AdbPortService extends Service {
                         ? "Ready for Mac · :" + currentPort
                         : "Ready for Mac");
 
+        Intent restartIntent = new Intent(this, AdbPortService.class);
+        restartIntent.setAction(ACTION_FORCE_STOP_RESTART);
+        PendingIntent restartPi = PendingIntent.getService(
+                this, 101, restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
         return builder
                 .setSmallIcon(R.drawable.ic_adb)
                 .setContentTitle("Mac Link")
                 .setContentText(statusText)
+                .addAction(new Notification.Action.Builder(null, "Restart", restartPi).build())
                 .setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setPriority(Notification.PRIORITY_MIN)
@@ -652,7 +691,11 @@ public class AdbPortService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && "BURST".equals(intent.getAction())) {
+        if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
+            Log.i(TAG, "Restart action received, force stopping and restarting...");
+            forceStopAndRestart(this);
+            return START_NOT_STICKY;
+        } else if (intent != null && "BURST".equals(intent.getAction())) {
             refreshEndpointAsync(true);
         } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
             String text = intent.getStringExtra("text");
@@ -666,9 +709,113 @@ public class AdbPortService extends Service {
         return START_STICKY;
     }
 
+    private void registerBluetoothReceiver() {
+        bluetoothReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                String action = intent.getAction();
+                if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
+                    int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
+                    handleBluetoothStateChange(state);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(bluetoothReceiver, filter);
+        }
+    }
+
+    private void handleBluetoothStateChange(int state) {
+        switch (state) {
+            case BluetoothAdapter.STATE_TURNING_OFF:
+            case BluetoothAdapter.STATE_OFF:
+                Log.i(TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
+                isMacConnected = false;
+                handler.removeCallbacks(reinitBleRunnable);
+                if (bleServer != null) {
+                    bleServer.stopAll();
+                }
+                if (bleClipboardServer != null) {
+                    bleClipboardServer.stop();
+                }
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                }
+                AdbTileService.requestListeningState(this);
+                break;
+
+            case BluetoothAdapter.STATE_ON:
+                Log.i(TAG, "Bluetooth enabled: scheduling BLE & GATT re-init");
+                handler.removeCallbacks(reinitBleRunnable);
+                handler.postDelayed(reinitBleRunnable, 800);
+                break;
+        }
+    }
+
+    public void reinitBleStack() {
+        handler.removeCallbacks(reinitBleRunnable);
+        reinitBleRunnable.run();
+    }
+
+    public boolean isGattAlive() {
+        return bleClipboardServer != null && bleClipboardServer.isAlive();
+    }
+
+    public static void forceStopAndRestart(Context context) {
+        Log.i(TAG, "Executing force-stop and auto-restart...");
+        final String pkg = context.getPackageName();
+        final String serviceClass = AdbPortService.class.getName();
+
+        if (Shizuku.pingBinder()) {
+            try {
+                IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+                if (service != null) {
+                    String cmd = "nohup sh -c 'sleep 1; am force-stop " + pkg +
+                            "; sleep 1; am start-foreground-service -n " + pkg + "/" + serviceClass +
+                            "' >/dev/null 2>&1 &";
+                    service.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+                    Log.i(TAG, "Detached force-stop & restart launched via Shizuku");
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                    System.exit(0);
+                    return;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Shizuku restart launch failed", t);
+            }
+        }
+
+        // Fallback without Shizuku: AlarmManager + killProcess
+        try {
+            Intent restartIntent = new Intent(context, AdbPortService.class);
+            PendingIntent pi = PendingIntent.getService(
+                    context, 999, restartIntent,
+                    PendingIntent.FLAG_CANCEL_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+            );
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1000, pi);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "AlarmManager restart fallback failed", t);
+        }
+        android.os.Process.killProcess(android.os.Process.myPid());
+        System.exit(0);
+    }
+
     @Override
     public void onDestroy() {
         sInstance = null;
+        if (bluetoothReceiver != null) {
+            try {
+                unregisterReceiver(bluetoothReceiver);
+            } catch (Exception ignored) {}
+            bluetoothReceiver = null;
+        }
+        handler.removeCallbacks(reinitBleRunnable);
         if (settingsObserver != null) {
             getContentResolver().unregisterContentObserver(settingsObserver);
         }

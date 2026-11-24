@@ -53,6 +53,16 @@
             </intent-filter>
         </service>
 
+        <!-- Broadcast receiver for force-stop & restart -->
+        <receiver
+            android:name=".RestartReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="in.sj010.adbble.FORCE_STOP_RESTART" />
+                <action android:name="in.sj010.adbble.RESTART" />
+            </intent-filter>
+        </receiver>
+
         <!-- Shizuku IPC Provider -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

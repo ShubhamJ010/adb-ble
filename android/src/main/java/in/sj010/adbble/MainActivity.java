@@ -13,8 +13,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getIntent() != null && getIntent().getBooleanExtra("restart", false)) {
+            AdbPortService.forceStopAndRestart(this);
+            finish();
+            return;
+        }
         startAdbService();
         finish();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!isFinishing()) {
+            finish();
+        }
     }
 
     private void startAdbService() {

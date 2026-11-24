@@ -71,7 +71,11 @@ public class BleAdbServer {
     public BleAdbServer(Context context) {
         this.context = context;
         this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
-        this.bluetoothAdapter = bluetoothManager != null ? bluetoothManager.getAdapter() : null;
+        this.bluetoothAdapter = bluetoothManager != null ? bluetoothManager.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+    }
+
+    private BluetoothAdapter getAdapter() {
+        return bluetoothManager != null ? bluetoothManager.getAdapter() : BluetoothAdapter.getDefaultAdapter();
     }
 
     /**
@@ -99,15 +103,19 @@ public class BleAdbServer {
      * Starts scanning for Mac probe advertisement packets (UUID 0xADB2).
      */
     public synchronized void startListeningForProbes() {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
+        BluetoothAdapter adapter = getAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
             Log.e(TAG, "Bluetooth not available");
+            isScanning = false;
             return;
         }
-        if (isScanning) return;
+        if (isScanning && scanner != null) return;
+        isScanning = false;
 
-        scanner = bluetoothAdapter.getBluetoothLeScanner();
+        scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) {
-            Log.e(TAG, "BluetoothLeScanner not available");
+            Log.e(TAG, "BluetoothLeScanner not available, retrying in 1s");
+            handler.postDelayed(this::startListeningForProbes, 1000);
             return;
         }
 
@@ -138,9 +146,10 @@ public class BleAdbServer {
             try {
                 scanner.stopScan(scanCallback);
             } catch (Exception ignored) {}
-            isScanning = false;
-            Log.i(TAG, "BLE listening stopped");
         }
+        isScanning = false;
+        scanner = null;
+        Log.i(TAG, "BLE listening stopped");
     }
 
     /**
@@ -149,15 +158,14 @@ public class BleAdbServer {
      * @param durationMs Duration of active advertising in milliseconds
      */
     public synchronized void burstAdvertise(long durationMs) {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) return;
+        BluetoothAdapter adapter = getAdapter();
+        if (adapter == null || !adapter.isEnabled()) return;
         if (currentPort <= 0) {
             Log.w(TAG, "Port not ready, skip burst");
             return;
         }
 
-        if (advertiser == null) {
-            advertiser = bluetoothAdapter.getBluetoothLeAdvertiser();
-        }
+        advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {
             Log.e(TAG, "BluetoothLeAdvertiser not supported");
             return;
@@ -219,13 +227,18 @@ public class BleAdbServer {
      * Immediately stops active BLE advertisement.
      */
     public synchronized void stopAdvertising() {
+        if (stopBurstRunnable != null) {
+            handler.removeCallbacks(stopBurstRunnable);
+            stopBurstRunnable = null;
+        }
         if (advertiser != null && isAdvertising) {
             try {
                 advertiser.stopAdvertising(advertiseCallback);
             } catch (Exception ignored) {}
-            isAdvertising = false;
-            Log.i(TAG, "BLE burst advertising stopped");
         }
+        isAdvertising = false;
+        advertiser = null;
+        Log.i(TAG, "BLE burst advertising stopped");
     }
 
     /**

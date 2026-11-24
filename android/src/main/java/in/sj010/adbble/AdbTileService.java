@@ -67,6 +67,9 @@ public class AdbTileService extends TileService {
         }
 
         int port = service.getCurrentPort();
+        if (!service.isGattAlive()) {
+            service.reinitBleStack();
+        }
         if (!service.isAdbWifiActive() || port <= 0) {
             // Wireless ADB is OFF -> Turn ON via Shizuku & burst advertising
             updateTile(Tile.STATE_ACTIVE, "Connecting…", "Starting…");

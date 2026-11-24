@@ -12,6 +12,8 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -54,6 +56,8 @@ public class BleClipboardServer {
     private final Context context;
     private final ClipboardHistory history;
     private final BluetoothManager bluetoothManager;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int startRetryCount = 0;
     private BluetoothGattServer gattServer;
     private BluetoothGattCharacteristic charLatest;
     private BluetoothGattCharacteristic charHistory;
@@ -70,7 +74,7 @@ public class BleClipboardServer {
     }
 
     public synchronized void start() {
-        if (gattServer != null || bluetoothManager == null) return;
+        if (bluetoothManager == null) return;
 
         BluetoothAdapter adapter = bluetoothManager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) {
@@ -78,12 +82,30 @@ public class BleClipboardServer {
             return;
         }
 
+        // Clean up any stale or orphaned GATT server before creating new one
+        if (gattServer != null) {
+            try {
+                gattServer.close();
+            } catch (Exception ignored) {}
+            gattServer = null;
+        }
+        subscribedDevices.clear();
+        synchronized (preparedLock) {
+            preparedBuffers.clear();
+        }
+
         try {
             gattServer = bluetoothManager.openGattServer(context, gattServerCallback);
             if (gattServer == null) {
                 Log.e(TAG, "Failed to open GATT server");
+                if (startRetryCount < 3 && adapter.isEnabled()) {
+                    startRetryCount++;
+                    Log.i(TAG, "Scheduling GATT server retry #" + startRetryCount);
+                    handler.postDelayed(this::start, 1000);
+                }
                 return;
             }
+            startRetryCount = 0;
 
             BluetoothGattService service = new BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
 
@@ -172,6 +194,8 @@ public class BleClipboardServer {
     }
 
     public synchronized void stop() {
+        startRetryCount = 0;
+        handler.removeCallbacksAndMessages(null);
         if (gattServer != null) {
             try {
                 gattServer.close();
@@ -183,6 +207,10 @@ public class BleClipboardServer {
             }
             Log.i(TAG, "BLE Clipboard GATT server stopped");
         }
+    }
+
+    public synchronized boolean isAlive() {
+        return gattServer != null;
     }
 
     public synchronized void notifyNewClip(String clip) {
@@ -209,17 +237,19 @@ public class BleClipboardServer {
     private final BluetoothGattServerCallback gattServerCallback = new BluetoothGattServerCallback() {
         @Override
         public void onConnectionStateChange(BluetoothDevice device, int status, int newState) {
+            Log.i(TAG, "onConnectionStateChange: device=" + (device != null ? device.getAddress() : "null")
+                    + " status=" + status + " newState=" + newState);
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 synchronized (BleClipboardServer.this) {
                     subscribedDevices.remove(device);
                 }
                 dropPrepared(device);
-                Log.i(TAG, "Device disconnected: " + device.getAddress());
+                Log.i(TAG, "Device disconnected: " + (device != null ? device.getAddress() : "null"));
                 if (connectionStateListener != null) {
                     connectionStateListener.onDisconnected(device);
                 }
             } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-                Log.i(TAG, "Device connected: " + device.getAddress());
+                Log.i(TAG, "Device connected: " + (device != null ? device.getAddress() : "null"));
                 if (connectionStateListener != null) {
                     connectionStateListener.onConnected(device);
                 }
