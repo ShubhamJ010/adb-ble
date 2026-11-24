@@ -68,15 +68,14 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         completionHandler()
     }
 
-    /// Displays a rich link notification with domain title, URL subtitle, and "Open Link" action.
+    /// Displays a rich link notification: domain title, origin as subtitle, URL as body.
     /// Replaces any previous link notification.
     func notifyLink(url: URL, source: String) {
         guard let center else { return }
         let content = UNMutableNotificationContent()
-        let domain = url.host ?? "Link"
-        content.title = "\(domain) · \(source)"
-        content.subtitle = url.absoluteString
-        content.body = "Tap or click Open Link to open in browser"
+        content.title = url.host ?? "Link"
+        content.subtitle = "From \(source)"
+        content.body = url.absoluteString
         content.categoryIdentifier = Self.linkCategoryId
         content.userInfo = ["url": url.absoluteString]
 

@@ -116,7 +116,11 @@ final class BleHandshake: NSObject {
         isProbing = true
         pendingTimeout = timeout
 
+        // Radios can still be coming up (state .unknown right after prepare);
+        // drop the probe instead of leaving `isProbing` stuck on.
         guard central?.state == .poweredOn, peripheralManager?.state == .poweredOn else {
+            isProbing = false
+            failAllPendingQueues(with: BleError.bluetoothUnavailable)
             return
         }
         beginProbe()
@@ -186,6 +190,9 @@ final class BleHandshake: NSObject {
     /// Tear down any dead, stale, or timed-out GATT connection cleanly so future
     /// operations discover and bind the active peripheral without hanging.
     func invalidateDeadLink(reason: String? = nil) {
+        if let reason {
+            PersistentLogStore.shared.log("ble link reset · \(reason)")
+        }
         if let p = activePeripheral {
             central?.cancelPeripheralConnection(p)
         }

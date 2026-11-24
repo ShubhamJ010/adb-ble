@@ -760,23 +760,14 @@ struct MenuBarView: View {
     /// reached the threshold springs back; an armed one refreshes on release.
     private func scheduleReleaseCheck() {
         swipe.resetWork?.cancel()
+        // Views are structs: capture the gate and model by value, not `self` weakly.
         let gate = swipe
-        let model = self.model
+        let this = self
         let work = DispatchWorkItem {
-            guard gate.armed else {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    gate.accumulator = 0
-                }
-                return
-            }
-            guard Date().timeIntervalSince(gate.lastFire) > 1.2 else {
+            if gate.armed {
+                this.releasePull()
+            } else {
                 gate.reset()
-                return
-            }
-            gate.lastFire = Date()
-            gate.reset()
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-                model.refreshClipboard()
             }
         }
         swipe.resetWork = work

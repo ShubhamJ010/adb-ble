@@ -27,11 +27,10 @@ import java.util.UUID;
 
 /**
  * Hosts a BLE GATT server for Clipboard synchronization.
- * Service UUID:    0000CB00-0000-1000-8000-00805F9B34FB
- * Char Latest:     0000CB01-0000-1000-8000-00805F9B34FB (Read, Notify)
- * Char History:    0000CB02-0000-1000-8000-00805F9B34FB (Read)
- * Char Write:      0000CB03-0000-1000-8000-00805F9B34FB (Write)
- * Char Notify:     0000CB04-0000-1000-8000-00805F9B34FB (Write, handover)
+ * Service UUID: ADBB0000-CB00-4400-8000-ADB0CB000001
+ * Char Latest:  ADBB0000-CB01-4400-8000-ADB0CB000001 (Read, Notify)
+ * Char History: ADBB0000-CB02-4400-8000-ADB0CB000001 (Read)
+ * Char Write:   ADBB0000-CB03-4400-8000-ADB0CB000001 (Write)
  */
 public class BleClipboardServer {
     private static final String TAG = "BleClipboardServer";
@@ -63,7 +62,7 @@ public class BleClipboardServer {
     private BluetoothGattCharacteristic charHistory;
 
     private final Set<BluetoothDevice> subscribedDevices = new HashSet<>();
-    /** Long (prepared) writes still being assembled, one map per writable characteristic. */
+    /** Long (prepared) writes still being assembled, per device. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
     private final Object preparedLock = new Object();
 
@@ -83,16 +82,7 @@ public class BleClipboardServer {
         }
 
         // Clean up any stale or orphaned GATT server before creating new one
-        if (gattServer != null) {
-            try {
-                gattServer.close();
-            } catch (Exception ignored) {}
-            gattServer = null;
-        }
-        subscribedDevices.clear();
-        synchronized (preparedLock) {
-            preparedBuffers.clear();
-        }
+        closeServer();
 
         try {
             gattServer = bluetoothManager.openGattServer(context, gattServerCallback);
@@ -153,24 +143,24 @@ public class BleClipboardServer {
         this.connectionStateListener = listener;
     }
 
-    /** Appends one MTU-sized chunk of a prepared write. */
-    private void appendPrepared(Map<BluetoothDevice, ByteArrayOutputStream> buffers, BluetoothDevice device, byte[] value) {
+    /** Appends one MTU-sized chunk of a prepared (long) write. */
+    private void appendPrepared(BluetoothDevice device, byte[] value) {
         if (device == null || value == null || value.length == 0) return;
         synchronized (preparedLock) {
-            ByteArrayOutputStream baos = buffers.get(device);
+            ByteArrayOutputStream baos = preparedBuffers.get(device);
             if (baos == null) {
                 baos = new ByteArrayOutputStream();
-                buffers.put(device, baos);
+                preparedBuffers.put(device, baos);
             }
             baos.write(value, 0, value.length);
         }
     }
 
     /** Removes and returns the assembled payload, or null when empty or aborted. */
-    private byte[] takePrepared(Map<BluetoothDevice, ByteArrayOutputStream> buffers, BluetoothDevice device, boolean execute) {
+    private byte[] takePrepared(BluetoothDevice device, boolean execute) {
         if (device == null) return null;
         synchronized (preparedLock) {
-            ByteArrayOutputStream baos = buffers.remove(device);
+            ByteArrayOutputStream baos = preparedBuffers.remove(device);
             return execute && baos != null && baos.size() > 0 ? baos.toByteArray() : null;
         }
     }
@@ -182,7 +172,9 @@ public class BleClipboardServer {
     }
 
     private void dispatchClipboardPayload(byte[] value) {
+        if (value == null || value.length == 0) return;
         String text = new String(value, StandardCharsets.UTF_8);
+        if (text.trim().isEmpty()) return;
         Log.i(TAG, "Received clipboard text from Mac (" + text.length() + " chars): " + preview(text));
         if (clipReceivedListener != null) {
             clipReceivedListener.onClipReceived(text);
@@ -196,17 +188,25 @@ public class BleClipboardServer {
     public synchronized void stop() {
         startRetryCount = 0;
         handler.removeCallbacksAndMessages(null);
-        if (gattServer != null) {
+        if (closeServer()) {
+            Log.i(TAG, "BLE Clipboard GATT server stopped");
+        }
+    }
+
+    /** Closes the GATT server and drops all per-device state. Returns true if one was open. */
+    private synchronized boolean closeServer() {
+        boolean hadServer = gattServer != null;
+        if (hadServer) {
             try {
                 gattServer.close();
             } catch (Exception ignored) {}
             gattServer = null;
-            subscribedDevices.clear();
-            synchronized (preparedLock) {
-                preparedBuffers.clear();
-            }
-            Log.i(TAG, "BLE Clipboard GATT server stopped");
         }
+        subscribedDevices.clear();
+        synchronized (preparedLock) {
+            preparedBuffers.clear();
+        }
+        return hadServer;
     }
 
     public synchronized boolean isAlive() {
@@ -282,7 +282,7 @@ public class BleClipboardServer {
             Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " preparedWrite=" + preparedWrite + " responseNeeded=" + responseNeeded + " offset=" + offset);
             if (CHAR_WRITE_UUID.equals(uuid)) {
                 if (preparedWrite) {
-                    appendPrepared(preparedBuffers, device, value);
+                    appendPrepared(device, value);
                 } else if (value != null && value.length > 0) {
                     dispatchClipboardPayload(value);
                 }
@@ -297,7 +297,7 @@ public class BleClipboardServer {
         @Override
         public void onExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
             Log.i(TAG, "onExecuteWrite called: execute=" + execute + " device=" + (device != null ? device.getAddress() : "null"));
-            byte[] clipBytes = takePrepared(preparedBuffers, device, execute);
+            byte[] clipBytes = takePrepared(device, execute);
             if (clipBytes != null) {
                 dispatchClipboardPayload(clipBytes);
             }

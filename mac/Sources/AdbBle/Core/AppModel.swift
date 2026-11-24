@@ -218,14 +218,16 @@ final class AppModel {
     func isMacPushed(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if pushedClips.contains(trimmed) { return true }
-        let clean = trimmed.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")
-        for pushed in pushedClips {
-            let cleanPushed = pushed.trimmingCharacters(in: .whitespacesAndNewlines)
-            if cleanPushed == trimmed || cleanPushed.hasPrefix(clean) || (clean.count >= 20 && cleanPushed.contains(clean)) {
-                return true
-            }
-        }
-        return false
+
+        // A push can come back clamped by the phone's byte cap. Only then is a
+        // prefix/contains match meaningful, and only for long enough text.
+        guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
+        let clean = trimmed
+            .replacingOccurrences(of: "…", with: "")
+            .replacingOccurrences(of: "...", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 20 else { return false }
+        return pushedClips.contains { $0.hasPrefix(clean) || $0.contains(clean) }
     }
 
     // MARK: - Dependencies
@@ -254,10 +256,6 @@ final class AppModel {
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
         pushedClips = Set(pushedClipsList)
-        // Seed known test pushes so previous runs are immediately filtered
-        pushedClips.insert("AdbBle verified at Tue Nov 24 04:17:45 IST 2026")
-        pushedClips.insert("Both Android APK and macOS binaries were rebuilt, signed, in...")
-        pushedClips.insert("Both Android APK and macOS binaries were rebuilt, signed, installed, and verified on the connected phone")
 
         ble.autoGattConnect = storedAutoGatt
 
@@ -577,14 +575,10 @@ final class AppModel {
     /// Single point of dispatch for clipboard and rich link notifications.
     /// Replaces previous notification rather than stacking.
     private func notifyClipAlert(_ text: String, source: String) {
-        if let url = text.singleLinkURL {
-            if isLinkNotifyEnabled {
-                ClipboardNotifier.shared.notifyLink(url: url, source: source)
-            } else if isClipboardNotifyEnabled {
-                ClipboardNotifier.shared.notifyText(title: "\(source) clipboard", body: text)
-            }
+        if let url = text.singleLinkURL, isLinkNotifyEnabled {
+            ClipboardNotifier.shared.notifyLink(url: url, source: source)
         } else if isClipboardNotifyEnabled {
-            ClipboardNotifier.shared.notifyText(title: "\(source) clipboard", body: text)
+            ClipboardNotifier.shared.notifyText(title: "From \(source)", body: text)
         }
     }
 
@@ -724,14 +718,10 @@ final class AppModel {
                     self.isRefreshing = false
                     self.clipboardHistory = items
                     // The phone's newest entry is authoritative: keep the top card
-                    // in step with the refreshed list instead of leaving it stale
-                    let phoneTop = self.filterMacPushes
-                        ? items.first(where: { !self.isMacPushed($0) }) ?? ""
-                        : items.first ?? ""
-                    self.phoneClipboard = phoneTop
-                    let visibleCount = self.filterMacPushes
-                        ? items.filter { !self.isMacPushed($0) }.count
-                        : items.count
+                    // in step with the refreshed list instead of leaving it stale.
+                    let visible = self.filterMacPushes ? items.filter { !self.isMacPushed($0) } : items
+                    self.phoneClipboard = visible.first ?? ""
+                    let visibleCount = visible.count
                     self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
                 case .failure(let err):
                     if !isRetry {

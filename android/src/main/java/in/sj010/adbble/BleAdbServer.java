@@ -57,9 +57,11 @@ public class BleAdbServer {
     private boolean isScanning = false;
     private Runnable stopBurstRunnable;
 
-    /** Callback invoked when a Mac probe BLE packet is received. */
+    /** Callback invoked when a Mac probe BLE packet is received.
+     * The Mac advertises its computer name alongside the probe UUID; it is empty
+     * when the scan record carried none. */
     public interface OnProbeReceivedListener {
-        void onProbeReceived();
+        void onProbeReceived(String deviceName);
     }
     private OnProbeReceivedListener probeListener;
 
@@ -252,9 +254,10 @@ public class BleAdbServer {
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
-            Log.i(TAG, "PROBE DETECTED FROM MAC!");
+            String name = advertisedName(result);
+            Log.i(TAG, "PROBE DETECTED FROM MAC: " + name);
             if (probeListener != null) {
-                probeListener.onProbeReceived();
+                probeListener.onProbeReceived(name);
             } else {
                 burstAdvertise(5000);
             }
@@ -279,6 +282,19 @@ public class BleAdbServer {
             isAdvertising = false;
         }
     };
+
+    /** The Mac's advertised computer name, or "" when the scan record has none. */
+    private static String advertisedName(ScanResult result) {
+        ScanRecord record = result.getScanRecord();
+        String name = record != null ? record.getDeviceName() : null;
+        if ((name == null || name.trim().isEmpty()) && result.getDevice() != null) {
+            try {
+                name = result.getDevice().getName();
+            } catch (SecurityException ignored) {
+            }
+        }
+        return name != null ? name.trim() : "";
+    }
 
     /**
      * Serializes an IPv4 address and port into a 6-byte payload.

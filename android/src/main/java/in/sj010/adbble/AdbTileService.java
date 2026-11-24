@@ -20,7 +20,7 @@ import rikka.shizuku.Shizuku;
  */
 public class AdbTileService extends TileService {
     private static final String TAG = "AdbTileService";
-    private static final String DEFAULT_LABEL = "Mac Link";
+    private static final String DEFAULT_LABEL = "Mac";
 
     /**
      * Notifies SystemUI to re-query the tile state.
@@ -49,7 +49,7 @@ public class AdbTileService extends TileService {
 
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
-            updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "Bluetooth off");
+            updateTile(Tile.STATE_UNAVAILABLE, deviceLabel(), "Bluetooth off");
             Intent btIntent = new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS);
             btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
@@ -72,7 +72,7 @@ public class AdbTileService extends TileService {
             } else {
                 startService(intent);
             }
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Starting…");
+            showConnecting("Starting…");
             return;
         }
 
@@ -81,62 +81,73 @@ public class AdbTileService extends TileService {
             service.reinitBleStack();
         }
         if (!service.isAdbWifiActive() || port <= 0) {
-            // Wireless ADB is OFF -> Turn ON via Shizuku & burst advertising
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Starting…");
+            // Wireless ADB is OFF -> turn it on via Shizuku, then burst advertise.
+            showConnecting("Starting…");
             service.enableAdbWifiAsync(this::updateTileState);
         } else {
-            // Wireless ADB is ON:
-            // Tapping bursts BLE advertisement for 5s & refreshes endpoint to wake/connect Mac immediately
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Waking Mac");
+            // Wireless ADB is ON: burst for 5s to wake the Mac right away.
+            showConnecting("Waking Mac");
             service.refreshEndpointAsync(true);
         }
     }
 
     private void updateTileState() {
+        String label = deviceLabel();
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
-            updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "Bluetooth off");
+            updateTile(Tile.STATE_UNAVAILABLE, label, "Bluetooth off");
             return;
         }
 
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
-            updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to connect");
+            updateTile(Tile.STATE_INACTIVE, label, "Tap to connect");
             return;
         }
 
         String ip = service.getCurrentIp();
-        if (ip == null || "0.0.0.0".equals(ip) || ip.isEmpty()) {
-            updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "No Wi-Fi");
+        if (ip == null || ip.isEmpty() || "0.0.0.0".equals(ip)) {
+            updateTile(Tile.STATE_UNAVAILABLE, label, "No Wi-Fi");
             return;
         }
 
         int port = service.getCurrentPort();
-        boolean adbOn = service.isAdbWifiActive() && port > 0;
-
-        if (!adbOn) {
-            if (!Shizuku.pingBinder()) {
-                updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "Shizuku dead");
+        if (!service.isAdbWifiActive() || port <= 0) {
+            if (Shizuku.pingBinder()) {
+                updateTile(Tile.STATE_INACTIVE, label, "Tap to connect");
             } else {
-                updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to connect");
+                updateTile(Tile.STATE_UNAVAILABLE, label, "No Shizuku");
             }
             return;
         }
 
-        // Active state formatting
         if (service.isBeaconBursting()) {
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Waking Mac");
+            updateTile(Tile.STATE_ACTIVE, label, "Waking Mac");
         } else if (service.isMacConnected()) {
-            updateTile(Tile.STATE_ACTIVE, "Mac Connected", ":" + port + " · Linked");
+            updateTile(Tile.STATE_ACTIVE, label, "Linked · :" + port);
         } else if (service.hasMacConnectedOnce()) {
             if (service.hasStagedHandoverClip()) {
-                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", "Clip ready");
+                updateTile(Tile.STATE_ACTIVE, label, "Asleep · Clip ready");
             } else {
-                updateTile(Tile.STATE_INACTIVE, "Mac Standby", "Tap to wake");
+                updateTile(Tile.STATE_INACTIVE, label, "Tap to wake Mac");
             }
         } else {
-            updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to wake Mac");
+            updateTile(Tile.STATE_INACTIVE, label, "Tap to link Mac");
         }
+    }
+
+    /** Tile label: the Mac's advertised computer name, else the static fallback. */
+    private String deviceLabel() {
+        AdbPortService service = AdbPortService.getInstance();
+        String name = service != null ? service.getMacDeviceName() : null;
+        if (name == null || name.trim().isEmpty()) return DEFAULT_LABEL;
+        // Quick Settings labels are short by design.
+        return name.length() > 24 ? name.substring(0, 23) + "…" : name;
+    }
+
+    /** Shows the in-flight state while a tap connects or wakes the Mac. */
+    private void showConnecting(String subtitle) {
+        updateTile(Tile.STATE_ACTIVE, deviceLabel(), subtitle);
     }
 
     private void updateTile(int state, String label, String subtitle) {
@@ -148,11 +159,10 @@ public class AdbTileService extends TileService {
 
         Log.i(TAG, "updateTile: state=" + state + ", label=" + label + ", subtitle=" + subtitle);
         tile.setState(state);
-        tile.setLabel(label);
+        // Pre-Q has no subtitle, so the state text is folded into the label.
+        tile.setLabel(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? label : label + " " + subtitle);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.setSubtitle(subtitle);
-        } else {
-            tile.setLabel(label + " " + subtitle);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             tile.setStateDescription(subtitle);
