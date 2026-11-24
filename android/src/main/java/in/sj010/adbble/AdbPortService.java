@@ -620,7 +620,7 @@ public class AdbPortService extends Service {
 
             if (bleServer != null) {
                 bleServer.setEndpoint(currentIp, currentPort);
-                if (triggerBurst && currentPort > 0) {
+                if (triggerBurst) {
                     bleServer.burstAdvertise(5000);
                 }
             }

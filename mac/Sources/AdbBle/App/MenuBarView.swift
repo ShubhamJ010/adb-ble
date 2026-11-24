@@ -365,42 +365,58 @@ struct MenuBarView: View {
 
     /// Big battery readout on the left, sound-profile symbols on the right,
     /// then a code-styled notification count with the clear button beside it.
+    @ViewBuilder
     private var telemetryCard: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(alignment: .firstTextBaseline, spacing: 1) {
-                        Text(model.batteryPct.map(String.init) ?? "—")
-                            .font(.system(size: 46, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(.snappy(duration: 0.3), value: model.batteryPct)
-                            .foregroundStyle(model.batteryPct == nil ? Color.secondary : Color.primary)
-                        Text("%")
-                            .font(.system(size: 18, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+        if model.isAdbConnected {
+            VStack(spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 1) {
+                            Text(model.batteryPct.map(String.init) ?? "—")
+                                .font(.system(size: 46, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .animation(.snappy(duration: 0.3), value: model.batteryPct)
+                                .foregroundStyle(model.batteryPct == nil ? Color.secondary : Color.primary)
+                            Text("%")
+                                .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Label(
+                            model.isCharging ? "Charging" : "On battery",
+                            systemImage: model.isCharging ? "bolt.fill" : "battery.100percent"
+                        )
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(model.isCharging ? Color.green : Color.secondary)
                     }
 
-                    Label(
-                        model.isCharging ? "Charging" : "On battery",
-                        systemImage: model.isCharging ? "bolt.fill" : "battery.100percent"
-                    )
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(model.isCharging ? Color.green : Color.secondary)
+                    Spacer(minLength: 0)
+
+                    soundProfileSymbol
                 }
 
-                Spacer(minLength: 0)
-
-                soundProfileSymbol
+                HStack(spacing: 8) {
+                    notificationCountBox
+                    clearNotificationsButton
+                }
             }
-
+            .padding(12)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        } else {
             HStack(spacing: 8) {
-                notificationCountBox
-                clearNotificationsButton
+                Image(systemName: "bolt.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Connect to view battery, sound profile, and notifications")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
             }
+            .padding(10)
+            .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 8))
         }
-        .padding(12)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     /// SF Symbol for the phone's current sound profile.

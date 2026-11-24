@@ -78,7 +78,8 @@ public class BleClipboardServer {
     private volatile byte lastAdbStatus = 0;
     private volatile int lastAdbPort = 0;
 
-    private final Set<BluetoothDevice> subscribedDevices = new HashSet<>();
+    private final Set<BluetoothDevice> subscribedClipDevices = new HashSet<>();
+    private final Set<BluetoothDevice> subscribedControlDevices = new HashSet<>();
     /** Long (prepared) writes still being assembled, per device. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
     private final Object preparedLock = new Object();
@@ -236,7 +237,8 @@ public class BleClipboardServer {
         charLatest = null;
         charHistory = null;
         charControl = null;
-        subscribedDevices.clear();
+        subscribedClipDevices.clear();
+        subscribedControlDevices.clear();
         synchronized (preparedLock) {
             preparedBuffers.clear();
         }
@@ -246,7 +248,7 @@ public class BleClipboardServer {
     public synchronized void notifyAdbResult(byte status, int port) {
         lastAdbStatus = status;
         lastAdbPort = port;
-        if (gattServer == null || charControl == null || subscribedDevices.isEmpty()) {
+        if (gattServer == null || charControl == null || subscribedControlDevices.isEmpty()) {
             return;
         }
 
@@ -257,7 +259,7 @@ public class BleClipboardServer {
         };
         charControl.setValue(payload);
 
-        for (BluetoothDevice device : subscribedDevices) {
+        for (BluetoothDevice device : subscribedControlDevices) {
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
                     gattServer.notifyCharacteristicChanged(device, charControl, false, payload);
@@ -276,14 +278,14 @@ public class BleClipboardServer {
     }
 
     public synchronized void notifyNewClip(String clip) {
-        if (gattServer == null || charLatest == null || subscribedDevices.isEmpty()) {
+        if (gattServer == null || charLatest == null || subscribedClipDevices.isEmpty()) {
             return;
         }
 
         byte[] payload = clip.getBytes(StandardCharsets.UTF_8);
         charLatest.setValue(payload);
 
-        for (BluetoothDevice device : subscribedDevices) {
+        for (BluetoothDevice device : subscribedClipDevices) {
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
                     gattServer.notifyCharacteristicChanged(device, charLatest, false, payload);
@@ -303,7 +305,8 @@ public class BleClipboardServer {
                     + " status=" + status + " newState=" + newState);
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 synchronized (BleClipboardServer.this) {
-                    subscribedDevices.remove(device);
+                    subscribedClipDevices.remove(device);
+                    subscribedControlDevices.remove(device);
                 }
                 dropPrepared(device);
                 Log.i(TAG, "Device disconnected: " + (device != null ? device.getAddress() : "null"));
@@ -385,9 +388,11 @@ public class BleClipboardServer {
         @Override
         public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset, BluetoothGattDescriptor descriptor) {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
+                BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
+                boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
                 boolean subscribed;
                 synchronized (BleClipboardServer.this) {
-                    subscribed = subscribedDevices.contains(device);
+                    subscribed = isControl ? subscribedControlDevices.contains(device) : subscribedClipDevices.contains(device);
                 }
                 byte[] response = subscribed ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, response);
@@ -399,14 +404,26 @@ public class BleClipboardServer {
         @Override
         public void onDescriptorWriteRequest(BluetoothDevice device, int requestId, BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
+                BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
+                boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 synchronized (BleClipboardServer.this) {
-                    if (enable) {
-                        subscribedDevices.add(device);
-                        Log.i(TAG, "Device subscribed to clipboard notifications: " + device.getAddress());
+                    if (isControl) {
+                        if (enable) {
+                            subscribedControlDevices.add(device);
+                            Log.i(TAG, "Device subscribed to ADB control notifications: " + device.getAddress());
+                        } else {
+                            subscribedControlDevices.remove(device);
+                            Log.i(TAG, "Device unsubscribed from ADB control: " + device.getAddress());
+                        }
                     } else {
-                        subscribedDevices.remove(device);
-                        Log.i(TAG, "Device unsubscribed: " + device.getAddress());
+                        if (enable) {
+                            subscribedClipDevices.add(device);
+                            Log.i(TAG, "Device subscribed to clipboard notifications: " + device.getAddress());
+                        } else {
+                            subscribedClipDevices.remove(device);
+                            Log.i(TAG, "Device unsubscribed from clipboard: " + device.getAddress());
+                        }
                     }
                 }
                 if (responseNeeded) {

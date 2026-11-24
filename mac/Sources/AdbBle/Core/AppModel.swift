@@ -478,6 +478,11 @@ final class AppModel {
         }
     }
 
+    /// Disconnects wireless ADB enhancement while keeping the BLE GATT connection alive.
+    func disconnectAdbEnhancement() {
+        adbDisconnect()
+    }
+
     func copyAddress() {
         copy(endpoint?.address, label: "address")
     }
@@ -1095,8 +1100,13 @@ final class AppModel {
             switch result {
             case .success(let port):
                 self.appendLog("received ADB port: \(port)")
-                let ip = (self.endpoint != nil && self.endpoint!.ip != "0.0.0.0") ? self.endpoint!.ip : "192.168.1.1"
-                let updated = Endpoint(ip: ip, port: port)
+                guard let currentIp = self.endpoint?.ip, currentIp != "0.0.0.0", !currentIp.isEmpty else {
+                    self.isAdbConnecting = false
+                    self.errorText = "Phone IP unresolved"
+                    self.appendLog("adb connect failed · phone IP missing")
+                    return
+                }
+                let updated = Endpoint(ip: currentIp, port: port)
                 self.endpoint = updated
                 self.adbConnect()
             case .failure(let err):

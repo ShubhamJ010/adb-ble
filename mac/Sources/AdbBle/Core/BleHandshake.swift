@@ -585,6 +585,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             charLatest = nil
             charHistory = nil
             charWrite = nil
+            charControl = nil
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -611,6 +612,7 @@ extension BleHandshake: CBCentralManagerDelegate {
                     self.charLatest = nil
                     self.charHistory = nil
                     self.charWrite = nil
+                    self.charControl = nil
                 }
 
                 // Retain peripheral for GATT connection
@@ -654,6 +656,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         charLatest = nil
         charHistory = nil
         charWrite = nil
+        charControl = nil
         onGattStatusChange?(false)
         failAllPendingQueues(with: error ?? BleError.disconnected)
     }
@@ -666,6 +669,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         charLatest = nil
         charHistory = nil
         charWrite = nil
+        charControl = nil
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
