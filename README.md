@@ -104,7 +104,7 @@ The GATT service is unauthenticated: any central that connects can write `CB03`.
 │           ├── BleClipboardServer.java   # GATT server (ADBB…CB00)
 │           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
 │           ├── ClipboardMonitor.java     # Shizuku clipboard hook
-│           └── MainActivity.java         # Bootstrap activity
+│           └── BootReceiver.java         # Headless boot autostart receiver
 ├── mac/                    # macOS SwiftUI menubar application
 │   ├── Package.swift       # Swift package manifest
 │   ├── Resources/          # Info.plist bundle config

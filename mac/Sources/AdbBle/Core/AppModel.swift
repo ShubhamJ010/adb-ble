@@ -469,6 +469,9 @@ final class AppModel {
                 resetTelemetry()
                 appendLog(output.isEmpty ? "adb disconnected" : output)
             } catch {
+                isAdbConnected = false
+                isAdbConnecting = false
+                resetTelemetry()
                 errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
@@ -498,7 +501,14 @@ final class AppModel {
             guard let self else { return }
             let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
             self.isRefreshingMetrics = false
-            guard let metrics else { return }
+            guard let metrics else {
+                if self.isAdbConnected {
+                    self.appendLog("adb connection lost · falling back to basic link")
+                    self.isAdbConnected = false
+                    self.resetTelemetry()
+                }
+                return
+            }
             self.batteryPct = min(100, max(0, metrics.batteryPct))
             self.isCharging = metrics.isCharging
             self.ringerMode = metrics.ringerMode

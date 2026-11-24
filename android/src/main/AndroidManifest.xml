@@ -20,6 +20,7 @@
                      android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application
@@ -27,12 +28,17 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
 
-        <!-- Hidden setup activity (no launcher category -> invisible in app drawer) -->
-        <activity
-            android:name=".MainActivity"
-            android:label="ADB BLE"
+        <!-- Boot Receiver for Headless Auto-Start (Zero UI) -->
+        <receiver
+            android:name=".BootReceiver"
             android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay" />
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Foreground Service (Silent notification) -->
         <service

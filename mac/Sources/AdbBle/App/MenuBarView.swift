@@ -268,10 +268,22 @@ struct MenuBarView: View {
             }
 
             if let error = model.errorText {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: error.localizedCaseInsensitiveContains("Shizuku") ? "info.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(error.localizedCaseInsensitiveContains("Shizuku") ? Color.accentColor : Color.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(error)
+                            .font(.caption2)
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        if error.localizedCaseInsensitiveContains("Shizuku") {
+                            Text("Launch Shizuku on phone to enable wireless ADB")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.7), value: model.isAdbConnected)
