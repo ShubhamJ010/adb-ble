@@ -186,9 +186,10 @@ public class AdbPortService extends Service {
                 isMacConnected = true;
                 hasMacConnectedOnce = true;
                 stagedMacHandoverClip = null;
-                // Mac awake & connected: clear the pending handover banner, if any.
+                // Mac awake & connected: clear any pending handover banners.
                 if (notificationManager != null) {
                     notificationManager.cancel(HANDOVER_NOTIF_ID);
+                    notificationManager.cancel(LINK_NOTIF_ID);
                 }
                 Log.i(TAG, "Mac connected, cleared handover notification");
                 refreshSilentNotification();
@@ -265,7 +266,7 @@ public class AdbPortService extends Service {
 
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "Mac Link",
+                    "Mac",
                     NotificationManager.IMPORTANCE_MIN
             );
             channel.setDescription("Background Mac link & clipboard bridge");
@@ -671,7 +672,9 @@ public class AdbPortService extends Service {
     }
 
     public boolean hasStagedHandoverClip() {
-        return stagedMacHandoverClip != null;
+        // Once the banner has fired the clip is no longer pending, even though
+        // it stays staged until the Mac reconnects or sends another clip.
+        return stagedMacHandoverClip != null && !stagedMacClipNotified;
     }
 
     public ClipboardHistory getClipboardHistory() {
@@ -788,7 +791,9 @@ public class AdbPortService extends Service {
         IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction("in.sj010.adbble.PUSH_CLIP");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED);
+            // Only the system Bluetooth broadcast and in-app PUSH_CLIP sends need
+            // this receiver; NOT_EXPORTED still delivers system broadcasts.
+            registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(bluetoothReceiver, filter);
         }

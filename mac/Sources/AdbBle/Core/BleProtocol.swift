@@ -5,10 +5,11 @@ import CoreBluetooth
 /// The Mac advertises `ADB2` (probe). The phone answers with an `ADB0`
 /// service-data beacon carrying the ADB endpoint (see `Endpoint`).
 ///
-/// For clipboard synchronization, the phone hosts GATT service `CB00`:
-/// - `CB01`: latest phone clipboard (read, notify)
-/// - `CB02`: clipboard history ring buffer (read)
-/// - `CB03`: write clipboard to phone (write)
+/// For clipboard synchronization, the phone hosts GATT service
+/// `ADBB0000-CB00-4400-8000-ADB0CB000001`:
+/// - `…CB01…`: latest phone clipboard (read, notify)
+/// - `…CB02…`: clipboard history ring buffer (read)
+/// - `…CB03…`: write clipboard to phone (write)
 enum BleProtocol {
     /// Mac -> phone probe (advertised service UUID).
     static let probe = CBUUID(string: "ADB2")

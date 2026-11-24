@@ -222,10 +222,9 @@ final class AppModel {
         // A push can come back clamped by the phone's byte cap. Only then is a
         // prefix/contains match meaningful, and only for long enough text.
         guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
-        let clean = trimmed
-            .replacingOccurrences(of: "…", with: "")
-            .replacingOccurrences(of: "...", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip only the trailing ellipsis, so ellipses inside the clip survive.
+        let unclipped = trimmed.hasSuffix("…") ? String(trimmed.dropLast()) : String(trimmed.dropLast(3))
+        let clean = unclipped.trimmingCharacters(in: .whitespacesAndNewlines)
         guard clean.count >= 20 else { return false }
         return pushedClips.contains { $0.hasPrefix(clean) || $0.contains(clean) }
     }
@@ -274,7 +273,7 @@ final class AppModel {
             self?.handleTimeout()
         }
         ble.onStateChange = { [weak self] state in
-            self?.bluetoothState = state
+            self?.handleBluetoothStateChange(state)
         }
         ble.onPhoneClipReceived = { [weak self] text in
             self?.handlePhoneClipNotify(text)
@@ -816,6 +815,11 @@ final class AppModel {
             return
         }
 
+        // A failed probe and a link-lost callback can describe the same drop.
+        // Keep the retry that is already queued instead of advancing the
+        // back-off twice (and possibly skipping the first retry entirely).
+        guard reconnectWork == nil else { return }
+
         guard backoffStep < backoffDelays.count else {
             smartLinkPhase = .sleeping
             nextReconnectAt = nil
@@ -853,6 +857,17 @@ final class AppModel {
         smartLinkPhase = .reconnecting
         appendLog("smart link: manual reconnect")
         beginLinkSession(reason: "manual")
+    }
+
+    /// Restarts the always-on link when the Mac's radio comes back. Without this
+    /// a Bluetooth toggle while the link is asleep leaves the phone unreachable
+    /// until the user syncs manually.
+    private func handleBluetoothStateChange(_ state: CBManagerState) {
+        let wasOn = bluetoothState == .poweredOn
+        bluetoothState = state
+        guard state == .poweredOn, !wasOn, wantsLiveLink, !isGattConnected else { return }
+        guard smartLinkPhase != .reconnecting else { return }
+        beginLinkSession(reason: "Bluetooth on")
     }
 
     private func handleGattStatus(_ connected: Bool) {

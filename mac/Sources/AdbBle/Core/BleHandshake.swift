@@ -519,7 +519,9 @@ extension BleHandshake: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         stop()
-        onGattStatusChange?(true)
+        // Report the link as up only once the clipboard characteristics exist;
+        // `didConnect` fires before service discovery, so announcing here would
+        // let readers race the characteristic lookup.
         peripheral.discoverServices([BleProtocol.clipboardService])
     }
 
@@ -607,6 +609,13 @@ extension BleHandshake: CBPeripheralDelegate {
             }
         }
 
+        guard charLatest != nil, charWrite != nil else {
+            invalidateDeadLink(reason: "required clipboard characteristics missing")
+            failAllPendingQueues(with: BleError.characteristicNotFound)
+            return
+        }
+
+        onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()
         callbacks.forEach { $0(.success(())) }

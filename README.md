@@ -12,7 +12,7 @@ sequenceDiagram
     participant A as adb binary
 
     Note over M,P: 1. ADB Pairing & Connect
-    M->>P: BLE Probe (0xADB2 "ADB_PROBE")
+    M->>P: BLE Probe (0xADB2, Mac computer name)
     P->>S: Check adb_wifi_enabled (wake if off)
     P->>S: Query /proc/net/tcp6 for listening port
     S-->>P: IP: 192.168.1.80, Port: 41929
@@ -20,7 +20,7 @@ sequenceDiagram
     M->>A: adb connect 192.168.1.80:41929
     A-->>M: connected to 192.168.1.80:41929
 
-    Note over M,P: 2. Clipboard Sync (GATT 0xCB00)
+    Note over M,P: 2. Clipboard Sync (GATT ADBB…CB00)
     M->>P: Connect GATT
     P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
     M->>P: Write CB03 (Mac copy -> Phone pasteboard via Shizuku)
@@ -47,7 +47,7 @@ graph TD
         Tile["AdbTileService (Quick Settings)"]
         Service["AdbPortService (Foreground Service)"]
         BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
-        GATT["BleClipboardServer (GATT 0xCB00)"]
+        GATT["BleClipboardServer (GATT ADBB…CB00)"]
         ClipMon["ClipboardMonitor (Shizuku Hook)"]
         ClipHist["ClipboardHistory (RAM Ring Buffer)"]
 
@@ -60,7 +60,7 @@ graph TD
     end
 
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT CB01 (Read/Notify), CB03 (Write), CB04 (Handover)"| GATT
+    BLE_Mac <-->|"GATT ADBB…CB00: CB01 (Read/Notify), CB02 (Read), CB03 (Write)"| GATT
     ADB_Run -.->|"TCP Socket Connection"| Android
 ```
 
@@ -70,16 +70,19 @@ graph TD
 
 | Type | Direction | Identifier | Payload | Notes |
 |------|-----------|------------|---------|-------|
-| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, name `ADB_PROBE`. Broadcast by Mac. |
+| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, with the Mac's computer name as the local name (clamped to 20 UTF-8 bytes so the legacy advertisement still fits). |
 | **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. |
-| **Latest Clip** | Phone <-> Mac | `0xCB01` | UTF-8 String | Read or notify on phone clipboard copy. |
-| **History** | Phone -> Mac | `0xCB02` | Newline-delimited text | Read top 10 recent items from phone RAM buffer. |
-| **Write Clip** | Mac -> Phone | `0xCB03` | UTF-8 String | Write with response. Phone sets primary clip via Shizuku shell. |
-| **Handover Notify** | Mac -> Phone | `0xCB04` | `link` or `text`, newline, then the body | Write with response. Phone posts a "Handover" notification; links are tappable. |
+| **Latest Clip** | Phone -> Mac | `ADBB0000-CB01-4400-8000-ADB0CB000001` | UTF-8 String | Read, or notify on phone clipboard copy once the `0x2902` CCCD is subscribed. Truncated to 500 bytes with `…`. |
+| **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from the phone RAM buffer, each truncated to 500 bytes with `…`. Long reads honour offset requests. |
+| **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long (prepared) writes are assembled per device. Phone sets its primary clip via Shizuku shell, appends to history, and stages the clip for handover. |
+
+All three characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
 
 Circular sync loops are prevented through in-memory deduplication on both platforms.
 
-The GATT service is unauthenticated: any central that connects can write `CB03`/`CB04`. The bridge assumes a trusted nearby device and ships no pairing or auth layer.
+Handover is behaviour on the Write Clip path, not a separate characteristic: the phone stages the last clip it received over `CB03` and posts a "From Mac" notification when the Mac disconnects or sleeps. A link that arrives while the Mac link is live is surfaced immediately, and is tappable.
+
+The GATT service is unauthenticated: any central that connects can write `CB03`. The bridge assumes a trusted nearby device and ships no pairing or auth layer.
 
 ---
 
@@ -98,7 +101,7 @@ The GATT service is unauthenticated: any central that connects can write `CB03`/
 │           ├── AdbPortService.java       # Silent foreground daemon
 │           ├── AdbTileService.java       # Quick Settings tile (shows port)
 │           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (0xCB00)
+│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00)
 │           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
 │           ├── ClipboardMonitor.java     # Shizuku clipboard hook
 │           └── MainActivity.java         # Bootstrap activity
