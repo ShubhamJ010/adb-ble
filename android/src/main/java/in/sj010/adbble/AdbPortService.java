@@ -19,6 +19,11 @@ import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -82,6 +87,9 @@ public class AdbPortService extends Service {
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
+            if (l2capAssetServer != null && notifForwardingRequested) {
+                l2capAssetServer.start();
+            }
             if (bleServer != null) {
                 bleServer.startListeningForProbes();
             }
@@ -93,6 +101,9 @@ public class AdbPortService extends Service {
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
     private ClipImageServer clipImageServer;
+    private UsageTracker usageTracker;
+    private L2capAssetServer l2capAssetServer;
+    private volatile boolean notifForwardingRequested = false;
     private volatile String stagedMacHandoverClip = null;
     private volatile boolean stagedMacClipNotified = false;
     private volatile long lastMacClipReceivedAt = 0;
@@ -234,6 +245,25 @@ public class AdbPortService extends Service {
                 syncImageServerState();
             }
         });
+        usageTracker = new UsageTracker(this);
+        l2capAssetServer = new L2capAssetServer(this);
+
+        bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
+        bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
+            notifForwardingRequested = hasSubs;
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            if (nf != null) {
+                nf.setForwardingEnabled(hasSubs);
+            }
+            syncImageServerState();
+            if (hasSubs) {
+                usageTracker.refreshIfStale();
+                if (l2capAssetServer != null) l2capAssetServer.start();
+            } else if (l2capAssetServer != null) {
+                l2capAssetServer.stop();
+            }
+        });
+        bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
 
         clipImageServer = new ClipImageServer(this);
@@ -635,8 +665,8 @@ public class AdbPortService extends Service {
                 int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
                 String ip = getLocalWifiIp();
                 int port = 0;
-                if (isAdbWifiOn == 1 && Shizuku.pingBinder()) {
-                    port = currentPort > 0 ? currentPort : awaitAdbPort(5, 200);
+                if (isAdbWifiOn == 1 && !"0.0.0.0".equals(ip) && Shizuku.pingBinder()) {
+                    port = queryAdbPortViaShizuku();
                 }
                 Log.i(TAG, "Mac probe reply: " + ip + ":" + port + " (active=" + (isAdbWifiOn == 1 && port > 0) + ")");
                 applyEndpoint(ip, port, isAdbWifiOn == 1 && port > 0, true);
@@ -660,14 +690,23 @@ public class AdbPortService extends Service {
                 }
                 return;
             }
+            String ip = getLocalWifiIp();
+            if ("0.0.0.0".equals(ip) || !hasActiveWifiTransport()) {
+                Log.w(TAG, "ADB requested by Mac, but phone Wi-Fi is not connected (ip=" + ip + ")");
+                applyEndpoint("0.0.0.0", 0, false, true);
+                if (bleClipboardServer != null) {
+                    bleClipboardServer.notifyAdbResult(BleClipboardServer.STATUS_ADB_NO_WIFI, 0);
+                }
+                return;
+            }
             Log.i(TAG, "ADB requested by Mac. Enabling adb_wifi via Shizuku...");
             enableAdbWifiViaShizuku();
-            String ip = getLocalWifiIp();
+            String freshIp = getLocalWifiIp();
             int port = awaitAdbPort(15, 300);
-            applyEndpoint(ip, port, port > 0, true);
+            applyEndpoint(freshIp, port, port > 0, true);
             if (bleClipboardServer != null) {
                 byte status = (port > 0) ? BleClipboardServer.STATUS_ADB_OK : BleClipboardServer.STATUS_ADB_ERROR;
-                bleClipboardServer.notifyAdbResult(status, port);
+                bleClipboardServer.notifyAdbResult(status, port, freshIp);
             }
         }).start();
     }
@@ -683,15 +722,42 @@ public class AdbPortService extends Service {
                 Log.e(TAG, "IShizukuService binder is null");
                 return;
             }
+            int currentVal = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
+            String shellCmd = (currentVal == 1 && queryAdbPortViaShizuku() == 0)
+                    ? "settings put global adb_wifi_enabled 0; sleep 0.3; settings put global adb_wifi_enabled 1"
+                    : "settings put global adb_wifi_enabled 1";
             IRemoteProcess process = service.newProcess(
-                    new String[]{"sh", "-c", "settings put global adb_wifi_enabled 1"},
+                    new String[]{"sh", "-c", shellCmd},
                     null, null
             );
             int exitCode = process.waitFor();
-            Log.i(TAG, "Executed settings put global adb_wifi_enabled 1 (exit code: " + exitCode + ")");
+            Log.i(TAG, "Executed '" + shellCmd + "' (exit code: " + exitCode + ")");
         } catch (Throwable t) {
             Log.e(TAG, "Error enabling adb_wifi via Shizuku", t);
         }
+    }
+
+    private boolean hasActiveWifiTransport() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return !"0.0.0.0".equals(getLocalWifiIp());
+            Network active = cm.getActiveNetwork();
+            if (active != null) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    return true;
+                }
+            }
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Wi-Fi transport check failed", t);
+        }
+        return false;
     }
 
     public void enableAdbWifiAsync(Runnable onComplete) {
@@ -826,25 +892,212 @@ public class AdbPortService extends Service {
         return clipboardMonitor;
     }
 
+    public UsageTracker getUsageTracker() {
+        return usageTracker;
+    }
+
+    public void sendNotifFrameToMac(byte[] frame) {
+        if (bleClipboardServer != null) {
+            bleClipboardServer.sendNotifFrame(frame);
+        }
+    }
+
+    public void onNotifListenerStateChanged(boolean connected) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null) {
+            nf.setForwardingEnabled(notifForwardingRequested && connected);
+        }
+        broadcastNotifConfigIfSubscribed();
+    }
+
+    public void broadcastNotifConfigIfSubscribed() {
+        if (bleClipboardServer != null && bleClipboardServer.hasNotifSubscribers()) {
+            bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
+        }
+    }
+
+    private java.util.Map<String, Object> buildNotifConfigMap() {
+        java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
+        java.util.List<java.util.Map<String, Object>> appMaps = new java.util.ArrayList<>();
+        if (usageTracker != null) {
+            usageTracker.refreshIfStale();
+            for (UsageTracker.AppEntry e : usageTracker.getTopApps()) {
+                appMaps.add(e.toCborMap());
+            }
+            root.put("usagePerm", usageTracker.hasUsagePermission());
+            root.put("notifPerm", usageTracker.isNotificationAccessEnabled());
+        } else {
+            root.put("usagePerm", false);
+            root.put("notifPerm", false);
+        }
+        root.put("apps", appMaps);
+        int httpPort = (clipImageServer != null && clipImageServer.isRunning()) ? clipImageServer.getPort() : 0;
+        if (httpPort == 0 && clipImageServer != null && notifForwardingRequested) {
+            httpPort = clipImageServer.start();
+        }
+        root.put("httpPort", httpPort);
+        int psm = l2capAssetServer != null ? l2capAssetServer.getPsm() : 0;
+        root.put("psm", psm);
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        root.put("dnd", nf != null ? nf.getCurrentDndFilter() : 1);
+        return root;
+    }
+
+    private byte[] buildNotifConfigCbor() {
+        return CborCodec.encode(buildNotifConfigMap());
+    }
+
+    private void handleNotifCommand(byte opcode, byte[] cborBody) {
+        java.util.Map<String, Object> map = cborBody != null && cborBody.length > 0 ? CborCodec.decodeMap(cborBody) : null;
+        if (opcode == 0x03) { // Refresh top-5 apps & broadcast updated config
+            if (usageTracker != null) {
+                usageTracker.refreshNow();
+            }
+            if (bleClipboardServer != null) {
+                bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
+            }
+            return;
+        } else if (opcode == 0x04 && map != null) { // Toggle app on/off
+            Object hObj = map.get("h");
+            Object onObj = map.get("on");
+            if (hObj instanceof Number && onObj instanceof Boolean && usageTracker != null) {
+                usageTracker.setAppEnabled(((Number) hObj).intValue(), (Boolean) onObj);
+                if (bleClipboardServer != null) {
+                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
+                }
+            }
+            return;
+        } else if (opcode == 0x05 && map != null) { // Pin/unpin app
+            Object hObj = map.get("h");
+            Object pinObj = map.get("pin");
+            if (hObj instanceof Number && pinObj instanceof Boolean && usageTracker != null) {
+                usageTracker.setAppPinned(((Number) hObj).intValue(), (Boolean) pinObj);
+                if (bleClipboardServer != null) {
+                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
+                }
+            }
+            return;
+        } else if (opcode == 0x06 && map != null) { // Update config flags
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            if (nf != null) {
+                if (map.get("screenGate") instanceof Boolean) {
+                    nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
+                }
+                if (map.get("dndSync") instanceof Boolean) {
+                    nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
+                }
+            }
+            return;
+        } else if (opcode == 0x14) { // Grant permissions via Shizuku or open settings
+            grantNotifAndUsagePermissions();
+            return;
+        } else if (opcode == 0x15) { // Clear active notifications via NotificationListenerService
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            if (nf == null || !nf.cancelAllActiveNotifications()) {
+                Log.w(TAG, "Clear notifications request could not be completed");
+            }
+            return;
+        } else if (opcode == 0x16) { // Report current phone screen state
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            if (nf != null) {
+                nf.emitCurrentScreenState();
+            }
+            return;
+        }
+
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null) {
+            nf.handleCommandFromMac(opcode, map);
+        }
+    }
+
+    private void grantNotifAndUsagePermissions() {
+        handoverExecutor.execute(() -> {
+            boolean grantedViaShizuku = false;
+            if (Shizuku.pingBinder()) {
+                try {
+                    IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+                    if (service != null) {
+                        String pkg = getPackageName();
+                        String comp = pkg + "/" + NotificationForwarder.class.getName();
+                        String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
+                                + "cmd notification allow_listener " + comp + "; "
+                                + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
+                                + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
+                                + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
+                        IRemoteProcess p = service.newProcess(new String[]{"sh", "-c", cmd}, null, null);
+                        p.waitFor();
+                        grantedViaShizuku = true;
+                        Log.i(TAG, "Granted notification & usage permissions via Shizuku");
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Shizuku permission grant failed", t);
+                }
+            }
+            if (!grantedViaShizuku && usageTracker != null) {
+                if (!usageTracker.isNotificationAccessEnabled()) {
+                    Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(i); } catch (Exception ignored) {}
+                } else if (!usageTracker.hasUsagePermission()) {
+                    Intent i = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(i); } catch (Exception ignored) {}
+                }
+            }
+            if (usageTracker != null) usageTracker.refreshNow();
+            if (bleClipboardServer != null) {
+                bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
+            }
+        });
+    }
+
     private String getLocalWifiIp() {
         try {
-            Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
-            if (en != null) {
-                while (en.hasMoreElements()) {
-                    NetworkInterface intf = en.nextElement();
-                    if (intf.getName().startsWith("wlan") || intf.getName().startsWith("swlan")) {
-                        Enumeration<InetAddress> enumIpAddr = intf.getInetAddresses();
-                        if (enumIpAddr != null) {
-                            while (enumIpAddr.hasMoreElements()) {
-                                InetAddress inetAddress = enumIpAddr.nextElement();
-                                if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
-                                    return inetAddress.getHostAddress();
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                for (Network net : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        LinkProperties lp = cm.getLinkProperties(net);
+                        if (lp != null) {
+                            for (LinkAddress la : lp.getLinkAddresses()) {
+                                InetAddress addr = la.getAddress();
+                                if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                                    return addr.getHostAddress();
                                 }
                             }
                         }
                     }
                 }
             }
+        } catch (Throwable t) {
+            Log.w(TAG, "LinkProperties WiFi IP lookup failed", t);
+        }
+        try {
+            String fallbackIp = null;
+            Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
+            if (en != null) {
+                while (en.hasMoreElements()) {
+                    NetworkInterface intf = en.nextElement();
+                    if (!intf.isUp() || intf.isLoopback()) continue;
+                    String name = intf.getName();
+                    if (name.startsWith("wlan") || name.startsWith("swlan")) {
+                        Enumeration<InetAddress> enumIpAddr = intf.getInetAddresses();
+                        if (enumIpAddr != null) {
+                            while (enumIpAddr.hasMoreElements()) {
+                                InetAddress inetAddress = enumIpAddr.nextElement();
+                                if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
+                                    String host = inetAddress.getHostAddress();
+                                    if ("wlan0".equals(name)) return host;
+                                    if (fallbackIp == null) fallbackIp = host;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (fallbackIp != null) return fallbackIp;
         } catch (Exception e) {
             Log.w(TAG, "Failed to get WiFi IP", e);
         }
@@ -861,14 +1114,26 @@ public class AdbPortService extends Service {
             if (service == null) return 0;
 
             IRemoteProcess process = service.newProcess(
-                    new String[]{"sh", "-c", "cat /proc/net/tcp6 | grep ' 0A ' | grep ' 2000 '"},
+                    new String[]{"sh", "-c", "getprop service.adb.tls.port; cat /proc/net/tcp6 /proc/net/tcp 2>/dev/null | grep ' 0A ' | grep ' 2000 '"},
                     null, null
             );
 
             BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(process.getInputStream().getFileDescriptor())));
             String line;
+            boolean firstLine = true;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
+                if (firstLine) {
+                    firstLine = false;
+                    if (line.matches("\\d+")) {
+                        int propPort = Integer.parseInt(line);
+                        if (propPort > 1024 && propPort != 51114) {
+                            reader.close();
+                            return propPort;
+                        }
+                    }
+                    if (!line.contains(":")) continue;
+                }
                 String[] parts = line.split("\\s+");
                 if (parts.length >= 2) {
                     String localAddr = parts[1];
@@ -930,7 +1195,8 @@ public class AdbPortService extends Service {
     private void syncImageServerState() {
         if (clipImageServer == null || clipboardMonitor == null) return;
         boolean needImageServer = clipboardMonitor.isSyncClipboardImagesEnabled()
-                || clipboardMonitor.isAutoSyncScreenshotsEnabled();
+                || clipboardMonitor.isAutoSyncScreenshotsEnabled()
+                || notifForwardingRequested;
         if (needImageServer && !clipImageServer.isRunning()) {
             clipImageServer.start();
         } else if (!needImageServer && clipImageServer.isRunning()) {
@@ -1065,6 +1331,9 @@ public class AdbPortService extends Service {
         }
         if (clipImageServer != null) {
             clipImageServer.stop();
+        }
+        if (l2capAssetServer != null) {
+            l2capAssetServer.stop();
         }
         if (bleServer != null) {
             bleServer.stopAll();
