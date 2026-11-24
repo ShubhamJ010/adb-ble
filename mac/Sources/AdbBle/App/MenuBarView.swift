@@ -215,7 +215,7 @@ struct MenuBarView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12.5, weight: .bold))
-                        Text(model.endpoint != nil ? "Connected · :\(model.endpoint!.port)" : "Connected")
+                        Text(verbatim: model.endpoint != nil && model.endpoint!.port > 0 ? "Connected · :\(String(model.endpoint!.port))" : "Connected")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -251,9 +251,9 @@ struct MenuBarView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: (model.endpoint != nil && !model.endpoint!.hasAdb) ? "bolt.badge.plus" : "bolt.fill")
+                        Image(systemName: "bolt.fill")
                             .font(.system(size: 12, weight: .semibold))
-                        Text((model.endpoint != nil && !model.endpoint!.hasAdb) ? "Enable ADB" : "Connect ADB")
+                        Text("Connect")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -338,15 +338,15 @@ struct MenuBarView: View {
 
     private var discoverySubtitle: String {
         if let endpoint = model.endpoint {
-            let addr = endpoint.hasAdb ? endpoint.address : "\(endpoint.ip) (Basic BLE)"
+            let addr = endpoint.hasAdb ? endpoint.address : endpoint.ip
             if let rssi = model.rssi {
                 return "\(addr) · \(rssi) dBm"
             }
             return addr
         }
         return model.isProbing
-            ? "Phone accepted the probe scan"
-            : "Tap to scan & connect"
+            ? "Searching…"
+            : "Tap to connect"
     }
 
     // MARK: - Device telemetry
@@ -385,17 +385,6 @@ struct MenuBarView: View {
             HStack(spacing: 8) {
                 notificationCountBox
                 clearNotificationsButton
-            }
-
-            if !model.isAdbConnected {
-                HStack(spacing: 4) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 9))
-                    Text("Telemetry requires ADB connection")
-                        .font(.system(size: 9))
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(12)

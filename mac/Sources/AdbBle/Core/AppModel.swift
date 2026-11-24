@@ -331,10 +331,10 @@ final class AppModel {
     }
 
     var statusText: String {
-        if isProbing { return "Searching for phone…" }
-        if isAdbConnected, let endpoint { return "ADB · \(endpoint.address)" }
-        if isGattConnected { return "Basic BLE Linked" }
-        if let endpoint { return endpoint.hasAdb ? endpoint.address : "Basic BLE Ready" }
+        if isProbing { return "Searching…" }
+        if isAdbConnected, let endpoint { return endpoint.address }
+        if isGattConnected { return "Connected" }
+        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
         return "No phone yet"
     }
 
@@ -1051,7 +1051,7 @@ final class AppModel {
                 }
             }
         } else {
-            appendLog("found \(endpoint.ip) (Basic BLE) · \(rssi) dBm")
+            appendLog("found \(endpoint.ip) · \(rssi) dBm")
         }
 
         if autoGattConnect && !isGattConnected {
