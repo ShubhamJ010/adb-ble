@@ -20,7 +20,7 @@ import rikka.shizuku.Shizuku;
  */
 public class AdbTileService extends TileService {
     private static final String TAG = "AdbTileService";
-    private static final String DEFAULT_LABEL = "ADB Wireless";
+    private static final String DEFAULT_LABEL = "Mac Link";
 
     /**
      * Notifies SystemUI to re-query the tile state.
@@ -69,12 +69,12 @@ public class AdbTileService extends TileService {
         int port = service.getCurrentPort();
         if (!service.isAdbWifiActive() || port <= 0) {
             // Wireless ADB is OFF -> Turn ON via Shizuku & burst advertising
-            updateTile(Tile.STATE_ACTIVE, "Enabling…", "Starting ADB…");
+            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Starting…");
             service.enableAdbWifiAsync(this::updateTileState);
         } else {
             // Wireless ADB is ON:
             // Tapping bursts BLE advertisement for 5s & refreshes endpoint to wake/connect Mac immediately
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", ":" + port + " · Beaconing");
+            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Waking Mac");
             service.refreshEndpointAsync(true);
         }
     }
@@ -88,7 +88,7 @@ public class AdbTileService extends TileService {
 
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
-            updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Off · Tap to start");
+            updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to connect");
             return;
         }
 
@@ -105,24 +105,24 @@ public class AdbTileService extends TileService {
             if (!Shizuku.pingBinder()) {
                 updateTile(Tile.STATE_UNAVAILABLE, DEFAULT_LABEL, "Shizuku dead");
             } else {
-                updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Off · Tap to start");
+                updateTile(Tile.STATE_INACTIVE, DEFAULT_LABEL, "Tap to connect");
             }
             return;
         }
 
         // Active state formatting
         if (service.isBeaconBursting()) {
-            updateTile(Tile.STATE_ACTIVE, "Connecting…", ":" + port + " · Beaconing");
+            updateTile(Tile.STATE_ACTIVE, "Connecting…", "Waking Mac");
         } else if (service.isMacConnected()) {
             updateTile(Tile.STATE_ACTIVE, "Mac Connected", ":" + port + " · Linked");
         } else if (service.hasMacConnectedOnce()) {
             if (service.hasStagedHandoverClip()) {
-                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", ":" + port + " · Clip ready");
+                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", "Clip ready");
             } else {
-                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", ":" + port + " · Standby");
+                updateTile(Tile.STATE_ACTIVE, "Mac Asleep", "Standby");
             }
         } else {
-            updateTile(Tile.STATE_ACTIVE, "ADB Ready", ":" + port + " · Listening");
+            updateTile(Tile.STATE_ACTIVE, DEFAULT_LABEL, "Waiting for Mac…");
         }
     }
 

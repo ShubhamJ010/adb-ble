@@ -47,7 +47,7 @@ import rikka.shizuku.Shizuku;
  */
 public class AdbPortService extends Service {
     private static final String TAG = "AdbPortService";
-    private static final String CHANNEL_ID = "adb_silent_channel";
+    private static final String CHANNEL_ID = "adb_silent_channel_v2";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
     private static final int HANDOVER_NOTIF_ID = 2001;
@@ -142,6 +142,9 @@ public class AdbPortService extends Service {
                 // Mac awake & connected: clear active phone handover banner if any
                 notificationManager.cancel(HANDOVER_NOTIF_ID);
                 Log.i(TAG, "Mac connected, cleared handover notification");
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                }
                 AdbTileService.requestListeningState(AdbPortService.this);
             }
 
@@ -156,6 +159,9 @@ public class AdbPortService extends Service {
                     boolean isLink = text.startsWith("http://") || text.startsWith("https://");
                     handoverExecutor.execute(() -> postHandoverNotification(isLink ? "link" : "text", text));
                     Log.i(TAG, "Mac disconnected on sleep -> fired handover notification");
+                }
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
                 }
                 AdbTileService.requestListeningState(AdbPortService.this);
             }
@@ -209,16 +215,20 @@ public class AdbPortService extends Service {
 
     private void createSilentNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Delete old channel to clear stale cached system settings
+            notificationManager.deleteNotificationChannel("adb_silent_channel");
+
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "ADB Bridge",
+                    "Mac Link",
                     NotificationManager.IMPORTANCE_MIN
             );
-            channel.setDescription("Background ADB & clipboard service");
+            channel.setDescription("Background Mac link & clipboard bridge");
             channel.setShowBadge(false);
             channel.enableLights(false);
             channel.enableVibration(false);
             channel.setSound(null, null);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             notificationManager.createNotificationChannel(channel);
         }
     }
@@ -344,11 +354,18 @@ public class AdbPortService extends Service {
             builder = new Notification.Builder(this);
         }
 
+        String statusText = isMacConnected
+                ? "Connected to Mac"
+                : ((isAdbWifiActive && currentPort > 0)
+                        ? "Ready for Mac · :" + currentPort
+                        : "Ready for Mac");
+
         return builder
                 .setSmallIcon(R.drawable.ic_adb)
-                .setContentTitle("")
-                .setContentText("")
+                .setContentTitle("Mac Link")
+                .setContentText(statusText)
                 .setOngoing(true)
+                .setVisibility(Notification.VISIBILITY_SECRET)
                 .setPriority(Notification.PRIORITY_MIN)
                 .build();
     }
@@ -417,7 +434,13 @@ public class AdbPortService extends Service {
                     if (stateListener != null) {
                         stateListener.onEndpointChanged(currentIp, currentPort);
                     }
-                    AdbTileService.requestListeningState(AdbPortService.this);
+                    if (notificationManager != null) {
+                        notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                    }
+                    if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                }
+                AdbTileService.requestListeningState(AdbPortService.this);
                 });
             } finally {
                 // Cooldown: throttle probe bursts to at most once per 2 seconds
@@ -499,6 +522,9 @@ public class AdbPortService extends Service {
                     stateListener.onEndpointChanged(currentIp, currentPort);
                 }
 
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                }
                 AdbTileService.requestListeningState(AdbPortService.this);
             });
         }).start();
