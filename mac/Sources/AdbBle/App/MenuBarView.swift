@@ -8,20 +8,36 @@ struct MenuBarView: View {
     @State private var swipe = SwipeRefreshGate()
     @State private var isOverHistory = false
     @State private var historyScroll: NSScrollView?
+    /// One-shot highlight on the auto-sync lane when a clip arrives.
+    @State private var syncFlash = false
 
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             statusBanner
+                .animation(.easeInOut(duration: 0.22), value: showsStatusBanner)
             tabSelector
             tabContent
+                .id(model.selectedTab)
+                // Fade the incoming tab in; the outgoing one leaves immediately so
+                // the popover never flashes the height of both tabs at once.
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
+                    removal: .identity
+                ))
         }
         .padding(14)
         .frame(width: 340)
+        .animation(.easeInOut(duration: 0.18), value: model.selectedTab)
     }
 
     // MARK: - Status Banner
+
+    /// Every state that shows or hides the banner, so one animation covers all of them.
+    private var showsStatusBanner: Bool {
+        !model.bluetoothOK || (model.isSmartAutoSync && !model.isGattConnected)
+    }
 
     @ViewBuilder
     private var statusBanner: some View {
@@ -49,6 +65,7 @@ struct MenuBarView: View {
             .padding(8)
             .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.3), lineWidth: 1))
+            .transition(.opacity.combined(with: .move(edge: .top)))
         } else if model.isSmartAutoSync && !model.isGattConnected {
             HStack(spacing: 8) {
                 Image(systemName: model.smartLinkPhase == .reconnecting ? "arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right.slash")
@@ -71,6 +88,7 @@ struct MenuBarView: View {
             .padding(8)
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+            .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 
@@ -198,12 +216,13 @@ struct MenuBarView: View {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12.5, weight: .bold))
                         Text("Connected")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(Color.green, in: RoundedRectangle(cornerRadius: 7))
+                    .frame(height: 34)
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .transition(.scale.combined(with: .opacity))
@@ -229,17 +248,21 @@ struct MenuBarView: View {
                         }
                     }
                 } label: {
+                    // Explicit blue fill with a white label: the system prominent
+                    // style was drawing the fill without a visible title.
                     HStack(spacing: 6) {
                         Image(systemName: "bolt.fill")
-                            .font(.system(size: 12))
+                            .font(.system(size: 12, weight: .semibold))
                         Text("Connect ADB")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                     }
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3)
+                    .frame(height: 34)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.plain)
                 .keyboardShortcut("k", modifiers: .command)
                 .transition(.scale.combined(with: .opacity))
             }
@@ -337,6 +360,8 @@ struct MenuBarView: View {
                         Text(model.batteryPct.map(String.init) ?? "—")
                             .font(.system(size: 46, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.snappy(duration: 0.3), value: model.batteryPct)
                             .foregroundStyle(model.batteryPct == nil ? Color.secondary : Color.primary)
                         Text("%")
                             .font(.system(size: 18, weight: .semibold, design: .rounded))
@@ -371,6 +396,7 @@ struct MenuBarView: View {
             Image(systemName: soundProfileIcon)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(soundProfileTint)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 34, height: 34)
                 .background(soundProfileTint.opacity(0.12), in: Circle())
                 .help(soundProfileLabel)
@@ -419,6 +445,8 @@ struct MenuBarView: View {
             Text(model.isAdbConnected ? "\(model.notificationCount)" : "—")
                 .font(.system(size: 15, weight: .bold, design: .monospaced))
                 .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.3), value: model.notificationCount)
                 .foregroundStyle(.primary)
 
             Text("NOTIFICATIONS")
@@ -474,16 +502,17 @@ struct MenuBarView: View {
 
     private var clipboardTab: some View {
         VStack(alignment: .leading, spacing: 9) {
-            clipActionDeck
-
             if model.isSmartAutoSync {
-                smartModeSubtext
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                autoSyncDeck
+                    .transition(.opacity)
+            } else {
+                clipActionDeck
+                    .transition(.opacity)
             }
 
             clipEntryList
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.isSmartAutoSync)
+        .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
         .onAppear { startSwipeMonitor() }
         .onDisappear { stopSwipeMonitor() }
     }
@@ -511,19 +540,72 @@ struct MenuBarView: View {
         }
         .disabled(!model.bluetoothOK || model.isClipOperating)
         .opacity(model.bluetoothOK ? 1 : 0.5)
+        .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
     }
 
-    private var smartModeSubtext: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 9))
-            Text("Smart Auto Sync")
-            Spacer()
-            Text(model.smartLinkText)
-                .foregroundStyle(.tertiary)
+    /// Composite auto-sync card: replaces Pull / Push while Smart Auto Sync is on
+    /// and carries the live link status. The Mac ⇄ phone lane fills the row and
+    /// reacts to the link instead of showing a spinner.
+    private var autoSyncDeck: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Auto Sync")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(model.smartLinkText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: model.smartLinkText)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 7) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help("This Mac")
+
+                SyncFlowLane(
+                    tint: autoSyncTint,
+                    isLive: model.isGattConnected,
+                    isFlashing: syncFlash
+                )
+
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(autoSyncTint)
+                    .help(model.deviceName ?? "Phone")
+            }
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .background(
+            Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
+        )
+        .onChange(of: model.clipSyncCount) { _, _ in
+            // A clip just arrived from the phone: flash the lane briefly.
+            withAnimation(.easeOut(duration: 0.18)) { syncFlash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                withAnimation(.easeOut(duration: 0.35)) { syncFlash = false }
+            }
+        }
+        .help("Auto Sync is on — links and clips move both ways automatically")
+    }
+
+    private var autoSyncTint: Color {
+        switch model.smartLinkPhase {
+        case .connected:    return .green
+        case .reconnecting: return .orange
+        case .sleeping, .off: return .secondary
+        }
     }
 
     private var clipEntryList: some View {
@@ -743,6 +825,10 @@ struct MenuBarView: View {
         if delta < 0 {
             swipe.accumulator += delta
             if swipe.accumulator <= -PullThreshold {
+                if !swipe.armed {
+                    // Tick once when the pull arms, so the release point is felt.
+                    haptic(.alignment)
+                }
                 swipe.armed = true
             }
             // Legacy wheels report no gesture phases, so silence means the user
@@ -767,7 +853,9 @@ struct MenuBarView: View {
             if gate.armed {
                 this.releasePull()
             } else {
-                gate.reset()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    gate.reset()
+                }
             }
         }
         swipe.resetWork = work
@@ -790,9 +878,16 @@ struct MenuBarView: View {
         }
         swipe.lastFire = Date()
         swipe.reset()
+        haptic(.levelChange)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
             model.refreshClipboard()
         }
+    }
+
+    /// Light trackpad tick; the pull gesture feels mechanical without any
+    /// visible change to the animation.
+    private func haptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 
     // MARK: - Tab 3: Settings
@@ -869,25 +964,6 @@ struct MenuBarView: View {
                     )
                     .labelsHidden()
                     .controlSize(.small)
-                }
-
-                if model.isSmartAutoSync {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(smartLinkColor)
-                            .frame(width: 5, height: 5)
-                        Text("Status")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(model.smartLinkText)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
-                    .padding(.bottom, 2)
                 }
 
                 SettingDivider()
@@ -1009,15 +1085,6 @@ struct MenuBarView: View {
                 .frame(minHeight: 24)
                 .padding(.vertical, 2)
             }
-        }
-    }
-
-    private var smartLinkColor: Color {
-        switch model.smartLinkPhase {
-        case .connected: return .green
-        case .reconnecting: return .orange
-        case .sleeping: return .secondary
-        case .off: return .secondary
         }
     }
 
@@ -1157,7 +1224,82 @@ private struct GlassSurface: ViewModifier {
     }
 }
 
+// MARK: - Auto-sync flow lane
+
+/// Three bobbing dots over a faint rail: a two-way data lane between the two
+/// device glyphs. Static and dim when the link is down, brighter on a sync.
+private struct SyncFlowLane: View {
+    let tint: Color
+    let isLive: Bool
+    let isFlashing: Bool
+
+    @State private var travel = false
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
+                .frame(height: 2)
+
+            HStack(spacing: 6) {
+                ForEach(0..<3, id: \.self) { index in
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 3, height: 3)
+                        .opacity(isLive ? 1 : 0.35)
+                        .offset(y: isLive && travel ? -2 : 2)
+                        .animation(
+                            isLive
+                                ? .easeInOut(duration: 0.9)
+                                    .repeatForever(autoreverses: true)
+                                    .delay(Double(index) * 0.15)
+                                : .default,
+                            value: travel
+                        )
+                }
+            }
+        }
+        .frame(width: 54, height: 10)
+        .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
+        .animation(.easeOut(duration: 0.3), value: isFlashing)
+        .onAppear { travel = true }
+    }
+}
+
 // MARK: - Clipboard entry cards
+
+/// Square, high-contrast action control shared by every clipboard card so the
+/// Safari and copy affordances read as one family at a single 26pt size.
+private struct ClipCardIconButton: View {
+    let systemImage: String
+    let tint: Color
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 26, height: 26)
+                .background(
+                    tint.opacity(isHovered ? 0.2 : 0.12),
+                    in: shape
+                )
+                .overlay(shape.strokeBorder(tint.opacity(isHovered ? 0.4 : 0.22), lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .help(help)
+    }
+}
 
 private struct ClipEntryCard: View {
     let entry: ClipEntry
@@ -1214,33 +1356,25 @@ private struct ClipEntryCard: View {
 
             Spacer(minLength: 0)
 
-            if isTop {
+            // Every card carries the same 26pt action slots: Safari for links,
+            // copy for everything.
+            HStack(spacing: 6) {
                 if let url = linkURL {
-                    // The newest link card carries only the Safari action.
-                    safariButton(url)
-                } else {
-                    Image(systemName: "heart.text.clipboard.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 1)
-                }
-            } else {
-                HStack(spacing: 7) {
-                    if let url = linkURL {
-                        safariButton(url)
+                    ClipCardIconButton(
+                        systemImage: "safari",
+                        tint: .blue,
+                        help: "Open link in Safari"
+                    ) {
+                        NSWorkspace.shared.open(url)
                     }
+                }
 
-                    Button(action: copyTapped) {
-                        Image(systemName: copied ? "checkmark.seal.fill" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(copied ? Color.green : Color.secondary)
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy to clipboard")
-                }
+                ClipCardIconButton(
+                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                    tint: copied ? .green : Color.primary.opacity(0.8),
+                    help: "Copy to clipboard",
+                    action: copyTapped
+                )
             }
         }
         .padding(.horizontal, 9)
@@ -1256,20 +1390,6 @@ private struct ClipEntryCard: View {
     }
 
     // MARK: Link cards
-
-    private func safariButton(_ url: URL) -> some View {
-        Button {
-            NSWorkspace.shared.open(url)
-        } label: {
-            Image(systemName: "safari")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .frame(width: 17, height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Open link in Safari")
-    }
 
     /// History entries that are plain http(s) URLs render as link cards.
     private var linkURL: URL? { entry.text.singleLinkURL }
@@ -1362,8 +1482,9 @@ private struct ScrollViewLocator: NSViewRepresentable {
 
 // MARK: - Swipe tracking
 
-/// How far the two-finger pull has to travel before a refresh fires.
-private let PullThreshold: CGFloat = 110
+/// How far the two-finger pull has to travel before a refresh fires. Longer
+/// than before so the gesture reads as deliberate rather than accidental.
+private let PullThreshold: CGFloat = 170
 
 /// Holds the local scroll-event monitor and the gesture accumulator so it
 /// survives SwiftUI view re-renders. Observable so the pull indicator can follow
