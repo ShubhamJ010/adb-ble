@@ -15,22 +15,27 @@ Benchmark, stress test results, and system resource footprint for `adb-ble` on m
 
 | Metric | macOS (`AdbBle.app`) | Android (`in.sj010.adbble`) | Why It Matters |
 | :--- | :--- | :--- | :--- |
-| **Disk Storage** | **`729 KB`** (binary) / ~800 KB app bundle | **`57 KB`** (APK, down from 61 KB via `d8 --release`) / ~170 KB on disk | Tiny footprint. No bloating dependencies, runtimes, or cross-platform wrappers. |
-| **RAM (Memory)** | **`31.5 MB`** physical footprint (on-demand popover deallocation) | **`5.4 MB`** PSS (Dalvik Heap ~52 KB, Native Heap ~736 KB) | Zero memory leaks. macOS deallocates popover and SwiftUI views on dismiss; Android heap remains near-zero. |
+| **Disk Storage** | **`729 KB`** (binary) / ~800 KB app bundle | **`57 KB`** (APK, `d8 --release`) / ~170 KB on disk | Tiny footprint. No bloating dependencies, runtimes, or cross-platform wrappers. |
+| **RAM (Memory)** | **`31.5 MB`** physical footprint (on-demand popover deallocation) | **`6.8 MB`** Total PSS (`1.3 MB` Dalvik Heap, `1.7 MB` Native Heap) | Zero memory leaks. Zero UI overhead (0 Activities, 0 Views, 0 Window buffers). |
 | **Network & BLE** | 0 KB idle; **`124 ms`** sync roundtrip; `512B` MTU | 0 KB idle; **`6-byte`** beacon burst (5s); 0% packet drop | Fast GATT transfers with negotiated MTU. Radio silent when idle. |
-| **Battery Drain** | **`0.0% CPU`** idle; on-demand radio (<0.01 W) | **`SCAN_MODE_BALANCED`** (~25% duty cycle); **`0 wakelocks`**; **`< 1% / 24h`** | ~75% radio RX power reduction. Zero CPU polling. Phone enters full deep Doze suspend normally. |
+| **Battery Drain** | **`0.0% CPU`** idle; on-demand radio (<0.01 W) | **`0.146 mAh / 2h 20m`** (~1.5 mAh / 24h = **`~0.03% / day`**); **`0 wakelocks`** | HW-filtered BLE (`SCAN_MODE_BALANCED`). Phone enters full deep Doze suspend freely. |
 
 ---
 
-## 3. Deep System Resources
+## 3. Deep System Resources & Headless Metrics
 
-| Resource | macOS (`AdbBle.app`) | Android (`in.sj010.adbble`) | Why It Matters |
+Measured on live Android hardware (OnePlus 8T / Android 14) during continuous background operation:
+
+| Resource | macOS (`AdbBle.app`) | Android (`in.sj010.adbble`) | Real-World Measurement & Analysis |
 | :--- | :--- | :--- | :--- |
-| **1. Process Survival (OOM)** | N/A (Standard GUI accessory app) | **`oom_score_adj = 200`** (`FOREGROUND_SERVICE`) | **Android won't kill daemon** when launching heavy games or camera. Normal background apps die at score 800+. |
-| **2. File Descriptors & Sockets** | **`47 FDs`** (stable, flat) | **`< 30 FDs`** | Prevents `EMFILE: Too many open files` crash and socket leaks across repeated ADB connects. |
-| **3. Threads & Concurrency** | **`5 – 6 threads`** (libdispatch managed) | **`15 threads`** (debounced) | Prevents thread-creation storms and native OOM on probe bursts. |
-| **4. IPC / Binder Buffer** | N/A (CoreBluetooth XPC) | **`1 Binder proxy`** (`IClipboard`) | Android limits IPC transactions to 1 MB. Zero proxy leak prevents system service crashes. |
-| **5. BLE Advertiser Slots** | 1 instance (`ADB_PROBE`, on-demand) | 1 slot used during 5s burst, then freed | Hardware Bluetooth chips support max 4–8 advertiser slots. Releasing slots prevents Error 2 (`ADVERTISE_FAILED_TOO_MANY_ADVERTISERS`). |
+| **1. UI Activity Stack** | AppKit Accessory (`NSStatusItem`) | **`0 Activities, 0 Views, 0 Graphics`** | **100% Headless Daemon**. Zero window surface RAM, zero view hierarchies in memory. |
+| **2. Process Survival (OOM)** | N/A (Standard GUI accessory app) | **`oom_score_adj = 200`** (`FOREGROUND_SERVICE`) | **Android won't kill daemon** during heavy memory pressure. Normal background apps die at 800+. |
+| **3. CPU Usage & Sleep** | **`0.0% CPU`** idle | **`0.0% CPU`** (**`1.79s`** total CPU across 2h 20m) | Process sleeps in kernel wait (`S` state). 99.98% idle time. Zero runaway spin loops. |
+| **4. Threads & Concurrency** | **`5 – 6 threads`** (libdispatch managed) | **`13 threads`** (All in sleeping `S` state) | Standard ART runtime daemons + Binder thread pool only. Zero orphaned worker threads. |
+| **5. Wakelocks & Alarms** | N/A | **`0 Wakelocks held`**, **`0 Wakeup alarms`** | Daemon never blocks CPU from entering low-power Doze sleep. Device temperature: 33.1°C (cool). |
+| **6. Battery Consumption** | Minimal (<0.01 W) | **`0.146 mAh`** total energy blamed (2h 20m) | Proportional battery drain is **~0.03% per 24 hours** on a 5000 mAh battery. Virtually zero impact. |
+| **7. BLE Controller Offload** | 1 instance (`ADB_PROBE`, on-demand) | HW Filtered (`0xADB2` UUID filter) | Bluetooth chipset filters packets in hardware. Host CPU wakes only on matching Mac probe packet. |
+| **8. Prepared Writes (MTU)** | `512B` MTU, chunked via `.withResponse` | Assembled via `ByteArrayOutputStream` | Handles large clipboard payloads safely without packet fragmentation or loss. |
 
 ---
 

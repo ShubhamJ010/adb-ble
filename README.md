@@ -1,29 +1,34 @@
 # adb-ble
 
-Zero-click wireless ADB connection and two-way clipboard sync over Bluetooth Low Energy.
+Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB enhancement.
 
-Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` automates endpoint discovery so you never have to copy-paste ports from Developer Options or type manual commands.
+Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` runs a 100% headless background daemon on the phone and a lightweight SwiftUI menu bar app on macOS:
+* **Basic Mode (Default)**: Auto-connects over BLE GATT on launch. ADB is OFF by default. Works 100% without Shizuku and without wireless ADB. Phone advertises port 0; clipboard sync and smart handover work immediately.
+* **Enhanced Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
+* **Auto-Fallback**: If ADB socket disconnects (Wi-Fi drop, sleep), Mac falls back to Basic BLE link. GATT connection and clipboard sync stay alive.
 
 ```mermaid
 sequenceDiagram
     participant M as macOS Menubar App
-    participant P as Android Service
-    participant S as Shizuku
+    participant P as Android Headless Daemon
+    participant S as Shizuku (Optional)
     participant A as adb binary
 
-    Note over M,P: 1. ADB Pairing & Connect
+    Note over M,P: 1. Basic Mode (Default — Auto BLE Connect)
     M->>P: BLE Probe (0xADB2, Mac computer name)
-    P->>S: Check adb_wifi_enabled (wake if off)
-    P->>S: Query /proc/net/tcp6 for listening port
-    S-->>P: IP: 192.168.1.80, Port: 41929
-    P-->>M: BLE Beacon (0xADB0 [IP: 4B, Port: 2B])
-    M->>A: adb connect 192.168.1.80:41929
-    A-->>M: connected to 192.168.1.80:41929
-
-    Note over M,P: 2. Clipboard Sync (GATT ADBB…CB00)
-    M->>P: Connect GATT
+    P-->>M: BLE Beacon (0xADB0 [IP: 4B, Port: 0x0000])
+    M->>P: Connect GATT (ADBB…CB00)
     P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
-    M->>P: Write CB03 (Mac copy -> Phone pasteboard via Shizuku)
+    M->>P: Write CB03 (Mac copy -> Phone pasteboard)
+
+    Note over M,P: 2. Enhanced Mode (On-Demand ADB via CB04)
+    M->>P: Write CB04 (0x01: Request ADB Port)
+    P->>S: Check & enable adb_wifi
+    P->>S: Query /proc/net/tcp6 for listening port
+    S-->>P: Dynamic Port: 41929
+    P-->>M: Notify CB04 (Status: OK, Port: 41929)
+    M->>A: adb connect 192.168.1.80:41929
+    A-->>M: connected
 ```
 
 ---
@@ -33,7 +38,7 @@ sequenceDiagram
 ```mermaid
 graph TD
     subgraph macOS ["macOS (SwiftUI Menubar Extra)"]
-        UI["MenuBarView (Tabs: ADB, Clipboard, Settings)"]
+        UI["MenuBarView (Tabs: Device, Clipboard, Settings)"]
         Model["AppModel (@Observable)"]
         BLE_Mac["BleHandshake (Central + Peripheral)"]
         ADB_Run["AdbRunner (Async Process)"]
@@ -43,7 +48,8 @@ graph TD
         Model --> ADB_Run
     end
 
-    subgraph Android ["Android (Background Service + Tile)"]
+    subgraph Android ["Android (100% Headless Daemon)"]
+        Boot["BootReceiver (Auto-start on boot)"]
         Tile["AdbTileService (Quick Settings)"]
         Service["AdbPortService (Foreground Service)"]
         BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
@@ -51,6 +57,7 @@ graph TD
         ClipMon["ClipboardMonitor (Shizuku Hook)"]
         ClipHist["ClipboardHistory (RAM Ring Buffer)"]
 
+        Boot --> Service
         Tile --> Service
         Service --> BLE_Serv
         Service --> GATT
@@ -60,8 +67,8 @@ graph TD
     end
 
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT ADBB…CB00: CB01 (Read/Notify), CB02 (Read), CB03 (Write)"| GATT
-    ADB_Run -.->|"TCP Socket Connection"| Android
+    BLE_Mac <-->|"GATT: CB01 (Read/Notify), CB02 (Read), CB03 (Write), CB04 (Control)"| GATT
+    ADB_Run -.->|"TCP Socket Connection (Enhanced Mode)"| Android
 ```
 
 ---
@@ -70,13 +77,14 @@ graph TD
 
 | Type | Direction | Identifier | Payload | Notes |
 |------|-----------|------------|---------|-------|
-| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, with the Mac's computer name as the local name (clamped to 20 UTF-8 bytes so the legacy advertisement still fits). |
-| **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. |
-| **Latest Clip** | Phone -> Mac | `ADBB0000-CB01-4400-8000-ADB0CB000001` | UTF-8 String | Read, or notify on phone clipboard copy once the `0x2902` CCCD is subscribed. Truncated to 500 bytes with `…`. |
-| **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from the phone RAM buffer, each truncated to 500 bytes with `…`. Long reads honour offset requests. |
-| **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long (prepared) writes are assembled per device. Phone sets its primary clip via Shizuku shell, appends to history, and stages the clip for handover. |
+| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, with the Mac's computer name as the local name (clamped to 20 UTF-8 bytes). |
+| **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. Port is `0x0000` when ADB is inactive. |
+| **Latest Clip** | Phone -> Mac | `ADBB0000-CB01-4400-8000-ADB0CB000001` | UTF-8 String | Read, or notify on phone clipboard copy once subscribed. Truncated to 500 bytes with `…`. |
+| **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from phone RAM buffer, each truncated to 500 bytes. |
+| **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long writes assembled per device. Triggers handover notification on disconnect. |
+| **ADB Control** | Bidirectional | `ADBB0000-CB04-4400-8000-ADB0CB000001` | Byte command / result | Mac writes `0x01` (Request ADB) or `0x02` (Stop ADB). Phone notifies `[status (1B)][port (2B BE)]` (`0x01`=OK, `0x02`=No Shizuku, `0x03`=Error). |
 
-All three characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
+All four characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
 
 Circular sync loops are prevented through in-memory deduplication on both platforms.
 
@@ -143,23 +151,30 @@ make all
 ```
 
 ### 2. Install & Setup Android
+
+The Android app is **100% headless** (daemon only, zero UI activities). It auto-starts on device startup via `BootReceiver` and runs silently in the background.
+
 ```bash
-# Install debug APK
+# 1. Install APK
 adb install -r build/android/adb-ble.apk
 
-# Grant Shizuku + Bluetooth permissions
-adb shell "pm grant in.sj010.adbble moe.shizuku.manager.permission.API_V23"
+# 2. Grant Bluetooth permissions
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_CONNECT"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_SCAN"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
 
-# Start the foreground service
+# 3. (Optional) Enable Shizuku for Enhanced wireless ADB
+# Terminal method (zero UI):
+adb shell "pm grant in.sj010.adbble moe.shizuku.manager.permission.API_V23"
+# Or in Phone UI: Open Shizuku App -> Authorized Applications -> Toggle "ADB BLE" ON.
+
+# 4. Start the background service (first install bootstrap)
 adb shell "am start-foreground-service in.sj010.adbble/.AdbPortService"
 
-# Optional: Add Quick Settings tile to status bar
+# 5. Optional: Add Quick Settings tile to status bar
 adb shell "cmd statusbar add-tile in.sj010.adbble/.AdbTileService"
 
-# Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
+# 6. Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
 adb shell settings put secure clipboard_show_access_notifications 0
 ```
 
