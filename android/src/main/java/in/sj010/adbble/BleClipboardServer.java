@@ -34,11 +34,10 @@ import java.util.UUID;
 public class BleClipboardServer {
     private static final String TAG = "BleClipboardServer";
 
-    public static final UUID SERVICE_UUID = UUID.fromString("0000CB00-0000-1000-8000-00805F9B34FB");
-    public static final UUID CHAR_LATEST_UUID = UUID.fromString("0000CB01-0000-1000-8000-00805F9B34FB");
-    public static final UUID CHAR_HISTORY_UUID = UUID.fromString("0000CB02-0000-1000-8000-00805F9B34FB");
-    public static final UUID CHAR_WRITE_UUID = UUID.fromString("0000CB03-0000-1000-8000-00805F9B34FB");
-    public static final UUID CHAR_NOTIFY_UUID = UUID.fromString("0000CB04-0000-1000-8000-00805F9B34FB");
+    public static final UUID SERVICE_UUID = UUID.fromString("adbb0000-cb00-4400-8000-adb0cb000001");
+    public static final UUID CHAR_LATEST_UUID = UUID.fromString("adbb0000-cb01-4400-8000-adb0cb000001");
+    public static final UUID CHAR_HISTORY_UUID = UUID.fromString("adbb0000-cb02-4400-8000-adb0cb000001");
+    public static final UUID CHAR_WRITE_UUID = UUID.fromString("adbb0000-cb03-4400-8000-adb0cb000001");
     public static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
 
     public interface OnClipReceivedListener {
@@ -46,10 +45,11 @@ public class BleClipboardServer {
     }
     private OnClipReceivedListener clipReceivedListener;
 
-    public interface OnNotificationRequestedListener {
-        void onNotificationRequested(String kind, String body);
+    public interface OnConnectionStateListener {
+        void onConnected(BluetoothDevice device);
+        void onDisconnected(BluetoothDevice device);
     }
-    private OnNotificationRequestedListener notificationListener;
+    private OnConnectionStateListener connectionStateListener;
 
     private final Context context;
     private final ClipboardHistory history;
@@ -61,7 +61,6 @@ public class BleClipboardServer {
     private final Set<BluetoothDevice> subscribedDevices = new HashSet<>();
     /** Long (prepared) writes still being assembled, one map per writable characteristic. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
-    private final Map<BluetoothDevice, ByteArrayOutputStream> preparedNotifyBuffers = new HashMap<>();
     private final Object preparedLock = new Object();
 
     public BleClipboardServer(Context context, ClipboardHistory history) {
@@ -117,14 +116,6 @@ public class BleClipboardServer {
             );
             service.addCharacteristic(charWrite);
 
-            // 4. Handover notification request from Mac (Write)
-            BluetoothGattCharacteristic charNotify = new BluetoothGattCharacteristic(
-                    CHAR_NOTIFY_UUID,
-                    BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
-                    BluetoothGattCharacteristic.PERMISSION_WRITE
-            );
-            service.addCharacteristic(charNotify);
-
             gattServer.addService(service);
             Log.i(TAG, "BLE Clipboard GATT server active with CB00 service");
         } catch (Throwable t) {
@@ -136,8 +127,8 @@ public class BleClipboardServer {
         this.clipReceivedListener = listener;
     }
 
-    public void setNotificationListener(OnNotificationRequestedListener listener) {
-        this.notificationListener = listener;
+    public void setConnectionStateListener(OnConnectionStateListener listener) {
+        this.connectionStateListener = listener;
     }
 
     /** Appends one MTU-sized chunk of a prepared write. */
@@ -165,7 +156,6 @@ public class BleClipboardServer {
     private void dropPrepared(BluetoothDevice device) {
         synchronized (preparedLock) {
             preparedBuffers.remove(device);
-            preparedNotifyBuffers.remove(device);
         }
     }
 
@@ -190,7 +180,6 @@ public class BleClipboardServer {
             subscribedDevices.clear();
             synchronized (preparedLock) {
                 preparedBuffers.clear();
-                preparedNotifyBuffers.clear();
             }
             Log.i(TAG, "BLE Clipboard GATT server stopped");
         }
@@ -226,8 +215,14 @@ public class BleClipboardServer {
                 }
                 dropPrepared(device);
                 Log.i(TAG, "Device disconnected: " + device.getAddress());
+                if (connectionStateListener != null) {
+                    connectionStateListener.onDisconnected(device);
+                }
             } else if (newState == BluetoothProfile.STATE_CONNECTED) {
                 Log.i(TAG, "Device connected: " + device.getAddress());
+                if (connectionStateListener != null) {
+                    connectionStateListener.onConnected(device);
+                }
             }
         }
 
@@ -255,16 +250,11 @@ public class BleClipboardServer {
         public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             UUID uuid = characteristic.getUuid();
             Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " preparedWrite=" + preparedWrite + " responseNeeded=" + responseNeeded + " offset=" + offset);
-            if (CHAR_WRITE_UUID.equals(uuid) || CHAR_NOTIFY_UUID.equals(uuid)) {
-                boolean handover = CHAR_NOTIFY_UUID.equals(uuid);
+            if (CHAR_WRITE_UUID.equals(uuid)) {
                 if (preparedWrite) {
-                    appendPrepared(handover ? preparedNotifyBuffers : preparedBuffers, device, value);
+                    appendPrepared(preparedBuffers, device, value);
                 } else if (value != null && value.length > 0) {
-                    if (handover) {
-                        dispatchNotificationPayload(value);
-                    } else {
-                        dispatchClipboardPayload(value);
-                    }
+                    dispatchClipboardPayload(value);
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
@@ -274,27 +264,10 @@ public class BleClipboardServer {
             }
         }
 
-        /**
-         * CB04 payload: first line is `link` or `text`, the remainder is the
-         * body. Long writes arrive prepared and are assembled in onExecuteWrite.
-         */
-        private void dispatchNotificationPayload(byte[] value) {
-            String raw = new String(value, StandardCharsets.UTF_8);
-            int newline = raw.indexOf('\n');
-            String kind = newline >= 0 ? raw.substring(0, newline).trim() : "text";
-            String body = (newline >= 0 ? raw.substring(newline + 1) : raw).trim();
-            if (body.isEmpty() || notificationListener == null) return;
-            notificationListener.onNotificationRequested(kind.isEmpty() ? "text" : kind, body);
-        }
-
         @Override
         public void onExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
             Log.i(TAG, "onExecuteWrite called: execute=" + execute + " device=" + (device != null ? device.getAddress() : "null"));
-            byte[] notificationBytes = takePrepared(preparedNotifyBuffers, device, execute);
             byte[] clipBytes = takePrepared(preparedBuffers, device, execute);
-            if (notificationBytes != null) {
-                dispatchNotificationPayload(notificationBytes);
-            }
             if (clipBytes != null) {
                 dispatchClipboardPayload(clipBytes);
             }

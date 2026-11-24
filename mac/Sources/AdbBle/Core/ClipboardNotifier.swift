@@ -4,7 +4,7 @@ import UserNotifications
 /// Delivers Mac-side clipboard notifications: handover (the phone's latest copy
 /// on wake) and the optional "Notify Clipboard Changes" alerts. Silent by
 /// design — the body is the payload.
-final class ClipboardNotifier {
+final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = ClipboardNotifier()
 
     private var hasRequestedAuthorization = false
@@ -16,10 +16,23 @@ final class ClipboardNotifier {
         return UNUserNotificationCenter.current()
     }
 
+    override init() {
+        super.init()
+        center?.delegate = self
+    }
+
     func requestAuthorization() {
         guard let center, !hasRequestedAuthorization else { return }
         hasRequestedAuthorization = true
-        center.requestAuthorization(options: [.alert]) { _, _ in }
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 
     func notify(title: String, body: String) {

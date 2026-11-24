@@ -39,13 +39,11 @@ enum BleProtocol {
     // MARK: - Clipboard GATT Protocol
 
     /// Clipboard Service UUID.
-    static let clipboardService = CBUUID(string: "0000CB00-0000-1000-8000-00805F9B34FB")
+    static let clipboardService = CBUUID(string: "ADBB0000-CB00-4400-8000-ADB0CB000001")
     /// Latest clipboard characteristic (Read, Notify).
-    static let charClipLatest   = CBUUID(string: "0000CB01-0000-1000-8000-00805F9B34FB")
+    static let charClipLatest   = CBUUID(string: "ADBB0000-CB01-4400-8000-ADB0CB000001")
     /// Clipboard history characteristic (Read).
-    static let charClipHistory  = CBUUID(string: "0000CB02-0000-1000-8000-00805F9B34FB")
+    static let charClipHistory  = CBUUID(string: "ADBB0000-CB02-4400-8000-ADB0CB000001")
     /// Write clipboard characteristic (Write).
-    static let charClipWrite    = CBUUID(string: "0000CB03-0000-1000-8000-00805F9B34FB")
-    /// Handover notification characteristic (Write).
-    static let charClipNotify   = CBUUID(string: "0000CB04-0000-1000-8000-00805F9B34FB")
+    static let charClipWrite    = CBUUID(string: "ADBB0000-CB03-4400-8000-ADB0CB000001")
 }

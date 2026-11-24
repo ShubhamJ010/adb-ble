@@ -838,7 +838,7 @@ struct MenuBarView: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Clipboard Handover",
+                    title: "Handover",
                     tooltip: "Sleep pushes last Mac copy to phone; wake surfaces phone's latest copy as a notification."
                 ) {
                     Toggle(

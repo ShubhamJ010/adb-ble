@@ -44,7 +44,7 @@
         <!-- Quick Settings Tile -->
         <service
             android:name=".AdbTileService"
-            android:label="ADB"
+            android:label="@string/tile_name"
             android:icon="@drawable/ic_adb"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">

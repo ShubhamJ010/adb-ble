@@ -66,6 +66,11 @@ public class AdbPortService extends Service {
     private final ClipboardHistory clipboardHistory = new ClipboardHistory();
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
+    private volatile String stagedMacHandoverClip = null;
+    private volatile boolean stagedMacClipNotified = false;
+    private volatile boolean isMacConnected = false;
+    private volatile boolean hasMacConnectedOnce = false;
+    private volatile long lastMacDisconnectTime = 0;
 
     private volatile int currentPort = 0;
     private volatile String currentIp = "0.0.0.0";
@@ -120,14 +125,41 @@ public class AdbPortService extends Service {
         // Start BLE Clipboard GATT Server and Monitor
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
+            stagedMacHandoverClip = text;
+            stagedMacClipNotified = false;
+            clipboardHistory.push(text);
             if (clipboardMonitor != null) {
                 clipboardMonitor.setClipboardText(text);
             }
+            Log.i(TAG, "Staged Mac handover clip (" + text.length() + " chars)");
         });
-        // Mac sleep handover: post the clipboard / link as a phone notification,
-        // off the BLE binder thread so a slow permission grant can't stall the write.
-        bleClipboardServer.setNotificationListener((kind, body) ->
-                handoverExecutor.execute(() -> postHandoverNotification(kind, body)));
+        bleClipboardServer.setConnectionStateListener(new BleClipboardServer.OnConnectionStateListener() {
+            @Override
+            public void onConnected(BluetoothDevice device) {
+                isMacConnected = true;
+                hasMacConnectedOnce = true;
+                stagedMacHandoverClip = null;
+                // Mac awake & connected: clear active phone handover banner if any
+                notificationManager.cancel(HANDOVER_NOTIF_ID);
+                Log.i(TAG, "Mac connected, cleared handover notification");
+                AdbTileService.requestListeningState(AdbPortService.this);
+            }
+
+            @Override
+            public void onDisconnected(BluetoothDevice device) {
+                isMacConnected = false;
+                lastMacDisconnectTime = System.currentTimeMillis();
+                // Mac sleep / disconnected: post the staged clip as handover notification!
+                if (stagedMacHandoverClip != null && !stagedMacClipNotified) {
+                    stagedMacClipNotified = true;
+                    String text = stagedMacHandoverClip;
+                    boolean isLink = text.startsWith("http://") || text.startsWith("https://");
+                    handoverExecutor.execute(() -> postHandoverNotification(isLink ? "link" : "text", text));
+                    Log.i(TAG, "Mac disconnected on sleep -> fired handover notification");
+                }
+                AdbTileService.requestListeningState(AdbPortService.this);
+            }
+        });
         bleClipboardServer.start();
 
         clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
@@ -222,6 +254,12 @@ public class AdbPortService extends Service {
         boolean isLink = "link".equalsIgnoreCase(kind)
                 && (text.startsWith("http://") || text.startsWith("https://"));
 
+        // Ensure text is immediately in phone clipboard and history
+        clipboardHistory.push(text);
+        if (clipboardMonitor != null) {
+            clipboardMonitor.setClipboardText(text);
+        }
+
         if (!hasNotificationPermission() && !notificationGrantAttempted) {
             notificationGrantAttempted = true;
             grantNotificationPermissionViaShizuku();
@@ -235,7 +273,7 @@ public class AdbPortService extends Service {
         }
 
         builder.setSmallIcon(R.drawable.ic_adb)
-                .setContentTitle(isLink ? "Link from Mac" : "Clipboard from Mac")
+                .setContentTitle(isLink ? "Link from Mac" : "From your Mac")
                 .setContentText(text.length() > 300 ? text.substring(0, 300) + "…" : text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
@@ -246,6 +284,15 @@ public class AdbPortService extends Service {
             open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             builder.setContentIntent(PendingIntent.getActivity(
                     this, 0, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        } else {
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, text);
+            Intent chooser = Intent.createChooser(share, "From your Mac");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            builder.setContentIntent(PendingIntent.getActivity(
+                    this, 0, chooser,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         }
 
@@ -401,6 +448,16 @@ public class AdbPortService extends Service {
         }
     }
 
+    public void enableAdbWifiAsync(Runnable onComplete) {
+        new Thread(() -> {
+            enableAdbWifiViaShizuku();
+            refreshEndpointAsync(true);
+            if (onComplete != null) {
+                handler.post(onComplete);
+            }
+        }).start();
+    }
+
     /**
      * Refreshes the local WiFi IP and checks wireless ADB port asynchronously.
      *
@@ -474,6 +531,26 @@ public class AdbPortService extends Service {
 
     public boolean isAdbWifiActive() {
         return isAdbWifiActive;
+    }
+
+    public boolean isMacConnected() {
+        return isMacConnected;
+    }
+
+    public boolean hasMacConnectedOnce() {
+        return hasMacConnectedOnce;
+    }
+
+    public long getLastMacDisconnectTime() {
+        return lastMacDisconnectTime;
+    }
+
+    public boolean isBeaconBursting() {
+        return bleServer != null && bleServer.isAdvertising();
+    }
+
+    public boolean hasStagedHandoverClip() {
+        return stagedMacHandoverClip != null;
     }
 
     public ClipboardHistory getClipboardHistory() {

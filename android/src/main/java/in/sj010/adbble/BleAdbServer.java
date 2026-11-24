@@ -202,8 +202,17 @@ public class BleAdbServer {
             Log.e(TAG, "Error starting burst advertising", t);
         }
 
-        stopBurstRunnable = () -> stopAdvertising();
+        stopBurstRunnable = () -> {
+            stopAdvertising();
+            if (context != null) {
+                AdbTileService.requestListeningState(context);
+            }
+        };
         handler.postDelayed(stopBurstRunnable, durationMs);
+    }
+
+    public synchronized boolean isAdvertising() {
+        return isAdvertising;
     }
 
     /**

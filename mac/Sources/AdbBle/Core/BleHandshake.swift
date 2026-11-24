@@ -61,7 +61,6 @@ final class BleHandshake: NSObject {
     private var charLatest: CBCharacteristic?
     private var charHistory: CBCharacteristic?
     private var charWrite: CBCharacteristic?
-    private var charNotify: CBCharacteristic?
 
     // MARK: - State
 
@@ -194,7 +193,6 @@ final class BleHandshake: NSObject {
         charLatest = nil
         charHistory = nil
         charWrite = nil
-        charNotify = nil
         onGattStatusChange?(false)
         if isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
             onLinkLost?()
@@ -343,50 +341,6 @@ final class BleHandshake: NSObject {
         }
     }
 
-    /// Asks the Android app to post a handover notification (`CB04`). Links are
-    /// tappable on the phone; plain text is shown as the body.
-    func postHandoverNotification(_ text: String, isLink: Bool, completion: @escaping (Result<Void, Error>) -> Void) {
-        let flattened = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !flattened.isEmpty else {
-            completion(.success(()))
-            return
-        }
-        let bounded = flattened.count > 500 ? String(flattened.prefix(500)) + "…" : flattened
-
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                guard let char = self.charNotify, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let payload = (isLink ? "link\n" : "text\n") + bounded
-                guard let data = payload.data(using: .utf8) else {
-                    completion(.failure(BleError.writeFailed("Encoding error")))
-                    return
-                }
-
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingWriteQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingWriteQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout posting handover notification")
-                        op.completion(.failure(BleError.timeout("posting handover notification")))
-                    }
-                }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingWriteQueue.append(op)
-                p.writeValue(data, for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
-            }
-        }
-    }
 
     func writeClip(_ text: String, completion: @escaping (Result<Void, Error>) -> Void) {
         guard !text.isEmpty else {
@@ -503,7 +457,6 @@ extension BleHandshake: CBCentralManagerDelegate {
             charLatest = nil
             charHistory = nil
             charWrite = nil
-            charNotify = nil
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -530,7 +483,6 @@ extension BleHandshake: CBCentralManagerDelegate {
                     self.charLatest = nil
                     self.charHistory = nil
                     self.charWrite = nil
-                    self.charNotify = nil
                 }
 
                 // Retain peripheral for GATT connection
@@ -571,7 +523,6 @@ extension BleHandshake: CBCentralManagerDelegate {
         charLatest = nil
         charHistory = nil
         charWrite = nil
-        charNotify = nil
         onGattStatusChange?(false)
         failAllPendingQueues(with: error ?? BleError.disconnected)
     }
@@ -583,7 +534,6 @@ extension BleHandshake: CBCentralManagerDelegate {
         charLatest = nil
         charHistory = nil
         charWrite = nil
-        charNotify = nil
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
@@ -622,7 +572,6 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charClipLatest,
                 BleProtocol.charClipHistory,
                 BleProtocol.charClipWrite,
-                BleProtocol.charClipNotify,
             ], for: service)
             return
         }
@@ -648,8 +597,6 @@ extension BleHandshake: CBPeripheralDelegate {
                 charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
-            } else if char.uuid == BleProtocol.charClipNotify {
-                charNotify = char
             }
         }
 
