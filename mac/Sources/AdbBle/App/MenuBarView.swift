@@ -114,10 +114,8 @@ struct MenuBarView: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.red)
                         .help("Mac Bluetooth is off")
-                } else if model.isAdbConnected {
-                    statusPill(text: model.endpoint != nil && model.endpoint!.port > 0 ? ":\(String(model.endpoint!.port))" : "ADB Active", icon: "bolt.fill", color: .green)
                 } else if model.isGattConnected {
-                    statusPill(text: "BLE Linked", icon: "link", color: .accentColor)
+                    gattConnectedIcon
                 } else if model.isSmartAutoSync {
                     Image(systemName: "antenna.radiowaves.left.and.right.slash")
                         .font(.system(size: 14, weight: .medium))
@@ -127,21 +125,27 @@ struct MenuBarView: View {
                 quitButton
             }
         }
-        .animation(.easeInOut(duration: 0.35), value: model.isAdbConnected)
-        .animation(.easeInOut(duration: 0.35), value: model.isGattConnected)
+        .animation(.easeInOut(duration: 0.45), value: model.isGattConnected)
     }
 
-    private func statusPill(text: String, icon: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 9.5, weight: .bold))
-            Text(verbatim: text)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+    /// Successful GATT link: dotted checkmark that draws itself in.
+    @ViewBuilder
+    private var gattConnectedIcon: some View {
+        if #available(macOS 26.0, *) {
+            Image(systemName: "checkmark.circle.dotted")
+                .transition(.symbolEffect(.drawOn))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.green)
+                .frame(width: 26, height: 26)
+                .help("Phone Bluetooth Connected")
+        } else {
+            Image(systemName: "checkmark.circle.dotted")
+                .transition(.opacity)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.green)
+                .frame(width: 26, height: 26)
+                .help("Phone Bluetooth Connected")
         }
-        .foregroundStyle(color)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3.5)
-        .background(color.opacity(0.12), in: Capsule())
     }
 
     /// Boxed quit control at the far right of the title row.
