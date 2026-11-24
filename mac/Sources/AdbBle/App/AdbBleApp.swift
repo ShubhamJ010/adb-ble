@@ -183,22 +183,24 @@ private enum MenuBarIconStyle {
             return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%")
         }
 
+        if model.isCharging {
+            return Style(symbol: "battery.100percent.bolt", title: nil)
+        }
+
         return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)
     }
 
     /// Closest valid SF Symbol for a battery percentage.
     private static func batterySymbol(for pct: Int, charging: Bool) -> String {
-        let symbol: String
-        switch pct {
-        case 0..<13:   symbol = "battery.0percent"
-        case 13..<38:  symbol = "battery.25percent"
-        case 38..<63:  symbol = "battery.50percent"
-        case 63..<88:  symbol = "battery.75percent"
-        default:       symbol = "battery.100percent"
-        }
-        if charging && symbol == "battery.100percent" {
+        if charging {
             return "battery.100percent.bolt"
         }
-        return symbol
+        switch pct {
+        case 0..<13:   return "battery.0percent"
+        case 13..<38:  return "battery.25percent"
+        case 38..<63:  return "battery.50percent"
+        case 63..<88:  return "battery.75percent"
+        default:       return "battery.100percent"
+        }
     }
 }
