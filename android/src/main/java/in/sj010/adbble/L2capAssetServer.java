@@ -121,6 +121,9 @@ public class L2capAssetServer {
             } else if (path.startsWith("/app/contact-photo?hash=")) {
                 String hash = sanitizeKey(path.substring("/app/contact-photo?hash=".length()));
                 return hash == null ? null : readCachedFile("contact_photos", hash + ".png");
+            } else if (path.startsWith("/app/album-art?hash=")) {
+                String hash = sanitizeKey(path.substring("/app/album-art?hash=".length()));
+                return hash == null ? null : readCachedFile("album_art", hash + ".jpg");
             }
         } catch (Throwable ignored) {}
         return null;

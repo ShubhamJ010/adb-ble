@@ -1599,6 +1599,19 @@ final class AppModel {
     }
 
     func sendMediaCommand(_ cmd: String) {
+        if cmd == "play" || cmd == "pause", let current = mediaState {
+            let newPlaying = (cmd == "play")
+            mediaState = PhoneMediaState(
+                appHash: current.appHash,
+                pkg: current.pkg,
+                track: current.track,
+                artist: current.artist,
+                playing: newPlaying,
+                posSec: current.posSec,
+                durSec: current.durSec,
+                artHash: current.artHash
+            )
+        }
         ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
     }
 
@@ -1759,9 +1772,28 @@ final class AppModel {
         let playing = (dict["playing"] as? Bool) ?? false
         let pos = Int((dict["pos"] as? Int64) ?? 0)
         let dur = Int((dict["dur"] as? Int64) ?? 0)
+        let artHash = dict["ah"] as? String
         mediaState = (track.isEmpty && artist.isEmpty) ? nil : PhoneMediaState(
-            appHash: appHash, pkg: pkg, track: track, artist: artist, playing: playing, posSec: pos, durSec: dur
+            appHash: appHash,
+            pkg: pkg,
+            track: track,
+            artist: artist,
+            playing: playing,
+            posSec: pos,
+            durSec: dur,
+            artHash: artHash
         )
+
+        if let artHash, !artHash.isEmpty, IconCache.shared.cachedAlbumArtURL(for: artHash) == nil {
+            let ep = endpoint
+            let port = phoneHttpPort
+            let fetcher = makeL2capFetcher()
+            Task { @MainActor [weak self] in
+                if await IconCache.shared.ensureAlbumArt(hash: artHash, endpoint: ep, httpPort: port, l2capFetcher: fetcher) != nil {
+                    self?.iconCacheEpoch += 1
+                }
+            }
+        }
     }
 
     private func persistNotifHistory() {

@@ -12,6 +12,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -119,6 +120,9 @@ public class NotificationForwarder extends NotificationListenerService {
     private volatile int lastLowBatteryThreshold = 100;
     private volatile String lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
     private volatile boolean listenerConnected = false;
+    private volatile String lastMediaArtKey = "";
+    private volatile String lastMediaArtHash = null;
+    private volatile String lastEmittedMediaSig = "";
 
     private static final class ActiveNotifRecord {
         final StatusBarNotification sbn;
@@ -240,6 +244,16 @@ public class NotificationForwarder extends NotificationListenerService {
         if (sbn == null) return;
         Notification n = sbn.getNotification();
         if (n == null) return;
+
+        // Refresh media state from an ongoing/transport notification only if art isn't resolved yet
+        if (forwardingEnabled
+                && lastMediaArtHash == null
+                && activeMediaController != null
+                && (sbn.isOngoing() || Notification.CATEGORY_TRANSPORT.equals(n.category))
+                && sbn.getPackageName() != null
+                && sbn.getPackageName().equals(activeMediaController.getPackageName())) {
+            emitCurrentMediaState();
+        }
 
         // Ignore ongoing silent/progress-only foreground service banners except calls
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
@@ -726,6 +740,9 @@ public class NotificationForwarder extends NotificationListenerService {
         if (mediaSessionManager != null) {
             try { mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsListener); } catch (Exception ignored) {}
         }
+        lastMediaArtKey = "";
+        lastMediaArtHash = null;
+        lastEmittedMediaSig = "";
     }
 
     private void bindPrimaryMediaController(List<MediaController> controllers) {
@@ -749,25 +766,155 @@ public class NotificationForwarder extends NotificationListenerService {
 
     public void emitCurrentMediaState() {
         if (!forwardingEnabled || activeMediaController == null) return;
-        MediaMetadata meta = activeMediaController.getMetadata();
-        PlaybackState ps = activeMediaController.getPlaybackState();
-        if (meta == null) return;
-        String track = safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
-        String artist = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
-        if (track.isEmpty() && artist.isEmpty()) return;
-        long durMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
-        long posMs = ps != null ? ps.getPosition() : 0L;
-        boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+        final MediaController mc = activeMediaController;
+        worker.execute(() -> {
+            try {
+                MediaMetadata meta = mc.getMetadata();
+                PlaybackState ps = mc.getPlaybackState();
+                if (meta == null) return;
+                String track = safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
+                String artist = safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
+                if (track.isEmpty() && artist.isEmpty()) return;
+                long durMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
+                long posMs = ps != null ? ps.getPosition() : 0L;
+                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
 
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("app", CborCodec.appHash16(activeMediaController.getPackageName()));
-        m.put("pkg", activeMediaController.getPackageName());
-        m.put("track", clamp(track, 100));
-        m.put("artist", clamp(artist, 80));
-        m.put("playing", playing);
-        m.put("pos", Math.max(0, (int) (posMs / 1000L)));
-        m.put("dur", Math.max(0, (int) (durMs / 1000L)));
-        emitFrame(MSG_MEDIA, m);
+                String pkg = mc.getPackageName();
+                String artKey = pkg + "|" + track + "|" + artist;
+                if (!artKey.equals(lastMediaArtKey)) {
+                    lastMediaArtKey = artKey;
+                    lastMediaArtHash = null;
+                }
+
+                String artHash = lastMediaArtHash;
+                if (artHash == null || !new File(new File(getCacheDir(), "album_art"), artHash + ".jpg").exists()) {
+                    artHash = extractAndCacheAlbumArt(meta, pkg, track, artist);
+                    lastMediaArtHash = artHash;
+                }
+
+                int posSec = Math.max(0, (int) (posMs / 1000L));
+                int durSec = Math.max(0, (int) (durMs / 1000L));
+                String sig = artKey + "|" + playing + "|" + posSec + "|" + durSec + "|" + (artHash != null ? artHash : "");
+                if (sig.equals(lastEmittedMediaSig)) return;
+                lastEmittedMediaSig = sig;
+
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("app", CborCodec.appHash16(pkg));
+                m.put("pkg", pkg);
+                m.put("track", clamp(track, 100));
+                m.put("artist", clamp(artist, 80));
+                m.put("playing", playing);
+                m.put("pos", posSec);
+                m.put("dur", durSec);
+                if (artHash != null) {
+                    m.put("ah", artHash);
+                }
+                emitFrame(MSG_MEDIA, m);
+            } catch (Throwable t) {
+                Log.w(TAG, "Error emitting media state", t);
+            }
+        });
+    }
+
+    private String extractAndCacheAlbumArt(MediaMetadata meta, String pkg, String track, String artist) {
+        try {
+            String artHash = sha1Short(pkg + ":" + track + ":" + artist);
+            File dir = new File(getCacheDir(), "album_art");
+            File out = new File(dir, artHash + ".jpg");
+            if (out.exists()) return artHash;
+
+            Bitmap bmp = null;
+            if (meta != null) {
+                // 1. Check direct bitmaps in MediaMetadata
+                try {
+                    bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                    if (bmp == null) {
+                        bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
+                    }
+                } catch (Throwable ignored) {}
+
+                // 2. Check URIs in MediaMetadata (subsampled to avoid decoding multi-MB bitmaps)
+                if (bmp == null) {
+                    String uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
+                    if (uriStr == null || uriStr.isEmpty()) {
+                        uriStr = meta.getString(MediaMetadata.METADATA_KEY_ART_URI);
+                    }
+                    if (uriStr != null && !uriStr.isEmpty()) {
+                        bmp = decodeSampledUriBitmap(Uri.parse(uriStr), 160);
+                    }
+                }
+            }
+
+            // 3. Fallback: Check active notifications from the same package
+            if (bmp == null && pkg != null && !pkg.isEmpty()) {
+                try {
+                    StatusBarNotification[] notifs = getActiveNotifications();
+                    if (notifs != null) {
+                        for (StatusBarNotification sbn : notifs) {
+                            if (sbn != null && pkg.equals(sbn.getPackageName())) {
+                                Notification n = sbn.getNotification();
+                                if (n != null && n.extras != null) {
+                                    Bundle extras = n.extras;
+                                    Object pic = extras.get(Notification.EXTRA_PICTURE);
+                                    if (pic instanceof Bitmap) {
+                                        bmp = (Bitmap) pic;
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        Object largeIcon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+                                        if (largeIcon == null) largeIcon = extras.get(Notification.EXTRA_LARGE_ICON);
+                                        if (largeIcon instanceof Icon) {
+                                            bmp = iconToBitmap((Icon) largeIcon);
+                                        } else if (largeIcon instanceof Bitmap) {
+                                            bmp = (Bitmap) largeIcon;
+                                        }
+                                    } else {
+                                        Object largeIcon = extras.get(Notification.EXTRA_LARGE_ICON);
+                                        if (largeIcon instanceof Bitmap) {
+                                            bmp = (Bitmap) largeIcon;
+                                        }
+                                    }
+                                    if (bmp != null) break;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            if (bmp == null) return null;
+
+            if (!dir.exists()) dir.mkdirs();
+            Bitmap scaled = scaleBitmapMax(bmp, 160);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+            }
+            pruneDir(dir, 30);
+            return artHash;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private Bitmap decodeSampledUriBitmap(Uri uri, int targetDim) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) return null;
+                BitmapFactory.decodeStream(is, null, opts);
+            }
+            int maxDim = Math.max(opts.outWidth, opts.outHeight);
+            int sample = 1;
+            while (maxDim / (sample * 2) >= targetDim) {
+                sample *= 2;
+            }
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            decodeOpts.inSampleSize = sample;
+            try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
+                return is != null ? BitmapFactory.decodeStream(is, null, decodeOpts) : null;
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     // MARK: - Media / Image / Contact Extraction

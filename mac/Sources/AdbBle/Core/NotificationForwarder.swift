@@ -75,6 +75,27 @@ struct PhoneMediaState: Equatable {
     let playing: Bool
     let posSec: Int
     let durSec: Int
+    let artHash: String?
+
+    init(
+        appHash: UInt16,
+        pkg: String,
+        track: String,
+        artist: String,
+        playing: Bool,
+        posSec: Int,
+        durSec: Int,
+        artHash: String? = nil
+    ) {
+        self.appHash = appHash
+        self.pkg = pkg
+        self.track = track
+        self.artist = artist
+        self.playing = playing
+        self.posSec = posSec
+        self.durSec = durSec
+        self.artHash = artHash
+    }
 }
 
 /// Delivers rich macOS banners for forwarded Android notifications with

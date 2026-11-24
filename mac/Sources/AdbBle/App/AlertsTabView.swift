@@ -144,40 +144,7 @@ struct AlertsTabView: View {
     }
 
     private func mediaBar(_ media: PhoneMediaState) -> some View {
-        HStack(spacing: 8) {
-            AppIconBadge(appHash: media.appHash, epoch: model.iconCacheEpoch, size: 24)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(media.track.isEmpty ? "Playing" : media.track)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                if !media.artist.isEmpty {
-                    Text(media.artist)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            HStack(spacing: 4) {
-                Button { model.sendMediaCommand("prev") } label: {
-                    Image(systemName: "backward.fill").font(.system(size: 10))
-                }
-                .buttonStyle(.plain)
-                Button { model.sendMediaCommand(media.playing ? "pause" : "play") } label: {
-                    Image(systemName: media.playing ? "pause.fill" : "play.fill").font(.system(size: 11.5))
-                }
-                .buttonStyle(.plain)
-                .frame(width: 22, height: 22)
-                .background(Color.primary.opacity(0.08), in: Circle())
-                Button { model.sendMediaCommand("next") } label: {
-                    Image(systemName: "forward.fill").font(.system(size: 10))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+        MediaWidgetView(media: media, model: model)
     }
 
     // MARK: - Top 5 Filter Strip
@@ -259,15 +226,11 @@ struct AlertsTabView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             if !model.notifHistory.isEmpty {
-                Button {
-                    model.clearNotifHistory()
-                } label: {
-                    Label("Clear All", systemImage: "trash")
-                        .font(.system(size: 9.5, weight: .semibold))
+                ClearAllIconButton {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        model.clearNotifHistory()
+                    }
                 }
-                .tint(.red)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
             }
         }
     }
@@ -288,7 +251,7 @@ struct AlertsTabView: View {
                 .frame(height: 130)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 6) {
+                    LazyVStack(spacing: 8) {
                         ForEach(items) { entry in
                             NotifHistoryRow(
                                 entry: entry,
@@ -356,6 +319,186 @@ struct AlertsTabView: View {
     }
 }
 
+// MARK: - Media Widget
+
+private struct MediaWidgetView: View {
+    let media: PhoneMediaState
+    @Bindable var model: AppModel
+    @State private var prevClickTrigger = 0
+    @State private var nextClickTrigger = 0
+
+    var body: some View {
+        let _ = model.iconCacheEpoch // subscribe to image cache updates
+        HStack(spacing: 10) {
+            albumArtView
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(media.track.isEmpty ? "Playing" : media.track)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if !media.artist.isEmpty {
+                    Text(media.artist)
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                if media.durSec > 0 {
+                    let progress = min(1.0, max(0.0, Double(media.posSec) / Double(media.durSec)))
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(height: 2)
+                            Capsule()
+                                .fill(Color.primary.opacity(0.35))
+                                .frame(width: geo.size.width * progress, height: 2)
+                        }
+                    }
+                    .frame(height: 2)
+                    .padding(.top, 1)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 5) {
+                Button {
+                    prevClickTrigger += 1
+                    model.sendMediaCommand("prev")
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .symbolEffect(.bounce, value: prevClickTrigger)
+                }
+                .buttonStyle(MediaControlButtonPressStyle())
+
+                Button {
+                    model.sendMediaCommand(media.playing ? "pause" : "play")
+                } label: {
+                    Image(systemName: media.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(MediaControlButtonPressStyle(isPlayPause: true))
+
+                Button {
+                    nextClickTrigger += 1
+                    model.sendMediaCommand("next")
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .symbolEffect(.bounce, value: nextClickTrigger)
+                }
+                .buttonStyle(MediaControlButtonPressStyle())
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(
+            Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
+        )
+    }
+
+    @ViewBuilder
+    private var albumArtView: some View {
+        if let artHash = media.artHash, let artImg = IconCache.shared.cachedAlbumArtImage(for: artHash) {
+            Image(nsImage: artImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 1.5)
+                .overlay(alignment: .bottomTrailing) {
+                    if media.appHash != 0 {
+                        AppIconBadge(appHash: media.appHash, epoch: model.iconCacheEpoch, size: 13)
+                            .background(
+                                Circle()
+                                    .fill(Color(nsColor: .windowBackgroundColor))
+                                    .frame(width: 16, height: 16)
+                            )
+                            .offset(x: 2, y: 2)
+                    }
+                }
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.accentColor.opacity(0.20),
+                                Color.accentColor.opacity(0.06)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                if let appIcon = IconCache.shared.cachedAppIconImage(for: media.appHash) {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color.accentColor.opacity(0.85))
+                }
+            }
+            .frame(width: 42, height: 42)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+        }
+    }
+}
+
+private struct MediaControlButtonPressStyle: ButtonStyle {
+    var isPlayPause: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        MediaControlButtonBody(configuration: configuration, isPlayPause: isPlayPause)
+    }
+
+    private struct MediaControlButtonBody: View {
+        let configuration: Configuration
+        let isPlayPause: Bool
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(isPlayPause ? .primary : (isHovered ? .primary : .secondary))
+                .scaleEffect(configuration.isPressed ? 0.82 : (isHovered ? 1.06 : 1.0))
+                .frame(width: isPlayPause ? 32 : 26, height: isPlayPause ? 32 : 26)
+                .background(
+                    Circle()
+                        .fill(
+                            isPlayPause
+                                ? Color.primary.opacity(configuration.isPressed ? 0.16 : (isHovered ? 0.12 : 0.08))
+                                : Color.primary.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.07 : 0.0))
+                        )
+                )
+                .animation(.spring(response: 0.22, dampingFraction: 0.58), value: configuration.isPressed)
+                .animation(.easeInOut(duration: 0.12), value: isHovered)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
 /// Renders a cached Android app icon (or crisp SF Symbol fallback).
 struct AppIconBadge: View {
     let appHash: UInt16
@@ -379,101 +522,186 @@ struct AppIconBadge: View {
     }
 }
 
+private struct ClearAllIconButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "trash")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isHovered ? Color.red : Color.secondary)
+                .frame(width: 22, height: 22)
+                .background(
+                    Circle()
+                        .fill(isHovered ? Color.red.opacity(0.14) : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(isHovered ? 1.06 : 1.0)
+        .animation(.easeInOut(duration: 0.14), value: isHovered)
+        .onHover { isHovered = $0 }
+        .help("Clear all alerts")
+        .accessibilityLabel("Clear all alerts")
+    }
+}
+
 private struct NotifHistoryRow: View {
     let entry: NotifEntry
     let epoch: Int
     let isReplying: Bool
     @Binding var replyDraft: String
     @State private var dragOffset: CGFloat = 0
-    @State private var dismissArmed = false
+    @State private var armedAction: SwipeAction? = nil
+    @State private var isHovered = false
+    @State private var scrollMonitor: Any? = nil
+    @State private var trackpadDeltaX: CGFloat = 0
     let onToggleReply: () -> Void
     let onSendReply: () -> Void
     let onMarkRead: () -> Void
     let onDismiss: () -> Void
 
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            HStack {
-                Spacer()
-                Label("Dismiss", systemImage: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.trailing, 13)
-            }
-            .frame(maxWidth: .infinity)
-            .background(Color.red.opacity(0.82), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    private enum SwipeAction {
+        case dismiss
+        case markRead
+    }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 8) {
-                    if let ch = entry.contactHash, let contactImg = IconCache.shared.cachedContactImage(for: ch) {
-                        ZStack(alignment: .bottomTrailing) {
-                            Image(nsImage: contactImg)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 28, height: 28)
-                                .clipShape(Circle())
-                            AppIconBadge(appHash: entry.appHash, epoch: epoch, size: 11)
-                                .offset(x: 2, y: 2)
+    private let triggerThreshold: CGFloat = 60
+    private let maxSwipe: CGFloat = 96
+
+    private var relativeTimeText: String {
+        let elapsed = max(0, Int(Date().timeIntervalSince(entry.timestamp)))
+        if elapsed < 60 { return "now" }
+        let mins = elapsed / 60
+        if mins < 60 { return "\(mins) min ago" }
+        let hours = mins / 60
+        if hours < 24 { return "\(hours)h ago" }
+        return entry.timestamp.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    var body: some View {
+        ZStack {
+            // Swipe actions revealed behind the opaque card only while dragging
+            if dragOffset < -2 {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    let width = max(0, -dragOffset - 6)
+                    let armed = dragOffset <= -triggerThreshold
+                    VStack(spacing: 3) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                        if width >= 46 {
+                            Text("Dismiss")
+                                .font(.system(size: 10, weight: .semibold))
+                                .lineLimit(1)
                         }
-                    } else {
-                        AppIconBadge(appHash: entry.appHash, epoch: epoch, size: 28)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .background(
+                        Color(nsColor: NSColor(calibratedRed: 0.96, green: 0.27, blue: 0.31, alpha: armed ? 1.0 : 0.85)),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .opacity(min(1.0, Double(-dragOffset) / 24.0))
+                }
+            } else if dragOffset > 2 {
+                HStack(spacing: 0) {
+                    let width = max(0, dragOffset - 6)
+                    let armed = dragOffset >= triggerThreshold
+                    VStack(spacing: 3) {
+                        Image(systemName: "envelope.open.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        if width >= 46 {
+                            Text("Read")
+                                .font(.system(size: 10, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity)
+                    .background(
+                        Color.accentColor.opacity(armed ? 1.0 : 0.85),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .opacity(min(1.0, Double(dragOffset) / 24.0))
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Foreground opaque notification card
+            VStack(alignment: .leading, spacing: 5) {
+                // Header: App icon + App label (+ sender) + relative time
+                HStack(spacing: 5) {
+                    AppIconBadge(appHash: entry.appHash, epoch: epoch, size: 14)
+
+                    Text(entry.appLabel)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.92))
+                        .lineLimit(1)
+
+                    if !entry.senderName.isEmpty,
+                       entry.senderName != entry.title,
+                       entry.senderName != entry.appLabel {
+                        Text("· \(entry.senderName)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(entry.appLabel)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            if entry.replied {
-                                Text("· Replied")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.green)
-                            }
-                            Spacer()
-                            Text(entry.timestamp, format: .dateTime.hour().minute())
-                                .font(.system(size: 9))
-                                .foregroundStyle(.secondary)
-                        }
+                    if entry.replied {
+                        Text("· Replied")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.green)
+                    }
+
+                    Spacer(minLength: 6)
+
+                    Text(relativeTimeText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary.opacity(0.85))
+                }
+
+                // Content + optional right-aligned contact avatar / picture
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2.5) {
                         if !entry.title.isEmpty {
                             Text(entry.title)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                         if !entry.body.isEmpty {
                             Text(entry.body)
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
+                                .truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+
+                    if hasTrailingMedia {
+                        Spacer(minLength: 4)
+                        trailingAvatarView
                     }
                 }
 
-                if !entry.dismissed {
+                // Subtle right-aligned action pills
+                if !entry.dismissed && (entry.canMarkRead || entry.canReply) {
                     HStack(spacing: 6) {
-                        if entry.canReply {
-                            Button("Reply", action: onToggleReply)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                        }
+                        Spacer(minLength: 0)
                         if entry.canMarkRead {
-                            Button("Mark Read", action: onMarkRead)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                            NotifActionPillButton(title: "Mark as read", action: onMarkRead)
                         }
-                        Spacer()
-                        Button {
-                            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-                            onDismiss()
-                        } label: {
-                            Label("Dismiss", systemImage: "xmark")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.red)
+                        if entry.canReply {
+                            NotifActionPillButton(title: "Reply", action: onToggleReply)
                         }
-                        .buttonStyle(.plain)
-                        .help("Dismiss on phone")
                     }
+                    .padding(.top, 3)
                 }
 
                 if isReplying {
@@ -486,44 +714,182 @@ private struct NotifHistoryRow: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
                     }
+                    .padding(.top, 3)
                 }
             }
-            .padding(9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                Color.primary.opacity(entry.dismissed ? 0.025 : 0.065),
-                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        entry.dismissed
+                            ? Color(nsColor: NSColor(calibratedRed: 0.165, green: 0.165, blue: 0.175, alpha: 1.0))
+                            : Color(nsColor: NSColor(calibratedRed: 0.195, green: 0.195, blue: 0.21, alpha: 1.0))
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(entry.dismissed ? 0.04 : 0.09), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(entry.dismissed ? 0.04 : 0.08), lineWidth: 0.8)
             )
             .offset(x: dragOffset)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .opacity(entry.dismissed ? 0.65 : 1.0)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .opacity(entry.dismissed ? 0.60 : 1.0)
         .contentShape(Rectangle())
+        .contextMenu {
+            if !entry.dismissed {
+                Button {
+                    onMarkRead()
+                } label: {
+                    Label("Mark as Read", systemImage: "envelope.open")
+                }
+                Button(role: .destructive) {
+                    onDismiss()
+                } label: {
+                    Label("Dismiss", systemImage: "xmark")
+                }
+            }
+        }
+        .onHover { hovering in
+            isHovered = hovering
+            if hovering {
+                startScrollSwipeMonitor()
+            } else {
+                stopScrollSwipeMonitor()
+            }
+        }
+        .onDisappear {
+            stopScrollSwipeMonitor()
+        }
         .gesture(
-            DragGesture(minimumDistance: 16)
+            DragGesture(minimumDistance: 14)
                 .onChanged { value in
                     guard !entry.dismissed, abs(value.translation.width) > abs(value.translation.height) else { return }
-                    dragOffset = min(0, max(-88, value.translation.width))
-                    let nowArmed = dragOffset <= -58
-                    if nowArmed && !dismissArmed {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-                    }
-                    dismissArmed = nowArmed
+                    updateSwipeOffset(value.translation.width)
                 }
                 .onEnded { _ in
-                    if dragOffset <= -70, !entry.dismissed {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-                        onDismiss()
-                    }
-                    dismissArmed = false
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                        dragOffset = 0
-                    }
+                    finishSwipe()
                 }
         )
+    }
+
+    private func updateSwipeOffset(_ rawWidth: CGFloat) {
+        dragOffset = min(maxSwipe, max(-maxSwipe, rawWidth))
+        let nextArmed: SwipeAction?
+        if dragOffset <= -triggerThreshold {
+            nextArmed = .dismiss
+        } else if dragOffset >= triggerThreshold {
+            nextArmed = .markRead
+        } else {
+            nextArmed = nil
+        }
+        if nextArmed != nil && nextArmed != armedAction {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        armedAction = nextArmed
+    }
+
+    private func finishSwipe() {
+        if dragOffset <= -triggerThreshold, !entry.dismissed {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            onDismiss()
+        } else if dragOffset >= triggerThreshold, !entry.dismissed {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            onMarkRead()
+        }
+        armedAction = nil
+        trackpadDeltaX = 0
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            dragOffset = 0
+        }
+    }
+
+    private func startScrollSwipeMonitor() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard isHovered, !entry.dismissed, event.momentumPhase == [] else { return event }
+            if event.phase == .began {
+                trackpadDeltaX = 0
+            } else if event.phase == .changed {
+                let dx = event.scrollingDeltaX
+                let dy = event.scrollingDeltaY
+                if abs(dx) > abs(dy) && (abs(dx) > 0.5 || trackpadDeltaX != 0) {
+                    trackpadDeltaX += dx * (event.hasPreciseScrollingDeltas ? 0.85 : 6.0)
+                    updateSwipeOffset(trackpadDeltaX)
+                    return nil
+                }
+            } else if event.phase == .ended || event.phase == .cancelled {
+                if trackpadDeltaX != 0 || dragOffset != 0 {
+                    finishSwipe()
+                }
+            }
+            return event
+        }
+    }
+
+    private func stopScrollSwipeMonitor() {
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+            scrollMonitor = nil
+        }
+        if trackpadDeltaX != 0 || dragOffset != 0 {
+            finishSwipe()
+        }
+    }
+
+    private var hasTrailingMedia: Bool {
+        let _ = epoch
+        if let ch = entry.contactHash, IconCache.shared.cachedContactImage(for: ch) != nil {
+            return true
+        }
+        if let ik = entry.imageKey, IconCache.shared.cachedNotifImageURL(for: ik) != nil {
+            return true
+        }
+        return false
+    }
+
+    @ViewBuilder
+    private var trailingAvatarView: some View {
+        let _ = epoch
+        if let ch = entry.contactHash, let contactImg = IconCache.shared.cachedContactImage(for: ch) {
+            Image(nsImage: contactImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 34, height: 34)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
+        } else if let ik = entry.imageKey,
+                  let imgURL = IconCache.shared.cachedNotifImageURL(for: ik),
+                  let notifImg = NSImage(contentsOf: imgURL) {
+            Image(nsImage: notifImg)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8))
+        }
+    }
+}
+
+private struct NotifActionPillButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(isHovered ? 1.0 : 0.88))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4.5)
+                .background(
+                    Color.primary.opacity(isHovered ? 0.13 : 0.08),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }

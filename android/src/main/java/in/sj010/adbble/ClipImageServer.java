@@ -134,9 +134,11 @@ public class ClipImageServer {
                 } else if (path.startsWith("/app/icon")) {
                     handleGetAppIcon(out, path);
                 } else if (path.startsWith("/app/notif-image")) {
-                    handleGetCachedPng(out, path, "notif_images", "key");
+                    handleGetCachedAsset(out, path, "notif_images", "key", ".png", "image/png");
                 } else if (path.startsWith("/app/contact-photo")) {
-                    handleGetCachedPng(out, path, "contact_photos", "hash");
+                    handleGetCachedAsset(out, path, "contact_photos", "hash", ".png", "image/png");
+                } else if (path.startsWith("/app/album-art")) {
+                    handleGetCachedAsset(out, path, "album_art", "hash", ".jpg", "image/jpeg");
                 } else {
                     sendHttp(out, 404, "Not Found", "text/plain", "Not Found\n".getBytes(StandardCharsets.UTF_8));
                 }
@@ -226,19 +228,19 @@ public class ClipImageServer {
         sendHttp(out, 200, "OK", "application/octet-stream", bundle);
     }
 
-    private void handleGetCachedPng(BufferedOutputStream out, String path, String subDir, String param) throws Exception {
+    private void handleGetCachedAsset(BufferedOutputStream out, String path, String subDir, String param, String ext, String mimeType) throws Exception {
         String key = parseQueryParam(path, param);
         if (key == null || key.isEmpty() || key.contains("..") || key.contains("/")) {
             sendHttp(out, 400, "Bad Request", "text/plain", "Invalid key\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
-        File file = new File(new File(context.getCacheDir(), subDir), key + ".png");
+        File file = new File(new File(context.getCacheDir(), subDir), key + ext);
         if (!file.exists()) {
             sendHttp(out, 404, "Not Found", "text/plain", "Not found\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
         byte[] data = readFileBytes(file);
-        sendHttp(out, 200, "OK", "image/png", data);
+        sendHttp(out, 200, "OK", mimeType, data);
     }
 
     public static final class AppIconData {

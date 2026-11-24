@@ -17,11 +17,13 @@ final class IconCache {
     private let appIconsDir: URL
     private let contactPhotosDir: URL
     private let notifImagesDir: URL
+    private let albumArtDir: URL
     private let manifestURL: URL
     private let queue = DispatchQueue(label: "in.sj010.adbble.iconcache", qos: .utility)
     private var manifest: [String: ManifestEntry] = [:]
     private var inFlightKeys: Set<String> = []
     private var nsImageCache: [String: NSImage] = [:]
+    private var lastAlbumArt: (hash: String, image: NSImage)?
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
@@ -29,11 +31,13 @@ final class IconCache {
         appIconsDir = root.appendingPathComponent("AppIcons", isDirectory: true)
         contactPhotosDir = root.appendingPathComponent("ContactPhotos", isDirectory: true)
         notifImagesDir = root.appendingPathComponent("NotifImages", isDirectory: true)
+        albumArtDir = root.appendingPathComponent("AlbumArt", isDirectory: true)
         manifestURL = appIconsDir.appendingPathComponent("manifest.json")
 
         try? FileManager.default.createDirectory(at: appIconsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: contactPhotosDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: notifImagesDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: albumArtDir, withIntermediateDirectories: true)
         loadManifest()
     }
 
@@ -94,6 +98,25 @@ final class IconCache {
         queue.sync {
             let url = notifImagesDir.appendingPathComponent("\(key).png")
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
+    func cachedAlbumArtURL(for hash: String) -> URL? {
+        queue.sync {
+            let url = albumArtDir.appendingPathComponent("\(hash).jpg")
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
+    func cachedAlbumArtImage(for hash: String) -> NSImage? {
+        queue.sync {
+            if let cached = lastAlbumArt, cached.hash == hash {
+                return cached.image
+            }
+            let url = albumArtDir.appendingPathComponent("\(hash).jpg")
+            guard let img = NSImage(contentsOf: url) else { return nil }
+            lastAlbumArt = (hash, img)
+            return img
         }
     }
 
@@ -208,6 +231,56 @@ final class IconCache {
             let url = notifImagesDir.appendingPathComponent("\(key).png")
             try? png.write(to: url, options: .atomic)
             return url
+        }
+    }
+
+    func ensureAlbumArt(
+        hash: String,
+        endpoint: Endpoint?,
+        httpPort: Int,
+        l2capFetcher: ((String) async -> Data?)? = nil
+    ) async -> URL? {
+        if let existing = cachedAlbumArtURL(for: hash) { return existing }
+        let key = "art:\(hash)"
+        let shouldStart = queue.sync { () -> Bool in
+            if inFlightKeys.contains(key) { return false }
+            inFlightKeys.insert(key)
+            return true
+        }
+        guard shouldStart else { return nil }
+        defer {
+            queue.sync { _ = inFlightKeys.remove(key) }
+        }
+
+        let encoded = hash.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hash
+        let path = "/app/album-art?hash=\(encoded)"
+        guard let imgData = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher),
+              imgData.count > 16
+        else { return nil }
+        return queue.sync {
+            let url = albumArtDir.appendingPathComponent("\(hash).jpg")
+            try? imgData.write(to: url, options: .atomic)
+            if let img = NSImage(data: imgData) {
+                lastAlbumArt = (hash, img)
+            }
+            Self.pruneDirectory(albumArtDir, maxFiles: 30)
+            return url
+        }
+    }
+
+    private static func pruneDirectory(_ dir: URL, maxFiles: Int) {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), urls.count > maxFiles else { return }
+        let sorted = urls.sorted {
+            let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return d0 > d1
+        }
+        for u in sorted.dropFirst(maxFiles) {
+            try? FileManager.default.removeItem(at: u)
         }
     }
 
