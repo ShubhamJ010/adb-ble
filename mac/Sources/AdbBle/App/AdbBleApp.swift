@@ -137,19 +137,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let button = statusItem?.button else { return }
         let style = MenuBarIconStyle.resolve(for: model)
 
-        let image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
-        image?.isTemplate = true
+        var image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
+        if let tint = style.tintColor {
+            let config = NSImage.SymbolConfiguration(paletteColors: [tint])
+            image = image?.withSymbolConfiguration(config)
+            image?.isTemplate = false
+        } else {
+            image?.isTemplate = true
+        }
         button.image = image
         button.imagePosition = .imageLeading
 
         if let title = style.title {
-            button.attributedTitle = NSAttributedString(
-                string: title,
-                attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                    .baselineOffset: 0.5,
-                ]
-            )
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                .baselineOffset: 0.5,
+            ]
+            if let tint = style.tintColor {
+                attrs[.foregroundColor] = tint
+            }
+            button.attributedTitle = NSAttributedString(string: title, attributes: attrs)
         } else {
             button.attributedTitle = NSAttributedString()
         }
@@ -202,11 +209,18 @@ private enum MenuBarIconStyle {
     struct Style {
         let symbol: String
         let title: String?
+        let tintColor: NSColor?
+
+        init(symbol: String, title: String?, tintColor: NSColor? = nil) {
+            self.symbol = symbol
+            self.title = title
+            self.tintColor = tintColor
+        }
     }
 
     static func resolve(for model: AppModel) -> Style {
         guard model.bluetoothOK else {
-            return Style(symbol: "bluetooth.slash", title: "BT Off")
+            return Style(symbol: "bluetooth.slash", title: "BT Off", tintColor: .systemRed)
         }
 
         if model.isSmartAutoSync {
@@ -232,17 +246,18 @@ private enum MenuBarIconStyle {
         let alerts = model.notificationCount
 
         if let pct {
+            let tint: NSColor? = model.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
             if model.isCharging {
-                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%")
+                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%", tintColor: tint)
             }
             if alerts > 0 {
-                return Style(symbol: "iphone", title: "\(alerts)")
+                return Style(symbol: "iphone", title: "\(alerts)", tintColor: tint)
             }
-            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%")
+            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%", tintColor: tint)
         }
 
         if model.isCharging {
-            return Style(symbol: "battery.100percent.bolt", title: nil)
+            return Style(symbol: "battery.100percent.bolt", title: nil, tintColor: .systemGreen)
         }
 
         return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)

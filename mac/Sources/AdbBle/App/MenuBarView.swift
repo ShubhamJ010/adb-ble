@@ -377,18 +377,18 @@ struct MenuBarView: View {
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
                                 .animation(.snappy(duration: 0.3), value: model.batteryPct)
-                                .foregroundStyle(model.batteryPct == nil ? Color.secondary : Color.primary)
+                                .foregroundStyle(batteryTextTint)
                             Text("%")
                                 .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
                         }
 
                         Label(
                             model.isCharging ? "Charging" : "On battery",
-                            systemImage: model.isCharging ? "bolt.fill" : "battery.100percent"
+                            systemImage: batteryIcon
                         )
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(model.isCharging ? Color.green : Color.secondary)
+                        .foregroundStyle(batteryStatusTint)
                     }
 
                     Spacer(minLength: 0)
@@ -416,6 +416,34 @@ struct MenuBarView: View {
             }
             .padding(10)
             .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var batteryTextTint: Color {
+        guard let pct = model.batteryPct else { return .secondary }
+        if model.isCharging { return .green }
+        if pct <= 10 { return .red }
+        if pct <= 20 { return .orange }
+        return .primary
+    }
+
+    private var batteryStatusTint: Color {
+        if model.isCharging { return .green }
+        guard let pct = model.batteryPct else { return .secondary }
+        if pct <= 10 { return .red }
+        if pct <= 20 { return .orange }
+        return .secondary
+    }
+
+    private var batteryIcon: String {
+        if model.isCharging { return "bolt.fill" }
+        guard let pct = model.batteryPct else { return "battery.100percent" }
+        switch pct {
+        case ...10: return "battery.0percent"
+        case 11...25: return "battery.25percent"
+        case 26...50: return "battery.50percent"
+        case 51...75: return "battery.75percent"
+        default: return "battery.100percent"
         }
     }
 
