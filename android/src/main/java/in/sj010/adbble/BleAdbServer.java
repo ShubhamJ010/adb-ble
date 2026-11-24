@@ -162,10 +162,8 @@ public class BleAdbServer {
     public synchronized void burstAdvertise(long durationMs) {
         BluetoothAdapter adapter = getAdapter();
         if (adapter == null || !adapter.isEnabled()) return;
-        if (currentPort <= 0) {
-            Log.w(TAG, "Port not ready, skip burst");
-            return;
-        }
+        // In Basic mode, port can be 0 (no ADB yet), but we still burst advertise
+        // so Mac discovers the phone and establishes the BLE GATT connection.
 
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {

@@ -61,6 +61,7 @@ final class BleHandshake: NSObject {
     private var charLatest: CBCharacteristic?
     private var charHistory: CBCharacteristic?
     private var charWrite: CBCharacteristic?
+    private var charControl: CBCharacteristic?
 
     // MARK: - State
 
@@ -94,6 +95,7 @@ final class BleHandshake: NSObject {
     private var pendingReadLatestQueue: [PendingOp<String>] = []
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
+    private var pendingAdbPortQueue: [PendingOp<Int>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -219,6 +221,13 @@ final class BleHandshake: NSObject {
             $0.workItem.cancel()
             $0.completion(.failure(error))
         }
+
+        let adbOps = pendingAdbPortQueue
+        pendingAdbPortQueue.removeAll()
+        adbOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
     }
 
     /// Tear down any dead, stale, or timed-out GATT connection cleanly so future
@@ -235,6 +244,7 @@ final class BleHandshake: NSObject {
         charLatest = nil
         charHistory = nil
         charWrite = nil
+        charControl = nil
         onGattStatusChange?(false)
         if isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
             onLinkLost?()
@@ -469,6 +479,35 @@ final class BleHandshake: NSObject {
         }
     }
 
+    // MARK: - On-Demand ADB Enhancement
+
+    func requestAdbPort(completion: @escaping (Result<Int, Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let err):
+                completion(.failure(err))
+            case .success:
+                guard let char = self.charControl, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingAdbPortQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("requesting ADB port from phone")))
+                    }
+                }
+                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+                self.pendingAdbPortQueue.append(op)
+                p.writeValue(Data([0x01]), for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
+            }
+        }
+    }
+
     // MARK: - Live Clipboard Sync (Phone <-> Mac)
 
     func startLiveSync() {
@@ -665,6 +704,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charClipLatest,
                 BleProtocol.charClipHistory,
                 BleProtocol.charClipWrite,
+                BleProtocol.charAdbControl,
             ], for: service)
             return
         }
@@ -690,6 +730,9 @@ extension BleHandshake: CBPeripheralDelegate {
                 charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
+            } else if char.uuid == BleProtocol.charAdbControl {
+                charControl = char
+                peripheral.setNotifyValue(true, for: char)
             }
         }
 
@@ -738,6 +781,32 @@ extension BleHandshake: CBPeripheralDelegate {
                 .filter { !$0.isEmpty && $0 != "[Empty]" }
 
             ops.forEach { $0.completion(.success(lines)) }
+        } else if characteristic.uuid == BleProtocol.charAdbControl {
+            let ops = pendingAdbPortQueue
+            pendingAdbPortQueue.removeAll()
+            ops.forEach { $0.workItem.cancel() }
+
+            if let error = error {
+                ops.forEach { $0.completion(.failure(error)) }
+                return
+            }
+
+            guard let data = characteristic.value, data.count >= 3 else {
+                ops.forEach { $0.completion(.failure(BleError.writeFailed("Invalid ADB payload from phone"))) }
+                return
+            }
+
+            let bytes = [UInt8](data)
+            let status = bytes[0]
+            let port = Int(bytes[1]) << 8 | Int(bytes[2])
+
+            if status == 0x01 && port > 0 {
+                ops.forEach { $0.completion(.success(port)) }
+            } else if status == 0x02 {
+                ops.forEach { $0.completion(.failure(BleError.writeFailed("Shizuku is not running on phone"))) }
+            } else {
+                ops.forEach { $0.completion(.failure(BleError.writeFailed("Failed to activate ADB on phone"))) }
+            }
         }
     }
 

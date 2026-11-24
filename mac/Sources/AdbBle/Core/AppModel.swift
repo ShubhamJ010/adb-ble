@@ -239,10 +239,12 @@ final class AppModel {
     init() {
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
-            Keys.linkNotify: true
+            Keys.linkNotify: true,
+            Keys.autoGattConnect: true,
+            Keys.autoConnect: false
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
-        let storedAutoGatt = defaults.bool(forKey: Keys.autoGattConnect)
+        let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
@@ -302,8 +304,10 @@ final class AppModel {
         updateClipboardWatch()
         applySmartSyncState()
 
-        Task { @MainActor [weak self] in
-            await self?.checkInitialAdbState()
+        if !CommandLine.arguments.contains("--snapshot") {
+            Task { @MainActor [weak self] in
+                await self?.checkInitialAdbState()
+            }
         }
     }
 
@@ -328,7 +332,9 @@ final class AppModel {
 
     var statusText: String {
         if isProbing { return "Searching for phone…" }
-        if let endpoint { return endpoint.address }
+        if isAdbConnected, let endpoint { return "ADB · \(endpoint.address)" }
+        if isGattConnected { return "Basic BLE Linked" }
+        if let endpoint { return endpoint.hasAdb ? endpoint.address : "Basic BLE Ready" }
         return "No phone yet"
     }
 
@@ -1022,34 +1028,72 @@ final class AppModel {
         stopProbing()
         self.rssi = rssi
 
-        guard endpoint.isUsable else {
-            errorText = "Phone replied without ADB port — enable wireless debugging"
-            appendLog("reply · wireless ADB off (\(rssi) dBm)")
-            return
-        }
-
         self.endpoint = endpoint
         if let name, !name.isEmpty {
             self.deviceName = name
         }
         lastSync = Date()
         errorText = nil
-        appendLog("found \(endpoint.address) · \(rssi) dBm")
-        if autoConnect {
-            adbConnect()
-        } else {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
-                self.isAdbConnected = connected
-                if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
-                    self.deviceName = resolved
+
+        if endpoint.hasAdb {
+            appendLog("found \(endpoint.address) · \(rssi) dBm")
+            if autoConnect {
+                adbConnect()
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
+                    self.isAdbConnected = connected
+                    if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
+                        self.deviceName = resolved
+                    }
+                    self.refreshDeviceMetrics()
                 }
-                self.refreshDeviceMetrics()
             }
+        } else {
+            appendLog("found \(endpoint.ip) (Basic BLE) · \(rssi) dBm")
         }
+
         if autoGattConnect && !isGattConnected {
             connectGatt()
+        }
+    }
+
+    func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
+        self.bluetoothState = .poweredOn
+        self.deviceName = name
+        self.endpoint = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
+        self.isGattConnected = true
+        self.isAdbConnected = hasAdb
+        if hasAdb {
+            self.batteryPct = 85
+            self.isCharging = true
+            self.ringerMode = .normal
+            self.notificationCount = 3
+        }
+    }
+
+    /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
+    func enableAdb() {
+        guard !isAdbConnecting else { return }
+        isAdbConnecting = true
+        errorText = nil
+        appendLog("requesting ADB from phone…")
+
+        ble.requestAdbPort { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let port):
+                self.appendLog("received ADB port: \(port)")
+                let ip = (self.endpoint != nil && self.endpoint!.ip != "0.0.0.0") ? self.endpoint!.ip : "192.168.1.1"
+                let updated = Endpoint(ip: ip, port: port)
+                self.endpoint = updated
+                self.adbConnect()
+            case .failure(let err):
+                self.isAdbConnecting = false
+                self.errorText = err.localizedDescription
+                self.appendLog("adb request failed · \(err.localizedDescription)")
+            }
         }
     }
 

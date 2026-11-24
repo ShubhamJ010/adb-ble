@@ -50,6 +50,10 @@ public class ClipboardMonitor {
         isStarted = true;
 
         new Thread(() -> {
+            if (!Shizuku.pingBinder()) {
+                Log.i(TAG, "Shizuku not running, skipping background clipboard hook");
+                return;
+            }
             try {
                 android.os.IBinder baseBinder = rikka.shizuku.SystemServiceHelper.getSystemService("clipboard");
                 if (baseBinder == null) {

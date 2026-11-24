@@ -39,12 +39,26 @@ public class BleClipboardServer {
     public static final UUID CHAR_LATEST_UUID = UUID.fromString("adbb0000-cb01-4400-8000-adb0cb000001");
     public static final UUID CHAR_HISTORY_UUID = UUID.fromString("adbb0000-cb02-4400-8000-adb0cb000001");
     public static final UUID CHAR_WRITE_UUID = UUID.fromString("adbb0000-cb03-4400-8000-adb0cb000001");
+    public static final UUID CHAR_CONTROL_UUID = UUID.fromString("adbb0000-cb04-4400-8000-adb0cb000001");
     public static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
+
+    public static final byte STATUS_ADB_OK = 0x01;
+    public static final byte STATUS_ADB_NO_SHIZUKU = 0x02;
+    public static final byte STATUS_ADB_ERROR = 0x03;
 
     public interface OnClipReceivedListener {
         void onClipReceived(String text);
     }
     private OnClipReceivedListener clipReceivedListener;
+
+    public interface OnAdbRequestListener {
+        void onAdbRequested();
+    }
+    private OnAdbRequestListener adbRequestListener;
+
+    public void setAdbRequestListener(OnAdbRequestListener listener) {
+        this.adbRequestListener = listener;
+    }
 
     public interface OnConnectionStateListener {
         void onConnected(BluetoothDevice device);
@@ -60,6 +74,9 @@ public class BleClipboardServer {
     private BluetoothGattServer gattServer;
     private BluetoothGattCharacteristic charLatest;
     private BluetoothGattCharacteristic charHistory;
+    private BluetoothGattCharacteristic charControl;
+    private volatile byte lastAdbStatus = 0;
+    private volatile int lastAdbPort = 0;
 
     private final Set<BluetoothDevice> subscribedDevices = new HashSet<>();
     /** Long (prepared) writes still being assembled, per device. */
@@ -127,6 +144,20 @@ public class BleClipboardServer {
                     BluetoothGattCharacteristic.PERMISSION_WRITE
             );
             service.addCharacteristic(charWrite);
+
+            // 4. ADB Enhancement Control (Write, Notify, Read)
+            charControl = new BluetoothGattCharacteristic(
+                    CHAR_CONTROL_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
+                            | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE
+            );
+            BluetoothGattDescriptor controlCccd = new BluetoothGattDescriptor(
+                    CLIENT_CONFIG_DESC_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
+            );
+            charControl.addDescriptor(controlCccd);
+            service.addCharacteristic(charControl);
 
             gattServer.addService(service);
             Log.i(TAG, "BLE Clipboard GATT server active with CB00 service");
@@ -202,11 +233,42 @@ public class BleClipboardServer {
             } catch (Exception ignored) {}
             gattServer = null;
         }
+        charLatest = null;
+        charHistory = null;
+        charControl = null;
         subscribedDevices.clear();
         synchronized (preparedLock) {
             preparedBuffers.clear();
         }
         return hadServer;
+    }
+
+    public synchronized void notifyAdbResult(byte status, int port) {
+        lastAdbStatus = status;
+        lastAdbPort = port;
+        if (gattServer == null || charControl == null || subscribedDevices.isEmpty()) {
+            return;
+        }
+
+        byte[] payload = new byte[]{
+                status,
+                (byte) ((port >> 8) & 0xFF),
+                (byte) (port & 0xFF)
+        };
+        charControl.setValue(payload);
+
+        for (BluetoothDevice device : subscribedDevices) {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    gattServer.notifyCharacteristicChanged(device, charControl, false, payload);
+                } else {
+                    gattServer.notifyCharacteristicChanged(device, charControl, false);
+                }
+                Log.i(TAG, "Notified ADB result (status=" + status + ", port=" + port + ") to " + device.getAddress());
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to notify ADB result to " + device.getAddress(), e);
+            }
+        }
     }
 
     public synchronized boolean isAlive() {
@@ -265,6 +327,12 @@ public class BleClipboardServer {
                 fullData = history.getTop().getBytes(StandardCharsets.UTF_8);
             } else if (CHAR_HISTORY_UUID.equals(uuid)) {
                 fullData = history.getFormattedHistory().getBytes(StandardCharsets.UTF_8);
+            } else if (CHAR_CONTROL_UUID.equals(uuid)) {
+                fullData = new byte[]{
+                        lastAdbStatus,
+                        (byte) ((lastAdbPort >> 8) & 0xFF),
+                        (byte) (lastAdbPort & 0xFF)
+                };
             }
 
             if (offset > fullData.length) {
@@ -285,6 +353,16 @@ public class BleClipboardServer {
                     appendPrepared(device, value);
                 } else if (value != null && value.length > 0) {
                     dispatchClipboardPayload(value);
+                }
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
+                }
+            } else if (CHAR_CONTROL_UUID.equals(uuid)) {
+                if (value != null && value.length > 0 && value[0] == 0x01) {
+                    Log.i(TAG, "ADB request command received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
+                    if (adbRequestListener != null) {
+                        adbRequestListener.onAdbRequested();
+                    }
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);

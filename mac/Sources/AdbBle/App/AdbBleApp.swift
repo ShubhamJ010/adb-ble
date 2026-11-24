@@ -11,11 +11,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var lastCloseTime: Date = .distantPast
 
     static func main() {
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
+            let outPath = CommandLine.arguments[idx + 1]
+            let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
+            takeSnapshot(to: basicPath, hasAdb: false)
+            takeSnapshot(to: outPath, hasAdb: true)
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.instance = delegate
         app.delegate = delegate
         app.run()
+    }
+
+    private static func takeSnapshot(to path: String, hasAdb: Bool = false) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel()
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
+        let view = MenuBarView(model: model)
+            .preferredColorScheme(.dark)
+            .frame(width: 340)
+            .padding(10)
+            .background(Color(nsColor: NSColor(calibratedRed: 0.14, green: 0.14, blue: 0.15, alpha: 1.0)))
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 360, height: 460)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.14, blue: 0.15, alpha: 1.0)
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+
+        if let windowNumber = CGWindowID(exactly: window.windowNumber),
+           let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowNumber, [.boundsIgnoreFraming, .bestResolution]) {
+            let bitmap = NSBitmapImageRep(cgImage: cgImage)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+                window.orderOut(nil)
+                return
+            }
+        }
+
+        guard let bitmap = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
+            window.orderOut(nil)
+            return
+        }
+        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else {
+            window.orderOut(nil)
+            return
+        }
+        try? png.write(to: URL(fileURLWithPath: path))
+        window.orderOut(nil)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

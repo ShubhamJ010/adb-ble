@@ -81,9 +81,13 @@ public class AdbTileService extends TileService {
             service.reinitBleStack();
         }
         if (!service.isAdbWifiActive() || port <= 0) {
-            // Wireless ADB is OFF -> turn it on via Shizuku, then burst advertise.
-            showConnecting("Starting…");
-            service.enableAdbWifiAsync(this::updateTileState);
+            if (Shizuku.pingBinder()) {
+                showConnecting("Starting…");
+                service.enableAdbWifiAsync(this::updateTileState);
+            } else {
+                showConnecting("Waking Mac");
+                service.refreshEndpointAsync(true);
+            }
         } else {
             // Wireless ADB is ON: burst for 5s to wake the Mac right away.
             showConnecting("Waking Mac");
@@ -113,10 +117,12 @@ public class AdbTileService extends TileService {
 
         int port = service.getCurrentPort();
         if (!service.isAdbWifiActive() || port <= 0) {
-            if (Shizuku.pingBinder()) {
-                updateTile(Tile.STATE_INACTIVE, label, "Tap to connect");
+            if (service.isBeaconBursting()) {
+                updateTile(Tile.STATE_ACTIVE, label, "Waking Mac");
+            } else if (service.isMacConnected()) {
+                updateTile(Tile.STATE_ACTIVE, label, "Linked (BLE)");
             } else {
-                updateTile(Tile.STATE_UNAVAILABLE, label, "No Shizuku");
+                updateTile(Tile.STATE_INACTIVE, label, "Tap to link Mac");
             }
             return;
         }

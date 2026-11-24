@@ -212,6 +212,7 @@ public class AdbPortService extends Service {
                 AdbTileService.requestListeningState(AdbPortService.this);
             }
         });
+        bleClipboardServer.setAdbRequestListener(this::handleAdbRequestFromMac);
         bleClipboardServer.start();
 
         clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
@@ -435,7 +436,7 @@ public class AdbPortService extends Service {
             priority = Notification.PRIORITY_LOW;
         } else if (isMacConnected) {
             title = macName;
-            statusText = currentPort > 0 ? "Connected · :" + currentPort : "Connected";
+            statusText = currentPort > 0 ? "Connected · :" + currentPort : "Connected (BLE)";
         } else if (isAdbWifiActive && currentPort > 0) {
             title = macName;
             statusText = "Waiting · :" + currentPort;
@@ -507,26 +508,43 @@ public class AdbPortService extends Service {
 
         new Thread(() -> {
             try {
+                // In Basic BLE mode, reply immediately without forcing Shizuku or wireless ADB on.
                 int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
-                Log.i(TAG, "Mac probe check: adb_wifi_enabled=" + isAdbWifiOn + ", currentPort=" + currentPort);
-                if (isAdbWifiOn == 0 || currentPort <= 0) {
-                    Log.i(TAG, "WADB disabled or port inactive. Running: settings put global adb_wifi_enabled 1 via Shizuku");
-                    enableAdbWifiViaShizuku();
-                }
-
-                // Wait/poll for active port
                 String ip = getLocalWifiIp();
-                int port = awaitAdbPort(15, 300);
-
-                if (port > 0) {
-                    Log.i(TAG, "Broadcasting active WADB endpoint: " + ip + ":" + port);
-                } else {
-                    Log.w(TAG, "ADB port still inactive after wake attempt");
+                int port = 0;
+                if (isAdbWifiOn == 1 && Shizuku.pingBinder()) {
+                    port = currentPort > 0 ? currentPort : awaitAdbPort(5, 200);
                 }
-                applyEndpoint(ip, port, port > 0, true);
+                Log.i(TAG, "Mac probe reply: " + ip + ":" + port + " (active=" + (isAdbWifiOn == 1 && port > 0) + ")");
+                applyEndpoint(ip, port, isAdbWifiOn == 1 && port > 0, true);
             } finally {
                 // Cooldown: throttle probe bursts to at most once per 2 seconds
                 handler.postDelayed(() -> isHandlingProbe.set(false), 2000);
+            }
+        }).start();
+    }
+
+    /**
+     * Triggered on-demand when the Mac writes CMD_REQUEST_ADB to GATT CB04.
+     * Activates wireless ADB via Shizuku if available, and reports the port back over BLE.
+     */
+    public void handleAdbRequestFromMac() {
+        new Thread(() -> {
+            if (!Shizuku.pingBinder()) {
+                Log.w(TAG, "ADB requested by Mac, but Shizuku is not running");
+                if (bleClipboardServer != null) {
+                    bleClipboardServer.notifyAdbResult(BleClipboardServer.STATUS_ADB_NO_SHIZUKU, 0);
+                }
+                return;
+            }
+            Log.i(TAG, "ADB requested by Mac. Enabling adb_wifi via Shizuku...");
+            enableAdbWifiViaShizuku();
+            String ip = getLocalWifiIp();
+            int port = awaitAdbPort(15, 300);
+            applyEndpoint(ip, port, port > 0, true);
+            if (bleClipboardServer != null) {
+                byte status = (port > 0) ? BleClipboardServer.STATUS_ADB_OK : BleClipboardServer.STATUS_ADB_ERROR;
+                bleClipboardServer.notifyAdbResult(status, port);
             }
         }).start();
     }

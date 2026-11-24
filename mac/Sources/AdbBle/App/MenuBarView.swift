@@ -215,7 +215,7 @@ struct MenuBarView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12.5, weight: .bold))
-                        Text("Connected")
+                        Text(model.endpoint != nil ? "Connected · :\(model.endpoint!.port)" : "Connected")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -243,17 +243,17 @@ struct MenuBarView: View {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
                         if model.endpoint == nil {
                             model.toggleProbe()
-                        } else {
+                        } else if model.endpoint?.hasAdb == true {
                             model.adbConnect()
+                        } else {
+                            model.enableAdb()
                         }
                     }
                 } label: {
-                    // Explicit blue fill with a white label: the system prominent
-                    // style was drawing the fill without a visible title.
                     HStack(spacing: 6) {
-                        Image(systemName: "bolt.fill")
+                        Image(systemName: (model.endpoint != nil && !model.endpoint!.hasAdb) ? "bolt.badge.plus" : "bolt.fill")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Connect ADB")
+                        Text((model.endpoint != nil && !model.endpoint!.hasAdb) ? "Enable ADB" : "Connect ADB")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -338,14 +338,15 @@ struct MenuBarView: View {
 
     private var discoverySubtitle: String {
         if let endpoint = model.endpoint {
+            let addr = endpoint.hasAdb ? endpoint.address : "\(endpoint.ip) (Basic BLE)"
             if let rssi = model.rssi {
-                return "\(endpoint.address) · \(rssi) dBm"
+                return "\(addr) · \(rssi) dBm"
             }
-            return endpoint.address
+            return addr
         }
         return model.isProbing
             ? "Phone accepted the probe scan"
-            : "Tap Connect ADB to scan"
+            : "Tap to scan & connect"
     }
 
     // MARK: - Device telemetry
@@ -384,6 +385,17 @@ struct MenuBarView: View {
             HStack(spacing: 8) {
                 notificationCountBox
                 clearNotificationsButton
+            }
+
+            if !model.isAdbConnected {
+                HStack(spacing: 4) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 9))
+                    Text("Telemetry requires ADB connection")
+                        .font(.system(size: 9))
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(12)
