@@ -859,15 +859,22 @@ final class AppModel {
         beginLinkSession(reason: "manual")
     }
 
-    /// Restarts the always-on link when the Mac's radio comes back. Without this
-    /// a Bluetooth toggle while the link is asleep leaves the phone unreachable
-    /// until the user syncs manually.
+    /// Restarts the always-on link when the Mac's radio comes back, and kicks the
+    /// first probe once CoreBluetooth is actually ready. Without this a probe at
+    /// launch (or after a radio toggle) fails against a half-initialized stack
+    /// and leaves the phone unreachable until the 5s back-off fires.
     private func handleBluetoothStateChange(_ state: CBManagerState) {
         let wasOn = bluetoothState == .poweredOn
         bluetoothState = state
-        guard state == .poweredOn, !wasOn, wantsLiveLink, !isGattConnected else { return }
-        guard smartLinkPhase != .reconnecting else { return }
-        beginLinkSession(reason: "Bluetooth on")
+        guard state == .poweredOn, wantsLiveLink, !isGattConnected else { return }
+        // A probe already pending covers the radio finishing its startup; the
+        // state delegates start it once both managers report powered on.
+        guard !ble.isProbing else { return }
+        // CoreBluetooth reports the central and the advertiser separately. A
+        // radio transition, a queued retry, or a sleeping link should probe now;
+        // a healthy session is left alone.
+        guard !wasOn || reconnectWork != nil || smartLinkPhase == .sleeping else { return }
+        beginLinkSession(reason: wasOn ? "Bluetooth ready" : "Bluetooth on")
     }
 
     private func handleGattStatus(_ connected: Bool) {

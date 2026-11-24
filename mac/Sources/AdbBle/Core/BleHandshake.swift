@@ -64,7 +64,9 @@ final class BleHandshake: NSObject {
 
     // MARK: - State
 
-    private var isProbing = false
+    private(set) var isProbing = false
+    /// Advertising/scanning actually started for the current probe.
+    private var probeStarted = false
     private var probeTimeoutWork: DispatchWorkItem?
     private var pendingTimeout: TimeInterval = BleProtocol.defaultTimeout
 
@@ -93,6 +95,11 @@ final class BleHandshake: NSObject {
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
 
+    /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
+    private var connectTimeoutWork: DispatchWorkItem?
+    /// Deadline for service/characteristic discovery (`didConnect` → characteristics).
+    private var discoveryTimeoutWork: DispatchWorkItem?
+
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
     }
@@ -114,20 +121,37 @@ final class BleHandshake: NSObject {
         prepare()
         guard !isProbing else { return }
         isProbing = true
+        probeStarted = false
         pendingTimeout = timeout
 
-        // Radios can still be coming up (state .unknown right after prepare);
-        // drop the probe instead of leaving `isProbing` stuck on.
-        guard central?.state == .poweredOn, peripheralManager?.state == .poweredOn else {
+        guard let central, let peripheralManager else {
             isProbing = false
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             return
         }
-        beginProbe()
+        // Radios come up asynchronously after `prepare()` (state `.unknown`
+        // first). A probe needs both the central and the advertiser, so hold it
+        // pending until the state delegates report both as powered on instead
+        // of failing it and forcing a back-off retry.
+        switch (central.state, peripheralManager.state) {
+        case (.poweredOn, .poweredOn):
+            beginProbe()
+        case (.poweredOff, _), (_, .poweredOff),
+             (.unauthorized, _), (_, .unauthorized),
+             (.unsupported, _), (_, .unsupported):
+            isProbing = false
+            failAllPendingQueues(with: BleError.bluetoothUnavailable)
+        default:
+            // Hold the probe until both radios report powered on; the state
+            // delegates call `beginProbe()`. Keep a deadline so a radio that
+            // never comes up fails the callers instead of hanging them.
+            armProbeTimeout(with: BleError.bluetoothUnavailable)
+        }
     }
 
     func stop() {
         isProbing = false
+        probeStarted = false
         probeTimeoutWork?.cancel()
         probeTimeoutWork = nil
         central?.stopScan()
@@ -135,7 +159,10 @@ final class BleHandshake: NSObject {
     }
 
     private func beginProbe() {
-        guard isProbing, let central, let peripheralManager else { return }
+        guard isProbing, !probeStarted, let central, let peripheralManager,
+              central.state == .poweredOn, peripheralManager.state == .poweredOn
+        else { return }
+        probeStarted = true
 
         peripheralManager.startAdvertising([
             CBAdvertisementDataServiceUUIDsKey: [BleProtocol.probe],
@@ -146,10 +173,17 @@ final class BleHandshake: NSObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
 
+        armProbeTimeout(with: BleError.phoneNotFound)
+    }
+
+    /// Arms the single probe deadline. It covers both the wait for the radios
+    /// and the search for the phone's beacon.
+    private func armProbeTimeout(with error: Error) {
+        probeTimeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isProbing else { return }
             self.stop()
-            self.failAllPendingQueues(with: BleError.phoneNotFound)
+            self.failAllPendingQueues(with: error)
             if !self.isLinkProbe {
                 self.onTimeout?()
             }
@@ -193,6 +227,7 @@ final class BleHandshake: NSObject {
         if let reason {
             PersistentLogStore.shared.log("ble link reset · \(reason)")
         }
+        cancelConnectionTimeouts()
         if let p = activePeripheral {
             central?.cancelPeripheralConnection(p)
         }
@@ -211,7 +246,18 @@ final class BleHandshake: NSObject {
     func ensureGattConnected(timeout: TimeInterval = 8.0, completion: @escaping (Result<Void, Error>) -> Void) {
         prepare()
 
-        guard let central, central.state == .poweredOn else {
+        guard let central else {
+            completion(.failure(BleError.bluetoothUnavailable))
+            return
+        }
+        switch central.state {
+        case .poweredOn:
+            break
+        case .unknown, .resetting:
+            // Radio is still coming up; `start()` holds the probe until both
+            // managers report powered on.
+            break
+        default:
             completion(.failure(BleError.bluetoothUnavailable))
             return
         }
@@ -229,10 +275,12 @@ final class BleHandshake: NSObject {
         }
 
         // 1. If peripheral is already connected at system level, discover services
-        let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
-        if let p = connected.first, p.state == .connected {
-            bindAndConnectPeripheral(p)
-            return
+        if central.state == .poweredOn {
+            let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
+            if let p = connected.first, p.state == .connected {
+                bindAndConnectPeripheral(p)
+                return
+            }
         }
 
         if let p = activePeripheral, p.state == .connected {
@@ -240,17 +288,11 @@ final class BleHandshake: NSObject {
             return
         }
 
-        // 2. Broadcast probe to wake phone and trigger connectable response beacon
+        // 2. Broadcast probe to wake phone and trigger connectable response beacon.
+        // The probe, connect, and discovery phases each own a deadline (see
+        // `armConnectTimeout`/`beginDiscovery`), so a late beacon can't eat the
+        // budget a healthy connection needs to finish discovering.
         start(timeout: timeout)
-
-        // Arm overall connection timeout fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout + 0.5) { [weak self] in
-            guard let self else { return }
-            if !self.isGattConnected && !self.connectCompletionQueue.isEmpty {
-                self.failAllPendingQueues(with: BleError.phoneNotFound)
-                self.invalidateDeadLink(reason: "GATT connection timeout")
-            }
-        }
     }
 
     /// Quiet reconnect used by Smart Always-On: probes for the phone without
@@ -284,10 +326,49 @@ final class BleHandshake: NSObject {
         activePeripheral = p
         p.delegate = self
         if p.state == .connected {
-            p.discoverServices([BleProtocol.clipboardService])
+            beginDiscovery(p)
         } else {
-            central?.connect(p, options: nil)
+            connectPeripheral(p)
         }
+    }
+
+    /// Starts a GATT connection with its own deadline, so a connect that never
+    /// completes fails the queued callbacks instead of hanging them.
+    private func connectPeripheral(_ p: CBPeripheral) {
+        armConnectTimeout()
+        central?.connect(p, options: nil)
+    }
+
+    private func armConnectTimeout() {
+        connectTimeoutWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isGattConnected else { return }
+            self.failAllPendingQueues(with: BleError.phoneNotFound)
+            self.invalidateDeadLink(reason: "GATT connect timeout")
+        }
+        connectTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
+    }
+
+    /// Discovery gets its own deadline once the peripheral connects; the probe
+    /// and connect budgets are done at that point.
+    private func beginDiscovery(_ p: CBPeripheral) {
+        cancelConnectionTimeouts()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isGattConnected else { return }
+            self.invalidateDeadLink(reason: "GATT discovery timeout")
+            self.failAllPendingQueues(with: BleError.characteristicNotFound)
+        }
+        discoveryTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
+        p.discoverServices([BleProtocol.clipboardService])
+    }
+
+    private func cancelConnectionTimeouts() {
+        connectTimeoutWork?.cancel()
+        connectTimeoutWork = nil
+        discoveryTimeoutWork?.cancel()
+        discoveryTimeoutWork = nil
     }
 
     // MARK: - Clipboard Operations
@@ -460,6 +541,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             }
         } else {
             stop()
+            cancelConnectionTimeouts()
             activePeripheral = nil
             charLatest = nil
             charHistory = nil
@@ -507,9 +589,9 @@ extension BleHandshake: CBCentralManagerDelegate {
                 // or auto GATT connect need us, connect!
                 if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
                     if peripheral.state == .connected {
-                        peripheral.discoverServices([BleProtocol.clipboardService])
+                        beginDiscovery(peripheral)
                     } else if peripheral.state != .connecting {
-                        central.connect(peripheral, options: nil)
+                        connectPeripheral(peripheral)
                     }
                 }
                 return
@@ -522,10 +604,11 @@ extension BleHandshake: CBCentralManagerDelegate {
         // Report the link as up only once the clipboard characteristics exist;
         // `didConnect` fires before service discovery, so announcing here would
         // let readers race the characteristic lookup.
-        peripheral.discoverServices([BleProtocol.clipboardService])
+        beginDiscovery(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
         }
@@ -537,6 +620,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
         }
@@ -615,6 +699,7 @@ extension BleHandshake: CBPeripheralDelegate {
             return
         }
 
+        cancelConnectionTimeouts()
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()
