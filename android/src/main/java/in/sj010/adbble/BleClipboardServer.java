@@ -399,15 +399,33 @@ public class BleClipboardServer {
     }
 
     private void sendSingleNotifPacket(BluetoothDevice device, byte[] packet) {
+        notifyCharacteristic(device, charNotif, packet);
+    }
+
+    /**
+     * Single place for the API-33 notify signature split and error handling, so
+     * every characteristic notification follows the same path.
+     */
+    private void notifyCharacteristic(BluetoothDevice device, BluetoothGattCharacteristic characteristic,
+                                      byte[] payload) {
+        if (device == null || characteristic == null || payload == null) return;
         try {
-            charNotif.setValue(packet);
+            characteristic.setValue(payload);
             if (Build.VERSION.SDK_INT >= 33) {
-                gattServer.notifyCharacteristicChanged(device, charNotif, false, packet);
+                gattServer.notifyCharacteristicChanged(device, characteristic, false, payload);
             } else {
-                gattServer.notifyCharacteristicChanged(device, charNotif, false);
+                gattServer.notifyCharacteristicChanged(device, characteristic, false);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed CB06 notify to " + device.getAddress(), e);
+            Log.w(TAG, "Failed notify " + characteristic.getUuid() + " to " + device.getAddress(), e);
+        }
+    }
+
+    private void notifySubscribers(Set<BluetoothDevice> targets, BluetoothGattCharacteristic characteristic,
+                                   byte[] payload) {
+        if (characteristic == null || payload == null) return;
+        for (BluetoothDevice device : targets) {
+            notifyCharacteristic(device, characteristic, payload);
         }
     }
 
@@ -424,20 +442,8 @@ public class BleClipboardServer {
         }
 
         byte[] payload = buildAdbControlPayload(status, port, ip);
-        charControl.setValue(payload);
-
-        for (BluetoothDevice device : subscribedControlDevices) {
-            try {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    gattServer.notifyCharacteristicChanged(device, charControl, false, payload);
-                } else {
-                    gattServer.notifyCharacteristicChanged(device, charControl, false);
-                }
-                Log.i(TAG, "Notified ADB result (status=" + status + ", ip=" + ip + ", port=" + port + ") to " + device.getAddress());
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to notify ADB result to " + device.getAddress(), e);
-            }
-        }
+        notifySubscribers(subscribedControlDevices, charControl, payload);
+        Log.i(TAG, "Notified ADB result (status=" + status + ", ip=" + ip + ", port=" + port + ")");
     }
 
     private static byte[] buildAdbControlPayload(byte status, int port, String ip) {
@@ -470,20 +476,7 @@ public class BleClipboardServer {
             return;
         }
 
-        byte[] payload = clip.getBytes(StandardCharsets.UTF_8);
-        charLatest.setValue(payload);
-
-        for (BluetoothDevice device : subscribedClipDevices) {
-            try {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    gattServer.notifyCharacteristicChanged(device, charLatest, false, payload);
-                } else {
-                    gattServer.notifyCharacteristicChanged(device, charLatest, false);
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "Failed to notify device: " + device.getAddress(), e);
-            }
-        }
+        notifySubscribers(subscribedClipDevices, charLatest, clip.getBytes(StandardCharsets.UTF_8));
     }
 
     public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes) {
@@ -505,19 +498,8 @@ public class BleClipboardServer {
             return;
         }
 
-        charImage.setValue(payload);
-        for (BluetoothDevice device : subscribedImageDevices) {
-            try {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    gattServer.notifyCharacteristicChanged(device, charImage, false, payload);
-                } else {
-                    gattServer.notifyCharacteristicChanged(device, charImage, false);
-                }
-                Log.i(TAG, "Notified image available (port=" + port + ", size=" + size + ") to " + device.getAddress());
-            } catch (Exception e) {
-                Log.w(TAG, "Failed notifying image to " + device.getAddress(), e);
-            }
-        }
+        notifySubscribers(subscribedImageDevices, charImage, payload);
+        Log.i(TAG, "Notified image available (port=" + port + ", size=" + size + ")");
     }
 
     public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port) {
@@ -527,19 +509,11 @@ public class BleClipboardServer {
                 (byte) ((port >> 8) & 0xFF),
                 (byte) (port & 0xFF)
         };
-        charImage.setValue(payload);
-        Set<BluetoothDevice> targets = targetDevice != null ?
-                java.util.Collections.singleton(targetDevice) : subscribedImageDevices;
-        for (BluetoothDevice device : targets) {
-            try {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    gattServer.notifyCharacteristicChanged(device, charImage, false, payload);
-                } else {
-                    gattServer.notifyCharacteristicChanged(device, charImage, false);
-                }
-                Log.i(TAG, "Notified image server ready on port " + port + " to " + device.getAddress());
-            } catch (Exception ignored) {}
-        }
+        Set<BluetoothDevice> targets = targetDevice != null
+                ? java.util.Collections.singleton(targetDevice)
+                : subscribedImageDevices;
+        notifySubscribers(targets, charImage, payload);
+        Log.i(TAG, "Notified image server ready on port " + port);
     }
 
     private final BluetoothGattServerCallback gattServerCallback = new BluetoothGattServerCallback() {

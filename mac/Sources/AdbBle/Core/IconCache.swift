@@ -23,6 +23,9 @@ final class IconCache {
     private var manifest: [String: ManifestEntry] = [:]
     private var inFlightKeys: Set<String> = []
     private var nsImageCache: [String: NSImage] = [:]
+    /// Decoded contact photos / notification images, so SwiftUI row bodies do not
+    /// re-read PNGs from disk on every render pass.
+    private let imageMemoryCache = NSCache<NSString, NSImage>()
     private var lastAlbumArt: (hash: String, image: NSImage)?
 
     private init() {
@@ -38,6 +41,7 @@ final class IconCache {
         try? FileManager.default.createDirectory(at: contactPhotosDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: notifImagesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: albumArtDir, withIntermediateDirectories: true)
+        imageMemoryCache.countLimit = 256
         loadManifest()
     }
 
@@ -90,8 +94,25 @@ final class IconCache {
     }
 
     func cachedContactImage(for hash: String) -> NSImage? {
-        guard let url = cachedContactPhotoURL(for: hash) else { return nil }
-        return NSImage(contentsOf: url)
+        if let cached = imageMemoryCache.object(forKey: "c:\(hash)" as NSString) {
+            return cached
+        }
+        guard let url = cachedContactPhotoURL(for: hash), let image = NSImage(contentsOf: url) else {
+            return nil
+        }
+        imageMemoryCache.setObject(image, forKey: "c:\(hash)" as NSString)
+        return image
+    }
+
+    func cachedNotifImage(for key: String) -> NSImage? {
+        if let cached = imageMemoryCache.object(forKey: "n:\(key)" as NSString) {
+            return cached
+        }
+        guard let url = cachedNotifImageURL(for: key), let image = NSImage(contentsOf: url) else {
+            return nil
+        }
+        imageMemoryCache.setObject(image, forKey: "n:\(key)" as NSString)
+        return image
     }
 
     func cachedNotifImageURL(for key: String) -> URL? {
@@ -109,13 +130,17 @@ final class IconCache {
     }
 
     func cachedAlbumArtImage(for hash: String) -> NSImage? {
-        queue.sync {
+        if let cached = imageMemoryCache.object(forKey: "a:\(hash)" as NSString) {
+            return cached
+        }
+        return queue.sync {
             if let cached = lastAlbumArt, cached.hash == hash {
                 return cached.image
             }
             let url = albumArtDir.appendingPathComponent("\(hash).jpg")
             guard let img = NSImage(contentsOf: url) else { return nil }
             lastAlbumArt = (hash, img)
+            imageMemoryCache.setObject(img, forKey: "a:\(hash)" as NSString)
             return img
         }
     }

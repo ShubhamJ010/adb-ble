@@ -186,7 +186,7 @@ public class UsageTracker {
         if (clamped == this.maxTopApps) return false;
         this.maxTopApps = clamped;
         prefs.edit().putInt(KEY_MAX_TOP_APPS, clamped).apply();
-        refreshNow();
+        rerank();
         return true;
     }
 
@@ -313,7 +313,7 @@ public class UsageTracker {
         }
 
         if (inTop || currentApps.size() < maxTopApps || newEff >= minUnpinnedScore) {
-            refreshNow();
+            rerank();
             return true;
         }
         return false;
@@ -331,7 +331,7 @@ public class UsageTracker {
 
         for (AppEntry e : currentApps) {
             if (e.pkg.equals(pkg)) {
-                refreshNow();
+                rerank();
                 return true;
             }
         }
@@ -352,6 +352,30 @@ public class UsageTracker {
             seedColdStart(now);
         }
 
+        List<String> ranked = rankPackages();
+
+        persistRanking(ranked);
+        prefs.edit().putLong(KEY_LAST_REFRESH_MS, now).apply();
+        persistStats();
+
+        rebuildEntries(ranked);
+        Log.i(TAG, "Top apps refreshed by CTR interaction (" + currentApps.size() + " apps, usagePerm=" + hasUsagePermission() + ")");
+        return getTopApps();
+    }
+
+    /**
+     * Recomputes the top-app order from in-memory stats only. Interactions use this
+     * so a tap never pays for a full PackageManager + UsageStats + UsageEvents scan.
+     */
+    private synchronized List<AppEntry> rerank() {
+        List<String> ranked = rankPackages();
+        persistRanking(ranked);
+        rebuildEntries(ranked);
+        return getTopApps();
+    }
+
+    /** Orders eligible packages by CTR-weighted score, then fills any empty slots. */
+    private List<String> rankPackages() {
         List<String> eligible = new ArrayList<>();
         int interactedCount = 0;
         PackageManager pm = context.getPackageManager();
@@ -436,17 +460,15 @@ public class UsageTracker {
             }
         }
 
+        return ranked;
+    }
+
+    private void persistRanking(List<String> ranked) {
         prefs.edit()
                 .putInt(KEY_STATS_VERSION, STATS_VERSION)
                 .putString(KEY_TOP_PKGS_ORDERED, TextUtils.join(",", ranked))
                 .putStringSet(KEY_TOP_PKGS, new HashSet<>(ranked))
-                .putLong(KEY_LAST_REFRESH_MS, now)
                 .apply();
-        persistStats();
-
-        rebuildEntries(ranked);
-        Log.i(TAG, "Top apps refreshed by CTR interaction (" + currentApps.size() + " apps, usagePerm=" + hasUsagePermission() + ")");
-        return getTopApps();
     }
 
     private void applyWeeklyDecayIfNeeded(long now) {
@@ -681,7 +703,7 @@ public class UsageTracker {
                 .putStringSet(KEY_DISABLED_PKGS, disabled)
                 .putStringSet(KEY_PINNED_PKGS, pinned)
                 .apply();
-        refreshNow();
+        rerank();
     }
 
     public synchronized void setAppPinned(int appHash, boolean pin) {
@@ -690,7 +712,7 @@ public class UsageTracker {
         Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
         if (pin) pinned.add(pkg); else pinned.remove(pkg);
         prefs.edit().putStringSet(KEY_PINNED_PKGS, pinned).apply();
-        refreshNow();
+        rerank();
     }
 
     public synchronized List<AppEntry> getTopApps() {

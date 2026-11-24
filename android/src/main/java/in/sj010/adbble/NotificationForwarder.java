@@ -78,6 +78,7 @@ public class NotificationForwarder extends NotificationListenerService {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final NotifAssets assets = new NotifAssets(this, this::getActiveNotifications);
 
     /** Active notifications kept for RemoteInput reply, mark-read, dismiss, and delta diff. */
     private final Map<String, ActiveNotifRecord> activeNotifs = new ConcurrentHashMap<>();
@@ -372,8 +373,8 @@ public class NotificationForwarder extends NotificationListenerService {
         String body = clamp(safeStr(rawText), 600);
 
         String senderName = extractSenderName(extras, title);
-        String contactHash = extractAndCacheContactPhoto(extras, senderName);
-        String imgKey = extractAndCacheNotifImage(extras, sbn.getKey());
+        String contactHash = assets.contactPhoto(extras, senderName);
+        String imgKey = assets.notifImage(extras, sbn.getKey());
 
         boolean hasRemoteInput = findReplyAction(n) != null;
         boolean hasMarkRead = findMarkReadAction(n) != null;
@@ -598,9 +599,9 @@ public class NotificationForwarder extends NotificationListenerService {
                 if (intent == null || intent.getAction() == null) return;
                 String act = intent.getAction();
                 if (Intent.ACTION_SCREEN_ON.equals(act)) {
-                    emitScreenState(true);
+                    emitScreenState(true, false);
                 } else if (Intent.ACTION_SCREEN_OFF.equals(act)) {
-                    emitScreenState(false);
+                    emitScreenState(false, false);
                 } else if (Intent.ACTION_BATTERY_CHANGED.equals(act)) {
                     handleBatteryIntent(intent);
                 } else if (TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(act)) {
@@ -626,19 +627,18 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     public void emitScreenState() {
-        emitScreenState(isScreenOn());
+        emitScreenState(isScreenOn(), false);
     }
 
+    /** Answers an explicit Mac request even when forwarding is currently idle. */
     public void emitCurrentScreenState() {
         boolean on = isScreenOn();
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("on", on);
-        emitFrame(MSG_SCREEN, m);
+        emitScreenState(on, true);
         Log.i(TAG, "Reported requested screen state: " + on);
     }
 
-    private void emitScreenState(boolean on) {
-        if (!forwardingEnabled) return;
+    private void emitScreenState(boolean on, boolean force) {
+        if (!force && !forwardingEnabled) return;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("on", on);
         emitFrame(MSG_SCREEN, m);
@@ -685,8 +685,8 @@ public class NotificationForwarder extends NotificationListenerService {
         else mapped = "ended";
 
         String number = safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
-        String callerName = number.isEmpty() ? "Incoming Call" : lookupContactNameByNumber(number);
-        String contactHash = !number.isEmpty() ? cacheContactPhotoByLookup(callerName, number) : null;
+        String callerName = number.isEmpty() ? "Incoming Call" : assets.contactName(number);
+        String contactHash = !number.isEmpty() ? assets.contactPhotoByLookup(callerName, number) : null;
 
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("state", mapped);
@@ -705,7 +705,7 @@ public class NotificationForwarder extends NotificationListenerService {
         if (caller.isEmpty()) return;
         final StatusBarNotification ref = sbn;
         worker.execute(() -> {
-            String contactHash = extractAndCacheContactPhoto(extras, caller);
+            String contactHash = assets.contactPhoto(extras, caller);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("state", TelephonyManager.EXTRA_STATE_RINGING.equals(lastCallState) ? "ringing" : "active");
             m.put("name", clamp(caller, 80));
@@ -787,8 +787,8 @@ public class NotificationForwarder extends NotificationListenerService {
                 }
 
                 String artHash = lastMediaArtHash;
-                if (artHash == null || !new File(new File(getCacheDir(), "album_art"), artHash + ".jpg").exists()) {
-                    artHash = extractAndCacheAlbumArt(meta, pkg, track, artist);
+                if (artHash == null || !assets.albumArtFile(artHash).exists()) {
+                    artHash = assets.albumArt(meta, pkg, track, artist);
                     lastMediaArtHash = artHash;
                 }
 
@@ -814,261 +814,6 @@ public class NotificationForwarder extends NotificationListenerService {
                 Log.w(TAG, "Error emitting media state", t);
             }
         });
-    }
-
-    private String extractAndCacheAlbumArt(MediaMetadata meta, String pkg, String track, String artist) {
-        try {
-            String artHash = sha1Short(pkg + ":" + track + ":" + artist);
-            File dir = new File(getCacheDir(), "album_art");
-            File out = new File(dir, artHash + ".jpg");
-            if (out.exists()) return artHash;
-
-            Bitmap bmp = null;
-            if (meta != null) {
-                // 1. Check direct bitmaps in MediaMetadata
-                try {
-                    bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-                    if (bmp == null) {
-                        bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
-                    }
-                } catch (Throwable ignored) {}
-
-                // 2. Check URIs in MediaMetadata (subsampled to avoid decoding multi-MB bitmaps)
-                if (bmp == null) {
-                    String uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
-                    if (uriStr == null || uriStr.isEmpty()) {
-                        uriStr = meta.getString(MediaMetadata.METADATA_KEY_ART_URI);
-                    }
-                    if (uriStr != null && !uriStr.isEmpty()) {
-                        bmp = decodeSampledUriBitmap(Uri.parse(uriStr), 160);
-                    }
-                }
-            }
-
-            // 3. Fallback: Check active notifications from the same package
-            if (bmp == null && pkg != null && !pkg.isEmpty()) {
-                try {
-                    StatusBarNotification[] notifs = getActiveNotifications();
-                    if (notifs != null) {
-                        for (StatusBarNotification sbn : notifs) {
-                            if (sbn != null && pkg.equals(sbn.getPackageName())) {
-                                Notification n = sbn.getNotification();
-                                if (n != null && n.extras != null) {
-                                    Bundle extras = n.extras;
-                                    Object pic = extras.get(Notification.EXTRA_PICTURE);
-                                    if (pic instanceof Bitmap) {
-                                        bmp = (Bitmap) pic;
-                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                        Object largeIcon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-                                        if (largeIcon == null) largeIcon = extras.get(Notification.EXTRA_LARGE_ICON);
-                                        if (largeIcon instanceof Icon) {
-                                            bmp = iconToBitmap((Icon) largeIcon);
-                                        } else if (largeIcon instanceof Bitmap) {
-                                            bmp = (Bitmap) largeIcon;
-                                        }
-                                    } else {
-                                        Object largeIcon = extras.get(Notification.EXTRA_LARGE_ICON);
-                                        if (largeIcon instanceof Bitmap) {
-                                            bmp = (Bitmap) largeIcon;
-                                        }
-                                    }
-                                    if (bmp != null) break;
-                                }
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-
-            if (bmp == null) return null;
-
-            if (!dir.exists()) dir.mkdirs();
-            Bitmap scaled = scaleBitmapMax(bmp, 160);
-            try (FileOutputStream fos = new FileOutputStream(out)) {
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos);
-            }
-            pruneDir(dir, 30);
-            return artHash;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private Bitmap decodeSampledUriBitmap(Uri uri, int targetDim) {
-        try {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
-                if (is == null) return null;
-                BitmapFactory.decodeStream(is, null, opts);
-            }
-            int maxDim = Math.max(opts.outWidth, opts.outHeight);
-            int sample = 1;
-            while (maxDim / (sample * 2) >= targetDim) {
-                sample *= 2;
-            }
-            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
-            decodeOpts.inSampleSize = sample;
-            try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
-                return is != null ? BitmapFactory.decodeStream(is, null, decodeOpts) : null;
-            }
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    // MARK: - Media / Image / Contact Extraction
-
-    private String extractAndCacheNotifImage(Bundle extras, String notifKey) {
-        try {
-            Bitmap bmp = null;
-            Object pic = extras.get(Notification.EXTRA_PICTURE);
-            if (pic instanceof Bitmap) {
-                bmp = (Bitmap) pic;
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-                if (iconObj instanceof Icon) bmp = iconToBitmap((Icon) iconObj);
-                else if (iconObj instanceof Bitmap) bmp = (Bitmap) iconObj;
-            }
-            if (bmp == null) return null;
-            String imgKey = sha1Short(notifKey + ":" + bmp.getWidth() + "x" + bmp.getHeight());
-            File dir = new File(getCacheDir(), "notif_images");
-            if (!dir.exists()) dir.mkdirs();
-            File out = new File(dir, imgKey + ".png");
-            if (!out.exists()) {
-                Bitmap scaled = scaleBitmapMax(bmp, 640);
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    scaled.compress(Bitmap.CompressFormat.PNG, 88, fos);
-                }
-                pruneDir(dir, 20);
-            }
-            return imgKey;
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private String extractAndCacheContactPhoto(Bundle extras, String senderName) {
-        if (senderName == null || senderName.isEmpty()) return null;
-        String senderHash = sha1Short(senderName);
-        File dir = new File(getCacheDir(), "contact_photos");
-        if (!dir.exists()) dir.mkdirs();
-        File out = new File(dir, senderHash + ".png");
-        if (out.exists()) return senderHash;
-
-        try {
-            Bitmap bmp = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                Parcelable[] msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
-                if (msgs != null && msgs.length > 0 && msgs[msgs.length - 1] instanceof Bundle) {
-                    Bundle last = (Bundle) msgs[msgs.length - 1];
-                    Object personObj = last.getParcelable("sender_person");
-                    if (personObj instanceof Person && ((Person) personObj).getIcon() != null) {
-                        bmp = iconToBitmap(((Person) personObj).getIcon());
-                    }
-                }
-            }
-            if (bmp == null) {
-                Object large = extras.get(Notification.EXTRA_LARGE_ICON);
-                if (large instanceof Bitmap) bmp = (Bitmap) large;
-                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon) {
-                    bmp = iconToBitmap((Icon) large);
-                }
-            }
-            if (bmp != null) {
-                Bitmap scaled = scaleBitmapMax(bmp, 128);
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    scaled.compress(Bitmap.CompressFormat.PNG, 90, fos);
-                }
-                pruneDir(dir, 50);
-                return senderHash;
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private String cacheContactPhotoByLookup(String name, String number) {
-        if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) {
-            return null;
-        }
-        String hash = sha1Short(name);
-        File dir = new File(getCacheDir(), "contact_photos");
-        if (!dir.exists()) dir.mkdirs();
-        File out = new File(dir, hash + ".png");
-        if (out.exists()) return hash;
-        try {
-            Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number));
-            try (Cursor c = getContentResolver().query(uri, new String[]{ContactsContract.PhoneLookup.PHOTO_URI}, null, null, null)) {
-                if (c != null && c.moveToFirst()) {
-                    String photoUriStr = c.getString(0);
-                    if (photoUriStr != null) {
-                        try (java.io.InputStream is = getContentResolver().openInputStream(Uri.parse(photoUriStr))) {
-                            if (is != null) {
-                                Bitmap bmp = android.graphics.BitmapFactory.decodeStream(is);
-                                if (bmp != null) {
-                                    Bitmap scaled = scaleBitmapMax(bmp, 128);
-                                    try (FileOutputStream fos = new FileOutputStream(out)) {
-                                        scaled.compress(Bitmap.CompressFormat.PNG, 90, fos);
-                                    }
-                                    return hash;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private String lookupContactNameByNumber(String number) {
-        if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) {
-            return number;
-        }
-        try {
-            Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number));
-            try (Cursor c = getContentResolver().query(uri, new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME}, null, null, null)) {
-                if (c != null && c.moveToFirst()) {
-                    String name = c.getString(0);
-                    if (name != null && !name.isEmpty()) return name;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return number;
-    }
-
-    private Bitmap iconToBitmap(Icon icon) {
-        if (icon == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
-        Drawable d = icon.loadDrawable(this);
-        if (d == null) return null;
-        if (d instanceof BitmapDrawable && ((BitmapDrawable) d).getBitmap() != null) {
-            return ((BitmapDrawable) d).getBitmap();
-        }
-        int w = Math.max(1, d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : 128);
-        int h = Math.max(1, d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : 128);
-        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bmp);
-        d.setBounds(0, 0, w, h);
-        d.draw(canvas);
-        return bmp;
-    }
-
-    private static Bitmap scaleBitmapMax(Bitmap src, int maxDim) {
-        int w = src.getWidth();
-        int h = src.getHeight();
-        if (w <= maxDim && h <= maxDim) return src;
-        float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
-        return Bitmap.createScaledBitmap(src, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
-    }
-
-    private static void pruneDir(File dir, int maxFiles) {
-        File[] files = dir.listFiles();
-        if (files == null || files.length <= maxFiles) return;
-        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        for (int i = maxFiles; i < files.length; i++) {
-            //noinspection ResultOfMethodCallIgnored
-            files[i].delete();
-        }
     }
 
     // MARK: - Helpers
@@ -1200,16 +945,6 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     private static String sha1Short(String input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] dig = md.digest(input.getBytes(StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder(16);
-            for (int i = 0; i < 8 && i < dig.length; i++) {
-                sb.append(String.format("%02x", dig[i]));
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return Integer.toHexString(input.hashCode());
-        }
+        return NotifAssets.sha1Short(input);
     }
 }

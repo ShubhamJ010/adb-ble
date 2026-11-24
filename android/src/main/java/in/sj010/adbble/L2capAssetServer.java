@@ -12,7 +12,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -26,13 +25,16 @@ public class L2capAssetServer {
     private static final String TAG = "L2capAssetServer";
 
     private final Context context;
+    private final AssetStore assets;
     private BluetoothServerSocket serverSocket;
     private ExecutorService pool;
     private volatile boolean running = false;
     private volatile int psm = 0;
 
-    public L2capAssetServer(Context context) {
+    /** Shares the HTTP transport's {@link AssetStore} so cached assets are reused. */
+    public L2capAssetServer(Context context, AssetStore assets) {
         this.context = context.getApplicationContext();
+        this.assets = assets;
     }
 
     public synchronized int start() {
@@ -90,7 +92,8 @@ public class L2capAssetServer {
                 in.readFully(pathBytes);
                 String path = new String(pathBytes, StandardCharsets.UTF_8);
 
-                byte[] body = resolveAsset(path);
+                AssetStore.Asset asset = assets.resolve(path);
+                byte[] body = asset != null ? asset.bytes : null;
                 if (body != null) {
                     out.writeShort(200);
                     out.writeInt(body.length);
@@ -104,44 +107,6 @@ public class L2capAssetServer {
         } catch (Throwable t) {
             Log.d(TAG, "L2CAP client closed: " + t.getMessage());
         }
-    }
-
-    private byte[] resolveAsset(String path) {
-        try {
-            if (path.startsWith("/app/icons?pkgs=")) {
-                String pkgs = java.net.URLDecoder.decode(path.substring("/app/icons?pkgs=".length()), StandardCharsets.UTF_8.name());
-                return ClipImageServer.buildIconSpriteBundle(context, pkgs.split(","));
-            } else if (path.startsWith("/app/icon?pkg=")) {
-                String pkg = java.net.URLDecoder.decode(path.substring("/app/icon?pkg=".length()), StandardCharsets.UTF_8.name());
-                ClipImageServer.AppIconData icon = ClipImageServer.extractAppIcon(context, pkg);
-                return icon != null ? icon.png : null;
-            } else if (path.startsWith("/app/notif-image?key=")) {
-                String key = sanitizeKey(path.substring("/app/notif-image?key=".length()));
-                return key == null ? null : readCachedFile("notif_images", key + ".png");
-            } else if (path.startsWith("/app/contact-photo?hash=")) {
-                String hash = sanitizeKey(path.substring("/app/contact-photo?hash=".length()));
-                return hash == null ? null : readCachedFile("contact_photos", hash + ".png");
-            } else if (path.startsWith("/app/album-art?hash=")) {
-                String hash = sanitizeKey(path.substring("/app/album-art?hash=".length()));
-                return hash == null ? null : readCachedFile("album_art", hash + ".jpg");
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private byte[] readCachedFile(String dirName, String fileName) {
-        try {
-            File f = new File(new File(context.getCacheDir(), dirName), fileName);
-            if (!f.exists()) return null;
-            return ClipImageServer.readFileBytes(f);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static String sanitizeKey(String raw) {
-        if (raw == null || raw.isEmpty() || raw.contains("..") || raw.contains("/")) return null;
-        return raw;
     }
 
     public synchronized void stop() {

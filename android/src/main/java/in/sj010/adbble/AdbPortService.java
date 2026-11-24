@@ -74,6 +74,10 @@ public class AdbPortService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Handover work runs off the BLE binder thread: a Shizuku grant can block. */
     private final ExecutorService handoverExecutor = Executors.newSingleThreadExecutor();
+    /** Bounded pool for blocking Shizuku/socket work (never one thread per event). */
+    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    /** Shared by the HTTP + L2CAP asset transports; created in onCreate. */
+    private AssetStore assetStore;
     /** The `pm grant` bridge is attempted once per service run, not per notification. */
     private boolean notificationGrantAttempted;
     private ContentObserver settingsObserver;
@@ -140,6 +144,7 @@ public class AdbPortService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        assetStore = new AssetStore(this);
 
         // Auto-restart on any unhandled crash
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
@@ -246,7 +251,7 @@ public class AdbPortService extends Service {
             }
         });
         usageTracker = new UsageTracker(this);
-        l2capAssetServer = new L2capAssetServer(this);
+        l2capAssetServer = new L2capAssetServer(this, assetStore);
 
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
         bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
@@ -266,7 +271,7 @@ public class AdbPortService extends Service {
         bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
 
-        clipImageServer = new ClipImageServer(this);
+        clipImageServer = new ClipImageServer(this, assetStore);
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
@@ -542,12 +547,12 @@ public class AdbPortService extends Service {
 
     /**
      * Shell has no POST_NOTIFICATIONS grant of its own; run `pm grant` through
-     * Shizuku so handover notifications can surface on Android 13+. Uses a
-     * throwaway thread because `waitFor` on a remote process can block forever,
+     * Shizuku so handover notifications can surface on Android 13+. Uses the
+     * bounded IO pool because `waitFor` on a remote process can block forever,
      * and this must never stall the single handover thread.
      */
     private void grantNotificationPermissionViaShizuku() {
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             if (!Shizuku.pingBinder()) {
                 Log.w(TAG, "Shizuku not running, cannot grant POST_NOTIFICATIONS");
                 return;
@@ -564,7 +569,7 @@ public class AdbPortService extends Service {
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to grant POST_NOTIFICATIONS via Shizuku", t);
             }
-        }, "post-notifications-grant").start();
+        });
     }
 
     private Notification buildSilentNotification() {
@@ -659,7 +664,7 @@ public class AdbPortService extends Service {
             return;
         }
 
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             try {
                 // In Basic BLE mode, reply immediately without forcing Shizuku or wireless ADB on.
                 int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
@@ -674,7 +679,7 @@ public class AdbPortService extends Service {
                 // Cooldown: throttle probe bursts to at most once per 2 seconds
                 handler.postDelayed(() -> isHandlingProbe.set(false), 2000);
             }
-        }).start();
+        });
     }
 
     /**
@@ -682,7 +687,7 @@ public class AdbPortService extends Service {
      * Activates wireless ADB via Shizuku if available, and reports the port back over BLE.
      */
     public void handleAdbRequestFromMac() {
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             if (!Shizuku.pingBinder()) {
                 Log.w(TAG, "ADB requested by Mac, but Shizuku is not running");
                 if (bleClipboardServer != null) {
@@ -708,7 +713,7 @@ public class AdbPortService extends Service {
                 byte status = (port > 0) ? BleClipboardServer.STATUS_ADB_OK : BleClipboardServer.STATUS_ADB_ERROR;
                 bleClipboardServer.notifyAdbResult(status, port, freshIp);
             }
-        }).start();
+        });
     }
 
     private void enableAdbWifiViaShizuku() {
@@ -761,13 +766,13 @@ public class AdbPortService extends Service {
     }
 
     public void enableAdbWifiAsync(Runnable onComplete) {
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             enableAdbWifiViaShizuku();
             refreshEndpointAsync(true);
             if (onComplete != null) {
                 handler.post(onComplete);
             }
-        }).start();
+        });
     }
 
     /**
@@ -776,12 +781,12 @@ public class AdbPortService extends Service {
      * @param triggerBurst True to trigger an immediate 5-second BLE advertisement burst if port > 0
      */
     public void refreshEndpointAsync(boolean triggerBurst) {
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
             String ip = getLocalWifiIp();
             int port = isAdbWifiOn == 1 ? awaitAdbPort(10, 400) : 0;
             applyEndpoint(ip, port, isAdbWifiOn == 1 && port > 0, triggerBurst);
-        }).start();
+        });
     }
 
     /** Polls Shizuku for the wireless ADB port; 0 when it never appears. */
@@ -912,6 +917,13 @@ public class AdbPortService extends Service {
 
     public void broadcastNotifConfigIfSubscribed() {
         if (bleClipboardServer != null && bleClipboardServer.hasNotifSubscribers()) {
+            broadcastNotifConfig();
+        }
+    }
+
+    /** Pushes the current top-app/permission config to every subscribed Mac. */
+    public void broadcastNotifConfig() {
+        if (bleClipboardServer != null) {
             bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
         }
     }
@@ -954,18 +966,14 @@ public class AdbPortService extends Service {
             if (usageTracker != null) {
                 usageTracker.refreshNow();
             }
-            if (bleClipboardServer != null) {
-                bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
-            }
+            broadcastNotifConfig();
             return;
         } else if (opcode == 0x04 && map != null) { // Toggle app on/off
             Object hObj = map.get("h");
             Object onObj = map.get("on");
             if (hObj instanceof Number && onObj instanceof Boolean && usageTracker != null) {
                 usageTracker.setAppEnabled(((Number) hObj).intValue(), (Boolean) onObj);
-                if (bleClipboardServer != null) {
-                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
-                }
+                broadcastNotifConfig();
             }
             return;
         } else if (opcode == 0x05 && map != null) { // Pin/unpin app
@@ -973,27 +981,11 @@ public class AdbPortService extends Service {
             Object pinObj = map.get("pin");
             if (hObj instanceof Number && pinObj instanceof Boolean && usageTracker != null) {
                 usageTracker.setAppPinned(((Number) hObj).intValue(), (Boolean) pinObj);
-                if (bleClipboardServer != null) {
-                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
-                }
+                broadcastNotifConfig();
             }
             return;
         } else if (opcode == 0x06 && map != null) { // Update config flags
-            NotificationForwarder nf = NotificationForwarder.getInstance();
-            if (nf != null) {
-                if (map.get("screenGate") instanceof Boolean) {
-                    nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
-                }
-                if (map.get("dndSync") instanceof Boolean) {
-                    nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
-                }
-            }
-            if (map.get("maxApps") instanceof Number && usageTracker != null) {
-                int maxApps = ((Number) map.get("maxApps")).intValue();
-                if (usageTracker.setMaxTopApps(maxApps) && bleClipboardServer != null) {
-                    bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
-                }
-            }
+            applyForwarderConfig(map);
             return;
         } else if (opcode == 0x14) { // Grant permissions via Shizuku or open settings
             grantNotifAndUsagePermissions();
@@ -1015,6 +1007,24 @@ public class AdbPortService extends Service {
         NotificationForwarder nf = NotificationForwarder.getInstance();
         if (nf != null) {
             nf.handleCommandFromMac(opcode, map);
+        }
+    }
+
+    private void applyForwarderConfig(java.util.Map<String, Object> map) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null) {
+            if (map.get("screenGate") instanceof Boolean) {
+                nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
+            }
+            if (map.get("dndSync") instanceof Boolean) {
+                nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
+            }
+        }
+        if (map.get("maxApps") instanceof Number && usageTracker != null) {
+            int maxApps = ((Number) map.get("maxApps")).intValue();
+            if (usageTracker.setMaxTopApps(maxApps)) {
+                broadcastNotifConfig();
+            }
         }
     }
 
@@ -1053,9 +1063,7 @@ public class AdbPortService extends Service {
                 }
             }
             if (usageTracker != null) usageTracker.refreshNow();
-            if (bleClipboardServer != null) {
-                bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame((byte) 0x20, buildNotifConfigMap()));
-            }
+            broadcastNotifConfig();
         });
     }
 
@@ -1204,10 +1212,16 @@ public class AdbPortService extends Service {
         boolean needImageServer = clipboardMonitor.isSyncClipboardImagesEnabled()
                 || clipboardMonitor.isAutoSyncScreenshotsEnabled()
                 || notifForwardingRequested;
+        int portBefore = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
         if (needImageServer && !clipImageServer.isRunning()) {
             clipImageServer.start();
         } else if (!needImageServer && clipImageServer.isRunning()) {
             clipImageServer.stop();
+        }
+        int portAfter = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
+        // The listener binds an ephemeral port; tell the Mac when it changes.
+        if (portAfter != portBefore) {
+            broadcastNotifConfigIfSubscribed();
         }
     }
 
@@ -1346,6 +1360,7 @@ public class AdbPortService extends Service {
             bleServer.stopAll();
         }
         handoverExecutor.shutdownNow();
+        ioExecutor.shutdownNow();
         super.onDestroy();
     }
 

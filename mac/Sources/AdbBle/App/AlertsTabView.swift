@@ -860,8 +860,7 @@ private struct NotifHistoryRow: View {
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
         } else if let ik = entry.imageKey,
-                  let imgURL = IconCache.shared.cachedNotifImageURL(for: ik),
-                  let notifImg = NSImage(contentsOf: imgURL) {
+                  let notifImg = IconCache.shared.cachedNotifImage(for: ik) {
             Image(nsImage: notifImg)
                 .resizable()
                 .scaledToFill()

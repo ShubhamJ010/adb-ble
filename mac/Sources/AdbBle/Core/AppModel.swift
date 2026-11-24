@@ -1640,10 +1640,7 @@ final class AppModel {
         ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
         if action == "reject" {
             activeCall = nil
-            NotificationForwarder.shared.showCallAlert(
-                PhoneCallState(state: "ended", name: "", number: nil, contactHash: nil, notifKey: nil),
-                endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
-            )
+            showCallAlert(PhoneCallState(state: "ended", name: "", number: nil, contactHash: nil, notifKey: nil))
         }
     }
 
@@ -1762,11 +1759,17 @@ final class AppModel {
         persistNotifHistory()
         bumpMenuBarAlert()
 
+        presentPhoneNotif(entry, sound: sound(forPkg: pkg), versionCode: ver)
+    }
+
+    /// Single path for delivering a forwarded notification banner, so every
+    /// caller supplies the same endpoint/cache context.
+    private func presentPhoneNotif(_ entry: NotifEntry, sound: NotifSound, versionCode: Int64) {
         NotificationForwarder.shared.presentNotification(
             entry,
-            sound: sound(forPkg: pkg),
+            sound: sound,
             inQuietHours: isInQuietHours,
-            appVersionCode: ver,
+            appVersionCode: versionCode,
             endpoint: endpoint,
             httpPort: phoneHttpPort,
             l2capFetcher: makeL2capFetcher()
@@ -1782,15 +1785,7 @@ final class AppModel {
 
         let updated = notifHistory[idx]
         let ver = topApps.first(where: { $0.hash == updated.appHash })?.versionCode ?? 0
-        NotificationForwarder.shared.presentNotification(
-            updated,
-            sound: .none,
-            inQuietHours: isInQuietHours,
-            appVersionCode: ver,
-            endpoint: endpoint,
-            httpPort: phoneHttpPort,
-            l2capFetcher: makeL2capFetcher()
-        )
+        presentPhoneNotif(updated, sound: .none, versionCode: ver)
     }
 
     private func handlePhoneNotifRemoved(_ nk: String) {
@@ -1810,6 +1805,10 @@ final class AppModel {
         let nk = dict["nk"] as? String
         let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
         activeCall = state == "ended" ? nil : call
+        showCallAlert(call)
+    }
+
+    private func showCallAlert(_ call: PhoneCallState) {
         NotificationForwarder.shared.showCallAlert(
             call, endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
         )
