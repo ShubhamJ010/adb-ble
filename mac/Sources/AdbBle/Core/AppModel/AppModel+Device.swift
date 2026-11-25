@@ -38,6 +38,9 @@ extension AppModel {
     }
 
     func handleAdbState(_ state: AdbState) {
+        adbRefreshTimeoutWork?.cancel()
+        adbRefreshTimeoutWork = nil
+        isAdbRefreshing = false
         adbState = state
         switch state {
         case .active(let ep):
@@ -144,7 +147,15 @@ extension AppModel {
     }
 
     func refreshAdb() {
+        guard !isAdbRefreshing else { return }
         appendLog("refreshing adb state…")
+        isAdbRefreshing = true
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.isAdbRefreshing = false
+            self?.adbRefreshTimeoutWork = nil
+        }
+        adbRefreshTimeoutWork = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
         ble.refreshAdbState()
     }
 

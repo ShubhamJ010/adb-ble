@@ -113,66 +113,10 @@ struct MenuBarView: View {
             }
             Spacer(minLength: 6)
             HStack(spacing: 8) {
-                AdbButton(model: model)
-                if !model.bluetoothOK {
-                    Image(systemName: "bluetooth.slash")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.red)
-                        .help("Mac Bluetooth is off")
-                } else if model.isGattConnected {
-                    gattConnectedIcon
-                } else if model.isSmartAutoSync {
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .help("Phone Bluetooth disconnected")
-                }
-                quitButton
+                HeaderStatusControls(model: model)
             }
         }
         .animation(.easeInOut(duration: 0.45), value: model.isGattConnected)
-    }
-
-    /// Successful GATT link: dotted checkmark that draws itself in.
-    @ViewBuilder
-    var gattConnectedIcon: some View {
-        if #available(macOS 26.0, *) {
-            Image(systemName: "checkmark.circle.dotted")
-                .transition(.symbolEffect(.drawOn))
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.green)
-                .frame(width: 26, height: 26)
-                .help("Phone Bluetooth Connected")
-        } else {
-            Image(systemName: "checkmark.circle.dotted")
-                .transition(.opacity)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.green)
-                .frame(width: 26, height: 26)
-                .help("Phone Bluetooth Connected")
-        }
-    }
-
-    /// Boxed quit control at the far right of the title row.
-    var quitButton: some View {
-        Button { NSApp.terminate(nil) } label: {
-            Image(systemName: "power")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(0.07))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08))
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .keyboardShortcut("q", modifiers: .command)
-        .help("Quit")
     }
 
     // MARK: - Tabs

@@ -7,7 +7,7 @@ struct AdbButton: View {
 
     private var iconColor: Color {
         if model.isAdbConnected { return .green }
-        if model.adbState.isSupported { return .accentColor }
+        if model.adbState.isSupported { return .green }
         return .secondary.opacity(0.65)
     }
 
@@ -26,6 +26,7 @@ struct AdbButton: View {
                 if model.isAdbConnecting {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(iconColor)
                 } else {
                     AdbIconShape()
                         .fill(iconColor, style: FillStyle(eoFill: true))
@@ -33,6 +34,14 @@ struct AdbButton: View {
                 }
             }
             .frame(width: 26, height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(iconColor.opacity(0.10))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(iconColor.opacity(0.24))
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -104,61 +113,111 @@ struct AdbButton: View {
     private var actionRow: some View {
         if model.isAdbConnected {
             HStack(spacing: 6) {
-                if model.endpoint?.hasAdb == true {
-                    Button("Copy") {
-                        model.copyAddress()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-                Spacer(minLength: 0)
                 Button("Disconnect") {
                     model.adbDisconnect()
                     showInfo = false
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
+                .buttonStyle(FlowActionButtonStyle(tint: .red))
+                .frame(maxWidth: .infinity)
             }
         } else if model.isAdbConnecting {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Connecting…")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            Button {} label: {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                    Text("Connecting…")
+                        .contentTransition(.numericText())
+                }
             }
+            .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: true))
+            .frame(maxWidth: .infinity)
+            .disabled(true)
         } else if model.isGattConnected && model.adbState.isSupported {
-            HStack {
-                Spacer(minLength: 0)
-                Button("Connect") {
-                    if model.endpoint?.hasAdb == true {
-                        model.adbConnect()
-                    } else {
-                        model.enableAdb()
-                    }
+            Button("Connect") {
+                if model.endpoint?.hasAdb == true {
+                    model.adbConnect()
+                } else {
+                    model.enableAdb()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
+            .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: model.isAdbConnecting))
+            .frame(maxWidth: .infinity)
         } else if model.isGattConnected {
-            HStack {
-                Spacer(minLength: 0)
-                Button("Refresh") {
-                    model.refreshAdb()
+            Button {
+                model.refreshAdb()
+            } label: {
+                if model.isAdbRefreshing {
+                    HStack(spacing: 7) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                        Text("Refreshing…")
+                    }
+                } else {
+                    Text("Refresh")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
+            .buttonStyle(FlowActionButtonStyle(tint: .secondary, isLoading: model.isAdbRefreshing))
+            .frame(maxWidth: .infinity)
+            .disabled(model.isAdbRefreshing)
         } else {
-            HStack {
-                Spacer(minLength: 0)
-                Button(model.isProbing ? "Cancel Scan" : "Scan Phone") {
-                    model.toggleProbe()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+            Button(model.isProbing ? "Cancel Scan" : "Scan Phone") {
+                model.toggleProbe()
             }
+            .buttonStyle(FlowActionButtonStyle(
+                tint: model.isProbing ? .secondary : .accentColor,
+                isLoading: model.isProbing
+            ))
+            .frame(maxWidth: .infinity)
         }
+    }
+}
+
+struct FlowActionButtonStyle: ButtonStyle {
+    let tint: Color
+    var isLoading = false
+    var isLarge = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(tint.opacity(configuration.isPressed ? 0.78 : 0.92))
+
+            if isLoading {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                    let x = timeline.date.timeIntervalSinceReferenceDate
+                    let travel = ((x.truncatingRemainder(dividingBy: 2.4) / 2.4) * 2.4) - 0.8
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, .white.opacity(0.38), .clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 28)
+                        .rotationEffect(.degrees(12))
+                        .offset(x: travel * 70)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+
+            configuration.label
+                .font(.system(size: isLarge ? 12 : 11, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(height: isLarge ? 42 : 28)
+        .scaleEffect(configuration.isPressed ? 0.975 : 1)
+        .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(.white.opacity(configuration.isPressed ? 0.42 : 0.18))
+        )
+        .shadow(
+            color: tint.opacity(configuration.isPressed ? 0.12 : 0.18),
+            radius: configuration.isPressed ? 2 : 5,
+            y: 2
+        )
     }
 }

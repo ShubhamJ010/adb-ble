@@ -67,6 +67,8 @@ final class AppModel {
     var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
+    var isAdbRefreshing = false
+    var adbRefreshTimeoutWork: DispatchWorkItem?
     var rssi: Int?
     var lastSync: Date?
     var errorText: String?

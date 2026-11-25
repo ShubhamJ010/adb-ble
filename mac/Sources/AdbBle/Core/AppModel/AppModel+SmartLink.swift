@@ -141,6 +141,11 @@ extension AppModel {
     func handleGattStatus(_ connected: Bool) {
         let wasConnected = isGattConnected
         isGattConnected = connected
+        if !connected {
+            adbRefreshTimeoutWork?.cancel()
+            adbRefreshTimeoutWork = nil
+            isAdbRefreshing = false
+        }
         // Log the transition only once, not on every repeated status callback.
         if connected, !wasConnected, isRefreshing {
             appendLog("link up · reading history…")
