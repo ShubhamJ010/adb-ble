@@ -108,6 +108,26 @@ struct HeaderStatusControls: View {
                         valueColor: battery <= 20 ? .orange : .primary
                     )
                 }
+                gattInfoRow(
+                    label: "Radio",
+                    value: model.bluetoothText,
+                    valueColor: model.bluetoothOK ? .green : .orange
+                )
+                HStack {
+                    Text("Last Sync")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    if let lastSync = model.lastSync {
+                        Text(lastSync, format: .dateTime.hour().minute().second())
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                    } else {
+                        Text("Never")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(10)
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))

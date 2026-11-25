@@ -13,7 +13,6 @@ extension MenuBarView {
                 alertsCategory
                 clipboardCategory
                 systemCategory
-                statusCategory
             }
             .toggleStyle(.switch)
         }
@@ -181,40 +180,16 @@ extension MenuBarView {
                         }
                         .padding(.top, 2)
 
-                        ForEach(model.topApps) { app in
-                            HStack(spacing: 6) {
-                                AppIconBadge(appHash: app.hash, epoch: model.iconCacheEpoch, size: 18)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(app.label)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .lineLimit(1)
-                                    if let sub = topAppSubtitle(app) {
-                                        Text(sub)
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                Picker("", selection: Binding(
-                                    get: { model.sound(forPkg: app.pkg) },
-                                    set: { model.setSound($0, forPkg: app.pkg) }
-                                )) {
-                                    ForEach(NotifSound.allCases) { s in
-                                        Text(s.rawValue).tag(s)
-                                    }
-                                }
-                                .labelsHidden()
-                                .controlSize(.mini)
-                                .frame(width: 78)
+                        ForwardedAppsList(model: model)
 
-                                Toggle("", isOn: Binding(
-                                    get: { app.enabled },
-                                    set: { _ in model.toggleTopApp(app) }
-                                ))
-                                .labelsHidden()
-                                .controlSize(.mini)
-                            }
-                            .padding(.vertical, 2)
+                        if !disabledTopApps.isEmpty {
+                            SettingDivider()
+
+                            HiddenAppsSection(
+                                apps: disabledTopApps,
+                                epoch: model.iconCacheEpoch,
+                                onToggle: { model.toggleTopApp($0) }
+                            )
                         }
                     }
                 }
@@ -223,15 +198,9 @@ extension MenuBarView {
     }
 
 
-    func topAppSubtitle(_ app: TopAppInfo) -> String? {
-        let ix = app.interactions > 0 ? "\(app.interactions) interaction\(app.interactions == 1 ? "" : "s")" : nil
-        let mins = app.foregroundMinutes > 0 ? "\(app.foregroundMinutes)m" : nil
-        switch (ix, mins) {
-        case (let i?, let m?): return "\(i) · \(m)"
-        case (let i?, nil): return i
-        case (nil, let m?): return "\(m) / wk"
-        case (nil, nil): return nil
-        }
+    /// Apps toggled off in the forwarded-apps list; shown in the collapsed tray.
+    var disabledTopApps: [TopAppInfo] {
+        model.topApps.filter { !$0.enabled }
     }
 
 
@@ -348,67 +317,4 @@ extension MenuBarView {
         }
     }
 
-
-    var statusCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "STATUS", icon: "waveform.path.ecg")
-            SettingCard {
-                HStack(spacing: 5) {
-                    Text("Bluetooth Radio")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "State of your Mac's Bluetooth adapter.")
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.bluetoothOK ? Color.green : Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(model.bluetoothText)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-
-                SettingDivider()
-
-                HStack(spacing: 5) {
-                    Text("Bluetooth Link")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy connection state with the phone.")
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.isGattConnected ? Color.green : Color.secondary)
-                            .frame(width: 6, height: 6)
-                        Text(model.isGattConnected ? "Connected" : "Disconnected")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-
-                SettingDivider()
-
-                HStack(spacing: 5) {
-                    Text("Last Sync")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "Timestamp of the last successful Bluetooth handshake or sync.")
-                    Spacer()
-                    if let lastSync = model.lastSync {
-                        Text(lastSync, format: .dateTime.hour().minute().second())
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Never")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-            }
-        }
-    }
 }

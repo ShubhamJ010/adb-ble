@@ -7,7 +7,6 @@ struct AdbButton: View {
 
     private var iconColor: Color {
         if model.isAdbConnected { return .green }
-        if model.adbState.isSupported { return .green }
         return .secondary.opacity(0.65)
     }
 
