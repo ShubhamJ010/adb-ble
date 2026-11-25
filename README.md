@@ -172,7 +172,7 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 ## Build & Install
 
 ### Requirements
-- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`).
+- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`), plus optional Xcode (`actool`) to recompile `AppIcon.icon` (falls back to `AppIcon.icns`).
 - **Android**: Android SDK (`build-tools`, `platforms`), Shizuku installed on test device.
 
 ### 1. Build Both Targets

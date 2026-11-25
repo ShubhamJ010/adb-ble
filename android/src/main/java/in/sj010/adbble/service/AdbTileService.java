@@ -102,7 +102,7 @@ public class AdbTileService extends TileService {
 
         int port = service.getCurrentPort();
         boolean adbListening = service.isAdbWifiActive() && port > 0;
-        boolean adbConnected = service.isMacAdbConnected() && adbListening;
+        boolean adbConnected = service.isAdbConnected();
 
         if (adbConnected) {
             updateTile(Tile.STATE_ACTIVE, label, "ADB connected · :" + port, true);

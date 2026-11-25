@@ -481,7 +481,7 @@ public class AdbPortService extends Service {
         String statusText;
         int priority = Notification.PRIORITY_MIN;
 
-        boolean adbConnected = btEnabled && isMacAdbConnected && isAdbWifiActive && currentPort > 0;
+        boolean adbConnected = btEnabled && isAdbConnected();
         int smallIcon = adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only;
 
         if (!btEnabled) {
@@ -853,6 +853,11 @@ public class AdbPortService extends Service {
 
     public boolean isMacAdbConnected() {
         return isMacAdbConnected;
+    }
+
+    /** True when wireless ADB is active with a valid port and Mac is connected to it. */
+    public boolean isAdbConnected() {
+        return isMacAdbConnected && isAdbWifiActive && currentPort > 0;
     }
 
     /** Mac's advertised computer name, or null before the first probe. */

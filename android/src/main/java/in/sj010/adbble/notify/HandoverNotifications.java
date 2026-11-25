@@ -138,7 +138,7 @@ public final class HandoverNotifications {
             builder.setContentIntent(pi);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
                 builder.addAction(new Notification.Action.Builder(
-                        R.drawable.ic_adb, "Open", pi).build());
+                        R.drawable.ic_ble_only, "Open", pi).build());
             }
         } else {
             Intent share = new Intent(Intent.ACTION_SEND);
@@ -219,7 +219,7 @@ public final class HandoverNotifications {
         PendingIntent savePending = PendingIntent.getBroadcast(context, 102, saveIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             builder.addAction(new Notification.Action.Builder(
-                    R.drawable.ic_adb, "Save to Downloads", savePending).build());
+                    R.drawable.ic_ble_only, "Save to Downloads", savePending).build());
         }
 
         // Action 2: "Share"
@@ -232,7 +232,7 @@ public final class HandoverNotifications {
         PendingIntent sharePending = PendingIntent.getActivity(context, 103, chooser, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             builder.addAction(new Notification.Action.Builder(
-                    R.drawable.ic_adb, "Share", sharePending).build());
+                    R.drawable.ic_ble_only, "Share", sharePending).build());
         }
 
         try {
