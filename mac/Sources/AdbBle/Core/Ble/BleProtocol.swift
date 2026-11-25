@@ -32,4 +32,9 @@ enum BleProtocol {
     static let charNotifForward = CBUUID(string: "ADBB0000-CB06-4400-8000-ADB0CB000001")
     /// Device telemetry characteristic (Read, Notify).
     static let charTelemetry    = CBUUID(string: "ADBB0000-CB07-4400-8000-ADB0CB000001")
+
+    // MARK: - CB06 Command Opcodes
+
+    /// Mac sends its computer name once per GATT connection after discovery.
+    static let notifOpMacName: UInt8 = 0x17
 }

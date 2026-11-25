@@ -107,6 +107,8 @@ final class BleHandshake: NSObject {
     private(set) var isNotifForwardSubscribed = false
     /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
     private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
+    /// Name handshake is per connection, not per characteristic discovery.
+    private var didSendMacName = false
     /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
     private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
     /// Automatically connects to phone GATT server when discovered
@@ -260,6 +262,7 @@ final class BleHandshake: NSObject {
         charImage = nil
         charNotif = nil
         charTelemetry = nil
+        didSendMacName = false
         notifChunkBuffers.removeAll()
     }
 
@@ -967,6 +970,13 @@ extension BleHandshake: CBPeripheralDelegate {
         }
 
         cancelConnectionTimeouts()
+        if !didSendMacName, charNotif != nil {
+            didSendMacName = true
+            // Tell the phone which computer is on the other end so its tile and
+            // ongoing card can show the real device name instead of a fallback.
+            let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+            writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
+        }
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()

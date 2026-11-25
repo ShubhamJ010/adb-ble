@@ -2,24 +2,36 @@ package in.sj010.adbble.service;
 
 import in.sj010.adbble.R;
 
+import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.util.Log;
+import android.widget.Toast;
 
 /**
- * Quick Settings tile for Mac BLE link + ADB connection feedback/preview.
- * ADB port resolution and notifications live separately in AdbPortService and AdbPortNotifications.
+ * Quick Settings tile: a glanceable on/off mirror of the Mac connection.
+ *
+ * Label is the Mac computer name when known, otherwise "Mac". The tile is
+ * display-only: it never starts a BLE wake burst, never starts ADB, and never
+ * shows the ADB port. Tap refreshes and confirms state, and is the only
+ * recovery tap when the background job is not running.
  */
 public class AdbTileService extends TileService {
     private static final String TAG = "AdbTileService";
-    private static final String DEFAULT_LABEL = "Mac";
+    private static final String FALLBACK_LABEL = "Mac";
+    private static final long START_TIMEOUT_MS = 3000L;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable startTimeout = this::updateTileState;
 
     public static void requestListeningState(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -34,7 +46,14 @@ public class AdbTileService extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
+        handler.removeCallbacks(startTimeout);
         updateTileState();
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacks(startTimeout);
+        super.onDestroy();
     }
 
     @Override
@@ -43,7 +62,7 @@ public class AdbTileService extends TileService {
 
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
-            updateTile(Tile.STATE_UNAVAILABLE, deviceLabel(), "Bluetooth off");
+            updateTile(Tile.STATE_UNAVAILABLE, linkLabel(), "Bluetooth off", false);
             openBluetoothSettings();
             return;
         }
@@ -51,26 +70,19 @@ public class AdbTileService extends TileService {
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
             Intent intent = new Intent(this, AdbPortService.class);
-            intent.setAction("BURST");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent);
             } else {
                 startService(intent);
             }
-            updateTile(Tile.STATE_ACTIVE, deviceLabel(), "Starting…");
+            updateTile(Tile.STATE_INACTIVE, linkLabel(), "Starting…", false);
+            handler.removeCallbacks(startTimeout);
+            handler.postDelayed(startTimeout, START_TIMEOUT_MS);
             return;
         }
 
-        if (!service.isGattAlive()) {
-            service.reinitBleStack();
-        }
-        if (!service.isMacConnected()) {
-            updateTile(Tile.STATE_ACTIVE, deviceLabel(), "Waking Mac");
-            service.burstBeaconNow();
-            service.refreshEndpointAsync(false, true);
-        } else {
-            updateTileState();
-        }
+        updateTileState();
+        Toast.makeText(this, statusText(service), Toast.LENGTH_SHORT).show();
     }
 
     private void openBluetoothSettings() {
@@ -78,8 +90,8 @@ public class AdbTileService extends TileService {
         btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
-                        this, 0, btIntent, android.app.PendingIntent.FLAG_IMMUTABLE);
+                PendingIntent pi = PendingIntent.getActivity(
+                        this, 0, btIntent, PendingIntent.FLAG_IMMUTABLE);
                 startActivityAndCollapse(pi);
             } else {
                 startActivityAndCollapse(btIntent);
@@ -88,57 +100,41 @@ public class AdbTileService extends TileService {
     }
 
     private void updateTileState() {
-        String label = deviceLabel();
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
-            updateTile(Tile.STATE_UNAVAILABLE, label, "Bluetooth off");
+            updateTile(Tile.STATE_UNAVAILABLE, linkLabel(), "Bluetooth off", false);
             return;
         }
 
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
-            updateTile(Tile.STATE_INACTIVE, label, "Tap to start");
+            updateTile(Tile.STATE_INACTIVE, linkLabel(), "Tap to start", false);
             return;
         }
 
-        int port = service.getCurrentPort();
-        boolean adbListening = service.isAdbWifiActive() && port > 0;
-        boolean adbConnected = service.isAdbConnected();
-
-        if (adbConnected) {
-            updateTile(Tile.STATE_ACTIVE, label, "ADB connected · :" + port, true);
-            return;
-        }
-
-        if (service.isMacConnected()) {
-            String sub = adbListening ? "BLE · ADB :" + port : "BLE connected";
-            updateTile(Tile.STATE_ACTIVE, label, sub);
-            return;
-        }
-
-        if (service.isBeaconBursting()) {
-            updateTile(Tile.STATE_ACTIVE, label, "Waking Mac");
-        } else if (adbListening) {
-            updateTile(Tile.STATE_INACTIVE, label, "ADB ready · :" + port);
-        } else if (service.hasMacConnectedOnce() && service.hasStagedHandoverClip()) {
-            updateTile(Tile.STATE_ACTIVE, label, "Asleep · Clip ready");
-        } else {
-            updateTile(Tile.STATE_INACTIVE, label, "Tap to link Mac");
-        }
+        String status = statusText(service);
+        updateTile(service.isMacConnected() ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE,
+                linkLabel(service), status, service.isAdbConnected());
     }
 
-    private String deviceLabel() {
-        AdbPortService service = AdbPortService.getInstance();
+    private String linkLabel() {
+        return linkLabel(AdbPortService.getInstance());
+    }
+
+    private String linkLabel(AdbPortService service) {
         String name = service != null ? service.getMacDeviceName() : null;
-        if (name == null || name.trim().isEmpty()) return DEFAULT_LABEL;
-        return name.length() > 24 ? name.substring(0, 23) + "…" : name;
+        if (name == null || name.trim().isEmpty()) return FALLBACK_LABEL;
+        String trimmed = name.trim();
+        return trimmed.length() > 20 ? trimmed.substring(0, 19) + "…" : trimmed;
     }
 
-    private void updateTile(int state, String label, String subtitle) {
-        updateTile(state, label, subtitle, false);
+    private String statusText(AdbPortService service) {
+        if (service.isAdbConnected()) return "Connected · ADB";
+        if (service.isMacConnected()) return "Connected";
+        return "Not connected";
     }
 
-    private void updateTile(int state, String label, String subtitle, boolean adbConnected) {
+    private void updateTile(int state, String label, String subtitle, boolean adbIcon) {
         Tile tile = getQsTile();
         if (tile == null) return;
 
@@ -150,8 +146,8 @@ public class AdbTileService extends TileService {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             tile.setStateDescription(subtitle);
         }
-        tile.setIcon(Icon.createWithResource(this, adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only));
+        tile.setIcon(Icon.createWithResource(this, adbIcon ? R.drawable.ic_adb : R.drawable.ic_ble_only));
         tile.updateTile();
-        Log.d(TAG, "tile updated: state=" + state + " sub=" + subtitle + " adb=" + adbConnected);
+        Log.d(TAG, "tile updated: label=" + label + " state=" + state + " sub=" + subtitle + " adb=" + adbIcon);
     }
 }

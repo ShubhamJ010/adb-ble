@@ -107,8 +107,9 @@ graph TD
 | **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long writes assembled per device. Triggers handover notification on disconnect. |
 | **ADB Control** | Bidirectional | `ADBB0000-CB04-4400-8000-ADB0CB000001` | Byte command / result | Mac writes `0x01` (Request ADB) or `0x02` (Stop ADB). Phone notifies `[status (1B)][port (2B BE)]` (`0x01`=OK, `0x02`=No Shizuku, `0x03`=Error). |
 | **Image Sync** | Bidirectional | `ADBB0000-CB05-4400-8000-ADB0CB000001` | Binary frame / opcodes | Phone notifies `0x01` + `[port (2B BE)][size (4B BE)][sha256 (32B)]` for `GET /clip/image`, or `0x03` + `[port (2B BE)]` after Mac writes `0x02` to push via `POST /clip/image`. Mac writes `[0x04, 0\|1]` (Auto-Sync Screenshots) and `[0x05, 0\|1]` (Sync Clipboard Images). |
+| **Mac Name** | Mac -> Phone | `ADBB0000-CB06-4400-8000-ADB0CB000001` opcode `0x17` | CBOR map `{"name": "<computer name>"}` | Sent once per GATT connection after characteristic discovery. Phone uses it for the quick tile label and ongoing notification title. |
 
-All five characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`. Large image binaries never traverse BLE GATT — `CB05` carries compact metadata while pixels stream over raw LAN HTTP (`ClipImageServer`, capped at 12 MB) with automatic `adb forward` fallback.
+All seven characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`. Large image binaries never traverse BLE GATT — `CB05` carries compact metadata while pixels stream over raw LAN HTTP (`ClipImageServer`, capped at 12 MB) with automatic `adb forward` fallback.
 
 Circular sync loops are prevented through in-memory deduplication (text values + SHA-256 image digests) on both platforms.
 

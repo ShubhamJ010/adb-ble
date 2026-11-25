@@ -45,7 +45,6 @@ public class BleAdbServer {
     private boolean isBursting = false;
     private boolean passiveWanted = false;
     private Runnable stopBurstRunnable;
-    private Runnable taperBurstRunnable;
 
     public BleAdbServer(Context context) {
         this.context = context;
@@ -98,8 +97,9 @@ public class BleAdbServer {
     }
 
     /**
-     * Broadcasts an elevated-rate beacon burst for durationMs, then falls back to
-     * passive low-power advertising if still wanted, or stops.
+     * Broadcasts a balanced-rate beacon burst for durationMs, then falls back to
+     * passive low-power advertising if still wanted, or stops. No low-latency
+     * (100 ms) mode is used anywhere.
      */
     public synchronized void burstAdvertise(long durationMs) {
         BluetoothAdapter adapter = getAdapter();
@@ -115,30 +115,15 @@ public class BleAdbServer {
         isBursting = true;
         byte[] payload = buildPayload(currentIp, currentPort);
         startAdvertiseWithSettings(
-                AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY,
+                AdvertiseSettings.ADVERTISE_MODE_BALANCED,
                 AdvertiseSettings.ADVERTISE_TX_POWER_HIGH,
                 payload
         );
         Log.i(TAG, "BLE burst advertising started for " + currentIp + ":" + currentPort + " (" + durationMs + "ms)");
 
-        if (durationMs > 1500) {
-            taperBurstRunnable = () -> {
-                synchronized (BleAdbServer.this) {
-                    if (!isBursting) return;
-                    startAdvertiseWithSettings(
-                            AdvertiseSettings.ADVERTISE_MODE_BALANCED,
-                            AdvertiseSettings.ADVERTISE_TX_POWER_HIGH,
-                            buildPayload(currentIp, currentPort)
-                    );
-                }
-            };
-            handler.postDelayed(taperBurstRunnable, 1500);
-        }
-
         stopBurstRunnable = () -> {
             synchronized (BleAdbServer.this) {
                 isBursting = false;
-                taperBurstRunnable = null;
                 stopBurstRunnable = null;
                 if (passiveWanted) {
                     stopAdvertiserLocked();
@@ -158,10 +143,6 @@ public class BleAdbServer {
         if (stopBurstRunnable != null) {
             handler.removeCallbacks(stopBurstRunnable);
             stopBurstRunnable = null;
-        }
-        if (taperBurstRunnable != null) {
-            handler.removeCallbacks(taperBurstRunnable);
-            taperBurstRunnable = null;
         }
     }
 
@@ -215,10 +196,6 @@ public class BleAdbServer {
 
     public synchronized boolean isAdvertising() {
         return isAdvertising;
-    }
-
-    public synchronized boolean isBursting() {
-        return isBursting;
     }
 
     /**
