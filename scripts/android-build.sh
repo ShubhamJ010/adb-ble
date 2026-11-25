@@ -43,9 +43,13 @@ done
 echo "☕ [3/5] compile Java"
 CP="$PLATFORM:$LIBS/annotation-1.3.0.jar:$OUT/gen"
 for jar in "$OUT"/unpacked_libs/*/classes.jar; do CP="$CP:$jar"; done
+SOURCES=()
+while IFS= read -r f; do
+  SOURCES+=("$f")
+done < <(find "$ANDROID/src/main/java" -name '*.java' | sort)
 javac -cp "$CP" -d "$OUT/obj" \
   "$OUT/gen/in/sj010/adbble/R.java" \
-  "$ANDROID"/src/main/java/in/sj010/adbble/*.java
+  "${SOURCES[@]}"
 
 echo "📦 [4/5] dex (d8: $CONFIG)"
 DEX_INPUT=()

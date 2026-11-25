@@ -35,9 +35,14 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round">
 
+        <!-- Shizuku discovery: without this Shizuku v11+ never lists the app for authorization -->
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
         <!-- Boot Receiver for Headless Auto-Start (Zero UI) -->
         <receiver
-            android:name=".BootReceiver"
+            android:name=".receiver.BootReceiver"
             android:exported="true"
             android:directBootAware="true">
             <intent-filter>
@@ -50,14 +55,14 @@
         <!-- Foreground Service (Silent notification) -->
         <!-- Exported so the documented `am start-foreground-service` bootstrap works. -->
         <service
-            android:name=".AdbPortService"
+            android:name=".service.AdbPortService"
             android:label="ADB BLE Service"
             android:foregroundServiceType="connectedDevice"
             android:exported="true" />
 
         <!-- Notification Listener Service for Top-5 App Forwarding, Inline Reply & Media -->
         <service
-            android:name=".NotificationForwarder"
+            android:name=".notify.NotificationForwarder"
             android:label="ADB BLE Notification Bridge"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="true">
@@ -68,7 +73,7 @@
 
         <!-- Quick Settings Tile -->
         <service
-            android:name=".AdbTileService"
+            android:name=".service.AdbTileService"
             android:label="@string/tile_name"
             android:icon="@drawable/ic_adb"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
@@ -80,7 +85,7 @@
 
         <!-- Broadcast receiver for force-stop & restart (in-app only) -->
         <receiver
-            android:name=".RestartReceiver"
+            android:name=".receiver.RestartReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="in.sj010.adbble.FORCE_STOP_RESTART" />
@@ -90,7 +95,7 @@
 
         <!-- Image Save to Downloads Receiver -->
         <receiver
-            android:name=".SaveImageReceiver"
+            android:name=".receiver.SaveImageReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="in.sj010.adbble.SAVE_IMAGE_DOWNLOAD" />
@@ -99,7 +104,7 @@
 
         <!-- Image Clip File Provider for sharing/pasting images -->
         <provider
-            android:name=".ClipFileProvider"
+            android:name=".provider.ClipFileProvider"
             android:authorities="in.sj010.adbble.clipfiles"
             android:exported="false"
             android:grantUriPermissions="true" />

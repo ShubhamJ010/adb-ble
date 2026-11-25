@@ -126,17 +126,16 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 │   ├── libs/               # Shizuku runtime dependencies
 │   └── src/main/           # Manifest, Java source, resources
 │       └── java/in/sj010/adbble/
-│           ├── AdbPortService.java       # Silent foreground daemon & rich notifications
-│           ├── AdbTileService.java       # Quick Settings tile (shows port)
-│           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00, CB01–CB05)
-│           ├── ClipFileProvider.java     # ContentProvider (in.sj010.adbble.clipfiles)
-│           ├── ClipImageServer.java      # Bounded HTTP image server (POST/GET /clip/image)
-│           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
-│           ├── ClipboardMonitor.java     # Shizuku clipboard & OEM screenshot monitor
-│           ├── BootReceiver.java         # Headless boot autostart receiver
-│           ├── RestartReceiver.java      # Force-stop & restart broadcast receiver
-│           └── SaveImageReceiver.java    # Saves synced images to MediaStore Downloads
+│           ├── service/       # AdbPortService (silent daemon), AdbTileService (QS tile)
+│           ├── ble/           # BleAdbServer (beacon), BleClipboardServer (GATT ADBB…CB00–CB05)
+│           ├── clipboard/     # ClipboardHistory (10-item ring), ClipboardMonitor
+│           ├── transfer/      # HTTP/L2CAP asset servers, NotifAssets, HttpAuth, LanAddress
+│           ├── notify/        # NotificationForwarder, handover banners, notification meta
+│           ├── adb/           # AdbWifi (Shizuku wireless ADB bridge)
+│           ├── usage/         # UsageTracker (top-app ranking)
+│           ├── protocol/      # CborCodec
+│           ├── provider/      # ClipFileProvider (in.sj010.adbble.clipfiles)
+│           └── receiver/      # Boot, Restart & SaveImage (MediaStore Downloads) receivers
 ├── mac/                    # macOS SwiftUI menubar application
 │   ├── Package.swift       # Swift package manifest
 │   ├── Resources/          # Info.plist bundle config & AppIcon.icns
@@ -192,15 +191,15 @@ adb shell "pm grant in.sj010.adbble android.permission.POST_NOTIFICATIONS"
 adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"   # Required on Android 13+ for screenshot auto-sync
 
 # 3. (Optional) Enable Shizuku for Enhanced wireless ADB
-# Terminal method (zero UI):
-adb shell "pm grant in.sj010.adbble moe.shizuku.manager.permission.API_V23"
-# Or in Phone UI: Open Shizuku App -> Authorized Applications -> Toggle "ADB BLE" ON.
+# Shizuku v11+ keeps its own per-app grant, so `pm grant ...API_V23` does NOT authorize the app.
+# Phone UI: Open Shizuku -> Authorized applications -> Toggle "ADB BLE" ON.
+# Zero-UI: add the ADB BLE Quick Settings tile and tap it once — the Shizuku prompt appears.
 
 # 4. Start the background service (first install bootstrap)
-adb shell "am start-foreground-service in.sj010.adbble/.AdbPortService"
+adb shell "am start-foreground-service in.sj010.adbble/.service.AdbPortService"
 
 # 5. Optional: Add Quick Settings tile to status bar
-adb shell "cmd statusbar add-tile in.sj010.adbble/.AdbTileService"
+adb shell "cmd statusbar add-tile in.sj010.adbble/.service.AdbTileService"
 
 # 6. Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
 adb shell settings put secure clipboard_show_access_notifications 0

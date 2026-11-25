@@ -1,0 +1,240 @@
+package in.sj010.adbble.transfer;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Single source of truth for the `/app/*` asset routes (app icons, sprite bundles,
+ * notification images, contact photos, album art). Both the LAN HTTP server and
+ * the BLE L2CAP fallback resolve the same paths here, so the wire contract is
+ * defined once.
+ */
+public final class AssetStore {
+    private static final String TAG = "AssetStore";
+    private static final int MAX_ICONS_PER_BUNDLE = 10;
+    private static final int ICON_SIZE_PX = 128;
+
+    public static final class Asset {
+        public final String mimeType;
+        public final byte[] bytes;
+
+        Asset(String mimeType, byte[] bytes) {
+            this.mimeType = mimeType;
+            this.bytes = bytes;
+        }
+    }
+
+    public static final class AppIconData {
+        public final byte[] png;
+        public final String label;
+        public final long versionCode;
+
+        AppIconData(byte[] png, String label, long versionCode) {
+            this.png = png;
+            this.label = label;
+            this.versionCode = versionCode;
+        }
+    }
+
+    private final Context context;
+    /** Small bounded cache: icons are requested repeatedly for the same top apps. */
+    private final Map<String, AppIconData> iconCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, AppIconData>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, AppIconData> eldest) {
+                    return size() > 24;
+                }
+            }
+    );
+
+    public AssetStore(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    /** Resolves an `/app/*` request path, or null when unknown/missing. */
+    public Asset resolve(String path) {
+        if (path == null) return null;
+        try {
+            if (path.startsWith("/app/icons")) return iconsBundle(path);
+            if (path.startsWith("/app/icon")) return singleIcon(path);
+            if (path.startsWith("/app/notif-image")) {
+                return cachedFile(path, "key", "notif_images", ".png", "image/png");
+            }
+            if (path.startsWith("/app/contact-photo")) {
+                return cachedFile(path, "hash", "contact_photos", ".png", "image/png");
+            }
+            if (path.startsWith("/app/album-art")) {
+                return cachedFile(path, "hash", "album_art", ".jpg", "image/jpeg");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "asset resolve failed for " + path, t);
+        }
+        return null;
+    }
+
+    /** HTTP adapter: writes the resolved asset or a 404 onto the response. */
+    public void serve(String path, MiniHttpServer.Request request, MiniHttpServer.Response response)
+            throws Exception {
+        Asset asset = resolve(path);
+        if (asset == null) {
+            response.sendText(404, "Not Found", "Not found\n");
+            return;
+        }
+        response.send(200, "OK", asset.mimeType, asset.bytes);
+    }
+
+    private Asset iconsBundle(String path) {
+        String pkgsParam = queryParam(path, "pkgs");
+        if (pkgsParam == null || pkgsParam.isEmpty()) return null;
+        return new Asset("application/octet-stream",
+                buildIconSpriteBundle(pkgsParam.split(",")));
+    }
+
+    private Asset singleIcon(String path) {
+        String pkg = queryParam(path, "pkg");
+        if (pkg == null || pkg.isEmpty()) return null;
+        AppIconData icon = extractAppIcon(pkg);
+        return icon != null ? new Asset("image/png", icon.png) : null;
+    }
+
+    private Asset cachedFile(String path, String param, String subDir, String ext, String mime) {
+        String key = safeKey(queryParam(path, param));
+        if (key == null) return null;
+        File file = new File(new File(context.getCacheDir(), subDir), key + ext);
+        if (!file.exists()) return null;
+        try {
+            return new Asset(mime, readFileBytes(file));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Rejects path traversal and separators coming off the wire. */
+    public static String safeKey(String raw) {
+        if (raw == null || raw.isEmpty() || raw.contains("..") || raw.contains("/")) return null;
+        return raw;
+    }
+
+    private static String queryParam(String path, String name) {
+        int q = path.indexOf('?');
+        if (q < 0) return null;
+        for (String pair : path.substring(q + 1).split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            if (!name.equals(pair.substring(0, eq))) continue;
+            String raw = pair.substring(eq + 1);
+            try {
+                return java.net.URLDecoder.decode(raw,
+                        java.nio.charset.StandardCharsets.UTF_8.name());
+            } catch (Exception e) {
+                return raw;
+            }
+        }
+        return null;
+    }
+
+    /** Renders an Android app icon (adaptive or legacy) into a 128x128 PNG. */
+    public AppIconData extractAppIcon(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        AppIconData cached = iconCache.get(pkg);
+        if (cached != null) return cached;
+        try {
+            PackageManager pm = context.getPackageManager();
+            PackageInfo pi = pm.getPackageInfo(pkg, 0);
+            long ver = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pi.getLongVersionCode() : pi.versionCode;
+            String label = pkg;
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai != null) {
+                CharSequence cs = pm.getApplicationLabel(ai);
+                if (cs != null && cs.length() > 0) label = cs.toString();
+            }
+            Drawable d = pm.getApplicationIcon(pkg);
+            Bitmap bmp = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX);
+            d.draw(canvas);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+            AppIconData icon = new AppIconData(baos.toByteArray(), label, ver);
+            iconCache.put(pkg, icon);
+            return icon;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Packs multiple app icons into one sprite bundle:
+     * [magic:"ICNB" 4B][count:2B BE] ([pkgLen:1B][pkg UTF-8][ver:4B BE][pngLen:4B BE][png])*
+     */
+    public byte[] buildIconSpriteBundle(String[] pkgs) {
+        try {
+            ByteArrayOutputStream entries = new ByteArrayOutputStream();
+            int count = 0;
+            for (String raw : pkgs) {
+                String pkg = raw == null ? "" : raw.trim();
+                if (pkg.isEmpty()) continue;
+                AppIconData icon = extractAppIcon(pkg);
+                if (icon == null) continue;
+                byte[] pkgBytes = pkg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                if (pkgBytes.length > 255) continue;
+                entries.write(pkgBytes.length & 0xFF);
+                entries.write(pkgBytes);
+                writeInt(entries, (int) icon.versionCode);
+                writeInt(entries, icon.png.length);
+                entries.write(icon.png);
+                if (++count >= MAX_ICONS_PER_BUNDLE) break;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(6 + entries.size());
+            out.write('I');
+            out.write('C');
+            out.write('N');
+            out.write('B');
+            out.write((count >>> 8) & 0xFF);
+            out.write(count & 0xFF);
+            entries.writeTo(out);
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return new byte[]{'I', 'C', 'N', 'B', 0, 0};
+        }
+    }
+
+    private static void writeInt(ByteArrayOutputStream out, int value) {
+        out.write((value >>> 24) & 0xFF);
+        out.write((value >>> 16) & 0xFF);
+        out.write((value >>> 8) & 0xFF);
+        out.write(value & 0xFF);
+    }
+
+    public static byte[] readFileBytes(File f) throws Exception {
+        byte[] buf = new byte[(int) f.length()];
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int off = 0;
+            while (off < buf.length) {
+                int read = fis.read(buf, off, buf.length - off);
+                if (read <= 0) break;
+                off += read;
+            }
+        }
+        return buf;
+    }
+
+    public void clearIconCache() {
+        iconCache.clear();
+    }
+}

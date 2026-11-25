@@ -1,0 +1,710 @@
+import AppKit
+import CoreBluetooth
+import CryptoKit
+import Foundation
+import Observation
+
+extension String {
+    /// The URL when the whole string is a single-token `http(s)` link — the only
+    /// shape the UI treats as a link (openable on the Mac, tappable on the phone).
+    var singleLinkURL: URL? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains(" "), !trimmed.contains("\n"),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
+    }
+}
+
+/// Menu bar state and commands. All access happens on the main thread:
+/// CoreBluetooth callbacks arrive on the main queue, and SwiftUI invokes
+/// the views on it.
+@Observable
+final class AppModel {
+    enum Keys {
+        static let autoConnect = "autoConnect"
+        static let autoGattConnect = "autoGattConnect"
+        static let timeout = "timeout"
+        static let smartAutoSync = "smartAutoSync"
+        /// Older builds stored the always-on toggle separately; kept for migration.
+        static let legacySmartAlwaysOn = "smartAlwaysOn"
+        static let clipboardNotify = "clipboardNotify"
+        static let linkNotify = "linkNotify"
+        static let syncClipboardImages = "syncClipboardImages"
+        static let autoSyncScreenshots = "autoSyncScreenshots"
+        static let filterMacPushes = "filterMacPushes"
+        static let pushedClips = "pushedClips"
+        static let notifForwardEnabled = "notifForwardEnabled"
+        static let screenGateEnabled = "screenGateEnabled"
+        static let dndSyncEnabled = "dndSyncEnabled"
+        static let quietHoursEnabled = "quietHoursEnabled"
+        static let quietStartHour = "quietStartHour"
+        static let quietEndHour = "quietEndHour"
+        static let appSounds = "appSounds"
+        static let notifHistory = "notifHistory"
+        static let topAppLimit = "topAppLimit"
+    }
+
+    // MARK: - Navigation
+
+    var selectedTab: AppTab = .device {
+        didSet {
+            if selectedTab == .alerts {
+                clearMenuBarAlerts()
+            }
+        }
+    }
+
+    // MARK: - Published state: ADB
+
+    var isProbing = false
+    var probeStarted: Date?
+    var endpoint: Endpoint?
+    var deviceName: String?
+    var isAdbConnected = false {
+        didSet { updateMetricsPolling() }
+    }
+    var isAdbConnecting = false
+    var rssi: Int?
+    var lastSync: Date?
+    var errorText: String?
+    var bluetoothState: CBManagerState = .unknown
+    var logs: [LogEntry] = []
+    var launchAtLogin = LaunchAtLogin.isEnabled
+
+    // MARK: - Published state: Clipboard
+
+    var phoneClipboard: String = ""
+    var clipboardHistory: [String] = []
+    var isClipOperating = false
+    var isRefreshing = false
+    var clipSyncCount = 0
+    var isGattConnected = false
+
+    // MARK: - Published state: Image Clipboard
+
+    var phoneClipboardImageURL: URL?
+    var phoneClipboardImageThumbnail: NSImage?
+    var phoneClipboardImageDimensions: CGSize?
+    var phoneClipboardImageSize: Int?
+    var phoneClipboardImageDate: Date?
+    var lastSyncedImageSha256: String?
+    static let maxImageBytes = 12 * 1024 * 1024
+
+    /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and phone
+    /// with intelligent standby and automatic handover on sleep and wake.
+    /// Off by default: Pull / Push stay manual.
+    var isSmartAutoSync: Bool {
+        didSet {
+            defaults.set(isSmartAutoSync, forKey: Keys.smartAutoSync)
+            applySmartSyncState()
+        }
+    }
+
+    /// “Notify Clipboard Changes” — a Mac notification every time the clipboard
+    /// changes on either side.
+    var isClipboardNotifyEnabled: Bool {
+        didSet {
+            defaults.set(isClipboardNotifyEnabled, forKey: Keys.clipboardNotify)
+            updateClipboardWatch()
+        }
+    }
+
+    /// “Notify Shared Links” — a rich Mac notification with domain and Open Link action
+    /// whenever a link is shared. Defaults to ON.
+    var isLinkNotifyEnabled: Bool {
+        didSet {
+            defaults.set(isLinkNotifyEnabled, forKey: Keys.linkNotify)
+            applySmartSyncState()
+        }
+    }
+
+    /// “Sync Clipboard Images” — automatically syncs images copied to clipboard between
+    /// Mac and phone. Defaults to ON.
+    var isSyncClipboardImagesEnabled: Bool {
+        didSet {
+            defaults.set(isSyncClipboardImagesEnabled, forKey: Keys.syncClipboardImages)
+            ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
+            ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
+        }
+    }
+
+    /// “Auto-Sync Screenshots” — watches phone OEM screenshot folders via MediaStore
+    /// and syncs newly captured screenshots without tapping Copy. Off by default.
+    var isAutoSyncScreenshotsEnabled: Bool {
+        didSet {
+            defaults.set(isAutoSyncScreenshotsEnabled, forKey: Keys.autoSyncScreenshots)
+            ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+        }
+    }
+
+    /// The link policy is needed by two-way sync, clip notifications, notif forwarding, and auto GATT connect.
+    var wantsLiveLink: Bool {
+        isSmartAutoSync || isClipboardNotifyEnabled || isLinkNotifyEnabled || isNotifForwardEnabled || autoGattConnect
+    }
+
+    // MARK: - Published state: Phone Notification Forwarding (CB06)
+
+    var isNotifForwardEnabled: Bool {
+        didSet {
+            defaults.set(isNotifForwardEnabled, forKey: Keys.notifForwardEnabled)
+            ble.setNotifForwarding(isNotifForwardEnabled)
+            applySmartSyncState()
+        }
+    }
+
+    var isScreenGateEnabled: Bool {
+        didSet {
+            defaults.set(isScreenGateEnabled, forKey: Keys.screenGateEnabled)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    var isDndSyncEnabled: Bool {
+        didSet {
+            defaults.set(isDndSyncEnabled, forKey: Keys.dndSyncEnabled)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    var isQuietHoursEnabled: Bool {
+        didSet {
+            defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
+            if !isInQuietHours {
+                NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+            }
+        }
+    }
+
+    var quietStartHour: Int {
+        didSet { defaults.set(quietStartHour, forKey: Keys.quietStartHour) }
+    }
+
+    var quietEndHour: Int {
+        didSet { defaults.set(quietEndHour, forKey: Keys.quietEndHour) }
+    }
+
+    var topAppLimit: Int = 5
+    var topApps: [TopAppInfo] = []
+    var notifHistory: [NotifEntry] = []
+    var persistNotifWork: DispatchWorkItem?
+    var notifFilterAppHash: UInt16? = nil
+    var isPhoneScreenOn = false
+    var phoneNotifPermGranted = true
+    var phoneUsagePermGranted = true
+    var phoneHttpPort = 0
+    var phoneL2capPsm = 0
+    var phoneDndFilter = 1
+    var activeCall: PhoneCallState?
+    var mediaState: PhoneMediaState?
+    /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
+    var iconCacheEpoch = 0
+    /// Temporary menubar badge count; auto-clears after 20s or when opening Alerts tab.
+    var menuBarAlertCount = 0
+    var menuBarAlertTask: Task<Void, Never>?
+    var appSounds: [String: String] = [:]
+
+    // MARK: - Published state: Device telemetry
+
+    /// Battery percentage last read from the phone, `nil` before the first read.
+    var batteryPct: Int?
+    /// Whether the phone is charging / plugged in.
+    var isCharging = false
+    /// Current sound profile of the phone.
+    var ringerMode: RingerMode?
+    /// Number of active notifications on the phone.
+    var notificationCount = 0
+    /// A telemetry read is in flight.
+    var isRefreshingMetrics = false
+    /// The clear-notifications call is in flight.
+    var isClearingNotifications = false
+    /// Background poll so the menu-bar readout can't go stale between opens.
+    var metricsPollTask: Task<Void, Never>?
+    var metricsRequestID = 0
+    /// Pasteboard polling for “Notify Clipboard Changes”.
+    var clipboardWatchTask: Task<Void, Never>?
+    var lastMacClipboardChange = NSPasteboard.general.changeCount
+    /// Last clip announced (either side), so a phone copy isn't echoed as a Mac one.
+    var lastNotifiedClip: String?
+
+    // MARK: - Smart link state
+
+    var smartLinkPhase: SmartLinkPhase = .off
+    var nextReconnectAt: Date?
+
+    var backoffStep = 0
+    let backoffDelays: [TimeInterval] = [5, 30]
+    var reconnectWork: DispatchWorkItem?
+    var linkGeneration = 0
+
+    /// Run `adb connect` automatically when the phone replies.
+    var autoConnect: Bool {
+        didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
+    }
+
+    /// Automatically connect to Phone GATT server (CB00) when discovered.
+    var autoGattConnect: Bool {
+        didSet {
+            defaults.set(autoGattConnect, forKey: Keys.autoGattConnect)
+            ble.autoGattConnect = autoGattConnect
+            applySmartSyncState()
+            if autoGattConnect && !isGattConnected {
+                connectGatt()
+            } else if !wantsLiveLink && isGattConnected {
+                ble.disconnectGatt()
+            }
+            appendLog("auto gatt connect \(autoGattConnect ? "on" : "off")")
+        }
+    }
+
+    /// Seconds to wait for the phone's beacon.
+    var timeout: Double {
+        didSet { defaults.set(timeout, forKey: Keys.timeout) }
+    }
+
+    /// Exclude clips pushed from Mac from appearing in phone clipboard history and pull.
+    /// Defaults to true (defaults-on). Can be changed in Settings or via CLI:
+    /// `defaults write in.sj010.adbble.mac filterMacPushes -bool false`
+    var filterMacPushes: Bool {
+        didSet {
+            defaults.set(filterMacPushes, forKey: Keys.filterMacPushes)
+            appendLog("filter mac pushes \(filterMacPushes ? "on" : "off")")
+        }
+    }
+
+    var pushedClipsList: [String] = []
+    var pushedClips: Set<String> = []
+
+    func recordPushedClip(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pushedClips.insert(trimmed)
+        if pushedClipsList.contains(trimmed) {
+            pushedClipsList.removeAll { $0 == trimmed }
+        }
+        pushedClipsList.insert(trimmed, at: 0)
+        if pushedClipsList.count > 50 {
+            let removed = pushedClipsList.removeLast()
+            pushedClips.remove(removed)
+        }
+        defaults.set(pushedClipsList, forKey: Keys.pushedClips)
+    }
+
+    func isMacPushed(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pushedClips.contains(trimmed) { return true }
+
+        // A push can come back clamped by the phone's byte cap. Only then is a
+        // prefix/contains match meaningful, and only for long enough text.
+        guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
+        // Strip only the trailing ellipsis, so ellipses inside the clip survive.
+        let unclipped = trimmed.hasSuffix("…") ? String(trimmed.dropLast()) : String(trimmed.dropLast(3))
+        let clean = unclipped.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count >= 20 else { return false }
+        return pushedClips.contains { $0.hasPrefix(clean) || $0.contains(clean) }
+    }
+
+    // MARK: - Dependencies
+
+    let ble = BleHandshake()
+    let adb: AdbRunning = AdbRunner()
+    let defaults = UserDefaults.standard
+    static let maxLogLines = 25
+
+    init() {
+        defaults.register(defaults: [
+            Keys.filterMacPushes: true,
+            Keys.linkNotify: true,
+            Keys.syncClipboardImages: true,
+            Keys.autoGattConnect: true,
+            Keys.autoConnect: false
+        ])
+        autoConnect = defaults.bool(forKey: Keys.autoConnect)
+        let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
+        autoGattConnect = storedAutoGatt
+        let storedTimeout = defaults.double(forKey: Keys.timeout)
+        timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
+        // The old standalone always-on toggle is folded into Smart Auto Sync.
+        isSmartAutoSync = defaults.bool(forKey: Keys.smartAutoSync)
+            || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
+        isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
+        isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
+        isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
+        isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
+        filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+        isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
+        isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
+        isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true
+        isQuietHoursEnabled = defaults.bool(forKey: Keys.quietHoursEnabled)
+        let qs = defaults.object(forKey: Keys.quietStartHour) as? Int
+        let qe = defaults.object(forKey: Keys.quietEndHour) as? Int
+        quietStartHour = qs ?? 22
+        quietEndHour = qe ?? 7
+        let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
+        topAppLimit = min(12, max(1, storedLimit ?? 5))
+        appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
+        if let histData = defaults.data(forKey: Keys.notifHistory),
+           let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
+            notifHistory = decoded
+        }
+
+        pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
+        pushedClips = Set(pushedClipsList)
+
+        ble.autoGattConnect = storedAutoGatt
+        ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
+        ble.setNotifForwarding(isNotifForwardEnabled)
+
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let val = self.defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+            if val != self.filterMacPushes {
+                self.filterMacPushes = val
+            }
+        }
+
+        ble.onEndpoint = { [weak self] endpoint, rssi, name in
+            self?.handleReply(endpoint, rssi: rssi, name: name)
+        }
+        ble.onTimeout = { [weak self] in
+            self?.handleTimeout()
+        }
+        ble.onStateChange = { [weak self] state in
+            self?.handleBluetoothStateChange(state)
+        }
+        ble.onPhoneClipReceived = { [weak self] text in
+            self?.handlePhoneClipNotify(text)
+        }
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256 in
+            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256)
+        }
+        ble.onMacImageDetected = { [weak self] rawData, mimeType in
+            self?.handleMacImageDetected(rawData, mimeType: mimeType)
+        }
+        ble.onClipPushed = { [weak self] text in
+            self?.recordPushedClip(text)
+        }
+        ble.onGattStatusChange = { [weak self] connected in
+            self?.handleGattStatus(connected)
+        }
+        ble.onLinkLost = { [weak self] in
+            self?.handleLinkLost()
+        }
+        ble.onNotifConfigReceived = { [weak self] dict in
+            self?.handleNotifConfig(dict)
+        }
+        ble.onPhoneNotifReceived = { [weak self] dict in
+            self?.handlePhoneNotif(dict)
+        }
+        ble.onPhoneNotifBatchReceived = { [weak self] arr in
+            for item in arr { self?.handlePhoneNotif(item) }
+        }
+        ble.onPhoneNotifDelta = { [weak self] dict in
+            self?.handlePhoneNotifDelta(dict)
+        }
+        ble.onPhoneNotifRemoved = { [weak self] nk in
+            self?.handlePhoneNotifRemoved(nk)
+        }
+        ble.onPhoneCallState = { [weak self] dict in
+            self?.handlePhoneCallState(dict)
+        }
+        ble.onPhoneMediaState = { [weak self] dict in
+            self?.handlePhoneMediaState(dict)
+        }
+        ble.onPhoneScreenState = { [weak self] on in
+            self?.isPhoneScreenOn = on
+        }
+        ble.onPhoneBatteryAlert = { [weak self] pct, charging in
+            guard let self, self.isNotifForwardEnabled, !charging else { return }
+            NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
+            self.appendLog("phone battery low: \(pct)%")
+        }
+
+        NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
+            self?.replyToNotif(notifKey: nk, text: text)
+        }
+        NotificationForwarder.shared.onMarkReadAction = { [weak self] nk in
+            self?.markNotifRead(notifKey: nk)
+        }
+        NotificationForwarder.shared.onDismissAction = { [weak self] nk in
+            self?.dismissNotif(notifKey: nk)
+        }
+        NotificationForwarder.shared.onCallAction = { [weak self] action in
+            self?.respondToCall(action)
+        }
+
+        ble.prepare()
+
+        // Restore persistent log history from ~/Library/Logs/AdbBle/app.log
+        let historicalLogs = PersistentLogStore.shared.loadRecentEntries(limit: Self.maxLogLines)
+        if !historicalLogs.isEmpty {
+            self.logs = historicalLogs
+        }
+
+        appendLog("ready")
+
+        observeSystemWake()
+        updateClipboardWatch()
+        applySmartSyncState()
+
+        if !CommandLine.arguments.contains("--snapshot") {
+            Task { @MainActor [weak self] in
+                await self?.checkInitialAdbState()
+            }
+        }
+    }
+
+    // MARK: - Derived UI state
+
+    var menuIcon: String {
+        if !bluetoothOK {
+            return "bluetooth.slash"
+        }
+        if isSmartAutoSync {
+            switch smartLinkPhase {
+            case .connected:
+                return "arrow.triangle.2.circlepath.circle.fill"
+            case .reconnecting:
+                return "arrow.triangle.2.circlepath"
+            case .sleeping, .off:
+                return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
+            }
+        }
+        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
+    }
+
+    var statusText: String {
+        if isProbing { return "Searching…" }
+        if isAdbConnected, let endpoint { return endpoint.address }
+        if isGattConnected { return "Connected" }
+        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
+        return "No phone yet"
+    }
+
+    var bluetoothText: String {
+        switch bluetoothState {
+        case .poweredOn: return "on"
+        case .poweredOff: return "off"
+        case .unauthorized: return "denied"
+        case .unsupported: return "unsupported"
+        case .resetting: return "resetting"
+        default: return "unknown"
+        }
+    }
+
+    var bluetoothOK: Bool { bluetoothState == .poweredOn }
+
+    /// Clipboard list: freshest phone clip first, then de-duplicated history.
+    var clipboardEntries: [ClipEntry] {
+        var seen = Set<String>()
+        var texts: [String] = []
+
+        let candidates = ([phoneClipboard] + clipboardHistory)
+        for raw in candidates {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if filterMacPushes && isMacPushed(text) {
+                continue
+            }
+            guard seen.insert(text).inserted else { continue }
+            texts.append(text)
+        }
+
+        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
+    }
+
+    var smartLinkText: String {
+        guard isSmartAutoSync else { return "Off" }
+        switch smartLinkPhase {
+        case .connected:
+            return "Live Sync"
+        case .reconnecting:
+            if let next = nextReconnectAt {
+                let secs = Int(next.timeIntervalSinceNow.rounded())
+                return secs > 0 ? "Connecting in \(secs)s…" : "Connecting…"
+            }
+            return "Connecting…"
+        case .sleeping:
+            return "Standby"
+        case .off:
+            return "Off"
+        }
+    }
+
+    // MARK: - Settings Commands
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLogin.set(enabled)
+            launchAtLogin = LaunchAtLogin.isEnabled
+            appendLog("login item \(launchAtLogin ? "on" : "off")")
+        } catch {
+            launchAtLogin = LaunchAtLogin.isEnabled
+            errorText = "Login item: \(error.localizedDescription)"
+            appendLog("login item error · \(error.localizedDescription)")
+        }
+    }
+
+    func clearLog() {
+        logs.removeAll()
+        PersistentLogStore.shared.clear()
+    }
+
+    // MARK: - Handshake Results
+
+    func handleReply(_ endpoint: Endpoint, rssi: Int, name: String?) {
+        stopProbing()
+        self.rssi = rssi
+
+        self.endpoint = endpoint
+        if let name, !name.isEmpty {
+            self.deviceName = name
+        }
+        lastSync = Date()
+        errorText = nil
+
+        if endpoint.hasAdb {
+            appendLog("found \(endpoint.address) · \(rssi) dBm")
+            if autoConnect {
+                adbConnect()
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
+                    self.isAdbConnected = connected
+                    if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
+                        self.deviceName = resolved
+                    }
+                    self.refreshDeviceMetrics()
+                }
+            }
+        } else {
+            appendLog("found \(endpoint.ip) · \(rssi) dBm")
+        }
+
+        if autoGattConnect && !isGattConnected {
+            connectGatt()
+        }
+    }
+
+    func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
+        self.bluetoothState = .poweredOn
+        self.deviceName = name
+        self.endpoint = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
+        self.isGattConnected = true
+        self.isAdbConnected = hasAdb
+        if hasAdb {
+            self.batteryPct = 85
+            self.isCharging = true
+            self.ringerMode = .normal
+            self.notificationCount = 3
+        }
+        self.topApps = [
+            TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
+            TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
+            TopAppInfo(hash: CborCodec.appHash16("com.instagram.android"), pkg: "com.instagram.android", label: "Instagram", versionCode: 1, foregroundMinutes: 64, interactions: 8, score: 40, enabled: true, pinned: false),
+        ]
+        self.notifHistory = [
+            NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
+            NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
+        ]
+    }
+
+    /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
+    func enableAdb(allowAdbRecovery: Bool = true) {
+        guard !isAdbConnecting else { return }
+        isAdbConnecting = true
+        errorText = nil
+        appendLog("requesting ADB from phone…")
+
+        ble.requestAdbPort { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let info):
+                let resolvedIp = info.ip ?? self.endpoint?.ip
+                self.appendLog("received ADB endpoint: \(resolvedIp ?? "?"):\(info.port)")
+                guard let currentIp = resolvedIp, currentIp != "0.0.0.0", !currentIp.isEmpty else {
+                    self.isAdbConnecting = false
+                    self.errorText = "Phone Wi-Fi IP missing — connect phone & Mac to same Wi-Fi"
+                    self.appendLog("adb connect failed · phone Wi-Fi IP missing")
+                    return
+                }
+                let updated = Endpoint(ip: currentIp, port: info.port)
+                self.endpoint = updated
+                self.adbConnect(allowRecovery: allowAdbRecovery)
+            case .failure(let err):
+                self.isAdbConnecting = false
+                self.errorText = err.localizedDescription
+                self.appendLog("adb request failed · \(err.localizedDescription)")
+            }
+        }
+    }
+
+    /// Explicitly connect GATT link to phone
+    func connectGatt() {
+        ble.ensureAdaptiveLink(timeout: 4) { [weak self] ok in
+            self?.appendLog("auto gatt: \(ok ? "connected" : "failed")")
+        }
+    }
+
+    func handleTimeout() {
+        stopProbing()
+        errorText = "Phone did not answer in \(Int(timeout))s"
+        appendLog("timeout · no reply")
+    }
+
+    func handlePhoneClipNotify(_ text: String) {
+        guard !text.isEmpty else { return }
+        phoneClipboard = text
+        recordHistoryEntry(text)
+
+        // Alert on incoming phone clipboard changes if enabled.
+        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
+            lastNotifiedClip = text
+            notifyClipAlert(text, source: "Phone")
+        }
+        guard isSmartAutoSync else { return }
+
+        copyToMacPasteboard(text)
+        clipSyncCount += 1
+        lastSync = Date()
+        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+        appendLog("auto-synced from phone: \"\(preview)\"")
+    }
+
+    func stopProbing() {
+        isProbing = false
+        probeStarted = nil
+    }
+
+    // MARK: - Pasteboard Helpers
+
+    func recordHistoryEntry(_ text: String) {
+        var items = clipboardHistory.filter { $0 != text }
+        items.insert(text, at: 0)
+        clipboardHistory = Array(items.prefix(10))
+    }
+
+    func copyToMacPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func copy(_ text: String?, label: String) {
+        guard let text, !text.isEmpty else { return }
+        copyToMacPasteboard(text)
+        appendLog("copied \(label)")
+    }
+
+    func appendLog(_ text: String) {
+        let entry = LogEntry(time: Date(), text: text)
+        logs.append(entry)
+        if logs.count > Self.maxLogLines {
+            logs.removeFirst(logs.count - Self.maxLogLines)
+        }
+        PersistentLogStore.shared.log(text, time: entry.time)
+    }
+}
