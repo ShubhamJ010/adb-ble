@@ -1,0 +1,101 @@
+{
+  "features" : [
+    "refractivity"
+  ],
+  "fill" : {
+    "solid" : "display-p3:0.08393,0.14595,0.14092,1.00000"
+  },
+  "groups" : [
+    {
+      "blend-mode" : "plus-lighter",
+      "blur-material" : 0.74,
+      "layers" : [
+        {
+          "fill" : {
+            "solid" : "display-p3:0.27051,0.59229,0.97266,1.00000"
+          },
+          "image-name" : "bluetooth-rectangle-svgrepo-com.svg",
+          "name" : "bluetooth-rectangle-svgrepo-com",
+          "position-specializations" : [
+            {
+              "idiom" : "square",
+              "value" : {
+                "scale" : 0.6,
+                "translation-in-points" : [
+                  97,
+                  66.00093433306972
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "blend-mode" : "lighten",
+          "fill" : {
+            "solid" : "display-p3:0.43921,0.84717,0.44312,1.00000"
+          },
+          "glass" : true,
+          "hidden" : false,
+          "image-name" : "Adb--Streamline-Rounded-Material-Symbols.svg",
+          "name" : "Adb--Streamline-Rounded-Material-Symbols",
+          "opacity" : 1,
+          "position-specializations" : [
+            {
+              "value" : {
+                "scale" : 10,
+                "translation-in-points" : [
+                  -254,
+                  -282
+                ]
+              }
+            },
+            {
+              "idiom" : "square",
+              "value" : {
+                "scale" : 21,
+                "translation-in-points" : [
+                  -123,
+                  -105
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "lighting" : "combined",
+      "opacity" : 1,
+      "position-specializations" : [
+        {
+          "idiom" : "square",
+          "value" : {
+            "scale" : 1.04,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "refractivity" : {
+        "depth" : 0.4532031250000001,
+        "enabled" : true,
+        "strength" : -0.291171875
+      },
+      "shadow" : {
+        "kind" : "layer-color",
+        "opacity" : 0.95
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}
