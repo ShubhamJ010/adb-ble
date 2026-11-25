@@ -185,7 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if model.selectedTab == .alerts {
             model.clearMenuBarAlerts()
         }
-        model.refreshDeviceMetrics()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -242,7 +241,7 @@ private enum MenuBarIconStyle {
 
         let unread = model.isNotifForwardEnabled ? model.menuBarAlertCount : 0
 
-        guard model.isAdbConnected else {
+        guard model.isGattConnected else {
             return unread > 0
                 ? Style(symbol: "bell.badge.fill", title: "\(unread)")
                 : Style(symbol: model.menuIcon, title: nil)

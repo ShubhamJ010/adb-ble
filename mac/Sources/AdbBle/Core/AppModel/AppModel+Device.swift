@@ -3,17 +3,58 @@ import Foundation
 import SwiftUI
 
 extension AppModel {
-    // MARK: - ADB Commands
+    // MARK: - Enhanced ADB Monitoring & Control
 
-    func checkInitialAdbState() async {
-        if let first = await adb.getConnectedEndpoints().first {
-            self.endpoint = first
-            self.isAdbConnected = true
-            if let name = await adb.fetchDeviceName(endpoint: first) {
-                self.deviceName = name
+    func startAdbTracking() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let initial = await self.adb.getConnectedEndpoints()
+            self.handleTrackedAdbDevices(initial)
+        }
+        adbTrackTask?.cancel()
+        adbTrackTask = adb.trackDevices { [weak self] endpoints in
+            Task { @MainActor [weak self] in
+                self?.handleTrackedAdbDevices(endpoints)
             }
-            appendLog("adb active on \(first.address)")
-            refreshDeviceMetrics()
+        }
+    }
+
+    func handleTrackedAdbDevices(_ endpoints: [Endpoint]) {
+        if let active = endpoints.first {
+            let changed = !isAdbConnected || endpoint != active
+            endpoint = active
+            isAdbConnected = true
+            isAdbConnecting = false
+            if changed {
+                ble.reportAdbConnectionState(true)
+                appendLog("enhanced adb active on \(active.address)")
+            }
+        } else if isAdbConnected {
+            isAdbConnected = false
+            endpoint = enhancedAdbState.endpoint
+            ble.reportAdbConnectionState(false)
+            appendLog("enhanced adb disconnected")
+        }
+    }
+
+    func handleEnhancedAdbState(_ state: EnhancedAdbState) {
+        enhancedAdbState = state
+        switch state {
+        case .active(let ep):
+            endpoint = ep
+            if autoConnect && !isAdbConnected && !isAdbConnecting {
+                adbConnect()
+            }
+        case .ready(let ip):
+            if !isAdbConnected {
+                endpoint = ip == "0.0.0.0" ? nil : Endpoint(ip: ip, port: 0)
+            }
+        case .noWifi:
+            if !isAdbConnected {
+                endpoint = nil
+            }
+        default:
+            break
         }
     }
 
@@ -59,15 +100,11 @@ extension AppModel {
                 isAdbConnected = true
                 isAdbConnecting = false
                 lastSync = Date()
-                appendLog(output.isEmpty ? "adb connected" : output)
-                if let name = await adb.fetchDeviceName(endpoint: endpoint) {
-                    self.deviceName = name
-                }
-                refreshDeviceMetrics()
+                ble.reportAdbConnectionState(true)
+                appendLog(output.isEmpty ? "enhanced adb connected" : output)
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
-                // Clear stale port so subsequent taps don't hammer a dead ip:port forever.
                 self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
                 if allowRecovery {
                     if isGattConnected {
@@ -94,19 +131,19 @@ extension AppModel {
                 let output = try await adb.disconnect(endpoint)
                 isAdbConnected = false
                 isAdbConnecting = false
-                resetTelemetry()
-                appendLog(output.isEmpty ? "adb disconnected" : output)
+                ble.reportAdbConnectionState(false)
+                appendLog(output.isEmpty ? "enhanced adb disconnected" : output)
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
-                resetTelemetry()
+                ble.reportAdbConnectionState(false)
                 errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
         }
     }
 
-    /// Disconnects wireless ADB enhancement while keeping the BLE GATT connection alive.
+    /// Disconnects Enhanced ADB while keeping the BLE GATT connection alive.
     func disconnectAdbEnhancement() {
         adbDisconnect()
     }
@@ -123,73 +160,42 @@ extension AppModel {
         copy(endpoint.map { String($0.port) }, label: "port")
     }
 
-    // MARK: - Device Telemetry
+    // MARK: - GATT Telemetry
 
-    /// Reads battery, charging state, sound profile and notification count in
-    /// one adb shell roundtrip.
-    func refreshDeviceMetrics() {
-        guard let endpoint, isAdbConnected, !isRefreshingMetrics else { return }
-        metricsRequestID += 1
-        let requestID = metricsRequestID
-        isRefreshingMetrics = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
-            guard requestID == self.metricsRequestID else { return }
-            self.isRefreshingMetrics = false
-            guard let metrics else {
-                if self.isAdbConnected {
-                    self.appendLog("adb connection lost · falling back to basic link")
-                    self.isAdbConnected = false
-                    self.resetTelemetry()
-                }
-                return
-            }
-            self.batteryPct = min(100, max(0, metrics.batteryPct))
-            self.isCharging = metrics.isCharging
-            self.ringerMode = metrics.ringerMode
-            self.notificationCount = metrics.notificationCount
+    func applyTelemetry(_ telemetry: DeviceTelemetry) {
+        batteryPct = telemetry.batteryPct
+        isCharging = telemetry.isCharging
+        ringerMode = telemetry.ringerMode
+        notificationCount = telemetry.notificationCount
+        if let name = telemetry.deviceName, !name.isEmpty {
+            deviceName = name
+        }
+        if isClearingNotifications && telemetry.notificationCount == 0 {
+            isClearingNotifications = false
+            appendLog("phone notifications cleared")
         }
     }
 
-    /// Clears notifications through the phone's NotificationListenerService,
-    /// then reads telemetry again to confirm the result.
+    /// Clears notifications through the phone's NotificationListenerService over GATT;
+    /// updated count arrives automatically via CB07 telemetry.
     func clearNotifications() {
-        guard let endpoint, isAdbConnected, isGattConnected, !isClearingNotifications else { return }
+        guard isGattConnected, !isClearingNotifications else { return }
         guard phoneNotifPermGranted else {
             errorText = "Enable Notification Access on the phone to clear notifications"
             appendLog("clear notifications unavailable · notification access is off")
             return
         }
 
-        metricsRequestID += 1
-        let requestID = metricsRequestID
         isClearingNotifications = true
-        isRefreshingMetrics = true
         errorText = nil
         appendLog("clearing phone notifications…")
         ble.writeNotifCommand(opcode: 0x15)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
-            guard requestID == self.metricsRequestID else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, self.isClearingNotifications else { return }
             self.isClearingNotifications = false
-            self.isRefreshingMetrics = false
-            guard let metrics else {
-                self.errorText = "Could not verify notification clear"
-                self.appendLog("clear notifications failed · telemetry read unavailable")
-                return
-            }
-            self.batteryPct = min(100, max(0, metrics.batteryPct))
-            self.isCharging = metrics.isCharging
-            self.ringerMode = metrics.ringerMode
-            self.notificationCount = metrics.notificationCount
-            if metrics.notificationCount == 0 {
+            if self.notificationCount == 0 {
                 self.appendLog("phone notifications cleared")
-            } else {
-                self.errorText = "\(metrics.notificationCount) notifications remain"
-                self.appendLog("clear notifications incomplete · \(metrics.notificationCount) remain")
             }
         }
     }
@@ -201,8 +207,7 @@ extension AppModel {
         notificationCount = 0
     }
 
-    /// Repeats `tick` on the main actor every `interval` seconds until the task
-    /// is cancelled. Both background pollers below share this shape.
+    /// Repeats `tick` on the main actor every `interval` seconds until cancelled.
     func repeatingTask(every interval: TimeInterval, _ tick: @escaping @MainActor () -> Void) -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             while !Task.isCancelled, self != nil {
@@ -251,20 +256,6 @@ extension AppModel {
             ClipboardNotifier.shared.notifyLink(url: url, source: source)
         } else if isClipboardNotifyEnabled {
             ClipboardNotifier.shared.notifyText(title: "From \(source)", body: text)
-        }
-    }
-
-    /// Polls telemetry while ADB is connected (the menu bar is the only always
-    /// visible surface, so it may not wait for the popover to open).
-    func updateMetricsPolling() {
-        guard isAdbConnected else {
-            metricsPollTask?.cancel()
-            metricsPollTask = nil
-            return
-        }
-        guard metricsPollTask == nil else { return }
-        metricsPollTask = repeatingTask(every: 90) { [weak self] in
-            self?.refreshDeviceMetrics()
         }
     }
 }

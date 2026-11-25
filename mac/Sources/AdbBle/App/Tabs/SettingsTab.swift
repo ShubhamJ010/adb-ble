@@ -26,11 +26,11 @@ extension MenuBarView {
 
     var connectionCategory: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "WIRELESS & ADB", icon: "antenna.radiowaves.left.and.right")
+            SettingSectionHeader(title: "ENHANCED ADB", icon: "antenna.radiowaves.left.and.right")
             SettingCard {
                 SettingRow(
-                    title: "Auto-connect ADB",
-                    tooltip: "Automatically run adb connect to pair wirelessly when your phone's Bluetooth beacon is detected."
+                    title: "Auto-connect Enhanced ADB",
+                    tooltip: "Automatically run adb connect when your phone's Enhanced ADB endpoint is ready."
                 ) {
                     Toggle("", isOn: $model.autoConnect)
                         .labelsHidden()

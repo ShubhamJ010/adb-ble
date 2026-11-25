@@ -165,6 +165,7 @@ public class NotificationForwarder extends NotificationListenerService {
         AdbPortService svc = AdbPortService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(true);
+            svc.onDeviceNotificationsChanged();
         }
     }
 
@@ -173,6 +174,11 @@ public class NotificationForwarder extends NotificationListenerService {
         listenerConnected = false;
         teardownMediaSessionListener();
         Log.i(TAG, "NotificationListenerService disconnected");
+        AdbPortService svc = AdbPortService.getInstance();
+        if (svc != null) {
+            svc.onNotifListenerStateChanged(false);
+            svc.onDeviceNotificationsChanged();
+        }
         super.onListenerDisconnected();
     }
 
@@ -202,10 +208,43 @@ public class NotificationForwarder extends NotificationListenerService {
         try {
             cancelAllNotifications();
             Log.i(TAG, "Cleared all active notifications on Mac request");
+            AdbPortService svc = AdbPortService.getInstance();
+            if (svc != null) {
+                svc.onDeviceNotificationsChanged();
+            }
             return true;
         } catch (RuntimeException e) {
             Log.e(TAG, "Failed to clear active notifications", e);
             return false;
+        }
+    }
+
+    public int countVisibleNotifications() {
+        if (!listenerConnected) return 0;
+        try {
+            StatusBarNotification[] active = getActiveNotifications();
+            if (active == null) return 0;
+            RankingMap rm = getCurrentRanking();
+            Ranking ranking = new Ranking();
+            String ownPkg = getPackageName();
+            int count = 0;
+            for (StatusBarNotification sbn : active) {
+                if (sbn == null) continue;
+                String pkg = sbn.getPackageName();
+                if (pkg == null || pkg.equals(ownPkg)) continue;
+                Notification n = sbn.getNotification();
+                if (n == null) continue;
+                if (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && rm != null && rm.getRanking(sbn.getKey(), ranking)) {
+                    if (ranking.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) continue;
+                } else if (n.priority < Notification.PRIORITY_DEFAULT) {
+                    continue;
+                }
+                count++;
+            }
+            return count;
+        } catch (Throwable t) {
+            return 0;
         }
     }
 
@@ -292,6 +331,9 @@ public class NotificationForwarder extends NotificationListenerService {
                     || Notification.CATEGORY_EVENT.equals(n.category)
                     || NotificationMeta.findReplyAction(n) != null;
             tracker.recordNotifPosted(pkg, interactiveType, isNewPost);
+        }
+        if (svc != null) {
+            svc.onDeviceNotificationsChanged();
         }
 
         if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
@@ -449,6 +491,9 @@ public class NotificationForwarder extends NotificationListenerService {
 
         if (pkg != null) {
             AdbPortService svc = AdbPortService.getInstance();
+            if (svc != null) {
+                svc.onDeviceNotificationsChanged();
+            }
             if (reason == REASON_CLICK) {
                 recordInteractionAndMaybePush(svc, pkg, 5);
             } else if ((reason == REASON_CANCEL || reason == REASON_CANCEL_ALL)
@@ -456,6 +501,11 @@ public class NotificationForwarder extends NotificationListenerService {
                 if (svc.getUsageTracker().recordDismiss(pkg, 1)) {
                     svc.broadcastNotifConfigIfSubscribed();
                 }
+            }
+        } else {
+            AdbPortService svc = AdbPortService.getInstance();
+            if (svc != null) {
+                svc.onDeviceNotificationsChanged();
             }
         }
 

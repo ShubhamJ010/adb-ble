@@ -66,6 +66,8 @@ final class BleHandshake: NSObject {
     var onPhoneMediaState: (([String: Any]) -> Void)?
     var onPhoneScreenState: ((Bool) -> Void)?
     var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
+    var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
+    var onEnhancedAdbState: ((EnhancedAdbState) -> Void)?
 
     // MARK: - CoreBluetooth Objects
 
@@ -81,6 +83,7 @@ final class BleHandshake: NSObject {
     private var charControl: CBCharacteristic?
     private var charImage: CBCharacteristic?
     private var charNotif: CBCharacteristic?
+    private var charTelemetry: CBCharacteristic?
 
     // MARK: - State
 
@@ -265,6 +268,17 @@ final class BleHandshake: NSObject {
         }
     }
 
+    private func clearDiscoveredCharacteristics() {
+        charLatest = nil
+        charHistory = nil
+        charWrite = nil
+        charControl = nil
+        charImage = nil
+        charNotif = nil
+        charTelemetry = nil
+        notifChunkBuffers.removeAll()
+    }
+
     /// Tear down any dead, stale, or timed-out GATT connection cleanly so future
     /// operations discover and bind the active peripheral without hanging.
     func invalidateDeadLink(reason: String? = nil) {
@@ -276,13 +290,7 @@ final class BleHandshake: NSObject {
             central?.cancelPeripheralConnection(p)
         }
         activePeripheral = nil
-        charLatest = nil
-        charHistory = nil
-        charWrite = nil
-        charControl = nil
-        charImage = nil
-        charNotif = nil
-        notifChunkBuffers.removeAll()
+        clearDiscoveredCharacteristics()
         onGattStatusChange?(false)
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
@@ -517,7 +525,22 @@ final class BleHandshake: NSObject {
         }
     }
 
-    // MARK: - On-Demand ADB Enhancement
+    // MARK: - Enhanced ADB (CB04)
+
+    func refreshEnhancedAdbState() {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([0x02]), for: char, type: .withResponse)
+    }
+
+    func disableEnhancedAdb() {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([0x03]), for: char, type: .withResponse)
+    }
+
+    func reportAdbConnectionState(_ connected: Bool) {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([connected ? 0x04 : 0x05]), for: char, type: .withResponse)
+    }
 
     func requestAdbPort(completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
         ensureGattConnected { [weak self] result in
@@ -785,13 +808,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             stop()
             cancelConnectionTimeouts()
             activePeripheral = nil
-            charLatest = nil
-            charHistory = nil
-            charWrite = nil
-            charControl = nil
-            charImage = nil
-            charNotif = nil
-            notifChunkBuffers.removeAll()
+            clearDiscoveredCharacteristics()
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -815,12 +832,7 @@ extension BleHandshake: CBCentralManagerDelegate {
                     if old.state == .connecting || old.state == .connected {
                         central.cancelPeripheralConnection(old)
                     }
-                    self.charLatest = nil
-                    self.charHistory = nil
-                    self.charWrite = nil
-                    self.charControl = nil
-                    self.charImage = nil
-                    self.charNotif = nil
+                    self.clearDiscoveredCharacteristics()
                 }
 
                 // Retain peripheral for GATT connection
@@ -861,12 +873,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
         }
-        charLatest = nil
-        charHistory = nil
-        charWrite = nil
-        charControl = nil
-        charImage = nil
-        charNotif = nil
+        clearDiscoveredCharacteristics()
         onGattStatusChange?(false)
         failAllPendingQueues(with: error ?? BleError.disconnected)
     }
@@ -876,13 +883,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
         }
-        charLatest = nil
-        charHistory = nil
-        charWrite = nil
-        charControl = nil
-        charImage = nil
-        charNotif = nil
-        notifChunkBuffers.removeAll()
+        clearDiscoveredCharacteristics()
         let l2capConts = pendingL2capContinuations
         pendingL2capContinuations.removeAll()
         l2capConts.forEach { $0.resume(returning: nil) }
@@ -927,6 +928,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charAdbControl,
                 BleProtocol.charClipImage,
                 BleProtocol.charNotifForward,
+                BleProtocol.charTelemetry,
             ], for: service)
             return
         }
@@ -955,6 +957,7 @@ extension BleHandshake: CBPeripheralDelegate {
             } else if char.uuid == BleProtocol.charAdbControl {
                 charControl = char
                 peripheral.setNotifyValue(true, for: char)
+                peripheral.readValue(for: char)
             } else if char.uuid == BleProtocol.charClipImage {
                 charImage = char
                 peripheral.setNotifyValue(true, for: char)
@@ -964,6 +967,10 @@ extension BleHandshake: CBPeripheralDelegate {
                     peripheral.setNotifyValue(true, for: char)
                     peripheral.readValue(for: char)
                 }
+            } else if char.uuid == BleProtocol.charTelemetry {
+                charTelemetry = char
+                peripheral.setNotifyValue(true, for: char)
+                peripheral.readValue(for: char)
             }
         }
 
@@ -1013,40 +1020,55 @@ extension BleHandshake: CBPeripheralDelegate {
 
             ops.forEach { $0.completion(.success(lines)) }
         } else if characteristic.uuid == BleProtocol.charAdbControl {
-            let ops = pendingAdbPortQueue
-            pendingAdbPortQueue.removeAll()
-            ops.forEach { $0.workItem.cancel() }
-
             if let error = error {
-                ops.forEach { $0.completion(.failure(error)) }
+                let ops = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
                 return
             }
 
-            guard let data = characteristic.value, data.count >= 3 else {
-                ops.forEach { $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from phone"))) }
+            guard let data = characteristic.value,
+                  let state = EnhancedAdbState(controlPayload: data)
+            else {
+                let ops = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(BleError.adbFailed("Invalid Enhanced ADB payload from phone")))
+                }
                 return
             }
 
-            let bytes = [UInt8](data)
-            let status = bytes[0]
-            let port = Int(bytes[1]) << 8 | Int(bytes[2])
-            var freshIp: String? = nil
-            if bytes.count >= 7 {
-                let candidate = "\(bytes[3]).\(bytes[4]).\(bytes[5]).\(bytes[6])"
-                if candidate != "0.0.0.0" {
-                    freshIp = candidate
+            onEnhancedAdbState?(state)
+
+            switch state {
+            case .active(let ep):
+                let ops = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.success((ip: ep.ip, port: ep.port)))
+                }
+            case .ready:
+                // Intermediate capability update while 0x01 activation may still be in flight.
+                break
+            default:
+                let ops = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(BleError.adbFailed(state.failureMessage)))
                 }
             }
-
-            if status == 0x01 && port > 0 {
-                ops.forEach { $0.completion(.success((ip: freshIp, port: port))) }
-            } else if status == 0x02 {
-                ops.forEach { $0.completion(.failure(BleError.adbFailed("Shizuku is not running on phone"))) }
-            } else if status == 0x04 {
-                ops.forEach { $0.completion(.failure(BleError.adbFailed("Phone is not connected to Wi-Fi"))) }
-            } else {
-                ops.forEach { $0.completion(.failure(BleError.adbFailed("Could not start Wireless ADB on phone (check Wi-Fi & Developer Options)"))) }
-            }
+        } else if characteristic.uuid == BleProtocol.charTelemetry {
+            guard error == nil,
+                  let data = characteristic.value,
+                  let telemetry = DeviceTelemetry(cborData: data)
+            else { return }
+            onTelemetryReceived?(telemetry)
         } else if characteristic.uuid == BleProtocol.charClipImage {
             guard let data = characteristic.value, !data.isEmpty else { return }
             let bytes = [UInt8](data)

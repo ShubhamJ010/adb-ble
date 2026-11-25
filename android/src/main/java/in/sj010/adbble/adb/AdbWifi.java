@@ -24,11 +24,75 @@ import rikka.shizuku.Shizuku;
 public final class AdbWifi {
     private static final String TAG = "AdbWifi";
     private static final long SHIZUKU_CMD_TIMEOUT_SEC = 5L;
+    public static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
+
+    public static final byte STATUS_ACTIVE = 0x01;
+    public static final byte STATUS_READY = 0x02;
+    public static final byte STATUS_NO_SHIZUKU_APP = 0x03;
+    public static final byte STATUS_SHIZUKU_STOPPED = 0x04;
+    public static final byte STATUS_SHIZUKU_NO_PERM = 0x05;
+    public static final byte STATUS_NO_WIFI = 0x06;
+    public static final byte STATUS_ERROR = 0x07;
+
+    public static final class Snapshot {
+        public final byte status;
+        public final String ip;
+        public final int port;
+
+        public Snapshot(byte status, String ip, int port) {
+            this.status = status;
+            this.ip = ip != null ? ip : "0.0.0.0";
+            this.port = port;
+        }
+
+        public boolean isActive() {
+            return status == STATUS_ACTIVE && port > 0 && !"0.0.0.0".equals(ip);
+        }
+    }
 
     private final Context context;
 
     public AdbWifi(Context context) {
         this.context = context;
+    }
+
+    public boolean isShizukuInstalled() {
+        try {
+            context.getPackageManager().getPackageInfo(SHIZUKU_PACKAGE, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        } catch (Throwable t) {
+            Log.w(TAG, "Shizuku package check failed", t);
+            return false;
+        }
+    }
+
+    public Snapshot resolveSnapshot(boolean queryActivePort) {
+        if (!isShizukuInstalled()) {
+            return new Snapshot(STATUS_NO_SHIZUKU_APP, getLocalWifiIp(), 0);
+        }
+        if (!Shizuku.pingBinder()) {
+            return new Snapshot(STATUS_SHIZUKU_STOPPED, getLocalWifiIp(), 0);
+        }
+        if (!isShizukuPermitted()) {
+            return new Snapshot(STATUS_SHIZUKU_NO_PERM, getLocalWifiIp(), 0);
+        }
+        String ip = getLocalWifiIp();
+        if ("0.0.0.0".equals(ip) || !hasActiveWifiTransport()) {
+            return new Snapshot(STATUS_NO_WIFI, "0.0.0.0", 0);
+        }
+        int isAdbWifiOn = Settings.Global.getInt(context.getContentResolver(), "adb_wifi_enabled", 0);
+        if (isAdbWifiOn != 1) {
+            return new Snapshot(STATUS_READY, ip, 0);
+        }
+        if (!queryActivePort) {
+            return new Snapshot(STATUS_READY, ip, 0);
+        }
+        int port = queryAdbPortViaShizuku();
+        return port > 0
+                ? new Snapshot(STATUS_ACTIVE, ip, port)
+                : new Snapshot(STATUS_READY, ip, 0);
     }
 
     public String getLocalWifiIp() {
@@ -97,10 +161,26 @@ public final class AdbWifi {
         Log.i(TAG, "Executed '" + shellCmd + "' (exit code: " + exitCode + ")");
     }
 
+    public void disableAdbWifiViaShizuku() {
+        if (!isShizukuReady()) {
+            return;
+        }
+        Integer exitCode = execShizuku("settings put global adb_wifi_enabled 0", false, null);
+        Log.i(TAG, "Disabled adb_wifi (exit code: " + exitCode + ")");
+    }
+
+    private boolean isShizukuPermitted() {
+        try {
+            return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            Log.w(TAG, "Shizuku permission check failed", t);
+            return false;
+        }
+    }
+
     private boolean isShizukuReady() {
         try {
-            return Shizuku.pingBinder()
-                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+            return Shizuku.pingBinder() && isShizukuPermitted();
         } catch (Throwable t) {
             Log.w(TAG, "Shizuku readiness check failed", t);
             return false;

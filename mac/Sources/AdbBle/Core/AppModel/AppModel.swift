@@ -58,15 +58,14 @@ final class AppModel {
         }
     }
 
-    // MARK: - Published state: ADB
+    // MARK: - Published state: Enhanced ADB
 
     var isProbing = false
     var probeStarted: Date?
     var endpoint: Endpoint?
     var deviceName: String?
-    var isAdbConnected = false {
-        didSet { updateMetricsPolling() }
-    }
+    var enhancedAdbState: EnhancedAdbState = .unknown
+    var isAdbConnected = false
     var isAdbConnecting = false
     var rssi: Int?
     var lastSync: Date?
@@ -217,13 +216,10 @@ final class AppModel {
     var ringerMode: RingerMode?
     /// Number of active notifications on the phone.
     var notificationCount = 0
-    /// A telemetry read is in flight.
-    var isRefreshingMetrics = false
     /// The clear-notifications call is in flight.
     var isClearingNotifications = false
-    /// Background poll so the menu-bar readout can't go stale between opens.
-    var metricsPollTask: Task<Void, Never>?
-    var metricsRequestID = 0
+    /// Long-lived `adb track-devices` monitor task.
+    var adbTrackTask: Task<Void, Never>?
     /// Pasteboard polling for “Notify Clipboard Changes”.
     var clipboardWatchTask: Task<Void, Never>?
     var lastMacClipboardChange = NSPasteboard.general.changeCount
@@ -422,6 +418,12 @@ final class AppModel {
             NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
             self.appendLog("phone battery low: \(pct)%")
         }
+        ble.onTelemetryReceived = { [weak self] telemetry in
+            self?.applyTelemetry(telemetry)
+        }
+        ble.onEnhancedAdbState = { [weak self] state in
+            self?.handleEnhancedAdbState(state)
+        }
 
         NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
             self?.replyToNotif(notifKey: nk, text: text)
@@ -454,9 +456,7 @@ final class AppModel {
         applySmartSyncState()
 
         if !CommandLine.arguments.contains("--snapshot") {
-            Task { @MainActor [weak self] in
-                await self?.checkInitialAdbState()
-            }
+            startAdbTracking()
         }
     }
 
@@ -573,16 +573,6 @@ final class AppModel {
             appendLog("found \(endpoint.address) · \(rssi) dBm")
             if autoConnect {
                 adbConnect()
-            } else {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let connected = await self.adb.isDeviceConnected(endpoint: endpoint)
-                    self.isAdbConnected = connected
-                    if let resolved = await self.adb.fetchDeviceName(endpoint: endpoint) {
-                        self.deviceName = resolved
-                    }
-                    self.refreshDeviceMetrics()
-                }
             }
         } else {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
@@ -596,15 +586,15 @@ final class AppModel {
     func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
         self.bluetoothState = .poweredOn
         self.deviceName = name
-        self.endpoint = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
+        let ep = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
+        self.endpoint = ep
         self.isGattConnected = true
         self.isAdbConnected = hasAdb
-        if hasAdb {
-            self.batteryPct = 85
-            self.isCharging = true
-            self.ringerMode = .normal
-            self.notificationCount = 3
-        }
+        self.enhancedAdbState = hasAdb ? .active(ep) : .ready(ip: ip)
+        self.batteryPct = 85
+        self.isCharging = true
+        self.ringerMode = .normal
+        self.notificationCount = 3
         self.topApps = [
             TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
             TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),

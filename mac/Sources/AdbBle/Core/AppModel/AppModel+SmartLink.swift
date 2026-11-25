@@ -151,6 +151,9 @@ extension AppModel {
         if connected {
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
             ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+            if isAdbConnected {
+                ble.reportAdbConnectionState(true)
+            }
             if isNotifForwardEnabled {
                 syncPhoneNotifSettings()
             }
@@ -158,6 +161,8 @@ extension AppModel {
             isPhoneScreenOn = false
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
+            resetTelemetry()
+            enhancedAdbState = .unknown
         }
         guard wantsLiveLink else {
             smartLinkPhase = .off

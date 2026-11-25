@@ -52,4 +52,6 @@ enum BleProtocol {
     static let charClipImage    = CBUUID(string: "ADBB0000-CB05-4400-8000-ADB0CB000001")
     /// Notification forwarding & media/call control characteristic (Write, Notify, Read).
     static let charNotifForward = CBUUID(string: "ADBB0000-CB06-4400-8000-ADB0CB000001")
+    /// Device telemetry characteristic (Read, Notify).
+    static let charTelemetry    = CBUUID(string: "ADBB0000-CB07-4400-8000-ADB0CB000001")
 }

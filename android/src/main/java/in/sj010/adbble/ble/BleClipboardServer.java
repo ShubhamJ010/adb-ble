@@ -1,5 +1,6 @@
 package in.sj010.adbble.ble;
 
+import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.transfer.HttpAuth;
 
@@ -45,25 +46,30 @@ public class BleClipboardServer {
     public static final UUID CHAR_CONTROL_UUID = UUID.fromString("adbb0000-cb04-4400-8000-adb0cb000001");
     public static final UUID CHAR_IMAGE_UUID = UUID.fromString("adbb0000-cb05-4400-8000-adb0cb000001");
     public static final UUID CHAR_NOTIF_UUID = UUID.fromString("adbb0000-cb06-4400-8000-adb0cb000001");
+    public static final UUID CHAR_TELEMETRY_UUID = UUID.fromString("adbb0000-cb07-4400-8000-adb0cb000001");
     public static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
-
-    public static final byte STATUS_ADB_OK = 0x01;
-    public static final byte STATUS_ADB_NO_SHIZUKU = 0x02;
-    public static final byte STATUS_ADB_ERROR = 0x03;
-    public static final byte STATUS_ADB_NO_WIFI = 0x04;
 
     public interface OnClipReceivedListener {
         void onClipReceived(String text);
     }
     private OnClipReceivedListener clipReceivedListener;
 
-    public interface OnAdbRequestListener {
-        void onAdbRequested();
+    public interface OnAdbCommandListener {
+        void onAdbCommand(byte opcode);
     }
-    private OnAdbRequestListener adbRequestListener;
+    private OnAdbCommandListener adbCommandListener;
 
-    public void setAdbRequestListener(OnAdbRequestListener listener) {
-        this.adbRequestListener = listener;
+    public void setAdbCommandListener(OnAdbCommandListener listener) {
+        this.adbCommandListener = listener;
+    }
+
+    public interface TelemetryProvider {
+        byte[] getTelemetryCbor();
+    }
+    private TelemetryProvider telemetryProvider;
+
+    public void setTelemetryProvider(TelemetryProvider provider) {
+        this.telemetryProvider = provider;
     }
 
     public interface OnImagePushRequestedListener {
@@ -137,9 +143,10 @@ public class BleClipboardServer {
     private BluetoothGattCharacteristic charControl;
     private BluetoothGattCharacteristic charImage;
     private BluetoothGattCharacteristic charNotif;
-    private volatile byte lastAdbStatus = 0;
+    private BluetoothGattCharacteristic charTelemetry;
+    private volatile byte lastAdbStatus = AdbWifi.STATUS_NO_SHIZUKU_APP;
     private volatile int lastAdbPort = 0;
-    private volatile String lastAdbIp = null;
+    private volatile String lastAdbIp = "0.0.0.0";
     private volatile byte[] lastImagePayload = null;
     private int notifChunkSeq = 0;
 
@@ -147,6 +154,7 @@ public class BleClipboardServer {
     private final Set<BluetoothDevice> subscribedControlDevices = new HashSet<>();
     private final Set<BluetoothDevice> subscribedImageDevices = new HashSet<>();
     private final Set<BluetoothDevice> subscribedNotifDevices = new HashSet<>();
+    private final Set<BluetoothDevice> subscribedTelemetryDevices = new HashSet<>();
     private final Map<BluetoothDevice, Integer> deviceMtus = new HashMap<>();
     /** Long (prepared) writes still being assembled, per device. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
@@ -257,6 +265,19 @@ public class BleClipboardServer {
             charNotif.addDescriptor(notifCccd);
             service.addCharacteristic(charNotif);
 
+            // 7. Device Telemetry (CB07: Read + Notify)
+            charTelemetry = new BluetoothGattCharacteristic(
+                    CHAR_TELEMETRY_UUID,
+                    BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                    BluetoothGattCharacteristic.PERMISSION_READ
+            );
+            BluetoothGattDescriptor telemetryCccd = new BluetoothGattDescriptor(
+                    CLIENT_CONFIG_DESC_UUID,
+                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
+            );
+            charTelemetry.addDescriptor(telemetryCccd);
+            service.addCharacteristic(charTelemetry);
+
             gattServer.addService(service);
             Log.i(TAG, "BLE Clipboard GATT server active with CB00 service");
         } catch (Throwable t) {
@@ -349,10 +370,12 @@ public class BleClipboardServer {
         charControl = null;
         charImage = null;
         charNotif = null;
+        charTelemetry = null;
         subscribedClipDevices.clear();
         subscribedControlDevices.clear();
         subscribedImageDevices.clear();
         subscribedNotifDevices.clear();
+        subscribedTelemetryDevices.clear();
         deviceMtus.clear();
         synchronized (preparedLock) {
             preparedBuffers.clear();
@@ -432,42 +455,40 @@ public class BleClipboardServer {
         }
     }
 
-    public synchronized void notifyAdbResult(byte status, int port) {
-        notifyAdbResult(status, port, null);
+    public synchronized void notifyTelemetry(byte[] payload) {
+        if (gattServer == null || charTelemetry == null || subscribedTelemetryDevices.isEmpty() || payload == null) {
+            return;
+        }
+        notifySubscribers(subscribedTelemetryDevices, charTelemetry, payload);
     }
 
     public synchronized void notifyAdbResult(byte status, int port, String ip) {
         lastAdbStatus = status;
         lastAdbPort = port;
-        lastAdbIp = ip;
+        lastAdbIp = ip != null ? ip : "0.0.0.0";
         if (gattServer == null || charControl == null || subscribedControlDevices.isEmpty()) {
             return;
         }
 
-        byte[] payload = buildAdbControlPayload(status, port, ip);
+        byte[] payload = buildAdbControlPayload(status, port, lastAdbIp);
         notifySubscribers(subscribedControlDevices, charControl, payload);
-        Log.i(TAG, "Notified ADB result (status=" + status + ", ip=" + ip + ", port=" + port + ")");
+        Log.i(TAG, "Notified Enhanced ADB state (status=" + status + ", ip=" + lastAdbIp + ", port=" + port + ")");
     }
 
     private static byte[] buildAdbControlPayload(byte status, int port, String ip) {
+        byte[] payload = new byte[7];
+        payload[0] = status;
+        payload[1] = (byte) ((port >> 8) & 0xFF);
+        payload[2] = (byte) (port & 0xFF);
         if (ip != null && !ip.isEmpty() && !"0.0.0.0".equals(ip)) {
             try {
                 byte[] addr = java.net.InetAddress.getByName(ip).getAddress();
                 if (addr.length == 4) {
-                    return new byte[]{
-                            status,
-                            (byte) ((port >> 8) & 0xFF),
-                            (byte) (port & 0xFF),
-                            addr[0], addr[1], addr[2], addr[3]
-                    };
+                    System.arraycopy(addr, 0, payload, 3, 4);
                 }
             } catch (Exception ignored) {}
         }
-        return new byte[]{
-                status,
-                (byte) ((port >> 8) & 0xFF),
-                (byte) (port & 0xFF)
-        };
+        return payload;
     }
 
     public synchronized boolean isAlive() {
@@ -532,6 +553,7 @@ public class BleClipboardServer {
                     subscribedClipDevices.remove(device);
                     subscribedControlDevices.remove(device);
                     subscribedImageDevices.remove(device);
+                    subscribedTelemetryDevices.remove(device);
                     if (subscribedNotifDevices.remove(device)) {
                         notifSubChanged = subscribedNotifDevices.isEmpty();
                     }
@@ -568,6 +590,8 @@ public class BleClipboardServer {
                 fullData = lastImagePayload != null ? lastImagePayload : new byte[]{0x00};
             } else if (CHAR_NOTIF_UUID.equals(uuid)) {
                 fullData = notifConfigProvider != null ? notifConfigProvider.getNotifConfigCbor() : new byte[0];
+            } else if (CHAR_TELEMETRY_UUID.equals(uuid)) {
+                fullData = telemetryProvider != null ? telemetryProvider.getTelemetryCbor() : new byte[0];
             }
 
             if (offset > fullData.length) {
@@ -602,11 +626,10 @@ public class BleClipboardServer {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
                 }
             } else if (CHAR_CONTROL_UUID.equals(uuid)) {
-                if (value != null && value.length > 0 && value[0] == 0x01) {
-                    Log.i(TAG, "ADB request command received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
-                    if (adbRequestListener != null) {
-                        adbRequestListener.onAdbRequested();
-                    }
+                if (value != null && value.length > 0 && adbCommandListener != null) {
+                    Log.i(TAG, "Enhanced ADB command 0x" + String.format("%02x", value[0])
+                            + " received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
+                    adbCommandListener.onAdbCommand(value[0]);
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
@@ -655,24 +678,25 @@ public class BleClipboardServer {
             gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
         }
 
+        private Set<BluetoothDevice> subscriptionSetFor(BluetoothGattDescriptor descriptor) {
+            BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
+            if (parent == null) return null;
+            UUID uuid = parent.getUuid();
+            if (CHAR_CONTROL_UUID.equals(uuid)) return subscribedControlDevices;
+            if (CHAR_IMAGE_UUID.equals(uuid)) return subscribedImageDevices;
+            if (CHAR_NOTIF_UUID.equals(uuid)) return subscribedNotifDevices;
+            if (CHAR_TELEMETRY_UUID.equals(uuid)) return subscribedTelemetryDevices;
+            if (CHAR_LATEST_UUID.equals(uuid)) return subscribedClipDevices;
+            return null;
+        }
+
         @Override
         public void onDescriptorReadRequest(BluetoothDevice device, int requestId, int offset, BluetoothGattDescriptor descriptor) {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
-                BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
-                boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
-                boolean isImage = parent != null && CHAR_IMAGE_UUID.equals(parent.getUuid());
-                boolean isNotif = parent != null && CHAR_NOTIF_UUID.equals(parent.getUuid());
+                Set<BluetoothDevice> targetSet = subscriptionSetFor(descriptor);
                 boolean subscribed;
                 synchronized (BleClipboardServer.this) {
-                    if (isControl) {
-                        subscribed = subscribedControlDevices.contains(device);
-                    } else if (isImage) {
-                        subscribed = subscribedImageDevices.contains(device);
-                    } else if (isNotif) {
-                        subscribed = subscribedNotifDevices.contains(device);
-                    } else {
-                        subscribed = subscribedClipDevices.contains(device);
-                    }
+                    subscribed = targetSet != null && targetSet.contains(device);
                 }
                 byte[] response = subscribed ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE;
                 gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, response);
@@ -684,48 +708,22 @@ public class BleClipboardServer {
         @Override
         public void onDescriptorWriteRequest(BluetoothDevice device, int requestId, BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
-                BluetoothGattCharacteristic parent = descriptor.getCharacteristic();
-                boolean isControl = parent != null && CHAR_CONTROL_UUID.equals(parent.getUuid());
-                boolean isImage = parent != null && CHAR_IMAGE_UUID.equals(parent.getUuid());
-                boolean isNotif = parent != null && CHAR_NOTIF_UUID.equals(parent.getUuid());
+                Set<BluetoothDevice> targetSet = subscriptionSetFor(descriptor);
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 boolean notifyNotifSub = false;
                 boolean hasNotifSubsNow = false;
                 synchronized (BleClipboardServer.this) {
-                    if (isControl) {
+                    if (targetSet != null) {
+                        boolean isNotif = targetSet == subscribedNotifDevices;
+                        boolean hadNotif = isNotif && !subscribedNotifDevices.isEmpty();
                         if (enable) {
-                            subscribedControlDevices.add(device);
-                            Log.i(TAG, "Device subscribed to ADB control notifications: " + device.getAddress());
+                            targetSet.add(device);
                         } else {
-                            subscribedControlDevices.remove(device);
-                            Log.i(TAG, "Device unsubscribed from ADB control: " + device.getAddress());
+                            targetSet.remove(device);
                         }
-                    } else if (isImage) {
-                        if (enable) {
-                            subscribedImageDevices.add(device);
-                            Log.i(TAG, "Device subscribed to Image notifications: " + device.getAddress());
-                        } else {
-                            subscribedImageDevices.remove(device);
-                            Log.i(TAG, "Device unsubscribed from Image notifications: " + device.getAddress());
-                        }
-                    } else if (isNotif) {
-                        boolean had = !subscribedNotifDevices.isEmpty();
-                        if (enable) {
-                            subscribedNotifDevices.add(device);
-                            Log.i(TAG, "Device subscribed to CB06 notif forwarding: " + device.getAddress());
-                        } else {
-                            subscribedNotifDevices.remove(device);
-                            Log.i(TAG, "Device unsubscribed from CB06 notif forwarding: " + device.getAddress());
-                        }
-                        hasNotifSubsNow = !subscribedNotifDevices.isEmpty();
-                        notifyNotifSub = (had != hasNotifSubsNow) || enable;
-                    } else {
-                        if (enable) {
-                            subscribedClipDevices.add(device);
-                            Log.i(TAG, "Device subscribed to clipboard notifications: " + device.getAddress());
-                        } else {
-                            subscribedClipDevices.remove(device);
-                            Log.i(TAG, "Device unsubscribed from clipboard: " + device.getAddress());
+                        if (isNotif) {
+                            hasNotifSubsNow = !subscribedNotifDevices.isEmpty();
+                            notifyNotifSub = (hadNotif != hasNotifSubsNow) || enable;
                         }
                     }
                 }

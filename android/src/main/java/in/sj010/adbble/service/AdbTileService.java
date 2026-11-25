@@ -1,33 +1,26 @@
 package in.sj010.adbble.service;
 
 import in.sj010.adbble.R;
+
 import android.bluetooth.BluetoothAdapter;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.provider.Settings;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.util.Log;
 
-import rikka.shizuku.Shizuku;
-
 /**
- * Modern Quick Settings tile for ADB Wireless & Mac BLE Handover.
- *
- * Dynamic title & subtitle reflecting live ADB port, Mac state (Awake / Asleep),
- * BLE GATT link status, and Handover clipboard availability.
+ * Quick Settings tile for Mac BLE link + Enhanced ADB connection feedback/preview.
+ * ADB port resolution and notifications live separately in AdbPortService and AdbPortNotifications.
  */
 public class AdbTileService extends TileService {
     private static final String TAG = "AdbTileService";
     private static final String DEFAULT_LABEL = "Mac";
-    private static final int SHIZUKU_REQUEST_CODE = 1001;
 
-    /**
-     * Notifies SystemUI to re-query the tile state.
-     */
     public static void requestListeningState(Context context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
@@ -41,28 +34,17 @@ public class AdbTileService extends TileService {
     @Override
     public void onStartListening() {
         super.onStartListening();
-        Log.i(TAG, "onStartListening called");
         updateTileState();
     }
 
     @Override
     public void onClick() {
         super.onClick();
-        Log.i(TAG, "Tile clicked!");
 
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         if (bt == null || !bt.isEnabled()) {
             updateTile(Tile.STATE_UNAVAILABLE, deviceLabel(), "Bluetooth off");
-            Intent btIntent = new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS);
-            btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 0, btIntent, android.app.PendingIntent.FLAG_IMMUTABLE);
-                    startActivityAndCollapse(pi);
-                } else {
-                    startActivityAndCollapse(btIntent);
-                }
-            } catch (Exception ignored) {}
+            openBluetoothSettings();
             return;
         }
 
@@ -75,48 +57,33 @@ public class AdbTileService extends TileService {
             } else {
                 startService(intent);
             }
-            showConnecting("Starting…");
+            updateTile(Tile.STATE_ACTIVE, deviceLabel(), "Starting…");
             return;
         }
 
-        int port = service.getCurrentPort();
         if (!service.isGattAlive()) {
             service.reinitBleStack();
         }
-        if (!service.isAdbWifiActive() || port <= 0) {
-            if (Shizuku.pingBinder()) {
-                if (!hasShizukuPermission()) {
-                    // Shizuku v11+ keeps its own per-UID grant, so it has to be asked
-                    // through its dialog once; a `pm grant` of API_V23 is not enough.
-                    showConnecting("Authorize Shizuku");
-                    try {
-                        Shizuku.requestPermission(SHIZUKU_REQUEST_CODE);
-                    } catch (Throwable t) {
-                        Log.w(TAG, "Shizuku permission request failed", t);
-                    }
-                    return;
-                }
-                showConnecting("Starting…");
-                service.enableAdbWifiAsync(this::updateTileState);
-            } else {
-                showConnecting("Waking Mac");
-                service.refreshEndpointAsync(true);
-            }
+        if (!service.isMacConnected()) {
+            updateTile(Tile.STATE_ACTIVE, deviceLabel(), "Waking Mac");
+            service.burstBeaconNow();
         } else {
-            // Wireless ADB is ON: burst for 5s to wake the Mac right away.
-            showConnecting("Waking Mac");
-            service.refreshEndpointAsync(true);
+            updateTileState();
         }
     }
 
-    /** True only when Shizuku itself has granted this app (not the legacy runtime grant). */
-    private boolean hasShizukuPermission() {
+    private void openBluetoothSettings() {
+        Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+        btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
-        } catch (Throwable t) {
-            Log.w(TAG, "Shizuku permission check failed", t);
-            return false;
-        }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                        this, 0, btIntent, android.app.PendingIntent.FLAG_IMMUTABLE);
+                startActivityAndCollapse(pi);
+            } else {
+                startActivityAndCollapse(btIntent);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void updateTileState() {
@@ -129,67 +96,48 @@ public class AdbTileService extends TileService {
 
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
-            updateTile(Tile.STATE_INACTIVE, label, "Tap to connect");
-            return;
-        }
-
-        String ip = service.getCurrentIp();
-        if (ip == null || ip.isEmpty() || "0.0.0.0".equals(ip)) {
-            updateTile(Tile.STATE_UNAVAILABLE, label, "No Wi-Fi");
+            updateTile(Tile.STATE_INACTIVE, label, "Tap to start");
             return;
         }
 
         int port = service.getCurrentPort();
-        if (!service.isAdbWifiActive() || port <= 0) {
-            if (service.isBeaconBursting()) {
-                updateTile(Tile.STATE_ACTIVE, label, "Waking Mac");
-            } else if (service.isMacConnected()) {
-                updateTile(Tile.STATE_ACTIVE, label, "Linked (BLE)");
-            } else {
-                updateTile(Tile.STATE_INACTIVE, label, "Tap to link Mac");
-            }
+        boolean adbListening = service.isAdbWifiActive() && port > 0;
+        boolean adbConnected = service.isMacAdbConnected() && adbListening;
+
+        if (adbConnected) {
+            updateTile(Tile.STATE_ACTIVE, label, "ADB connected · :" + port);
+            return;
+        }
+
+        if (service.isMacConnected()) {
+            String sub = adbListening ? "BLE · ADB :" + port : "BLE connected";
+            updateTile(Tile.STATE_ACTIVE, label, sub);
             return;
         }
 
         if (service.isBeaconBursting()) {
             updateTile(Tile.STATE_ACTIVE, label, "Waking Mac");
-        } else if (service.isMacConnected()) {
-            updateTile(Tile.STATE_ACTIVE, label, "Linked · :" + port);
-        } else if (service.hasMacConnectedOnce()) {
-            if (service.hasStagedHandoverClip()) {
-                updateTile(Tile.STATE_ACTIVE, label, "Asleep · Clip ready");
-            } else {
-                updateTile(Tile.STATE_INACTIVE, label, "Tap to wake Mac");
-            }
+        } else if (adbListening) {
+            updateTile(Tile.STATE_INACTIVE, label, "ADB ready · :" + port);
+        } else if (service.hasMacConnectedOnce() && service.hasStagedHandoverClip()) {
+            updateTile(Tile.STATE_ACTIVE, label, "Asleep · Clip ready");
         } else {
             updateTile(Tile.STATE_INACTIVE, label, "Tap to link Mac");
         }
     }
 
-    /** Tile label: the Mac's advertised computer name, else the static fallback. */
     private String deviceLabel() {
         AdbPortService service = AdbPortService.getInstance();
         String name = service != null ? service.getMacDeviceName() : null;
         if (name == null || name.trim().isEmpty()) return DEFAULT_LABEL;
-        // Quick Settings labels are short by design.
         return name.length() > 24 ? name.substring(0, 23) + "…" : name;
-    }
-
-    /** Shows the in-flight state while a tap connects or wakes the Mac. */
-    private void showConnecting(String subtitle) {
-        updateTile(Tile.STATE_ACTIVE, deviceLabel(), subtitle);
     }
 
     private void updateTile(int state, String label, String subtitle) {
         Tile tile = getQsTile();
-        if (tile == null) {
-            Log.w(TAG, "updateTile: getQsTile() is null");
-            return;
-        }
+        if (tile == null) return;
 
-        Log.i(TAG, "updateTile: state=" + state + ", label=" + label + ", subtitle=" + subtitle);
         tile.setState(state);
-        // Pre-Q has no subtitle, so the state text is folded into the label.
         tile.setLabel(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? label : label + " " + subtitle);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.setSubtitle(subtitle);

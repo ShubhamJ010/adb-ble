@@ -1,13 +1,11 @@
 import Foundation
 
-/// Runs `adb connect` / `adb disconnect` for a discovered endpoint.
+/// Runs `adb` transport commands for Enhanced ADB (no shell telemetry polling).
 protocol AdbRunning {
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
-    func isDeviceConnected(endpoint: Endpoint) async -> Bool
     func getConnectedEndpoints() async -> [Endpoint]
-    func fetchDeviceName(endpoint: Endpoint) async -> String?
-    func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics?
+    func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
     func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
 }
 
@@ -31,9 +29,6 @@ struct AdbRunner: AdbRunning {
         }
     }
 
-    /// One roundtrip: battery + sound profile + notification records.
-    private static let metricsCommand = "dumpsys battery; echo \"---ADBBLE_RINGER---\"; settings get global mode_ringer; echo \"---ADBBLE_NOTIF---\"; dumpsys notification --noredact | grep \"NotificationRecord(\" || true"
-
     private let executable: String?
 
     init() {
@@ -41,42 +36,15 @@ struct AdbRunner: AdbRunning {
     }
 
     func connect(to endpoint: Endpoint) async throws -> String {
-        // 1. Check existing connected devices
-        if let devicesOutput = try? await run(["devices"]) {
-            let lines = devicesOutput.components(separatedBy: "\n")
-            var isAlreadyConnected = false
-
-            for line in lines {
-                let parts = line.trimmingCharacters(in: .whitespaces)
-                    .split(whereSeparator: { $0.isWhitespace })
-                if parts.count >= 2 {
-                    let devName = String(parts[0])
-                    let devState = String(parts[1])
-                    if devName == endpoint.address && devState == "device" {
-                        isAlreadyConnected = true
-                        break
-                    }
-                }
-            }
-
-            if isAlreadyConnected {
-                return "already connected to \(endpoint.address)"
-            }
-
-            // Disconnect any stale sockets for the same IP with a different port
-            for line in lines {
-                let parts = line.trimmingCharacters(in: .whitespaces)
-                    .split(whereSeparator: { $0.isWhitespace })
-                if parts.count >= 2 {
-                    let devName = String(parts[0])
-                    if devName.hasPrefix("\(endpoint.ip):") && devName != endpoint.address {
-                        _ = try? await run(["disconnect", devName])
-                    }
-                }
-            }
+        let connected = await getConnectedEndpoints()
+        if connected.contains(endpoint) {
+            return "already connected to \(endpoint.address)"
         }
 
-        // 2. Initial connection attempt
+        for existing in connected where existing.ip == endpoint.ip && existing != endpoint {
+            _ = try? await run(["disconnect", existing.address])
+        }
+
         var output: String
         do {
             output = try await run(["connect", endpoint.address], timeout: 5)
@@ -84,8 +52,7 @@ struct AdbRunner: AdbRunning {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
-        // 3. Self-heal: detect stale daemon socket failure ("No route to host" / "failed to connect")
-        if output.contains("failed to connect") || output.contains("No route to host") || output.contains("Connection refused") {
+        if Self.isConnectionFailure(output) {
             _ = try? await run(["kill-server"])
             try? await Task.sleep(nanoseconds: 500_000_000)
             do {
@@ -95,12 +62,7 @@ struct AdbRunner: AdbRunning {
             }
         }
 
-        // 4. Validate output string (adb connect exits 0 even on connection errors)
-        if output.contains("failed to connect")
-            || output.contains("No route to host")
-            || output.contains("Connection refused")
-            || output.contains("timed out")
-        {
+        if Self.isConnectionFailure(output) || output.contains("timed out") {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
@@ -111,70 +73,97 @@ struct AdbRunner: AdbRunning {
         try await run(["disconnect", endpoint.address])
     }
 
-    func isDeviceConnected(endpoint: Endpoint) async -> Bool {
-        guard let output = try? await run(["devices"]) else { return false }
-        let lines = output.components(separatedBy: "\n")
-        for line in lines {
-            let parts = line.trimmingCharacters(in: .whitespaces)
-                .split(whereSeparator: { $0.isWhitespace })
-            if parts.count >= 2 {
-                let devName = String(parts[0])
-                let devState = String(parts[1])
-                if devName == endpoint.address && devState == "device" {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
     func getConnectedEndpoints() async -> [Endpoint] {
         guard let output = try? await run(["devices"]) else { return [] }
-        var result: [Endpoint] = []
-        let lines = output.components(separatedBy: "\n")
-        for line in lines {
-            let parts = line.trimmingCharacters(in: .whitespaces)
-                .split(whereSeparator: { $0.isWhitespace })
-            if parts.count >= 2 {
-                let devName = String(parts[0])
-                let devState = String(parts[1])
-                if devState == "device", let ep = Endpoint(address: devName) {
-                    result.append(ep)
+        return Self.parseEndpoints(from: output)
+    }
+
+    func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never> {
+        let exec = executable
+        return Task.detached(priority: .utility) {
+            guard let exec else { return }
+            while !Task.isCancelled {
+                let process = Process()
+                let pipe = Pipe()
+                process.executableURL = URL(fileURLWithPath: exec)
+                process.arguments = ["track-devices"]
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+
+                var env = ProcessInfo.processInfo.environment
+                env["ADB_MDNS_OPENSCREEN"] = "0"
+                process.environment = env
+
+                do {
+                    try process.run()
+                } catch {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+
+                let handle = pipe.fileHandleForReading
+                while !Task.isCancelled {
+                    guard let header = Self.readExact(4, from: handle),
+                          let hex = String(data: header, encoding: .ascii),
+                          let length = Int(hex, radix: 16)
+                    else { break }
+
+                    let payload: String
+                    if length == 0 {
+                        payload = ""
+                    } else if let body = Self.readExact(length, from: handle) {
+                        payload = String(decoding: body, as: UTF8.self)
+                    } else {
+                        break
+                    }
+                    onChange(Self.parseEndpoints(from: payload))
+                }
+
+                if process.isRunning {
+                    process.terminate()
+                }
+                if !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             }
         }
-        return result
-    }
-
-    func fetchDeviceName(endpoint: Endpoint) async -> String? {
-        if let output = try? await run(["-s", endpoint.address, "shell", "settings get global device_name"]) {
-            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && trimmed != "null" {
-                return trimmed
-            }
-        }
-        if let model = try? await run(["-s", endpoint.address, "shell", "getprop ro.product.model"]) {
-            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && trimmed != "null" {
-                return trimmed
-            }
-        }
-        return nil
-    }
-
-    func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics? {
-        guard let output = try? await run(["-s", endpoint.address, "shell", Self.metricsCommand]) else {
-            return nil
-        }
-        return DeviceMetricsParser().parse(output)
     }
 
     func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {
         try await run(["-s", endpoint.address, "forward", "tcp:\(localPort)", "tcp:\(remotePort)"])
     }
 
-    /// Ensures exactly one continuation resume, whichever fires first: the
-    /// process exiting or the deadline.
+    private static func isConnectionFailure(_ output: String) -> Bool {
+        output.contains("failed to connect")
+            || output.contains("No route to host")
+            || output.contains("Connection refused")
+    }
+
+    private static func parseEndpoints(from output: String) -> [Endpoint] {
+        var result: [Endpoint] = []
+        for line in output.components(separatedBy: "\n") {
+            let parts = line.trimmingCharacters(in: .whitespaces)
+                .split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2, parts[1] == "device",
+                  let ep = Endpoint(address: String(parts[0]))
+            else { continue }
+            result.append(ep)
+        }
+        return result
+    }
+
+    private static func readExact(_ count: Int, from handle: FileHandle) -> Data? {
+        var out = Data()
+        out.reserveCapacity(count)
+        while out.count < count {
+            guard let chunk = try? handle.read(upToCount: count - out.count), !chunk.isEmpty else {
+                return nil
+            }
+            out.append(chunk)
+        }
+        return out
+    }
+
     private final class RunLatch: @unchecked Sendable {
         private let lock = NSLock()
         private var finished = false
@@ -188,7 +177,6 @@ struct AdbRunner: AdbRunning {
         }
     }
 
-    /// Runs `adb` with a deadline; a wedged device can otherwise hang a call forever.
     private func run(_ arguments: [String], timeout: TimeInterval = 10) async throws -> String {
         guard let executable else { throw AdbError.notFound }
 
