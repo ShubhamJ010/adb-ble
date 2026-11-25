@@ -128,10 +128,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Menu bar treatment, driven by the phone's charging state:
-    /// - charging: battery glyph with bolt + percentage
-    /// - on battery with alerts: phone glyph + alert count
-    /// - on battery without alerts: battery glyph + percentage
+    /// Menu bar treatment:
+    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE alerts > 0)
+    /// - Basic BLE without battery telemetry + unread BLE alerts: bell.badge + unread count
     /// - no telemetry yet: the connection glyph only
     private func applyStatusItem() {
         guard let button = statusItem?.button else { return }
@@ -183,6 +182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
 
         self.popover = popover
+        if model.selectedTab == .alerts {
+            model.clearMenuBarAlerts()
+        }
         model.refreshDeviceMetrics()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -238,29 +240,32 @@ private enum MenuBarIconStyle {
             return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
         }
 
+        let unread = model.isNotifForwardEnabled ? model.menuBarAlertCount : 0
+
         guard model.isAdbConnected else {
-            return Style(symbol: model.menuIcon, title: nil)
+            return unread > 0
+                ? Style(symbol: "bell.badge.fill", title: "\(unread)")
+                : Style(symbol: model.menuIcon, title: nil)
         }
 
         let pct = model.batteryPct
-        let alerts = model.notificationCount
 
         if let pct {
             let tint: NSColor? = model.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
-            if model.isCharging {
-                return Style(symbol: batterySymbol(for: pct, charging: true), title: "\(pct)%", tintColor: tint)
-            }
-            if alerts > 0 {
-                return Style(symbol: "iphone", title: "\(alerts)", tintColor: tint)
-            }
-            return Style(symbol: batterySymbol(for: pct, charging: false), title: "\(pct)%", tintColor: tint)
+            let title = unread > 0 ? "\(pct)% · \(unread)" : "\(pct)%"
+            let symbol = (unread > 0 && !model.isCharging)
+                ? "bell.badge.fill"
+                : batterySymbol(for: pct, charging: model.isCharging)
+            return Style(symbol: symbol, title: title, tintColor: tint)
         }
 
         if model.isCharging {
-            return Style(symbol: "battery.100percent.bolt", title: nil, tintColor: .systemGreen)
+            return Style(symbol: "battery.100percent.bolt", title: unread > 0 ? "\(unread)" : nil, tintColor: .systemGreen)
         }
 
-        return Style(symbol: model.menuIcon, title: alerts > 0 ? "\(alerts)" : nil)
+        return unread > 0
+            ? Style(symbol: "bell.badge.fill", title: "\(unread)")
+            : Style(symbol: model.menuIcon, title: nil)
     }
 
     /// Closest valid SF Symbol for a battery percentage.

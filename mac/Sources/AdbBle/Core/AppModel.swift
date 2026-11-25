@@ -7,7 +7,8 @@ import Observation
 /// The main application tabs.
 enum AppTab: String, CaseIterable, Identifiable {
     case device = "Device"
-    case clipboard = "Clipboard"
+    case alerts = "Notification"
+    case clipboard = "Clip"
     case settings = "Settings"
 
     var id: String { rawValue }
@@ -15,6 +16,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .device: return "iphone.gen3"
+        case .alerts: return "bell.badge.fill"
         case .clipboard: return "doc.on.clipboard.fill"
         case .settings: return "gearshape.fill"
         }
@@ -70,11 +72,26 @@ final class AppModel {
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let pushedClips = "pushedClips"
+        static let notifForwardEnabled = "notifForwardEnabled"
+        static let screenGateEnabled = "screenGateEnabled"
+        static let dndSyncEnabled = "dndSyncEnabled"
+        static let quietHoursEnabled = "quietHoursEnabled"
+        static let quietStartHour = "quietStartHour"
+        static let quietEndHour = "quietEndHour"
+        static let appSounds = "appSounds"
+        static let notifHistory = "notifHistory"
+        static let topAppLimit = "topAppLimit"
     }
 
     // MARK: - Navigation
 
-    var selectedTab: AppTab = .device
+    var selectedTab: AppTab = .device {
+        didSet {
+            if selectedTab == .alerts {
+                clearMenuBarAlerts()
+            }
+        }
+    }
 
     // MARK: - Published state: ADB
 
@@ -159,8 +176,70 @@ final class AppModel {
         }
     }
 
-    /// The link policy is needed by two-way sync, clip notifications, and auto GATT connect.
-    private var wantsLiveLink: Bool { isSmartAutoSync || isClipboardNotifyEnabled || isLinkNotifyEnabled || autoGattConnect }
+    /// The link policy is needed by two-way sync, clip notifications, notif forwarding, and auto GATT connect.
+    private var wantsLiveLink: Bool {
+        isSmartAutoSync || isClipboardNotifyEnabled || isLinkNotifyEnabled || isNotifForwardEnabled || autoGattConnect
+    }
+
+    // MARK: - Published state: Phone Notification Forwarding (CB06)
+
+    private(set) var isNotifForwardEnabled: Bool {
+        didSet {
+            defaults.set(isNotifForwardEnabled, forKey: Keys.notifForwardEnabled)
+            ble.setNotifForwarding(isNotifForwardEnabled)
+            applySmartSyncState()
+        }
+    }
+
+    private(set) var isScreenGateEnabled: Bool {
+        didSet {
+            defaults.set(isScreenGateEnabled, forKey: Keys.screenGateEnabled)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    private(set) var isDndSyncEnabled: Bool {
+        didSet {
+            defaults.set(isDndSyncEnabled, forKey: Keys.dndSyncEnabled)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    private(set) var isQuietHoursEnabled: Bool {
+        didSet {
+            defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
+            if !isInQuietHours {
+                NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+            }
+        }
+    }
+
+    var quietStartHour: Int {
+        didSet { defaults.set(quietStartHour, forKey: Keys.quietStartHour) }
+    }
+
+    var quietEndHour: Int {
+        didSet { defaults.set(quietEndHour, forKey: Keys.quietEndHour) }
+    }
+
+    private(set) var topAppLimit: Int = 5
+    private(set) var topApps: [TopAppInfo] = []
+    private(set) var notifHistory: [NotifEntry] = []
+    var notifFilterAppHash: UInt16? = nil
+    private(set) var isPhoneScreenOn = false
+    private(set) var phoneNotifPermGranted = true
+    private(set) var phoneUsagePermGranted = true
+    private(set) var phoneHttpPort = 0
+    private(set) var phoneL2capPsm = 0
+    private(set) var phoneDndFilter = 1
+    private(set) var activeCall: PhoneCallState?
+    private(set) var mediaState: PhoneMediaState?
+    /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
+    private(set) var iconCacheEpoch = 0
+    /// Temporary menubar badge count; auto-clears after 20s or when opening Alerts tab.
+    private(set) var menuBarAlertCount = 0
+    private var menuBarAlertTask: Task<Void, Never>?
+    private var appSounds: [String: String] = [:]
 
     // MARK: - Published state: Device telemetry
 
@@ -178,6 +257,7 @@ final class AppModel {
     private(set) var isClearingNotifications = false
     /// Background poll so the menu-bar readout can't go stale between opens.
     private var metricsPollTask: Task<Void, Never>?
+    private var metricsRequestID = 0
     /// Pasteboard polling for “Notify Clipboard Changes”.
     private var clipboardWatchTask: Task<Void, Never>?
     private var lastMacClipboardChange = NSPasteboard.general.changeCount
@@ -289,12 +369,28 @@ final class AppModel {
         isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
         isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+        isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
+        isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
+        isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true
+        isQuietHoursEnabled = defaults.bool(forKey: Keys.quietHoursEnabled)
+        let qs = defaults.object(forKey: Keys.quietStartHour) as? Int
+        let qe = defaults.object(forKey: Keys.quietEndHour) as? Int
+        quietStartHour = qs ?? 22
+        quietEndHour = qe ?? 7
+        let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
+        topAppLimit = min(12, max(1, storedLimit ?? 5))
+        appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
+        if let histData = defaults.data(forKey: Keys.notifHistory),
+           let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
+            notifHistory = decoded
+        }
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
         pushedClips = Set(pushedClipsList)
 
         ble.autoGattConnect = storedAutoGatt
         ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
+        ble.setNotifForwarding(isNotifForwardEnabled)
 
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -330,6 +426,48 @@ final class AppModel {
         }
         ble.onLinkLost = { [weak self] in
             self?.handleLinkLost()
+        }
+        ble.onNotifConfigReceived = { [weak self] dict in
+            self?.handleNotifConfig(dict)
+        }
+        ble.onPhoneNotifReceived = { [weak self] dict in
+            self?.handlePhoneNotif(dict)
+        }
+        ble.onPhoneNotifBatchReceived = { [weak self] arr in
+            for item in arr { self?.handlePhoneNotif(item) }
+        }
+        ble.onPhoneNotifDelta = { [weak self] dict in
+            self?.handlePhoneNotifDelta(dict)
+        }
+        ble.onPhoneNotifRemoved = { [weak self] nk in
+            self?.handlePhoneNotifRemoved(nk)
+        }
+        ble.onPhoneCallState = { [weak self] dict in
+            self?.handlePhoneCallState(dict)
+        }
+        ble.onPhoneMediaState = { [weak self] dict in
+            self?.handlePhoneMediaState(dict)
+        }
+        ble.onPhoneScreenState = { [weak self] on in
+            self?.isPhoneScreenOn = on
+        }
+        ble.onPhoneBatteryAlert = { [weak self] pct, charging in
+            guard let self, self.isNotifForwardEnabled, !charging else { return }
+            NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
+            self.appendLog("phone battery low: \(pct)%")
+        }
+
+        NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
+            self?.replyToNotif(notifKey: nk, text: text)
+        }
+        NotificationForwarder.shared.onMarkReadAction = { [weak self] nk in
+            self?.markNotifRead(notifKey: nk)
+        }
+        NotificationForwarder.shared.onDismissAction = { [weak self] nk in
+            self?.dismissNotif(notifKey: nk)
+        }
+        NotificationForwarder.shared.onCallAction = { [weak self] action in
+            self?.respondToCall(action)
         }
 
         ble.prepare()
@@ -472,7 +610,7 @@ final class AppModel {
         appendLog("probe cancelled")
     }
 
-    func adbConnect() {
+    func adbConnect(allowRecovery: Bool = true) {
         guard let endpoint else {
             errorText = "No endpoint yet — connect first"
             return
@@ -494,6 +632,19 @@ final class AppModel {
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
+                // Clear stale port so subsequent taps don't hammer a dead ip:port forever.
+                self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
+                if allowRecovery {
+                    if isGattConnected {
+                        appendLog("adb endpoint stale · refreshing IP & port from phone…")
+                        enableAdb(allowAdbRecovery: false)
+                        return
+                    } else if !isProbing {
+                        appendLog("adb endpoint stale · re-scanning phone…")
+                        startProbe()
+                        return
+                    }
+                }
                 errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
@@ -543,10 +694,13 @@ final class AppModel {
     /// one adb shell roundtrip.
     func refreshDeviceMetrics() {
         guard let endpoint, isAdbConnected, !isRefreshingMetrics else { return }
+        metricsRequestID += 1
+        let requestID = metricsRequestID
         isRefreshingMetrics = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
+            guard requestID == self.metricsRequestID else { return }
             self.isRefreshingMetrics = false
             guard let metrics else {
                 if self.isAdbConnected {
@@ -563,24 +717,44 @@ final class AppModel {
         }
     }
 
-    /// Dismisses every notification on the phone, then re-reads telemetry to
-    /// confirm the cleared state.
+    /// Clears notifications through the phone's NotificationListenerService,
+    /// then reads telemetry again to confirm the result.
     func clearNotifications() {
-        guard let endpoint, isAdbConnected, !isClearingNotifications else { return }
+        guard let endpoint, isAdbConnected, isGattConnected, !isClearingNotifications else { return }
+        guard phoneNotifPermGranted else {
+            errorText = "Enable Notification Access on the phone to clear notifications"
+            appendLog("clear notifications unavailable · notification access is off")
+            return
+        }
+
+        metricsRequestID += 1
+        let requestID = metricsRequestID
         isClearingNotifications = true
+        isRefreshingMetrics = true
         errorText = nil
         appendLog("clearing phone notifications…")
+        ble.writeNotifCommand(opcode: 0x15)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                _ = try await self.adb.clearAllNotifications(endpoint: endpoint)
-                self.isClearingNotifications = false
-                self.appendLog("cleared phone notifications")
-                self.refreshDeviceMetrics()
-            } catch {
-                self.isClearingNotifications = false
-                self.errorText = "Clear notifications: \(error.localizedDescription)"
-                self.appendLog("clear notifications error · \(error.localizedDescription)")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let metrics = await self.adb.fetchDeviceMetrics(endpoint: endpoint)
+            guard requestID == self.metricsRequestID else { return }
+            self.isClearingNotifications = false
+            self.isRefreshingMetrics = false
+            guard let metrics else {
+                self.errorText = "Could not verify notification clear"
+                self.appendLog("clear notifications failed · telemetry read unavailable")
+                return
+            }
+            self.batteryPct = min(100, max(0, metrics.batteryPct))
+            self.isCharging = metrics.isCharging
+            self.ringerMode = metrics.ringerMode
+            self.notificationCount = metrics.notificationCount
+            if metrics.notificationCount == 0 {
+                self.appendLog("phone notifications cleared")
+            } else {
+                self.errorText = "\(metrics.notificationCount) notifications remain"
+                self.appendLog("clear notifications incomplete · \(metrics.notificationCount) remain")
             }
         }
     }
@@ -986,7 +1160,14 @@ final class AppModel {
                     self.lastSync = Date()
                     self.appendLog("pushed image to phone (\(imageData.count / 1024) KB) ✅")
                 } else if let error = error {
-                    self.appendLog("failed uploading image: \(error.localizedDescription)")
+                    let nsErr = error as NSError
+                    if nsErr.domain == NSURLErrorDomain,
+                       nsErr.code == NSURLErrorTimedOut || nsErr.code == NSURLErrorCannotConnectToHost
+                    {
+                        self.appendLog("failed uploading image: phone (\(ip)) unreachable on Wi-Fi")
+                    } else {
+                        self.appendLog("failed uploading image: \(error.localizedDescription)")
+                    }
                 }
             }
         }.resume()
@@ -1236,6 +1417,11 @@ final class AppModel {
         if connected {
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
             ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+            if isNotifForwardEnabled {
+                syncPhoneNotifSettings()
+            }
+        } else {
+            isPhoneScreenOn = false
         }
         guard wantsLiveLink else {
             smartLinkPhase = .off
@@ -1297,6 +1483,377 @@ final class AppModel {
         appendLog("auto-sync phone screenshots: \(enabled ? "on" : "off")")
     }
 
+    // MARK: - Phone Notification Forwarding Commands
+
+    var isInQuietHours: Bool {
+        guard isQuietHoursEnabled else { return false }
+        let hour = Calendar.current.component(.hour, from: Date())
+        if quietStartHour == quietEndHour { return false }
+        if quietStartHour < quietEndHour {
+            return hour >= quietStartHour && hour < quietEndHour
+        } else {
+            return hour >= quietStartHour || hour < quietEndHour
+        }
+    }
+
+    var filteredNotifHistory: [NotifEntry] {
+        notifHistory.filter { entry in
+            if let filterHash = notifFilterAppHash, entry.appHash != filterHash {
+                return false
+            }
+            return true
+        }
+    }
+
+    func setNotifForwardEnabled(_ enabled: Bool) {
+        guard enabled != isNotifForwardEnabled else { return }
+        isNotifForwardEnabled = enabled
+        if enabled {
+            ClipboardNotifier.shared.requestAuthorization()
+            syncPhoneNotifSettings()
+        }
+        appendLog("notification forwarding: \(enabled ? "on" : "off")")
+    }
+
+    func setScreenGateEnabled(_ enabled: Bool) {
+        guard enabled != isScreenGateEnabled else { return }
+        isScreenGateEnabled = enabled
+    }
+
+    func setDndSyncEnabled(_ enabled: Bool) {
+        guard enabled != isDndSyncEnabled else { return }
+        isDndSyncEnabled = enabled
+    }
+
+    func setQuietHoursEnabled(_ enabled: Bool) {
+        guard enabled != isQuietHoursEnabled else { return }
+        isQuietHoursEnabled = enabled
+    }
+
+    func setTopAppLimit(_ limit: Int) {
+        let clamped = min(12, max(1, limit))
+        guard clamped != topAppLimit else { return }
+        topAppLimit = clamped
+        defaults.set(clamped, forKey: Keys.topAppLimit)
+        syncPhoneNotifSettings()
+    }
+
+    func sound(forPkg pkg: String) -> NotifSound {
+        guard let raw = appSounds[pkg], let val = NotifSound(rawValue: raw) else {
+            return .default
+        }
+        return val
+    }
+
+    func setSound(_ sound: NotifSound, forPkg pkg: String) {
+        appSounds[pkg] = sound.rawValue
+        defaults.set(appSounds, forKey: Keys.appSounds)
+    }
+
+    func refreshTopApps() {
+        ble.writeNotifCommand(opcode: 0x03)
+        ble.readNotifConfig()
+    }
+
+    func toggleTopApp(_ app: TopAppInfo) {
+        let next = !app.enabled
+        if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
+            topApps[idx].enabled = next
+        }
+        ble.writeNotifCommand(opcode: 0x04, body: ["h": Int(app.hash), "on": next])
+    }
+
+    func togglePinApp(_ app: TopAppInfo) {
+        let next = !app.pinned
+        if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
+            topApps[idx].pinned = next
+        }
+        ble.writeNotifCommand(opcode: 0x05, body: ["h": Int(app.hash), "pin": next])
+    }
+
+    func requestPhonePermissions() {
+        ble.writeNotifCommand(opcode: 0x14)
+        appendLog("requested phone notification/usage permissions")
+    }
+
+    func replyToNotif(notifKey: String, text: String) {
+        ble.writeNotifCommand(opcode: 0x10, body: ["nk": notifKey, "text": text])
+        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
+            notifHistory[idx].replied = true
+            persistNotifHistory()
+        }
+        appendLog("replied to notification on phone")
+    }
+
+    func markNotifRead(notifKey: String) {
+        ble.writeNotifCommand(opcode: 0x11, body: ["nk": notifKey])
+        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
+            notifHistory[idx].dismissed = true
+            persistNotifHistory()
+        }
+        decrementMenuBarAlert()
+        NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
+    }
+
+    func dismissNotif(notifKey: String) {
+        ble.writeNotifCommand(opcode: 0x02, body: ["nk": notifKey])
+        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
+            notifHistory[idx].dismissed = true
+            persistNotifHistory()
+        }
+        decrementMenuBarAlert()
+        NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
+    }
+
+    func clearNotifHistory() {
+        notifHistory.removeAll()
+        persistNotifHistory()
+        clearMenuBarAlerts()
+    }
+
+    func clearMenuBarAlerts() {
+        menuBarAlertTask?.cancel()
+        menuBarAlertTask = nil
+        menuBarAlertCount = 0
+    }
+
+    private func bumpMenuBarAlert() {
+        guard selectedTab != .alerts, !isInQuietHours else { return }
+        menuBarAlertCount += 1
+        menuBarAlertTask?.cancel()
+        menuBarAlertTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.menuBarAlertCount = 0
+        }
+    }
+
+    private func decrementMenuBarAlert() {
+        if menuBarAlertCount > 1 {
+            menuBarAlertCount -= 1
+        } else {
+            clearMenuBarAlerts()
+        }
+    }
+
+    func respondToCall(_ action: String) {
+        ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
+        if action == "reject" {
+            activeCall = nil
+            NotificationForwarder.shared.showCallAlert(
+                PhoneCallState(state: "ended", name: "", number: nil, contactHash: nil, notifKey: nil),
+                endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
+            )
+        }
+    }
+
+    func sendMediaCommand(_ cmd: String) {
+        if cmd == "play" || cmd == "pause", let current = mediaState {
+            let newPlaying = (cmd == "play")
+            mediaState = PhoneMediaState(
+                appHash: current.appHash,
+                pkg: current.pkg,
+                track: current.track,
+                artist: current.artist,
+                playing: newPlaying,
+                posSec: current.posSec,
+                durSec: current.durSec,
+                artHash: current.artHash
+            )
+        }
+        ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
+    }
+
+    private func syncPhoneNotifSettings() {
+        ble.writeNotifCommand(opcode: 0x06, body: [
+            "screenGate": isScreenGateEnabled,
+            "dndSync": isDndSyncEnabled,
+            "maxApps": topAppLimit,
+        ])
+    }
+
+    private func makeL2capFetcher() -> ((String) async -> Data?)? {
+        guard phoneL2capPsm > 0 else { return nil }
+        let psm = UInt16(phoneL2capPsm)
+        return { [weak self] path in
+            await self?.ble.fetchViaL2cap(psm: psm, path: path)
+        }
+    }
+
+    private func handleNotifConfig(_ dict: [String: Any]) {
+        if let hp = (dict["httpPort"] as? Int64).map(Int.init) { phoneHttpPort = hp }
+        if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
+        if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
+        if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
+        if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
+
+        if let rawApps = dict["apps"] as? [[String: Any]] {
+            let parsed: [TopAppInfo] = rawApps.compactMap { m in
+                guard let pkg = m["pkg"] as? String else { return nil }
+                let h = UInt16(truncatingIfNeeded: (m["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
+                let label = (m["label"] as? String) ?? pkg
+                let iv = (m["iv"] as? Int64) ?? 1
+                let mins = Int((m["min"] as? Int64) ?? 0)
+                let ix = Int((m["ix"] as? Int64) ?? 0)
+                let sc = Int((m["sc"] as? Int64) ?? 0)
+                let on = (m["on"] as? Bool) ?? true
+                let pin = (m["pin"] as? Bool) ?? false
+                return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
+            }
+            topApps = parsed
+
+            let activeHashes = Set(parsed.map(\.hash))
+            IconCache.shared.pruneStale(activeHashes: activeHashes)
+
+            // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
+            let batchInput = parsed.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
+            IconCache.shared.prefetchBatch(
+                apps: batchInput,
+                endpoint: endpoint,
+                httpPort: phoneHttpPort,
+                l2capFetcher: makeL2capFetcher()
+            ) { [weak self] in
+                self?.iconCacheEpoch += 1
+            }
+        }
+    }
+
+    private func handlePhoneNotif(_ dict: [String: Any]) {
+        guard isNotifForwardEnabled else { return }
+        guard let nk = dict["nk"] as? String else { return }
+        let pkg = (dict["pkg"] as? String) ?? ""
+        let appHash = UInt16(truncatingIfNeeded: (dict["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
+        let appLabel = (dict["app"] as? String) ?? topApps.first(where: { $0.hash == appHash })?.label ?? pkg
+        let title = (dict["t"] as? String) ?? ""
+        let body = (dict["b"] as? String) ?? ""
+        let tsSec = (dict["ts"] as? Int64) ?? Int64(Date().timeIntervalSince1970)
+        let prio = Int((dict["p"] as? Int64) ?? 1)
+        let ver = (dict["iv"] as? Int64) ?? 0
+        let canReply = (dict["ri"] as? Bool) ?? false
+        let canMarkRead = (dict["mr"] as? Bool) ?? false
+        let cat = (dict["ct"] as? String) ?? "generic"
+        let sender = (dict["sn"] as? String) ?? title
+        let imgKey = dict["ih"] as? String
+        let contactHash = dict["ch"] as? String
+
+        let entry = NotifEntry(
+            id: UUID(),
+            notifKey: nk,
+            appHash: appHash,
+            pkg: pkg,
+            appLabel: appLabel,
+            title: title,
+            body: body,
+            senderName: sender,
+            category: cat,
+            priority: prio,
+            canReply: canReply,
+            canMarkRead: canMarkRead,
+            imageKey: imgKey,
+            contactHash: contactHash,
+            timestamp: Date(timeIntervalSince1970: TimeInterval(tsSec))
+        )
+
+        notifHistory.removeAll { $0.notifKey == nk }
+        notifHistory.insert(entry, at: 0)
+        if notifHistory.count > 100 {
+            notifHistory = Array(notifHistory.prefix(100))
+        }
+        persistNotifHistory()
+        bumpMenuBarAlert()
+
+        NotificationForwarder.shared.presentNotification(
+            entry,
+            sound: sound(forPkg: pkg),
+            inQuietHours: isInQuietHours,
+            appVersionCode: ver,
+            endpoint: endpoint,
+            httpPort: phoneHttpPort,
+            l2capFetcher: makeL2capFetcher()
+        )
+    }
+
+    private func handlePhoneNotifDelta(_ dict: [String: Any]) {
+        guard isNotifForwardEnabled, let nk = dict["nk"] as? String else { return }
+        guard let idx = notifHistory.firstIndex(where: { $0.notifKey == nk }) else { return }
+        if let t = dict["t"] as? String { notifHistory[idx].title = t }
+        if let b = dict["b"] as? String { notifHistory[idx].body = b }
+        persistNotifHistory()
+
+        let updated = notifHistory[idx]
+        let ver = topApps.first(where: { $0.hash == updated.appHash })?.versionCode ?? 0
+        NotificationForwarder.shared.presentNotification(
+            updated,
+            sound: .none,
+            inQuietHours: isInQuietHours,
+            appVersionCode: ver,
+            endpoint: endpoint,
+            httpPort: phoneHttpPort,
+            l2capFetcher: makeL2capFetcher()
+        )
+    }
+
+    private func handlePhoneNotifRemoved(_ nk: String) {
+        if let idx = notifHistory.firstIndex(where: { $0.notifKey == nk }) {
+            notifHistory[idx].dismissed = true
+            persistNotifHistory()
+        }
+        decrementMenuBarAlert()
+        NotificationForwarder.shared.removeDelivered(notifKey: nk)
+    }
+
+    private func handlePhoneCallState(_ dict: [String: Any]) {
+        guard isNotifForwardEnabled, let state = dict["state"] as? String else { return }
+        let name = (dict["name"] as? String) ?? "Incoming Call"
+        let number = dict["number"] as? String
+        let contactHash = dict["ch"] as? String
+        let nk = dict["nk"] as? String
+        let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
+        activeCall = state == "ended" ? nil : call
+        NotificationForwarder.shared.showCallAlert(
+            call, endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
+        )
+    }
+
+    private func handlePhoneMediaState(_ dict: [String: Any]) {
+        guard isNotifForwardEnabled else { return }
+        let pkg = (dict["pkg"] as? String) ?? ""
+        let appHash = UInt16(truncatingIfNeeded: (dict["app"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
+        let track = (dict["track"] as? String) ?? ""
+        let artist = (dict["artist"] as? String) ?? ""
+        let playing = (dict["playing"] as? Bool) ?? false
+        let pos = Int((dict["pos"] as? Int64) ?? 0)
+        let dur = Int((dict["dur"] as? Int64) ?? 0)
+        let artHash = dict["ah"] as? String
+        mediaState = (track.isEmpty && artist.isEmpty) ? nil : PhoneMediaState(
+            appHash: appHash,
+            pkg: pkg,
+            track: track,
+            artist: artist,
+            playing: playing,
+            posSec: pos,
+            durSec: dur,
+            artHash: artHash
+        )
+
+        if let artHash, !artHash.isEmpty, IconCache.shared.cachedAlbumArtURL(for: artHash) == nil {
+            let ep = endpoint
+            let port = phoneHttpPort
+            let fetcher = makeL2capFetcher()
+            Task { @MainActor [weak self] in
+                if await IconCache.shared.ensureAlbumArt(hash: artHash, endpoint: ep, httpPort: port, l2capFetcher: fetcher) != nil {
+                    self?.iconCacheEpoch += 1
+                }
+            }
+        }
+    }
+
+    private func persistNotifHistory() {
+        if let data = try? JSONEncoder().encode(notifHistory) {
+            defaults.set(data, forKey: Keys.notifHistory)
+        }
+    }
+
     /// Toggles link-specific notifications with rich domain and "Open Link" button.
     func setLinkNotify(_ enabled: Bool) {
         guard enabled != isLinkNotifyEnabled else { return }
@@ -1336,12 +1893,23 @@ final class AppModel {
 
     private func handleSystemWake(_ reason: String) {
         guard wantsLiveLink else { return }
+        if isGattConnected {
+            cancelReconnect()
+            backoffStep = 0
+            smartLinkPhase = .connected
+            return
+        }
         cancelReconnect()
         backoffStep = 0
         smartLinkPhase = .reconnecting
         appendLog("smart link: \(reason) · quick probe")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.wantsLiveLink, !self.isGattConnected else { return }
+            guard let self, self.wantsLiveLink else { return }
+            if self.isGattConnected {
+                self.smartLinkPhase = .connected
+                self.nextReconnectAt = nil
+                return
+            }
             self.beginLinkSession(reason: reason)
         }
     }
@@ -1355,7 +1923,12 @@ final class AppModel {
             Task { @MainActor in self?.handleSystemWake("system wake") }
         }
         center.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleSystemWake("Mac unlock") }
+            Task { @MainActor in
+                self?.handleSystemWake("Mac unlock")
+                if let self, !self.isInQuietHours {
+                    NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+                }
+            }
         }
     }
 
@@ -1427,10 +2000,19 @@ final class AppModel {
             self.ringerMode = .normal
             self.notificationCount = 3
         }
+        self.topApps = [
+            TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
+            TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
+            TopAppInfo(hash: CborCodec.appHash16("com.instagram.android"), pkg: "com.instagram.android", label: "Instagram", versionCode: 1, foregroundMinutes: 64, interactions: 8, score: 40, enabled: true, pinned: false),
+        ]
+        self.notifHistory = [
+            NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
+            NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
+        ]
     }
 
     /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
-    func enableAdb() {
+    func enableAdb(allowAdbRecovery: Bool = true) {
         guard !isAdbConnecting else { return }
         isAdbConnecting = true
         errorText = nil
@@ -1439,17 +2021,18 @@ final class AppModel {
         ble.requestAdbPort { [weak self] result in
             guard let self else { return }
             switch result {
-            case .success(let port):
-                self.appendLog("received ADB port: \(port)")
-                guard let currentIp = self.endpoint?.ip, currentIp != "0.0.0.0", !currentIp.isEmpty else {
+            case .success(let info):
+                let resolvedIp = info.ip ?? self.endpoint?.ip
+                self.appendLog("received ADB endpoint: \(resolvedIp ?? "?"):\(info.port)")
+                guard let currentIp = resolvedIp, currentIp != "0.0.0.0", !currentIp.isEmpty else {
                     self.isAdbConnecting = false
-                    self.errorText = "Phone IP unresolved"
-                    self.appendLog("adb connect failed · phone IP missing")
+                    self.errorText = "Phone Wi-Fi IP missing — connect phone & Mac to same Wi-Fi"
+                    self.appendLog("adb connect failed · phone Wi-Fi IP missing")
                     return
                 }
-                let updated = Endpoint(ip: currentIp, port: port)
+                let updated = Endpoint(ip: currentIp, port: info.port)
                 self.endpoint = updated
-                self.adbConnect()
+                self.adbConnect(allowRecovery: allowAdbRecovery)
             case .failure(let err):
                 self.isAdbConnecting = false
                 self.errorText = err.localizedDescription

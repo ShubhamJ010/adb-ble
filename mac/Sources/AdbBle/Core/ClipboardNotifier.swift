@@ -56,7 +56,9 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
             options: []
         )
 
-        center.setNotificationCategories([linkCategory, imageCategory])
+        var categories: Set<UNNotificationCategory> = [linkCategory, imageCategory]
+        categories.formUnion(NotificationForwarder.notificationCategories())
+        center.setNotificationCategories(categories)
     }
 
     func requestAuthorization() {
@@ -78,6 +80,10 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        if NotificationForwarder.shared.handleNotificationResponse(response) {
+            completionHandler()
+            return
+        }
         let userInfo = response.notification.request.content.userInfo
         if let urlStr = userInfo["url"] as? String, let url = URL(string: urlStr) {
             NSWorkspace.shared.open(url)

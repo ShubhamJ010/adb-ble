@@ -1,6 +1,13 @@
 package in.sj010.adbble;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
@@ -13,10 +20,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -119,6 +129,16 @@ public class ClipImageServer {
                     handleGetImage(out);
                 } else if (path.startsWith("/clip/meta")) {
                     handleGetMeta(out);
+                } else if (path.startsWith("/app/icons")) {
+                    handleGetIconsBatch(out, path);
+                } else if (path.startsWith("/app/icon")) {
+                    handleGetAppIcon(out, path);
+                } else if (path.startsWith("/app/notif-image")) {
+                    handleGetCachedAsset(out, path, "notif_images", "key", ".png", "image/png");
+                } else if (path.startsWith("/app/contact-photo")) {
+                    handleGetCachedAsset(out, path, "contact_photos", "hash", ".png", "image/png");
+                } else if (path.startsWith("/app/album-art")) {
+                    handleGetCachedAsset(out, path, "album_art", "hash", ".jpg", "image/jpeg");
                 } else {
                     sendHttp(out, 404, "Not Found", "text/plain", "Not Found\n".getBytes(StandardCharsets.UTF_8));
                 }
@@ -173,6 +193,165 @@ public class ClipImageServer {
         String json = "{\"sha256\":\"" + latestImageSha256 + "\",\"mime\":\"" + latestImageMime + "\"}";
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         sendHttp(out, 200, "OK", "application/json", bytes);
+    }
+
+    private void handleGetAppIcon(BufferedOutputStream out, String path) throws Exception {
+        String pkg = parseQueryParam(path, "pkg");
+        if (pkg == null || pkg.isEmpty()) {
+            sendHttp(out, 400, "Bad Request", "text/plain", "Missing pkg\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        AppIconData icon = extractAppIcon(context, pkg);
+        if (icon == null) {
+            sendHttp(out, 404, "Not Found", "text/plain", "App not found\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String headers = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: image/png\r\n" +
+                "Content-Length: " + icon.png.length + "\r\n" +
+                "X-App-Label: " + icon.label.replace("\r", "").replace("\n", "") + "\r\n" +
+                "X-Icon-Version: " + icon.versionCode + "\r\n" +
+                "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.UTF_8));
+        out.write(icon.png);
+        out.flush();
+    }
+
+    private void handleGetIconsBatch(BufferedOutputStream out, String path) throws Exception {
+        String pkgsParam = parseQueryParam(path, "pkgs");
+        if (pkgsParam == null || pkgsParam.isEmpty()) {
+            sendHttp(out, 400, "Bad Request", "text/plain", "Missing pkgs\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String[] pkgs = pkgsParam.split(",");
+        byte[] bundle = buildIconSpriteBundle(context, pkgs);
+        sendHttp(out, 200, "OK", "application/octet-stream", bundle);
+    }
+
+    private void handleGetCachedAsset(BufferedOutputStream out, String path, String subDir, String param, String ext, String mimeType) throws Exception {
+        String key = parseQueryParam(path, param);
+        if (key == null || key.isEmpty() || key.contains("..") || key.contains("/")) {
+            sendHttp(out, 400, "Bad Request", "text/plain", "Invalid key\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        File file = new File(new File(context.getCacheDir(), subDir), key + ext);
+        if (!file.exists()) {
+            sendHttp(out, 404, "Not Found", "text/plain", "Not found\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        byte[] data = readFileBytes(file);
+        sendHttp(out, 200, "OK", mimeType, data);
+    }
+
+    public static final class AppIconData {
+        public final byte[] png;
+        public final String label;
+        public final long versionCode;
+
+        AppIconData(byte[] png, String label, long versionCode) {
+            this.png = png;
+            this.label = label;
+            this.versionCode = versionCode;
+        }
+    }
+
+    /** Renders an Android app icon (adaptive or legacy) into a 128x128 PNG. */
+    public static AppIconData extractAppIcon(Context context, String pkg) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            PackageInfo pi = pm.getPackageInfo(pkg, 0);
+            long ver = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+            String label = pkg;
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai != null) {
+                CharSequence cs = pm.getApplicationLabel(ai);
+                if (cs != null && cs.length() > 0) label = cs.toString();
+            }
+            Drawable d = pm.getApplicationIcon(pkg);
+            Bitmap bmp = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, 128, 128);
+            d.draw(canvas);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+            return new AppIconData(baos.toByteArray(), label, ver);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Packs multiple app icons into one sprite bundle:
+     * [magic:"ICNB" 4B][count:2B BE] ([pkgLen:1B][pkg UTF-8][ver:4B BE][pngLen:4B BE][png])*
+     */
+    public static byte[] buildIconSpriteBundle(Context context, String[] pkgs) {
+        try {
+            ByteArrayOutputStream entries = new ByteArrayOutputStream();
+            int count = 0;
+            for (String raw : pkgs) {
+                String pkg = raw == null ? "" : raw.trim();
+                if (pkg.isEmpty()) continue;
+                AppIconData icon = extractAppIcon(context, pkg);
+                if (icon == null) continue;
+                byte[] pkgBytes = pkg.getBytes(StandardCharsets.UTF_8);
+                if (pkgBytes.length > 255) continue;
+                entries.write(pkgBytes.length & 0xFF);
+                entries.write(pkgBytes);
+                int v = (int) icon.versionCode;
+                entries.write((v >>> 24) & 0xFF);
+                entries.write((v >>> 16) & 0xFF);
+                entries.write((v >>> 8) & 0xFF);
+                entries.write(v & 0xFF);
+                int len = icon.png.length;
+                entries.write((len >>> 24) & 0xFF);
+                entries.write((len >>> 16) & 0xFF);
+                entries.write((len >>> 8) & 0xFF);
+                entries.write(len & 0xFF);
+                entries.write(icon.png);
+                count++;
+                if (count >= 10) break;
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream(6 + entries.size());
+            out.write('I'); out.write('C'); out.write('N'); out.write('B');
+            out.write((count >>> 8) & 0xFF);
+            out.write(count & 0xFF);
+            entries.writeTo(out);
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return new byte[]{'I', 'C', 'N', 'B', 0, 0};
+        }
+    }
+
+    public static byte[] readFileBytes(File f) throws Exception {
+        byte[] buf = new byte[(int) f.length()];
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int off = 0;
+            while (off < buf.length) {
+                int r = fis.read(buf, off, buf.length - off);
+                if (r <= 0) break;
+                off += r;
+            }
+        }
+        return buf;
+    }
+
+    private static String parseQueryParam(String path, String name) {
+        int q = path.indexOf('?');
+        if (q < 0) return null;
+        String query = path.substring(q + 1);
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq);
+            if (name.equals(k)) {
+                try {
+                    return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8.name());
+                } catch (Exception e) {
+                    return pair.substring(eq + 1);
+                }
+            }
+        }
+        return null;
     }
 
     private void handlePostImage(BufferedInputStream in, BufferedOutputStream out, int length, String mime) throws Exception {

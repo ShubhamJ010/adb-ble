@@ -8,7 +8,6 @@ protocol AdbRunning {
     func getConnectedEndpoints() async -> [Endpoint]
     func fetchDeviceName(endpoint: Endpoint) async -> String?
     func fetchDeviceMetrics(endpoint: Endpoint) async -> DeviceMetrics?
-    func clearAllNotifications(endpoint: Endpoint) async throws -> String
     func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
 }
 
@@ -78,18 +77,31 @@ struct AdbRunner: AdbRunning {
         }
 
         // 2. Initial connection attempt
-        var output = try await run(["connect", endpoint.address])
+        var output: String
+        do {
+            output = try await run(["connect", endpoint.address], timeout: 5)
+        } catch AdbError.timedOut {
+            throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+        }
 
         // 3. Self-heal: detect stale daemon socket failure ("No route to host" / "failed to connect")
         if output.contains("failed to connect") || output.contains("No route to host") || output.contains("Connection refused") {
             _ = try? await run(["kill-server"])
             try? await Task.sleep(nanoseconds: 500_000_000)
-            output = try await run(["connect", endpoint.address])
+            do {
+                output = try await run(["connect", endpoint.address], timeout: 5)
+            } catch AdbError.timedOut {
+                throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+            }
         }
 
         // 4. Validate output string (adb connect exits 0 even on connection errors)
-        if output.contains("failed to connect") || output.contains("No route to host") {
-            throw AdbError.failed(output)
+        if output.contains("failed to connect")
+            || output.contains("No route to host")
+            || output.contains("Connection refused")
+            || output.contains("timed out")
+        {
+            throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
         return output
@@ -155,18 +167,6 @@ struct AdbRunner: AdbRunning {
             return nil
         }
         return DeviceMetricsParser().parse(output)
-    }
-
-    /// Dismisses every notification on the phone via the notification service.
-    func clearAllNotifications(endpoint: Endpoint) async throws -> String {
-        let output = try await run(["-s", endpoint.address, "shell", "service call notification 1"])
-        // `service call` exits 0 even when the binder call throws, so the failure
-        // is only visible in the parcel text.
-        let lower = output.lowercased()
-        if lower.contains("exception") || lower.contains("error") {
-            throw AdbError.failed(output)
-        }
-        return output
     }
 
     func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {

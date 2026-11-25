@@ -8,6 +8,8 @@ struct MenuBarView: View {
     @State private var swipe = SwipeRefreshGate()
     @State private var isOverHistory = false
     @State private var historyScroll: NSScrollView?
+    @State private var isOverAlertsHistory = false
+    @State private var alertsHistoryScroll: NSScrollView?
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State private var syncFlash = false
 
@@ -28,8 +30,10 @@ struct MenuBarView: View {
                 ))
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 360)
         .animation(.easeInOut(duration: 0.18), value: model.selectedTab)
+        .onAppear { startSwipeMonitor() }
+        .onDisappear { stopSwipeMonitor() }
     }
 
     // MARK: - Status Banner
@@ -187,6 +191,13 @@ struct MenuBarView: View {
         switch model.selectedTab {
         case .device:
             deviceTab
+        case .alerts:
+            AlertsTabView(
+                model: model,
+                swipe: swipe,
+                isOverHistory: $isOverAlertsHistory,
+                historyScroll: $alertsHistoryScroll
+            )
         case .clipboard:
             clipboardTab
         case .settings:
@@ -215,7 +226,7 @@ struct MenuBarView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "checkmark")
                             .font(.system(size: 12.5, weight: .bold))
-                        Text(verbatim: model.endpoint != nil && model.endpoint!.port > 0 ? "Connected · :\(String(model.endpoint!.port))" : "Connected")
+                        Text("Connected")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -550,8 +561,8 @@ struct MenuBarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!model.isAdbConnected || model.isClearingNotifications)
-        .opacity(model.isAdbConnected ? 1 : 0.45)
+        .disabled(!model.isAdbConnected || !model.isGattConnected || model.isClearingNotifications)
+        .opacity(model.isAdbConnected && model.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
     }
 
@@ -576,8 +587,6 @@ struct MenuBarView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
         .animation(.easeInOut(duration: 0.22), value: model.phoneClipboardImageURL != nil)
-        .onAppear { startSwipeMonitor() }
-        .onDisappear { stopSwipeMonitor() }
     }
 
     private var imageClipDeck: some View {
@@ -858,12 +867,11 @@ struct MenuBarView: View {
     }
 
     private func handleScrollEvent(_ event: NSEvent) {
-        guard model.selectedTab == .clipboard else { return }
-
-
+        guard model.selectedTab == .clipboard || model.selectedTab == .alerts else { return }
         // Inside the scrolling history, the pull only counts once the list is back at
         // its top; anywhere else in the popover it works regardless.
-        if isOverHistory, !isAtHistoryTop() {
+        let isOverActiveHistory = model.selectedTab == .clipboard ? isOverHistory : isOverAlertsHistory
+        if isOverActiveHistory, !isAtHistoryTop() {
             swipe.reset()
             return
         }
@@ -931,7 +939,8 @@ struct MenuBarView: View {
 
     /// True when the history list cannot scroll (empty or short) or is at its top.
     private func isAtHistoryTop() -> Bool {
-        guard let scroll = historyScroll, let doc = scroll.documentView else { return true }
+        let scroll = model.selectedTab == .clipboard ? historyScroll : alertsHistoryScroll
+        guard let scroll, let doc = scroll.documentView else { return true }
         let clip = scroll.contentView
         let scrollable = doc.frame.height > clip.frame.height + 0.5
         return !scrollable || clip.bounds.origin.y <= 0.5
@@ -947,7 +956,11 @@ struct MenuBarView: View {
         swipe.reset()
         haptic(.levelChange)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-            model.refreshClipboard()
+            if model.selectedTab == .clipboard {
+                model.refreshClipboard()
+            } else {
+                model.refreshTopApps()
+            }
         }
     }
 
@@ -960,13 +973,18 @@ struct MenuBarView: View {
     // MARK: - Tab 3: Settings
 
     private var settingsTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            connectionCategory
-            clipboardCategory
-            systemCategory
-            statusCategory
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                connectionCategory
+                alertsCategory
+                clipboardCategory
+                systemCategory
+                statusCategory
+            }
+            .toggleStyle(.switch)
         }
-        .toggleStyle(.switch)
+        .frame(maxHeight: 1600)
+        .scrollIndicators(.never)
     }
 
     // MARK: - Settings Categories
@@ -1000,6 +1018,182 @@ struct MenuBarView: View {
                     .fixedSize()
                 }
             }
+        }
+    }
+
+    private var alertsCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "NOTIFICATION FORWARDING", icon: "bell.badge")
+            SettingCard {
+                SettingRow(
+                    title: "Notification Forwarding",
+                    tooltip: "Forward notifications from your top \(model.topAppLimit) most-interacted Android apps over BLE CB06 with cached app icons."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isNotifForwardEnabled },
+                            set: { model.setNotifForwardEnabled($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                if model.isNotifForwardEnabled {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Forwarded Apps",
+                        tooltip: "Number of top-interacted Android apps to forward (default 5)."
+                    ) {
+                        Stepper(
+                            value: Binding(
+                                get: { model.topAppLimit },
+                                set: { model.setTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.topAppLimit)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.mini)
+                    }
+
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Screen-State Gate",
+                        tooltip: "Skip forwarding notifications while your phone screen is ON."
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { model.isScreenGateEnabled },
+                                set: { model.setScreenGateEnabled($0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Sync Phone DND",
+                        tooltip: "Respect Android Do Not Disturb filter before forwarding notifications."
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { model.isDndSyncEnabled },
+                                set: { model.setDndSyncEnabled($0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Quiet Hours",
+                        tooltip: "Batch non-urgent notifications silently during configured night hours."
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { model.isQuietHoursEnabled },
+                                set: { model.setQuietHoursEnabled($0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+
+                    if model.isQuietHoursEnabled {
+                        HStack(spacing: 8) {
+                            Stepper(value: $model.quietStartHour, in: 0...23) {
+                                Text("From \(model.quietStartHour):00")
+                                    .font(.system(size: 10.5))
+                                    .monospacedDigit()
+                            }
+                            .controlSize(.mini)
+                            Stepper(value: $model.quietEndHour, in: 0...23) {
+                                Text("To \(model.quietEndHour):00")
+                                    .font(.system(size: 10.5))
+                                    .monospacedDigit()
+                            }
+                            .controlSize(.mini)
+                        }
+                        .padding(.vertical, 3)
+                    }
+
+                    if !model.topApps.isEmpty {
+                        SettingDivider()
+
+                        HStack {
+                            Text("Top \(model.topAppLimit) Apps & Sounds")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Refresh") { model.refreshTopApps() }
+                                .font(.system(size: 10))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.blue)
+                        }
+                        .padding(.top, 2)
+
+                        ForEach(model.topApps) { app in
+                            HStack(spacing: 6) {
+                                AppIconBadge(appHash: app.hash, epoch: model.iconCacheEpoch, size: 18)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(app.label)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                    if let sub = topAppSubtitle(app) {
+                                        Text(sub)
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                Picker("", selection: Binding(
+                                    get: { model.sound(forPkg: app.pkg) },
+                                    set: { model.setSound($0, forPkg: app.pkg) }
+                                )) {
+                                    ForEach(NotifSound.allCases) { s in
+                                        Text(s.rawValue).tag(s)
+                                    }
+                                }
+                                .labelsHidden()
+                                .controlSize(.mini)
+                                .frame(width: 78)
+
+                                Toggle("", isOn: Binding(
+                                    get: { app.enabled },
+                                    set: { _ in model.toggleTopApp(app) }
+                                ))
+                                .labelsHidden()
+                                .controlSize(.mini)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func topAppSubtitle(_ app: TopAppInfo) -> String? {
+        let ix = app.interactions > 0 ? "\(app.interactions) interaction\(app.interactions == 1 ? "" : "s")" : nil
+        let mins = app.foregroundMinutes > 0 ? "\(app.foregroundMinutes)m" : nil
+        switch (ix, mins) {
+        case (let i?, let m?): return "\(i) · \(m)"
+        case (let i?, nil): return i
+        case (nil, let m?): return "\(m) / wk"
+        case (nil, nil): return nil
         }
     }
 
@@ -1637,7 +1831,7 @@ private struct ClipEntryCard: View {
 
 /// Resolves the NSScrollView behind the history list so the pull gate can read
 /// the real scroll position.
-private struct ScrollViewLocator: NSViewRepresentable {
+struct ScrollViewLocator: NSViewRepresentable {
     let onResolve: (NSScrollView?) -> Void
 
     final class Coordinator {
@@ -1672,13 +1866,13 @@ private struct ScrollViewLocator: NSViewRepresentable {
 
 /// How far the two-finger pull has to travel before a refresh fires. Longer
 /// than before so the gesture reads as deliberate rather than accidental.
-private let PullThreshold: CGFloat = 170
+let PullThreshold: CGFloat = 170
 
 /// Holds the local scroll-event monitor and the gesture accumulator so it
 /// survives SwiftUI view re-renders. Observable so the pull indicator can follow
 /// the gesture live.
 @Observable
-private final class SwipeRefreshGate {
+final class SwipeRefreshGate {
     var monitor: Any?
     var accumulator: CGFloat = 0
     var lastEvent = Date.distantPast

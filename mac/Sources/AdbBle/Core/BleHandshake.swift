@@ -11,6 +11,7 @@ enum BleError: LocalizedError {
     case serviceNotFound
     case characteristicNotFound
     case writeFailed(String)
+    case adbFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ enum BleError: LocalizedError {
             return "Required clipboard characteristic not found"
         case .writeFailed(let msg):
             return "Failed writing clipboard to phone: \(msg)"
+        case .adbFailed(let msg):
+            return msg
         }
     }
 }
@@ -53,6 +56,17 @@ final class BleHandshake: NSObject {
     /// whether to retry now, back off, or sleep.
     var onLinkLost: (() -> Void)?
 
+    // CB06 Notification Forwarding callbacks (always on main queue)
+    var onNotifConfigReceived: (([String: Any]) -> Void)?
+    var onPhoneNotifReceived: (([String: Any]) -> Void)?
+    var onPhoneNotifBatchReceived: (([[String: Any]]) -> Void)?
+    var onPhoneNotifDelta: (([String: Any]) -> Void)?
+    var onPhoneNotifRemoved: ((String) -> Void)?
+    var onPhoneCallState: (([String: Any]) -> Void)?
+    var onPhoneMediaState: (([String: Any]) -> Void)?
+    var onPhoneScreenState: ((Bool) -> Void)?
+    var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
+
     // MARK: - CoreBluetooth Objects
 
     private var central: CBCentralManager?
@@ -66,6 +80,7 @@ final class BleHandshake: NSObject {
     private var charWrite: CBCharacteristic?
     private var charControl: CBCharacteristic?
     private var charImage: CBCharacteristic?
+    private var charNotif: CBCharacteristic?
 
     // MARK: - State
 
@@ -84,6 +99,12 @@ final class BleHandshake: NSObject {
     var syncClipboardImagesEnabled = true
     /// `CB01` is watched for alerts even when the two-way bridge is off.
     private(set) var isClipboardNotifySubscribed = false
+    /// Lazy subscription to `CB06` notification forwarding.
+    private(set) var isNotifForwardSubscribed = false
+    /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
+    private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
+    /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
+    private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
     /// Automatically connects to phone GATT server when discovered
     var autoGattConnect = false
     private var liveSyncTimer: Timer?
@@ -101,7 +122,7 @@ final class BleHandshake: NSObject {
     private var pendingReadLatestQueue: [PendingOp<String>] = []
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
-    private var pendingAdbPortQueue: [PendingOp<Int>] = []
+    private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
     private var pendingImagePortQueue: [PendingOp<Int>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
@@ -259,8 +280,11 @@ final class BleHandshake: NSObject {
         charHistory = nil
         charWrite = nil
         charControl = nil
+        charImage = nil
+        charNotif = nil
+        notifChunkBuffers.removeAll()
         onGattStatusChange?(false)
-        if isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
+        if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
         }
     }
@@ -495,7 +519,7 @@ final class BleHandshake: NSObject {
 
     // MARK: - On-Demand ADB Enhancement
 
-    func requestAdbPort(completion: @escaping (Result<Int, Error>) -> Void) {
+    func requestAdbPort(completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
         ensureGattConnected { [weak self] result in
             guard let self else { return }
             switch result {
@@ -599,6 +623,95 @@ final class BleHandshake: NSObject {
         p.setNotifyValue(enabled || isLiveSyncing, for: char)
     }
 
+    // MARK: - CB06 Notification Forwarding
+
+    /// Lazily subscribes/unsubscribes `CB06` and reads initial top-5 config on enable.
+    func setNotifForwarding(_ enabled: Bool) {
+        isNotifForwardSubscribed = enabled
+        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
+        p.setNotifyValue(enabled, for: char)
+        if enabled {
+            p.readValue(for: char)
+        }
+    }
+
+    func readNotifConfig() {
+        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
+        p.readValue(for: char)
+    }
+
+    func writeNotifCommand(opcode: UInt8, body: [String: Any]? = nil) {
+        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
+        let payload = CborCodec.encodeCommand(opcode: opcode, body: body)
+        p.writeValue(payload, for: char, type: .withResponse)
+    }
+
+    /// Negotiated write capacity reported by CoreBluetooth for this link.
+    var negotiatedMaxWriteLength: Int {
+        activePeripheral?.maximumWriteValueLength(for: .withResponse) ?? 180
+    }
+
+    /// Fetches `/app/...` asset over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
+    @MainActor
+    func fetchViaL2cap(psm: UInt16, path: String) async -> Data? {
+        guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
+        let channel: CBL2CAPChannel? = await withCheckedContinuation { cont in
+            self.pendingL2capContinuations.append(cont)
+            p.openL2CAPChannel(CBL2CAPPSM(psm))
+        }
+        guard let channel else { return nil }
+        return await Task.detached(priority: .utility) {
+            Self.performL2capExchange(channel: channel, path: path)
+        }.value
+    }
+
+    private static func performL2capExchange(channel: CBL2CAPChannel, path: String) -> Data? {
+        guard let out = channel.outputStream, let inp = channel.inputStream else { return nil }
+        out.open()
+        inp.open()
+        defer {
+            out.close()
+            inp.close()
+        }
+        let pathData = Data(path.utf8)
+        var reqLen = UInt32(pathData.count).bigEndian
+        var req = Data(bytes: &reqLen, count: 4)
+        req.append(pathData)
+        guard writeAll(req, to: out) else { return nil }
+
+        guard let header = readExact(6, from: inp) else { return nil }
+        let status = Int(header[0]) << 8 | Int(header[1])
+        let bodyLen = Int(UInt32(header[2]) << 24 | UInt32(header[3]) << 16 | UInt32(header[4]) << 8 | UInt32(header[5]))
+        guard status == 200, bodyLen > 0, bodyLen <= 2 * 1024 * 1024 else { return nil }
+        return readExact(bodyLen, from: inp)
+    }
+
+    private static func writeAll(_ data: Data, to stream: OutputStream) -> Bool {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+            var offset = 0
+            while offset < data.count {
+                let n = stream.write(base.advanced(by: offset), maxLength: data.count - offset)
+                if n <= 0 { return false }
+                offset += n
+            }
+            return true
+        }
+    }
+
+    private static func readExact(_ count: Int, from stream: InputStream) -> Data? {
+        var out = Data()
+        out.reserveCapacity(count)
+        var buf = [UInt8](repeating: 0, count: min(count, 4096))
+        while out.count < count {
+            let need = min(buf.count, count - out.count)
+            let n = stream.read(&buf, maxLength: need)
+            if n <= 0 { return nil }
+            out.append(buf, count: n)
+        }
+        return out
+    }
+
     private func startPasteboardWatcher() {
         lastMacChangeCount = NSPasteboard.general.changeCount
         liveSyncTimer?.invalidate()
@@ -675,6 +788,8 @@ extension BleHandshake: CBCentralManagerDelegate {
             charWrite = nil
             charControl = nil
             charImage = nil
+            charNotif = nil
+            notifChunkBuffers.removeAll()
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             onGattStatusChange?(false)
         }
@@ -702,6 +817,8 @@ extension BleHandshake: CBCentralManagerDelegate {
                     self.charHistory = nil
                     self.charWrite = nil
                     self.charControl = nil
+                    self.charImage = nil
+                    self.charNotif = nil
                 }
 
                 // Retain peripheral for GATT connection
@@ -716,8 +833,8 @@ extension BleHandshake: CBCentralManagerDelegate {
                 }
 
                 // If any GATT requests are waiting, live sync or clip alerts,
-                // or auto GATT connect need us, connect!
-                if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
+                // notif forwarding, or auto GATT connect need us, connect!
+                if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
                     if peripheral.state == .connected {
                         beginDiscovery(peripheral)
                     } else if peripheral.state != .connecting {
@@ -747,6 +864,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         charWrite = nil
         charControl = nil
         charImage = nil
+        charNotif = nil
         onGattStatusChange?(false)
         failAllPendingQueues(with: error ?? BleError.disconnected)
     }
@@ -761,13 +879,18 @@ extension BleHandshake: CBCentralManagerDelegate {
         charWrite = nil
         charControl = nil
         charImage = nil
+        charNotif = nil
+        notifChunkBuffers.removeAll()
+        let l2capConts = pendingL2capContinuations
+        pendingL2capContinuations.removeAll()
+        l2capConts.forEach { $0.resume(returning: nil) }
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
 
         // The owner (AppModel) owns the reconnect policy: instant retry while at
         // the desk, back-off 5s → 30s → sleep when the phone walks away.
-        if isLiveSyncing || isClipboardNotifySubscribed || autoGattConnect {
+        if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
         }
     }
@@ -801,6 +924,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 BleProtocol.charClipWrite,
                 BleProtocol.charAdbControl,
                 BleProtocol.charClipImage,
+                BleProtocol.charNotifForward,
             ], for: service)
             return
         }
@@ -832,6 +956,12 @@ extension BleHandshake: CBPeripheralDelegate {
             } else if char.uuid == BleProtocol.charClipImage {
                 charImage = char
                 peripheral.setNotifyValue(true, for: char)
+            } else if char.uuid == BleProtocol.charNotifForward {
+                charNotif = char
+                if isNotifForwardSubscribed {
+                    peripheral.setNotifyValue(true, for: char)
+                    peripheral.readValue(for: char)
+                }
             }
         }
 
@@ -891,20 +1021,29 @@ extension BleHandshake: CBPeripheralDelegate {
             }
 
             guard let data = characteristic.value, data.count >= 3 else {
-                ops.forEach { $0.completion(.failure(BleError.writeFailed("Invalid ADB payload from phone"))) }
+                ops.forEach { $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from phone"))) }
                 return
             }
 
             let bytes = [UInt8](data)
             let status = bytes[0]
             let port = Int(bytes[1]) << 8 | Int(bytes[2])
+            var freshIp: String? = nil
+            if bytes.count >= 7 {
+                let candidate = "\(bytes[3]).\(bytes[4]).\(bytes[5]).\(bytes[6])"
+                if candidate != "0.0.0.0" {
+                    freshIp = candidate
+                }
+            }
 
             if status == 0x01 && port > 0 {
-                ops.forEach { $0.completion(.success(port)) }
+                ops.forEach { $0.completion(.success((ip: freshIp, port: port))) }
             } else if status == 0x02 {
-                ops.forEach { $0.completion(.failure(BleError.writeFailed("Shizuku is not running on phone"))) }
+                ops.forEach { $0.completion(.failure(BleError.adbFailed("Shizuku is not running on phone"))) }
+            } else if status == 0x04 {
+                ops.forEach { $0.completion(.failure(BleError.adbFailed("Phone is not connected to Wi-Fi"))) }
             } else {
-                ops.forEach { $0.completion(.failure(BleError.writeFailed("Failed to activate ADB on phone"))) }
+                ops.forEach { $0.completion(.failure(BleError.adbFailed("Could not start Wireless ADB on phone (check Wi-Fi & Developer Options)"))) }
             }
         } else if characteristic.uuid == BleProtocol.charClipImage {
             guard let data = characteristic.value, !data.isEmpty else { return }
@@ -929,10 +1068,95 @@ extension BleHandshake: CBPeripheralDelegate {
                 }
                 onImagePushPortReady?(port)
             }
+        } else if characteristic.uuid == BleProtocol.charNotifForward {
+            guard let data = characteristic.value, !data.isEmpty else { return }
+            handleNotifPacket(data)
         }
     }
 
+    private func handleNotifPacket(_ data: Data) {
+        let bytes = [UInt8](data)
+        // Chunked frame envelope: [0x80][seq:1B][idx:1B][total:1B][chunkBytes...]
+        if bytes[0] == 0x80, bytes.count >= 4 {
+            let seq = bytes[1]
+            let idx = Int(bytes[2])
+            let total = Int(bytes[3])
+            guard total > 0, idx < total else { return }
+            var entry = notifChunkBuffers[seq] ?? (total: total, chunks: [:])
+            entry.chunks[idx] = Data(bytes.dropFirst(4))
+            if entry.chunks.count == total {
+                notifChunkBuffers.removeValue(forKey: seq)
+                var reassembled = Data()
+                for i in 0..<total {
+                    guard let part = entry.chunks[i] else { return }
+                    reassembled.append(part)
+                }
+                decodeAndDispatchNotifFrame(reassembled)
+            } else {
+                notifChunkBuffers[seq] = entry
+            }
+            return
+        }
+
+        // Direct read of CB06 returns raw CBOR map (top-5 apps + status) without frame header
+        // Note: CBOR map major type 5 starts with 0xA0..0xBF. Frame opcodes are 0x01..0x20.
+        if bytes[0] >= 0xA0 && bytes[0] <= 0xBF {
+            if let dict = (try? CborCodec.decode(data)) as? [String: Any] {
+                onNotifConfigReceived?(dict)
+            }
+            return
+        }
+
+        decodeAndDispatchNotifFrame(data)
+    }
+
+    private func decodeAndDispatchNotifFrame(_ frame: Data) {
+        guard let (msgType, decoded) = try? CborCodec.decodeFrame(frame) else { return }
+        switch msgType {
+        case 0x01:
+            if let dict = decoded as? [String: Any] { onPhoneNotifReceived?(dict) }
+        case 0x06:
+            if let arr = decoded as? [[String: Any]] { onPhoneNotifBatchReceived?(arr) }
+        case 0x07:
+            if let dict = decoded as? [String: Any] { onPhoneNotifDelta?(dict) }
+        case 0x08:
+            if let dict = decoded as? [String: Any], let nk = dict["nk"] as? String {
+                onPhoneNotifRemoved?(nk)
+            }
+        case 0x09:
+            if let dict = decoded as? [String: Any] { onPhoneCallState?(dict) }
+        case 0x0A:
+            if let dict = decoded as? [String: Any] { onPhoneMediaState?(dict) }
+        case 0x0B:
+            if let dict = decoded as? [String: Any], let on = dict["on"] as? Bool {
+                onPhoneScreenState?(on)
+            }
+        case 0x0C:
+            if let dict = decoded as? [String: Any] {
+                let pct = (dict["pct"] as? Int64).map(Int.init) ?? 0
+                let charging = (dict["charging"] as? Bool) ?? false
+                onPhoneBatteryAlert?(pct, charging)
+            }
+        case 0x20:
+            if let dict = decoded as? [String: Any] { onNotifConfigReceived?(dict) }
+        default:
+            break
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
+        guard !pendingL2capContinuations.isEmpty else { return }
+        let cont = pendingL2capContinuations.removeFirst()
+        cont.resume(returning: error == nil ? channel : nil)
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == BleProtocol.charClipWrite else {
+            if let error = error {
+                PersistentLogStore.shared.log("write error (\(characteristic.uuid.uuidString)): \(error.localizedDescription)")
+            }
+            return
+        }
         let ops = pendingWriteQueue
         pendingWriteQueue.removeAll()
         ops.forEach { $0.workItem.cancel() }
@@ -946,6 +1170,10 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
-        // Notification state updated
+        guard characteristic.uuid == BleProtocol.charNotifForward,
+              error == nil,
+              characteristic.isNotifying
+        else { return }
+        writeNotifCommand(opcode: 0x16)
     }
 }
