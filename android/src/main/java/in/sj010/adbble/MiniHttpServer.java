@@ -7,6 +7,8 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
@@ -124,10 +126,13 @@ public final class MiniHttpServer {
     private final int threadCount;
     private final List<Route> routes = new ArrayList<>();
 
-    private ServerSocket serverSocket;
+    private final List<ServerSocket> sockets = new ArrayList<>();
+    private final List<Thread> acceptThreads = new ArrayList<>();
     private ExecutorService pool;
     private int port = 0;
     private volatile boolean running = false;
+    /** When set, every request must carry {@link #authToken} (header or `t` query). */
+    private volatile String authToken;
 
     public MiniHttpServer(String tag, int threadCount) {
         this.tag = tag;
@@ -139,27 +144,54 @@ public final class MiniHttpServer {
         routes.add(new Route(method, pathPrefix, handler));
     }
 
-    public synchronized int start() {
-        if (running && serverSocket != null) return port;
-        try {
-            serverSocket = new ServerSocket(0);
-            port = serverSocket.getLocalPort();
-            running = true;
-            pool = Executors.newFixedThreadPool(threadCount);
-            pool.execute(this::acceptLoop);
-            Log.i(tag, "listening on port " + port);
-            return port;
-        } catch (Throwable t) {
-            Log.e(tag, "failed starting HTTP server", t);
+    /** Requires a matching `X-Phone-Token` header (or `t` query) on every request. */
+    public synchronized void requireToken(String token) {
+        this.authToken = token;
+    }
+
+    /**
+     * Binds one socket per address (a null entry means all interfaces) so a LAN
+     * address and loopback can share the port. Later binds fail soft.
+     */
+    public synchronized int start(String... bindAddresses) {
+        if (running && !sockets.isEmpty()) return port;
+        String[] targets = bindAddresses.length > 0 ? bindAddresses : new String[]{null};
+        running = true;
+        pool = Executors.newFixedThreadPool(threadCount);
+        for (String target : targets) {
+            try {
+                // Reuse the first socket's ephemeral port for the remaining binds.
+                ServerSocket socket = new ServerSocket();
+                socket.setReuseAddress(true);
+                socket.bind(new InetSocketAddress(resolve(target), sockets.isEmpty() ? 0 : port), 50);
+                if (sockets.isEmpty()) port = socket.getLocalPort();
+                sockets.add(socket);
+                Thread thread = new Thread(() -> acceptLoop(socket), tag + "-accept");
+                thread.setDaemon(true);
+                thread.start();
+                acceptThreads.add(thread);
+                Log.i(tag, "listening on " + socket.getInetAddress().getHostAddress()
+                        + ":" + port);
+            } catch (Throwable t) {
+                Log.w(tag, "bind " + target + " failed: " + t.getMessage());
+            }
+        }
+        if (sockets.isEmpty()) {
+            Log.e(tag, "failed starting HTTP server: no bindable address");
             stop();
             return 0;
         }
+        return port;
     }
 
-    private void acceptLoop() {
-        while (running && serverSocket != null && !serverSocket.isClosed()) {
+    private static InetAddress resolve(String address) throws Exception {
+        return address == null ? null : InetAddress.getByName(address);
+    }
+
+    private void acceptLoop(ServerSocket listener) {
+        while (running && !listener.isClosed()) {
             try {
-                Socket client = serverSocket.accept();
+                Socket client = listener.accept();
                 ExecutorService executor = pool;
                 if (executor != null) executor.execute(() -> handleClient(client));
             } catch (Exception e) {
@@ -202,6 +234,13 @@ public final class MiniHttpServer {
             Request request = new Request(method, path, headers, in, contentLength);
             Response response = new Response(out);
 
+            String required = authToken;
+            if (required != null && !required.isEmpty() && !isAuthorized(required, request)) {
+                Log.w(tag, "rejected unauthenticated " + method + " " + path);
+                response.sendText(401, "Unauthorized", "Unauthorized\n");
+                return;
+            }
+
             Handler handler = findRoute(method, path);
             if (handler == null) {
                 if ("GET".equalsIgnoreCase(method) || "POST".equalsIgnoreCase(method)) {
@@ -215,6 +254,12 @@ public final class MiniHttpServer {
         } catch (Exception e) {
             Log.w(tag, "request failed: " + e.getMessage());
         }
+    }
+
+    private static boolean isAuthorized(String required, Request request) {
+        String provided = request.headers.get(HttpAuth.HEADER);
+        if (provided == null) provided = request.query(HttpAuth.QUERY);
+        return HttpAuth.matches(required, provided);
     }
 
     private Handler findRoute(String method, String path) {
@@ -258,13 +303,15 @@ public final class MiniHttpServer {
 
     public synchronized void stop() {
         running = false;
-        if (serverSocket != null) {
+        for (ServerSocket socket : sockets) {
             try {
-                serverSocket.close();
+                socket.close();
             } catch (Exception ignored) {
             }
-            serverSocket = null;
         }
+        sockets.clear();
+        for (Thread thread : acceptThreads) thread.interrupt();
+        acceptThreads.clear();
         if (pool != null) {
             pool.shutdownNow();
             pool = null;
@@ -278,6 +325,6 @@ public final class MiniHttpServer {
     }
 
     public synchronized boolean isRunning() {
-        return running && serverSocket != null && !serverSocket.isClosed();
+        return running && !sockets.isEmpty() && !sockets.get(0).isClosed();
     }
 }

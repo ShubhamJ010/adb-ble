@@ -20,8 +20,6 @@ import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
-import android.net.LinkAddress;
-import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
@@ -37,10 +35,6 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.NetworkInterface;
-import java.util.Enumeration;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -944,10 +938,16 @@ public class AdbPortService extends Service {
         }
         root.put("apps", appMaps);
         int httpPort = (clipImageServer != null && clipImageServer.isRunning()) ? clipImageServer.getPort() : 0;
+        if (httpPort != 0 && clipImageServer != null && !clipImageServer.isBoundToCurrentWifi()) {
+            // The phone changed Wi-Fi address: rebind so the Mac's new endpoint works.
+            clipImageServer.stop();
+            httpPort = clipImageServer.start();
+        }
         if (httpPort == 0 && clipImageServer != null && notifForwardingRequested) {
             httpPort = clipImageServer.start();
         }
         root.put("httpPort", httpPort);
+        root.put("httpToken", HttpAuth.token(this));
         int psm = l2capAssetServer != null ? l2capAssetServer.getPsm() : 0;
         root.put("psm", psm);
         NotificationForwarder nf = NotificationForwarder.getInstance();
@@ -1068,55 +1068,8 @@ public class AdbPortService extends Service {
     }
 
     private String getLocalWifiIp() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null) {
-                for (Network net : cm.getAllNetworks()) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                        LinkProperties lp = cm.getLinkProperties(net);
-                        if (lp != null) {
-                            for (LinkAddress la : lp.getLinkAddresses()) {
-                                InetAddress addr = la.getAddress();
-                                if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
-                                    return addr.getHostAddress();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "LinkProperties WiFi IP lookup failed", t);
-        }
-        try {
-            String fallbackIp = null;
-            Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
-            if (en != null) {
-                while (en.hasMoreElements()) {
-                    NetworkInterface intf = en.nextElement();
-                    if (!intf.isUp() || intf.isLoopback()) continue;
-                    String name = intf.getName();
-                    if (name.startsWith("wlan") || name.startsWith("swlan")) {
-                        Enumeration<InetAddress> enumIpAddr = intf.getInetAddresses();
-                        if (enumIpAddr != null) {
-                            while (enumIpAddr.hasMoreElements()) {
-                                InetAddress inetAddress = enumIpAddr.nextElement();
-                                if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
-                                    String host = inetAddress.getHostAddress();
-                                    if ("wlan0".equals(name)) return host;
-                                    if (fallbackIp == null) fallbackIp = host;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (fallbackIp != null) return fallbackIp;
-        } catch (Exception e) {
-            Log.w(TAG, "Failed to get WiFi IP", e);
-        }
-        return "0.0.0.0";
+        String ip = LanAddress.wifiIpv4(this);
+        return ip != null ? ip : "0.0.0.0";
     }
 
     private int queryAdbPortViaShizuku() {

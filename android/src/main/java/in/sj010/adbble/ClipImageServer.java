@@ -33,6 +33,8 @@ public class ClipImageServer {
     private final AssetStore assets;
     private final Object imageLock = new Object();
 
+    /** Wi-Fi address the listener is bound to; null when only loopback is bound. */
+    private volatile String bindWifiIp;
     private File latestImageFile;
     private String latestImageMime = "image/png";
     private String latestImageSha256 = "";
@@ -45,6 +47,7 @@ public class ClipImageServer {
     public ClipImageServer(Context context, AssetStore assets) {
         this.context = context.getApplicationContext();
         this.assets = assets;
+        server.requireToken(HttpAuth.token(this.context));
         registerRoutes();
     }
 
@@ -65,8 +68,18 @@ public class ClipImageServer {
         this.onImageReceivedListener = listener;
     }
 
+    /** Binds the Wi-Fi address for the Mac and loopback for `adb forward` fallbacks. */
     public int start() {
-        return server.start();
+        String wifiIp = LanAddress.wifiIpv4(context);
+        bindWifiIp = wifiIp;
+        return wifiIp != null
+                ? server.start(wifiIp, "127.0.0.1")
+                : server.start("127.0.0.1");
+    }
+
+    /** False when the phone moved to another Wi-Fi address after the last bind. */
+    public boolean isBoundToCurrentWifi() {
+        return java.util.Objects.equals(bindWifiIp, LanAddress.wifiIpv4(context));
     }
 
     public void stop() {

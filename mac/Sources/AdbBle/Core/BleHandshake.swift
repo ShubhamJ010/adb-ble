@@ -715,9 +715,11 @@ final class BleHandshake: NSObject {
     private func startPasteboardWatcher() {
         lastMacChangeCount = NSPasteboard.general.changeCount
         liveSyncTimer?.invalidate()
-        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.checkMacPasteboard()
         }
+        // The pasteboard only needs a coarse poll; tolerance lets the system batch wakeups.
+        liveSyncTimer?.tolerance = 0.35
     }
 
     /// Syncs the watcher's changeCount after AppModel writes a phone-synced clip/image
@@ -1060,6 +1062,10 @@ extension BleHandshake: CBPeripheralDelegate {
                 onPhoneImageAvailable?(port, size, shaHex)
             } else if action == 0x03 && bytes.count >= 3 { // Server Ready for Push
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
+                if bytes.count - 3 == PhoneHttp.tokenLength,
+                   let token = String(bytes: bytes[3...], encoding: .utf8) {
+                    PhoneHttp.setToken(token)
+                }
                 let ops = pendingImagePortQueue
                 pendingImagePortQueue.removeAll()
                 ops.forEach {

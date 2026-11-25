@@ -504,11 +504,13 @@ public class BleClipboardServer {
 
     public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port) {
         if (gattServer == null || charImage == null) return;
-        byte[] payload = new byte[]{
-                0x03, // Action: Server Ready
-                (byte) ((port >> 8) & 0xFF),
-                (byte) (port & 0xFF)
-        };
+        // [0x03][port:2B][http token UTF-8] so a fresh Mac can authenticate at once.
+        byte[] token = HttpAuth.token(context).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] payload = new byte[3 + token.length];
+        payload[0] = 0x03; // Action: Server Ready
+        payload[1] = (byte) ((port >> 8) & 0xFF);
+        payload[2] = (byte) (port & 0xFF);
+        System.arraycopy(token, 0, payload, 3, token.length);
         Set<BluetoothDevice> targets = targetDevice != null
                 ? java.util.Collections.singleton(targetDevice)
                 : subscribedImageDevices;

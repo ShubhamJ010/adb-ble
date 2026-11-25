@@ -225,6 +225,7 @@ final class AppModel {
     private(set) var topAppLimit: Int = 5
     private(set) var topApps: [TopAppInfo] = []
     private(set) var notifHistory: [NotifEntry] = []
+    private var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
     private(set) var isPhoneScreenOn = false
     private(set) var phoneNotifPermGranted = true
@@ -955,6 +956,7 @@ final class AppModel {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
+        PhoneHttp.authorize(&request)
 
         URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, _, error in
             guard let self else { return }
@@ -988,7 +990,9 @@ final class AppModel {
             do {
                 _ = try await adb.forward(localPort: 41931, remotePort: phonePort, endpoint: endpoint)
                 let localUrl = URL(string: "http://127.0.0.1:41931/clip/image")!
-                let (downloadedURL, _) = try await URLSession.shared.download(from: localUrl)
+                var request = URLRequest(url: localUrl)
+                PhoneHttp.authorize(&request)
+                let (downloadedURL, _) = try await URLSession.shared.download(for: request)
                 let mime = Self.detectImageMime(at: downloadedURL)
                 let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
                 await MainActor.run {
@@ -1151,6 +1155,7 @@ final class AppModel {
         request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         request.setValue(sha256, forHTTPHeaderField: "X-SHA256")
         request.timeoutInterval = 8
+        PhoneHttp.authorize(&request)
 
         URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
             DispatchQueue.main.async {
@@ -1679,6 +1684,9 @@ final class AppModel {
 
     private func handleNotifConfig(_ dict: [String: Any]) {
         if let hp = (dict["httpPort"] as? Int64).map(Int.init) { phoneHttpPort = hp }
+        if let token = dict["httpToken"] as? String, token.count == PhoneHttp.tokenLength {
+            PhoneHttp.setToken(token)
+        }
         if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
         if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
         if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
@@ -1848,9 +1856,17 @@ final class AppModel {
     }
 
     private func persistNotifHistory() {
-        if let data = try? JSONEncoder().encode(notifHistory) {
+        // Encoding 100 entries on the main actor stalls the UI during notif bursts;
+        // coalesce rapid updates and encode off the main thread.
+        persistNotifWork?.cancel()
+        let snapshot = notifHistory
+        let defaults = self.defaults
+        let work = DispatchWorkItem {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
             defaults.set(data, forKey: Keys.notifHistory)
         }
+        persistNotifWork = work
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.75, execute: work)
     }
 
     /// Toggles link-specific notifications with rich domain and "Open Link" button.

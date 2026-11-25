@@ -339,6 +339,7 @@ final class IconCache {
            let url = URL(string: "http://\(endpoint.ip):\(httpPort)\(path)") {
             var req = URLRequest(url: url)
             req.timeoutInterval = 4
+            PhoneHttp.authorize(&req)
             if let (data, resp) = try? await URLSession.shared.data(for: req),
                let http = resp as? HTTPURLResponse,
                (200...299).contains(http.statusCode),
