@@ -68,12 +68,7 @@ extension MenuBarView {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Auto Sync")
                     .font(.system(size: 12.5, weight: .semibold))
-                Text(model.smartLinkText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
-                    .animation(.easeInOut(duration: 0.2), value: model.smartLinkText)
+                smartLinkStatusLabel(fontSize: 10)
             }
 
             Spacer(minLength: 8)

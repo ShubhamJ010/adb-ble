@@ -524,13 +524,17 @@ final class AppModel {
     }
 
     var smartLinkText: String {
+        smartLinkText(at: Date())
+    }
+
+    func smartLinkText(at now: Date) -> String {
         guard isSmartAutoSync else { return "Off" }
         switch smartLinkPhase {
         case .connected:
             return "Live Sync"
         case .reconnecting:
             if let next = nextReconnectAt {
-                let secs = Int(next.timeIntervalSinceNow.rounded())
+                let secs = Int(next.timeIntervalSince(now).rounded())
                 return secs > 0 ? "Connecting in \(secs)s…" : "Connecting…"
             }
             return "Connecting…"
@@ -566,12 +570,14 @@ final class AppModel {
         stopProbing()
         self.rssi = rssi
 
-        let keepExistingAdbPort = isAdbConnected
-            && !endpoint.hasAdb
-            && self.endpoint?.ip == endpoint.ip
-            && self.endpoint?.hasAdb == true
-        if !keepExistingAdbPort {
-            self.endpoint = endpoint
+        if endpoint.isDiscovered {
+            let keepExistingAdbPort = isAdbConnected
+                && !endpoint.hasAdb
+                && self.endpoint?.ip == endpoint.ip
+                && self.endpoint?.hasAdb == true
+            if !keepExistingAdbPort {
+                self.endpoint = endpoint
+            }
         }
         if let name, !name.isEmpty {
             self.deviceName = name
@@ -584,8 +590,10 @@ final class AppModel {
             if autoConnect {
                 adbConnect()
             }
-        } else {
+        } else if endpoint.isDiscovered {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
+        } else {
+            appendLog("found phone · \(rssi) dBm")
         }
 
         if autoGattConnect && !isGattConnected {

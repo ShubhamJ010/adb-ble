@@ -36,6 +36,7 @@ public final class DeviceTelemetryMonitor {
 
     private Listener listener;
     private BroadcastReceiver receiver;
+    private volatile boolean active = false;
 
     private int batteryPct = -1;
     private boolean isCharging = false;
@@ -58,7 +59,9 @@ public final class DeviceTelemetryMonitor {
         this.listener = listener;
     }
 
-    public void start() {
+    public synchronized void start() {
+        if (active) return;
+        active = true;
         refreshDeviceName();
         refreshRingerMode(false);
         refreshNotificationCountValue();
@@ -92,7 +95,8 @@ public final class DeviceTelemetryMonitor {
         emitIfChanged();
     }
 
-    public void stop() {
+    public synchronized void stop() {
+        active = false;
         handler.removeCallbacks(notifDebounceRunnable);
         if (receiver != null) {
             try {
@@ -103,6 +107,7 @@ public final class DeviceTelemetryMonitor {
     }
 
     public void notifyNotificationsChanged() {
+        if (!active) return;
         handler.removeCallbacks(notifDebounceRunnable);
         handler.postDelayed(notifDebounceRunnable, NOTIF_DEBOUNCE_MS);
     }

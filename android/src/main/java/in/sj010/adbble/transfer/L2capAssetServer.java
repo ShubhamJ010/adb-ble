@@ -14,7 +14,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Optional BLE L2CAP Connection-Oriented Channel (CoC) server (Android 10+)
@@ -47,7 +49,10 @@ public class L2capAssetServer {
             serverSocket = adapter.listenUsingInsecureL2capChannel();
             psm = serverSocket.getPsm();
             running = true;
-            pool = Executors.newFixedThreadPool(2);
+            ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                    2, 2, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+            exec.allowCoreThreadTimeOut(true);
+            pool = exec;
             pool.execute(this::acceptLoop);
             Log.i(TAG, "L2CAP asset server listening on PSM=" + psm);
             return psm;

@@ -36,7 +36,7 @@ enum BleError: LocalizedError {
 }
 
 /// Manages all BLE operations:
-/// 1. Broadcasts Mac `ADB2` probe and scans for Phone `ADB0` response beacon (ADB IP:port).
+/// 1. Scans for Phone `ADB0` beacon (central-only; phone advertises low-power TX when disconnected).
 /// 2. Connects to Phone GATT Server for Clipboard service `CB00`.
 /// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
 /// 4. Subscribes to live clipboard notifications from phone (`CB01` notify).
@@ -73,7 +73,6 @@ final class BleHandshake: NSObject {
     // MARK: - CoreBluetooth Objects
 
     private var central: CBCentralManager?
-    private var peripheralManager: CBPeripheralManager?
     private(set) var activePeripheral: CBPeripheral?
 
     // MARK: - GATT Characteristics
@@ -145,12 +144,9 @@ final class BleHandshake: NSObject {
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main)
         }
-        if peripheralManager == nil {
-            peripheralManager = CBPeripheralManager(delegate: self, queue: .main)
-        }
     }
 
-    // MARK: - ADB Probe Handshake
+    // MARK: - ADB Beacon Scan
 
     func start(timeout: TimeInterval) {
         prepare()
@@ -159,27 +155,19 @@ final class BleHandshake: NSObject {
         probeStarted = false
         pendingTimeout = timeout
 
-        guard let central, let peripheralManager else {
+        guard let central else {
             isProbing = false
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             return
         }
-        // Radios come up asynchronously after `prepare()` (state `.unknown`
-        // first). A probe needs both the central and the advertiser, so hold it
-        // pending until the state delegates report both as powered on instead
-        // of failing it and forcing a back-off retry.
-        switch (central.state, peripheralManager.state) {
-        case (.poweredOn, .poweredOn):
+        switch central.state {
+        case .poweredOn:
             beginProbe()
-        case (.poweredOff, _), (_, .poweredOff),
-             (.unauthorized, _), (_, .unauthorized),
-             (.unsupported, _), (_, .unsupported):
+        case .poweredOff, .unauthorized, .unsupported:
             isProbing = false
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
         default:
-            // Hold the probe until both radios report powered on; the state
-            // delegates call `beginProbe()`. Keep a deadline so a radio that
-            // never comes up fails the callers instead of hanging them.
+            // Hold scan until central reports powered on.
             armProbeTimeout(with: BleError.bluetoothUnavailable)
         }
     }
@@ -190,21 +178,14 @@ final class BleHandshake: NSObject {
         probeTimeoutWork?.cancel()
         probeTimeoutWork = nil
         central?.stopScan()
-        peripheralManager?.stopAdvertising()
     }
 
     private func beginProbe() {
-        guard isProbing, !probeStarted, let central, let peripheralManager,
-              central.state == .poweredOn, peripheralManager.state == .poweredOn
-        else { return }
+        guard isProbing, !probeStarted, let central, central.state == .poweredOn else { return }
         probeStarted = true
 
-        peripheralManager.startAdvertising([
-            CBAdvertisementDataServiceUUIDsKey: [BleProtocol.probe],
-            CBAdvertisementDataLocalNameKey: BleProtocol.probeName,
-        ])
         central.scanForPeripherals(
-            withServices: nil,
+            withServices: [BleProtocol.response],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
 
@@ -217,9 +198,10 @@ final class BleHandshake: NSObject {
         probeTimeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isProbing else { return }
+            let wasLinkProbe = self.isLinkProbe
             self.stop()
             self.failAllPendingQueues(with: error)
-            if !self.isLinkProbe {
+            if !wasLinkProbe {
                 self.onTimeout?()
             }
         }
@@ -625,14 +607,10 @@ final class BleHandshake: NSObject {
     func startLiveSync() {
         guard !isLiveSyncing else { return }
         isLiveSyncing = true
-        isLinkProbe = false
         syncPasteboardWatcher()
 
-        ensureGattConnected { [weak self] result in
-            guard let self, self.isLiveSyncing else { return }
-            if case .success = result, let char = self.charLatest, let p = self.activePeripheral {
-                p.setNotifyValue(true, for: char)
-            }
+        if isGattConnected, let char = charLatest, let p = activePeripheral {
+            p.setNotifyValue(true, for: char)
         }
     }
 
@@ -839,42 +817,42 @@ extension BleHandshake: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] else {
-            return
+        let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] ?? [:]
+        var matchedEndpoint: Endpoint?
+        for (uuid, data) in serviceData where uuid == BleProtocol.response || uuid.uuidString.uppercased().contains("ADB0") {
+            matchedEndpoint = Endpoint(payload: data)
+            if matchedEndpoint != nil { break }
+        }
+        let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
+        guard matchedEndpoint != nil || hasResponseUuid else { return }
+        let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
+
+        if let old = self.activePeripheral, old.identifier != peripheral.identifier {
+            if old.state == .connecting || old.state == .connected {
+                central.cancelPeripheralConnection(old)
+            }
+            self.clearDiscoveredCharacteristics()
         }
 
-        for (uuid, data) in serviceData {
-            if uuid == BleProtocol.response || uuid.uuidString.uppercased().contains("ADB0") {
-                guard let endpoint = Endpoint(payload: data) else { continue }
+        // Retain peripheral for GATT connection
+        self.activePeripheral = peripheral
+        peripheral.delegate = self
 
-                if let old = self.activePeripheral, old.identifier != peripheral.identifier {
-                    if old.state == .connecting || old.state == .connected {
-                        central.cancelPeripheralConnection(old)
-                    }
-                    self.clearDiscoveredCharacteristics()
-                }
+        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
 
-                // Retain peripheral for GATT connection
-                self.activePeripheral = peripheral
-                peripheral.delegate = self
+        if isProbing {
+            stop()
+            onEndpoint?(endpoint, RSSI.intValue, devName)
+        }
 
-                let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
-
-                if isProbing {
-                    stop()
-                    onEndpoint?(endpoint, RSSI.intValue, devName)
-                }
-
-                // If any GATT requests are waiting, live sync or clip alerts,
-                // notif forwarding, or auto GATT connect need us, connect!
-                if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
-                    if peripheral.state == .connected {
-                        beginDiscovery(peripheral)
-                    } else if peripheral.state != .connecting {
-                        connectPeripheral(peripheral)
-                    }
-                }
-                return
+        // If any GATT requests are waiting, live sync or clip alerts,
+        // notif forwarding, or auto GATT connect need us, connect!
+        if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
+            if peripheral.state == .connected {
+                beginDiscovery(peripheral)
+            } else if peripheral.state != .connecting {
+                connectPeripheral(peripheral)
             }
         }
     }
@@ -914,17 +892,6 @@ extension BleHandshake: CBCentralManagerDelegate {
         // the desk, back-off 5s → 30s → sleep when the phone walks away.
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
-        }
-    }
-}
-
-// MARK: - CBPeripheralManagerDelegate
-
-extension BleHandshake: CBPeripheralManagerDelegate {
-    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        onStateChange?(peripheral.state)
-        if peripheral.state == .poweredOn && isProbing {
-            beginProbe()
         }
     }
 }

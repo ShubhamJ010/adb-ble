@@ -49,8 +49,11 @@ extension AppModel {
         backoffStep = 0
         smartLinkPhase = .reconnecting
         nextReconnectAt = Date()
+        guard bluetoothState == .poweredOn else {
+            return
+        }
         appendLog("smart link: probing (\(reason))")
-        probeSmartLink(timeout: max(4, timeout), successLog: "connected")
+        probeSmartLink(timeout: max(10, timeout), successLog: "connected")
     }
 
     /// One probe shared by the initial session and every back-off retry, so the
@@ -100,7 +103,8 @@ extension AppModel {
         let work = DispatchWorkItem { [weak self] in
             guard let self, gen == self.linkGeneration else { return }
             self.reconnectWork = nil
-            self.probeSmartLink(timeout: 4, successLog: "reconnected")
+            self.nextReconnectAt = Date()
+            self.probeSmartLink(timeout: max(10, self.timeout), successLog: "reconnected")
         }
         reconnectWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)

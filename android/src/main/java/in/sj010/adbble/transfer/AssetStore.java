@@ -1,5 +1,7 @@
 package in.sj010.adbble.transfer;
 
+import in.sj010.adbble.notify.NotificationForwarder;
+
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -13,9 +15,7 @@ import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Single source of truth for the `/app/*` asset routes (app icons, sprite bundles,
@@ -51,15 +51,6 @@ public final class AssetStore {
     }
 
     private final Context context;
-    /** Small bounded cache: icons are requested repeatedly for the same top apps. */
-    private final Map<String, AppIconData> iconCache = Collections.synchronizedMap(
-            new LinkedHashMap<String, AppIconData>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, AppIconData> eldest) {
-                    return size() > 24;
-                }
-            }
-    );
 
     public AssetStore(Context context) {
         this.context = context.getApplicationContext();
@@ -72,13 +63,25 @@ public final class AssetStore {
             if (path.startsWith("/app/icons")) return iconsBundle(path);
             if (path.startsWith("/app/icon")) return singleIcon(path);
             if (path.startsWith("/app/notif-image")) {
-                return cachedFile(path, "key", "notif_images", ".png", "image/png");
+                return resolveLazyAsset(path, "key", "notif_images", ".jpg", "image/jpeg",
+                        key -> {
+                            NotificationForwarder nf = NotificationForwarder.getInstance();
+                            if (nf != null) nf.materializeNotifImage(key);
+                        });
             }
             if (path.startsWith("/app/contact-photo")) {
-                return cachedFile(path, "hash", "contact_photos", ".png", "image/png");
+                return resolveLazyAsset(path, "hash", "contact_photos", ".webp", "image/webp",
+                        hash -> {
+                            NotificationForwarder nf = NotificationForwarder.getInstance();
+                            if (nf != null) nf.materializeContactPhoto(hash);
+                        });
             }
             if (path.startsWith("/app/album-art")) {
-                return cachedFile(path, "hash", "album_art", ".jpg", "image/jpeg");
+                return resolveLazyAsset(path, "hash", "album_art", ".jpg", "image/jpeg",
+                        hash -> {
+                            NotificationForwarder nf = NotificationForwarder.getInstance();
+                            if (nf != null) nf.materializeAlbumArt(hash);
+                        });
             }
         } catch (Throwable t) {
             Log.w(TAG, "asset resolve failed for " + path, t);
@@ -111,10 +114,14 @@ public final class AssetStore {
         return icon != null ? new Asset("image/png", icon.png) : null;
     }
 
-    private Asset cachedFile(String path, String param, String subDir, String ext, String mime) {
+    private Asset resolveLazyAsset(String path, String param, String subDir, String ext,
+                                   String mime, Consumer<String> materializer) {
         String key = safeKey(queryParam(path, param));
         if (key == null) return null;
         File file = new File(new File(context.getCacheDir(), subDir), key + ext);
+        if (!file.exists() && materializer != null) {
+            materializer.accept(key);
+        }
         if (!file.exists()) return null;
         try {
             return new Asset(mime, readFileBytes(file));
@@ -147,11 +154,9 @@ public final class AssetStore {
         return null;
     }
 
-    /** Renders an Android app icon (adaptive or legacy) into a 128x128 PNG. */
+    /** Renders an Android app icon (adaptive or legacy) into a 128x128 PNG on demand. */
     public AppIconData extractAppIcon(String pkg) {
         if (pkg == null || pkg.isEmpty()) return null;
-        AppIconData cached = iconCache.get(pkg);
-        if (cached != null) return cached;
         try {
             PackageManager pm = context.getPackageManager();
             PackageInfo pi = pm.getPackageInfo(pkg, 0);
@@ -165,14 +170,16 @@ public final class AssetStore {
             }
             Drawable d = pm.getApplicationIcon(pkg);
             Bitmap bmp = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(bmp);
-            d.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX);
-            d.draw(canvas);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
-            AppIconData icon = new AppIconData(baos.toByteArray(), label, ver);
-            iconCache.put(pkg, icon);
-            return icon;
+            try {
+                Canvas canvas = new Canvas(bmp);
+                d.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX);
+                d.draw(canvas);
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.PNG, 90, baos);
+                return new AppIconData(baos.toByteArray(), label, ver);
+            } finally {
+                bmp.recycle();
+            }
         } catch (Throwable t) {
             return null;
         }
@@ -232,9 +239,5 @@ public final class AssetStore {
             }
         }
         return buf;
-    }
-
-    public void clearIconCache() {
-        iconCache.clear();
     }
 }

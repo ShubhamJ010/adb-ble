@@ -67,6 +67,7 @@ public class AdbTileService extends TileService {
         if (!service.isMacConnected()) {
             updateTile(Tile.STATE_ACTIVE, deviceLabel(), "Waking Mac");
             service.burstBeaconNow();
+            service.refreshEndpointAsync(false, true);
         } else {
             updateTileState();
         }

@@ -78,9 +78,7 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.smartLinkPhase == .reconnecting ? "Reconnecting…" : "Sync Paused")
                         .font(.system(size: 11, weight: .semibold))
-                    Text(model.smartLinkText)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                    smartLinkStatusLabel(fontSize: 9.5)
                 }
                 Spacer()
                 Button("Reconnect") {
@@ -93,6 +91,23 @@ struct MenuBarView: View {
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
             .transition(.opacity.combined(with: .move(edge: .top)))
+        }
+    }
+
+    @ViewBuilder
+    func smartLinkStatusLabel(fontSize: CGFloat) -> some View {
+        if model.smartLinkPhase == .reconnecting {
+            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                Text(model.smartLinkText(at: ctx.date))
+                    .font(.system(size: fontSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } else {
+            Text(model.smartLinkText)
+                .font(.system(size: fontSize))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 

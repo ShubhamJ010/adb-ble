@@ -31,7 +31,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -61,14 +63,22 @@ public class ClipboardMonitor {
     private final ClipboardHistory history;
     private final ClipboardManager clipboardManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService ioExecutor = newIdleTimeoutExecutor();
     private final Runnable screenshotCheckRunnable = () -> ioExecutor.execute(this::checkRecentScreenshots);
     private final Set<Long> seenScreenshotIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private ContentObserver screenshotObserver;
     private volatile long monitorStartTimeSec = 0;
     private volatile String lastScreenshotSha256 = null;
+    private volatile boolean macConnected = false;
     private volatile boolean autoSyncScreenshotsEnabled;
     private volatile boolean syncClipboardImagesEnabled;
+
+    private static ExecutorService newIdleTimeoutExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     private OnClipboardChangeListener listener;
     private OnImageChangeListener imageListener;
     private volatile long lastClipTime = 0;
@@ -174,9 +184,7 @@ public class ClipboardMonitor {
             }
         }).start();
 
-        if (isAutoSyncScreenshotsEnabled()) {
-            registerScreenshotObserver();
-        }
+        syncScreenshotObserver();
         Log.i(TAG, "Clipboard monitor started (autoSyncScreenshots=" + isAutoSyncScreenshotsEnabled() + ")");
     }
 
@@ -185,6 +193,22 @@ public class ClipboardMonitor {
         isStarted = false;
         unregisterScreenshotObserver();
         Log.i(TAG, "Clipboard monitor stopped");
+    }
+
+    /** Gates screenshot observer and clipboard image staging on Mac connection state. */
+    public synchronized void setMacConnected(boolean connected) {
+        if (this.macConnected == connected) return;
+        this.macConnected = connected;
+        if (!isStarted) return;
+        syncScreenshotObserver();
+    }
+
+    private void syncScreenshotObserver() {
+        if (macConnected && autoSyncScreenshotsEnabled) {
+            registerScreenshotObserver();
+        } else {
+            unregisterScreenshotObserver();
+        }
     }
 
     private void scheduleClipboardCheck() {
@@ -212,11 +236,7 @@ public class ClipboardMonitor {
         prefs.edit().putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, enabled).apply();
         Log.i(TAG, "Auto-sync screenshots set to " + enabled);
         if (!isStarted) return;
-        if (enabled) {
-            registerScreenshotObserver();
-        } else {
-            unregisterScreenshotObserver();
-        }
+        syncScreenshotObserver();
     }
 
     private void registerScreenshotObserver() {
@@ -311,7 +331,7 @@ public class ClipboardMonitor {
     }
 
     private void checkRecentScreenshots() {
-        if (!autoSyncScreenshotsEnabled) return;
+        if (!macConnected || !autoSyncScreenshotsEnabled) return;
         long sinceSec = Math.max(0L, monitorStartTimeSec - 2L);
 
         List<String> proj = new ArrayList<>(Arrays.asList(
@@ -527,6 +547,10 @@ public class ClipboardMonitor {
                 }
 
                 if (isImage && uri != null) {
+                    if (!macConnected) {
+                        Log.d(TAG, "Clipboard image ignored (Mac disconnected)");
+                        return;
+                    }
                     if (!syncClipboardImagesEnabled) {
                         Log.i(TAG, "Clipboard image ignored (sync_clipboard_images is off)");
                         return;

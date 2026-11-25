@@ -29,7 +29,7 @@ public class ClipImageServer {
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private final Context context;
-    private final MiniHttpServer server = new MiniHttpServer(TAG, 4);
+    private final MiniHttpServer server = new MiniHttpServer(TAG, 2);
     private final AssetStore assets;
     private final Object imageLock = new Object();
 
