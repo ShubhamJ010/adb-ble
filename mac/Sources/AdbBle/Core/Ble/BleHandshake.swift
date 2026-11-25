@@ -1033,7 +1033,10 @@ extension BleHandshake: CBPeripheralDelegate {
             }
 
             let raw = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let lines = raw.components(separatedBy: "\n")
+            // Use ASCII Record Separator (\u{1E}) as the primary entry delimiter.
+            // Falls back to newline splitting only when no RS is present (old firmware).
+            let delimiter: String = raw.contains("\u{1E}") ? "\u{1E}" : "\n"
+            let lines = raw.components(separatedBy: delimiter)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0 != "[Empty]" }
 
