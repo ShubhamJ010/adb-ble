@@ -274,6 +274,7 @@ struct AlertsTabView: View {
                                     replyingKey = nil
                                 },
                                 onMarkRead: { model.markNotifRead(notifKey: entry.notifKey) },
+                                onSwipeRead: { model.clearNotifFromMac(notifKey: entry.notifKey) },
                                 onDismiss: { model.dismissNotif(notifKey: entry.notifKey) }
                             )
                         }

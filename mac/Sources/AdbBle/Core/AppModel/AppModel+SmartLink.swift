@@ -156,6 +156,8 @@ extension AppModel {
             }
         } else {
             isPhoneScreenOn = false
+            mediaState = nil
+            MacNowPlayingBridge.shared.clear()
         }
         guard wantsLiveLink else {
             smartLinkPhase = .off

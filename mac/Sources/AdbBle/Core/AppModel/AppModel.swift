@@ -435,6 +435,9 @@ final class AppModel {
         NotificationForwarder.shared.onCallAction = { [weak self] action in
             self?.respondToCall(action)
         }
+        MacNowPlayingBridge.shared.configure { [weak self] cmd in
+            self?.sendMediaCommand(cmd)
+        }
 
         ble.prepare()
 

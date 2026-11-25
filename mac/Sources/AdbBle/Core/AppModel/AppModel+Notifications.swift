@@ -31,6 +31,9 @@ extension AppModel {
         if enabled {
             ClipboardNotifier.shared.requestAuthorization()
             syncPhoneNotifSettings()
+        } else {
+            mediaState = nil
+            MacNowPlayingBridge.shared.clear()
         }
         appendLog("notification forwarding: \(enabled ? "on" : "off")")
     }
@@ -105,24 +108,34 @@ extension AppModel {
         appendLog("replied to notification on phone")
     }
 
-    func markNotifRead(notifKey: String) {
-        ble.writeNotifCommand(opcode: 0x11, body: ["nk": notifKey])
-        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
-            notifHistory[idx].dismissed = true
+    private func removeNotifLocally(notifKey: String) {
+        let before = notifHistory.count
+        notifHistory.removeAll { $0.notifKey == notifKey }
+        if notifHistory.count != before {
             persistNotifHistory()
         }
         decrementMenuBarAlert()
         NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
     }
 
+    /// Triggers the Android notification's native Mark-as-Read action (for apps
+    /// with `canMarkRead`) and removes the card from the Mac app.
+    func markNotifRead(notifKey: String) {
+        ble.writeNotifCommand(opcode: 0x11, body: ["nk": notifKey])
+        removeNotifLocally(notifKey: notifKey)
+    }
+
+    /// Swipe-right action: removes the notification from the Mac app and banner
+    /// while leaving it untouched on the Android phone.
+    func clearNotifFromMac(notifKey: String) {
+        removeNotifLocally(notifKey: notifKey)
+    }
+
+    /// Swipe-left / Dismiss action: removes the notification from the Mac app
+    /// and dismisses it on the Android phone.
     func dismissNotif(notifKey: String) {
         ble.writeNotifCommand(opcode: 0x02, body: ["nk": notifKey])
-        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
-            notifHistory[idx].dismissed = true
-            persistNotifHistory()
-        }
-        decrementMenuBarAlert()
-        NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
+        removeNotifLocally(notifKey: notifKey)
     }
 
     func clearNotifHistory() {
@@ -167,7 +180,7 @@ extension AppModel {
     func sendMediaCommand(_ cmd: String) {
         if cmd == "play" || cmd == "pause", let current = mediaState {
             let newPlaying = (cmd == "play")
-            mediaState = PhoneMediaState(
+            let updated = PhoneMediaState(
                 appHash: current.appHash,
                 pkg: current.pkg,
                 track: current.track,
@@ -177,6 +190,8 @@ extension AppModel {
                 durSec: current.durSec,
                 artHash: current.artHash
             )
+            mediaState = updated
+            MacNowPlayingBridge.shared.update(media: updated)
         }
         ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
     }
@@ -312,12 +327,7 @@ extension AppModel {
     }
 
     func handlePhoneNotifRemoved(_ nk: String) {
-        if let idx = notifHistory.firstIndex(where: { $0.notifKey == nk }) {
-            notifHistory[idx].dismissed = true
-            persistNotifHistory()
-        }
-        decrementMenuBarAlert()
-        NotificationForwarder.shared.removeDelivered(notifKey: nk)
+        removeNotifLocally(notifKey: nk)
     }
 
     func handlePhoneCallState(_ dict: [String: Any]) {
@@ -347,7 +357,8 @@ extension AppModel {
         let pos = Int((dict["pos"] as? Int64) ?? 0)
         let dur = Int((dict["dur"] as? Int64) ?? 0)
         let artHash = dict["ah"] as? String
-        mediaState = (track.isEmpty && artist.isEmpty) ? nil : PhoneMediaState(
+
+        let nextState: PhoneMediaState? = (track.isEmpty && artist.isEmpty) ? nil : PhoneMediaState(
             appHash: appHash,
             pkg: pkg,
             track: track,
@@ -357,15 +368,33 @@ extension AppModel {
             durSec: dur,
             artHash: artHash
         )
+        mediaState = nextState
+        MacNowPlayingBridge.shared.update(media: nextState)
 
-        if let artHash, !artHash.isEmpty, IconCache.shared.cachedAlbumArtURL(for: artHash) == nil {
-            let ep = endpoint
-            let port = phoneHttpPort
-            let fetcher = makeL2capFetcher()
-            Task { @MainActor [weak self] in
-                if await IconCache.shared.ensureAlbumArt(hash: artHash, endpoint: ep, httpPort: port, l2capFetcher: fetcher) != nil {
-                    self?.iconCacheEpoch += 1
-                }
+        guard let nextState else { return }
+
+        let needsArt = (artHash != nil && !artHash!.isEmpty && IconCache.shared.cachedAlbumArtURL(for: artHash!) == nil)
+        let needsIcon = (!pkg.isEmpty && IconCache.shared.cachedIconURL(for: appHash) == nil)
+        guard needsArt || needsIcon else { return }
+
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        let label = topApps.first(where: { $0.hash == appHash })?.label ?? pkg
+        Task { @MainActor [weak self] in
+            async let artURL: URL? = needsArt && artHash != nil
+                ? IconCache.shared.ensureAlbumArt(hash: artHash!, endpoint: ep, httpPort: port, l2capFetcher: fetcher)
+                : nil
+            async let iconURL: URL? = needsIcon
+                ? IconCache.shared.ensureAppIcon(pkg: pkg, hash: appHash, label: label, versionCode: 0, endpoint: ep, httpPort: port, l2capFetcher: fetcher)
+                : nil
+            let (fetchedArt, fetchedIcon) = await (artURL, iconURL)
+            guard let self else { return }
+            if fetchedArt != nil || fetchedIcon != nil {
+                self.iconCacheEpoch += 1
+            }
+            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash {
+                MacNowPlayingBridge.shared.update(media: self.mediaState)
             }
         }
     }

@@ -113,10 +113,25 @@ public class NotificationForwarder extends NotificationListenerService {
         public void onMetadataChanged(MediaMetadata metadata) {
             emitCurrentMediaState();
         }
+
+        @Override
+        public void onSessionDestroyed() {
+            if (mediaSessionManager != null) {
+                try {
+                    ComponentName cn = new ComponentName(NotificationForwarder.this, NotificationForwarder.class);
+                    bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
+                    return;
+                } catch (Throwable ignored) {}
+            }
+            activeMediaController = null;
+            emitClearedMediaState();
+        }
     };
     private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener = controllers -> {
         bindPrimaryMediaController(controllers);
     };
+
+    private static final String CLEARED_MEDIA_SIG = "__CLEARED__";
 
     private volatile boolean screenGateEnabled = true;
     private volatile boolean dndSyncEnabled = true;
@@ -449,6 +464,28 @@ public class NotificationForwarder extends NotificationListenerService {
             m.put("nk", key);
             emitFrame(MSG_REMOVED, m);
         }
+
+        // Some OEMs keep a paused/stopped MediaController briefly after the user
+        // swipes away the media notification; re-check active sessions so Mac hides it.
+        if (forwardingEnabled && activeMediaController != null
+                && pkg != null && pkg.equals(activeMediaController.getPackageName())) {
+            Notification n = sbn.getNotification();
+            boolean isTransport = n != null && (Notification.CATEGORY_TRANSPORT.equals(n.category)
+                    || (n.extras != null && n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)));
+            if (isTransport) {
+                PlaybackState ps = activeMediaController.getPlaybackState();
+                if (ps == null || ps.getState() != PlaybackState.STATE_PLAYING) {
+                    if (mediaSessionManager != null) {
+                        try {
+                            ComponentName cn = new ComponentName(this, NotificationForwarder.class);
+                            bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
+                            return;
+                        } catch (Throwable ignored) {}
+                    }
+                    emitClearedMediaState();
+                }
+            }
+        }
     }
 
     // MARK: - Actions from Mac (Reply / Dismiss / Mark Read / Call / Media)
@@ -538,13 +575,12 @@ public class NotificationForwarder extends NotificationListenerService {
                 }
             }
         }
-        try {
-            activeNotifs.remove(notifKey);
-            if (pkg != null) {
-                recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
-            }
-            cancelNotification(notifKey);
-        } catch (Throwable ignored) {}
+        // Only update interaction stats when no native Mark-Read action exists;
+        // do not cancelNotification() so notifications kept on the phone stay intact.
+        activeNotifs.remove(notifKey);
+        if (pkg != null) {
+            recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
+        }
     }
 
     private void recordInteractionAndMaybePush(AdbPortService svc, String pkg, int weight) {
@@ -743,7 +779,10 @@ public class NotificationForwarder extends NotificationListenerService {
             try { activeMediaController.unregisterCallback(mediaCallback); } catch (Exception ignored) {}
             activeMediaController = null;
         }
-        if (controllers == null || controllers.isEmpty()) return;
+        if (controllers == null || controllers.isEmpty()) {
+            emitClearedMediaState();
+            return;
+        }
         MediaController picked = controllers.get(0);
         for (MediaController mc : controllers) {
             PlaybackState ps = mc.getPlaybackState();
@@ -757,17 +796,51 @@ public class NotificationForwarder extends NotificationListenerService {
         emitCurrentMediaState();
     }
 
+    private void emitClearedMediaState() {
+        worker.execute(this::emitClearedMediaStateOnWorker);
+    }
+
+    private void emitClearedMediaStateOnWorker() {
+        lastMediaArtKey = "";
+        lastMediaArtHash = null;
+        if (!forwardingEnabled) {
+            lastEmittedMediaSig = "";
+            return;
+        }
+        if (lastEmittedMediaSig.isEmpty() || CLEARED_MEDIA_SIG.equals(lastEmittedMediaSig)) {
+            lastEmittedMediaSig = CLEARED_MEDIA_SIG;
+            return;
+        }
+        lastEmittedMediaSig = CLEARED_MEDIA_SIG;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("track", "");
+        m.put("artist", "");
+        m.put("playing", false);
+        emitFrame(MSG_MEDIA, m);
+    }
+
     public void emitCurrentMediaState() {
-        if (!forwardingEnabled || activeMediaController == null) return;
+        if (!forwardingEnabled) return;
         final MediaController mc = activeMediaController;
+        if (mc == null) {
+            emitClearedMediaState();
+            return;
+        }
         worker.execute(() -> {
             try {
                 MediaMetadata meta = mc.getMetadata();
                 PlaybackState ps = mc.getPlaybackState();
-                if (meta == null) return;
+                int pbState = ps != null ? ps.getState() : PlaybackState.STATE_NONE;
+                if (meta == null || pbState == PlaybackState.STATE_NONE || pbState == PlaybackState.STATE_STOPPED) {
+                    emitClearedMediaStateOnWorker();
+                    return;
+                }
                 String track = NotificationMeta.safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
                 String artist = NotificationMeta.safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
-                if (track.isEmpty() && artist.isEmpty()) return;
+                if (track.isEmpty() && artist.isEmpty()) {
+                    emitClearedMediaStateOnWorker();
+                    return;
+                }
                 long durMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
                 long posMs = ps != null ? ps.getPosition() : 0L;
                 boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;

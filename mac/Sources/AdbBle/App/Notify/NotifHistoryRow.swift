@@ -13,6 +13,7 @@ struct NotifHistoryRow: View {
     let onToggleReply: () -> Void
     let onSendReply: () -> Void
     let onMarkRead: () -> Void
+    let onSwipeRead: () -> Void
     let onDismiss: () -> Void
 
     private enum SwipeAction {
@@ -193,10 +194,17 @@ struct NotifHistoryRow: View {
         .contentShape(Rectangle())
         .contextMenu {
             if !entry.dismissed {
+                if entry.canMarkRead {
+                    Button {
+                        onMarkRead()
+                    } label: {
+                        Label("Mark as Read", systemImage: "envelope.open")
+                    }
+                }
                 Button {
-                    onMarkRead()
+                    onSwipeRead()
                 } label: {
-                    Label("Mark as Read", systemImage: "envelope.open")
+                    Label("Clear from Mac", systemImage: "checkmark.circle")
                 }
                 Button(role: .destructive) {
                     onDismiss()
@@ -245,17 +253,31 @@ struct NotifHistoryRow: View {
     }
 
     private func finishSwipe() {
+        let action: SwipeAction?
         if dragOffset <= -triggerThreshold, !entry.dismissed {
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onDismiss()
+            action = .dismiss
         } else if dragOffset >= triggerThreshold, !entry.dismissed {
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            onMarkRead()
+            action = .markRead
+        } else {
+            action = nil
         }
+
         armedAction = nil
         trackpadDeltaX = 0
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+
+        if let action {
+            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             dragOffset = 0
+            switch action {
+            case .dismiss:
+                onDismiss()
+            case .markRead:
+                onSwipeRead()
+            }
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                dragOffset = 0
+            }
         }
     }
 
