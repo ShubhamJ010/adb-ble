@@ -214,6 +214,7 @@ public class AdbPortService extends Service {
         } else {
             startForeground(NOTIF_ID, silentNotif);
         }
+        AdbTileService.requestListeningState(this);
 
         bleServer = new BleAdbServer(this);
         bleServer.setProbeListener(name -> {
@@ -480,10 +481,18 @@ public class AdbPortService extends Service {
         String statusText;
         int priority = Notification.PRIORITY_MIN;
 
+        boolean adbConnected = btEnabled && isMacAdbConnected && isAdbWifiActive && currentPort > 0;
+        int smallIcon = adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only;
+
         if (!btEnabled) {
             title = "Bluetooth off";
             statusText = "Turn it on to link";
             priority = Notification.PRIORITY_LOW;
+        } else if (adbConnected) {
+            title = macName;
+            statusText = isMacConnected
+                    ? "Connected (BLE · ADB :" + currentPort + ")"
+                    : "ADB connected · :" + currentPort;
         } else if (isMacConnected) {
             title = macName;
             statusText = "Connected (BLE)";
@@ -492,7 +501,7 @@ public class AdbPortService extends Service {
             statusText = isGattAlive() ? "Ready · Waiting for Mac" : "Starting…";
         }
 
-        builder.setSmallIcon(R.drawable.ic_adb)
+        builder.setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(statusText)
                 .setOngoing(true)
@@ -609,7 +618,10 @@ public class AdbPortService extends Service {
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
-                isMacAdbConnected = connected;
+                if (isMacAdbConnected != connected) {
+                    isMacAdbConnected = connected;
+                    refreshSilentNotification();
+                }
                 requestTileUpdateIfChanged();
             });
             return;
@@ -755,6 +767,7 @@ public class AdbPortService extends Service {
         }
 
         handler.post(() -> {
+            boolean wasAdbConnected = isMacAdbConnected;
             currentIp = snap.ip;
             currentPort = snap.port;
             isAdbWifiActive = snap.isActive();
@@ -779,7 +792,7 @@ public class AdbPortService extends Service {
                     adbPortNotifications.clearPrompt();
                 }
             }
-            if (endpointChanged) {
+            if (endpointChanged || wasAdbConnected != isMacAdbConnected) {
                 refreshSilentNotification();
             }
             requestTileUpdateIfChanged();

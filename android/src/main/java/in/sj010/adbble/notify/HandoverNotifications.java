@@ -120,7 +120,7 @@ public final class HandoverNotifications {
             }
         }
 
-        builder.setSmallIcon(R.drawable.ic_adb)
+        builder.setSmallIcon(R.drawable.ic_ble_only)
                 .setContentTitle(title)
                 .setContentText(link ? "Tap to open" : clipped(text))
                 .setStyle(new Notification.BigTextStyle().bigText(text))
@@ -176,7 +176,7 @@ public final class HandoverNotifications {
         String title = macName != null ? macName : "Image from Mac";
         builder.setContentTitle(title)
                 .setContentText("Image copied to clipboard")
-                .setSmallIcon(R.drawable.ic_adb)
+                .setSmallIcon(R.drawable.ic_ble_only)
                 .setAutoCancel(true)
                 .setShowWhen(true);
 

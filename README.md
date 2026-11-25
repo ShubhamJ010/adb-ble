@@ -1,6 +1,12 @@
-# adb-ble
+<p align="center">
+  <img src="docs/assets/icon.png" alt="ADB BLE" width="112" height="112" />
+</p>
 
-Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB.
+<h1 align="center">adb-ble</h1>
+
+<p align="center">
+  Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB.
+</p>
 
 Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` runs a 100% headless background daemon on the phone and a lightweight SwiftUI menu bar app on macOS:
 * **Basic Mode (Default)**: Auto-connects over BLE GATT on launch. ADB is OFF by default. Works 100% without Shizuku and without wireless ADB. Phone advertises port 0; clipboard sync and smart handover work immediately.
@@ -116,10 +122,11 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 
 ```
 .
-├── Makefile                # Build targets: all, android, mac, install, clean
+├── Makefile                # Build targets: all, android, mac, install, cert, clean
 ├── README.md               # Architecture and protocol reference
 ├── docs/
-│   └── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
+│   ├── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
+│   └── assets/             # README icon PNG & Android source SVGs
 ├── .gitignore              # Ignores build artifacts and local tooling
 ├── android/                # Android background service & QS tile
 │   ├── build.gradle        # Standalone Gradle configuration
@@ -138,7 +145,7 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 │           └── receiver/      # Boot, Restart & SaveImage (MediaStore Downloads) receivers
 ├── mac/                    # macOS SwiftUI menubar application
 │   ├── Package.swift       # Swift package manifest
-│   ├── Resources/          # Info.plist bundle config & AppIcon.icns
+│   ├── Resources/          # Info.plist, AppIcon.icon (Icon Composer), AppIcon.icns
 │   └── Sources/AdbBle/
 │       ├── App/
 │       │   ├── AdbBleApp.swift           # MenuBarExtra entry point
@@ -155,8 +162,9 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 │           └── Log.swift                 # In-app logging buffer
 └── scripts/
     ├── android-build.sh    # Direct SDK toolchain (aapt2 + d8 + apksigner)
-    ├── mac-build.sh        # Swift release build + bundle packaging
-    └── mac-install.sh      # Installs app to /Applications and relaunches
+    ├── mac-build.sh        # Swift release build, icon compile, bundle & signing
+    ├── mac-install.sh      # Installs app to /Applications and relaunches
+    └── mac-setup-cert.sh   # Creates & trusts local "AdbBle Signing" certificate
 ```
 
 ---

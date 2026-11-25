@@ -105,7 +105,7 @@ public class AdbTileService extends TileService {
         boolean adbConnected = service.isMacAdbConnected() && adbListening;
 
         if (adbConnected) {
-            updateTile(Tile.STATE_ACTIVE, label, "ADB connected · :" + port);
+            updateTile(Tile.STATE_ACTIVE, label, "ADB connected · :" + port, true);
             return;
         }
 
@@ -134,6 +134,10 @@ public class AdbTileService extends TileService {
     }
 
     private void updateTile(int state, String label, String subtitle) {
+        updateTile(state, label, subtitle, false);
+    }
+
+    private void updateTile(int state, String label, String subtitle, boolean adbConnected) {
         Tile tile = getQsTile();
         if (tile == null) return;
 
@@ -145,7 +149,8 @@ public class AdbTileService extends TileService {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             tile.setStateDescription(subtitle);
         }
-        tile.setIcon(Icon.createWithResource(this, R.drawable.ic_adb));
+        tile.setIcon(Icon.createWithResource(this, adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only));
         tile.updateTile();
+        Log.d(TAG, "tile updated: state=" + state + " sub=" + subtitle + " adb=" + adbConnected);
     }
 }
