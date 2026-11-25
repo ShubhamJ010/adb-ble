@@ -223,7 +223,7 @@ public class BleClipboardServer {
             );
             service.addCharacteristic(charWrite);
 
-            // 4. ADB Enhancement Control (Write, Notify, Read)
+            // 4. ADB Control (Write, Notify, Read)
             charControl = new BluetoothGattCharacteristic(
                     CHAR_CONTROL_UUID,
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_WRITE
@@ -472,7 +472,7 @@ public class BleClipboardServer {
 
         byte[] payload = buildAdbControlPayload(status, port, lastAdbIp);
         notifySubscribers(subscribedControlDevices, charControl, payload);
-        Log.i(TAG, "Notified Enhanced ADB state (status=" + status + ", ip=" + lastAdbIp + ", port=" + port + ")");
+        Log.i(TAG, "Notified ADB state (status=" + status + ", ip=" + lastAdbIp + ", port=" + port + ")");
     }
 
     private static byte[] buildAdbControlPayload(byte status, int port, String ip) {
@@ -627,7 +627,7 @@ public class BleClipboardServer {
                 }
             } else if (CHAR_CONTROL_UUID.equals(uuid)) {
                 if (value != null && value.length > 0 && adbCommandListener != null) {
-                    Log.i(TAG, "Enhanced ADB command 0x" + String.format("%02x", value[0])
+                    Log.i(TAG, "ADB command 0x" + String.format("%02x", value[0])
                             + " received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
                     adbCommandListener.onAdbCommand(value[0]);
                 }

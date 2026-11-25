@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 extension AppModel {
-    // MARK: - Enhanced ADB Monitoring & Control
+    // MARK: - ADB Monitoring & Control
 
     func startAdbTracking() {
         Task { @MainActor [weak self] in
@@ -27,18 +27,18 @@ extension AppModel {
             isAdbConnecting = false
             if changed {
                 ble.reportAdbConnectionState(true)
-                appendLog("enhanced adb active on \(active.address)")
+                appendLog("adb active on \(active.address)")
             }
         } else if isAdbConnected {
             isAdbConnected = false
-            endpoint = enhancedAdbState.endpoint
+            endpoint = adbState.endpoint
             ble.reportAdbConnectionState(false)
-            appendLog("enhanced adb disconnected")
+            appendLog("adb disconnected")
         }
     }
 
-    func handleEnhancedAdbState(_ state: EnhancedAdbState) {
-        enhancedAdbState = state
+    func handleAdbState(_ state: AdbState) {
+        adbState = state
         switch state {
         case .active(let ep):
             endpoint = ep
@@ -101,7 +101,7 @@ extension AppModel {
                 isAdbConnecting = false
                 lastSync = Date()
                 ble.reportAdbConnectionState(true)
-                appendLog(output.isEmpty ? "enhanced adb connected" : output)
+                appendLog(output.isEmpty ? "adb connected" : output)
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
@@ -132,7 +132,7 @@ extension AppModel {
                 isAdbConnected = false
                 isAdbConnecting = false
                 ble.reportAdbConnectionState(false)
-                appendLog(output.isEmpty ? "enhanced adb disconnected" : output)
+                appendLog(output.isEmpty ? "adb disconnected" : output)
             } catch {
                 isAdbConnected = false
                 isAdbConnecting = false
@@ -143,9 +143,9 @@ extension AppModel {
         }
     }
 
-    /// Disconnects Enhanced ADB while keeping the BLE GATT connection alive.
-    func disconnectAdbEnhancement() {
-        adbDisconnect()
+    func refreshAdb() {
+        appendLog("refreshing adb state…")
+        ble.refreshAdbState()
     }
 
     func copyAddress() {
@@ -205,48 +205,6 @@ extension AppModel {
         isCharging = false
         ringerMode = nil
         notificationCount = 0
-    }
-
-    /// Repeats `tick` on the main actor every `interval` seconds until cancelled.
-    func repeatingTask(every interval: TimeInterval, _ tick: @escaping @MainActor () -> Void) -> Task<Void, Never> {
-        Task { @MainActor [weak self] in
-            while !Task.isCancelled, self != nil {
-                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                guard !Task.isCancelled, self != nil else { return }
-                tick()
-            }
-        }
-    }
-
-    /// Polls the Mac pasteboard while “Notify Clipboard Changes” is on.
-    /// The phone side arrives through `CB01` notifications instead.
-    func updateClipboardWatch() {
-        guard isClipboardNotifyEnabled else {
-            clipboardWatchTask?.cancel()
-            clipboardWatchTask = nil
-            return
-        }
-        lastMacClipboardChange = NSPasteboard.general.changeCount
-        guard clipboardWatchTask == nil else { return }
-        clipboardWatchTask = repeatingTask(every: 0.8) { [weak self] in
-            self?.checkMacClipboardForNotification()
-        }
-    }
-
-    func checkMacClipboardForNotification() {
-        let count = NSPasteboard.general.changeCount
-        guard count != lastMacClipboardChange else { return }
-        lastMacClipboardChange = count
-
-        guard let text = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            !text.isEmpty
-        else { return }
-        // A phone copy already announced itself; don't echo it as a Mac copy.
-        guard text != lastNotifiedClip else { return }
-        lastNotifiedClip = text
-
-        notifyClipAlert(text, source: "Mac")
     }
 
     /// Single point of dispatch for clipboard and rich link notifications.

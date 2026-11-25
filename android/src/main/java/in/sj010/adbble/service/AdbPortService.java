@@ -30,6 +30,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.net.ConnectivityManager;
@@ -70,6 +71,8 @@ public class AdbPortService extends Service {
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
+    public static final String ACTION_REQUEST_SHIZUKU_PERM = "in.sj010.adbble.REQUEST_SHIZUKU_PERM";
+    private static final int SHIZUKU_PERM_REQUEST_CODE = 1001;
 
     private static AdbPortService sInstance;
 
@@ -115,12 +118,24 @@ public class AdbPortService extends Service {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private final Shizuku.OnBinderReceivedListener shizukuBinderListener = () -> {
-        Log.i(TAG, "Shizuku binder received -> refreshing Enhanced ADB state");
+        Log.i(TAG, "Shizuku binder received -> refreshing ADB state");
         refreshEndpointAsync(false);
     };
     private final Shizuku.OnBinderDeadListener shizukuDeadListener = () -> {
-        Log.i(TAG, "Shizuku binder dead -> refreshing Enhanced ADB state");
+        Log.i(TAG, "Shizuku binder dead -> refreshing ADB state");
         refreshEndpointAsync(false);
+    };
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermListener = (requestCode, grantResult) -> {
+        if (requestCode != SHIZUKU_PERM_REQUEST_CODE) return;
+        Log.i(TAG, "Shizuku permission result: grant=" + grantResult);
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            if (adbPortNotifications != null) {
+                adbPortNotifications.clearPrompt();
+            }
+            refreshEndpointAsync(false);
+        } else if (adbPortNotifications != null) {
+            adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM);
+        }
     };
     private volatile boolean notifForwardingRequested = false;
     private volatile String stagedMacHandoverClip = null;
@@ -137,6 +152,22 @@ public class AdbPortService extends Service {
     private volatile String currentIp = "0.0.0.0";
     private volatile boolean isAdbWifiActive = false;
     private final java.util.concurrent.atomic.AtomicBoolean isHandlingProbe = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** Collapses overlapping refresh triggers (boot, Wi-Fi callback, Shizuku binder) into one run. */
+    private final java.util.concurrent.atomic.AtomicBoolean refreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** Last resolved snapshot, reused by probe bursts to avoid spawning Shizuku shells. */
+    private volatile AdbWifi.Snapshot cachedSnapshot;
+    private volatile long cachedSnapshotAt = 0L;
+    private static final long PROBE_SNAPSHOT_TTL_MS = 2000L;
+    private static final String SERVICE_PREFS = "adbble_prefs";
+    private static final String KEY_LEGACY_BOND_CLEANUP = "legacy_bond_cleanup_v1";
+    private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
+
+    private volatile byte lastPublishedStatus = -1;
+    private volatile String lastPublishedIp = null;
+    private volatile int lastPublishedPort = -1;
+    private volatile String lastTileStateKey = null;
 
     /** Listener notified when the resolved IP or port changes. */
     public interface StateListener {
@@ -236,7 +267,7 @@ public class AdbPortService extends Service {
                 }
                 Log.i(TAG, "Mac connected, cleared handover notification");
                 refreshSilentNotification();
-                AdbTileService.requestListeningState(AdbPortService.this);
+                requestTileUpdateIfChanged();
             }
 
             @Override
@@ -259,7 +290,7 @@ public class AdbPortService extends Service {
                     Log.i(TAG, "Mac disconnected on sleep -> fired handover notification");
                 }
                 refreshSilentNotification();
-                AdbTileService.requestListeningState(AdbPortService.this);
+                requestTileUpdateIfChanged();
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
@@ -344,6 +375,8 @@ public class AdbPortService extends Service {
      * to prevent Bluetooth paired device clutter on the phone.
      */
     private void cleanupLegacyBondedDevices() {
+        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_LEGACY_BOND_CLEANUP, false)) return;
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) return;
@@ -368,6 +401,7 @@ public class AdbPortService extends Service {
                     }
                 }
             }
+            prefs.edit().putBoolean(KEY_LEGACY_BOND_CLEANUP, true).apply();
         } catch (Throwable t) {
             Log.w(TAG, "Error cleaning up legacy bonded devices", t);
         }
@@ -375,8 +409,12 @@ public class AdbPortService extends Service {
 
     private void createSilentNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Delete old channel to clear stale cached system settings
-            notificationManager.deleteNotificationChannel("adb_silent_channel");
+            android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_LEGACY_CHANNEL_CLEANUP, false)) {
+                // Delete old channel once to clear stale cached system settings
+                notificationManager.deleteNotificationChannel("adb_silent_channel");
+                prefs.edit().putBoolean(KEY_LEGACY_CHANNEL_CLEANUP, true).apply();
+            }
 
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
@@ -537,6 +575,7 @@ public class AdbPortService extends Service {
         try {
             Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener);
             Shizuku.addBinderDeadListener(shizukuDeadListener);
+            Shizuku.addRequestPermissionResultListener(shizukuPermListener);
         } catch (Throwable t) {
             Log.w(TAG, "Failed registering Shizuku binder listeners", t);
         }
@@ -551,9 +590,9 @@ public class AdbPortService extends Service {
         ioExecutor.execute(() -> {
             try {
                 // In Basic mode, reply immediately without forcing wireless ADB on.
-                AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
+                AdbWifi.Snapshot snap = probeSnapshot();
                 Log.i(TAG, "Mac probe reply: " + snap.ip + ":" + snap.port + " (status=" + snap.status + ")");
-                applyEndpoint(snap, true);
+                publishSnapshot(snap, true);
             } finally {
                 // Cooldown: throttle probe bursts to at most once per 2 seconds
                 handler.postDelayed(() -> isHandlingProbe.set(false), 2000);
@@ -562,7 +601,7 @@ public class AdbPortService extends Service {
     }
 
     /**
-     * Triggered when the Mac writes an Enhanced ADB command to GATT CB04:
+     * Triggered when the Mac writes an ADB command to GATT CB04:
      * 0x01 = enable/connect, 0x02 = refresh capability/port, 0x03 = disable,
      * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback.
      */
@@ -571,20 +610,20 @@ public class AdbPortService extends Service {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
                 isMacAdbConnected = connected;
-                AdbTileService.requestListeningState(this);
+                requestTileUpdateIfChanged();
             });
             return;
         }
         ioExecutor.execute(() -> {
             if (opcode == 0x02) {
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-                applyEndpoint(snap, false);
+                publishSnapshot(snap, false, true);
                 return;
             }
             if (opcode == 0x03) {
                 adbWifi.disableAdbWifiViaShizuku();
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(false);
-                applyEndpoint(snap, false);
+                publishSnapshot(snap, false, false);
                 return;
             }
             if (opcode != 0x01) {
@@ -593,17 +632,43 @@ public class AdbPortService extends Service {
 
             AdbWifi.Snapshot initial = adbWifi.resolveSnapshot(false);
             if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
-                Log.w(TAG, "Enhanced ADB requested, unavailable (status=" + initial.status + ")");
-                applyEndpoint(initial, false);
+                Log.w(TAG, "ADB requested, unavailable (status=" + initial.status + ")");
+                publishSnapshot(initial, false, true);
                 return;
             }
 
-            Log.i(TAG, "Enhanced ADB requested by Mac. Enabling adb_wifi via Shizuku...");
+            Log.i(TAG, "ADB requested by Mac. Enabling adb_wifi via Shizuku...");
             adbWifi.enableAdbWifiViaShizuku();
             String freshIp = adbWifi.getLocalWifiIp();
-            int port = adbWifi.awaitAdbPort(15, 300);
+            int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
-            applyEndpoint(new AdbWifi.Snapshot(status, freshIp, port), true);
+            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true, true);
+        });
+    }
+
+    private void requestShizukuPermissionFlow() {
+        ioExecutor.execute(() -> {
+            if (!Shizuku.pingBinder()) {
+                byte status = adbWifi.isShizukuInstalled()
+                        ? AdbWifi.STATUS_SHIZUKU_STOPPED
+                        : AdbWifi.STATUS_NO_SHIZUKU_APP;
+                if (adbPortNotifications != null) {
+                    handler.post(() -> adbPortNotifications.onStatusPrompt(status));
+                }
+                return;
+            }
+            try {
+                if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                    refreshEndpointAsync(false);
+                    return;
+                }
+                if (adbPortNotifications != null) {
+                    handler.post(() -> adbPortNotifications.dismiss());
+                }
+                Shizuku.requestPermission(SHIZUKU_PERM_REQUEST_CODE);
+            } catch (Throwable t) {
+                Log.w(TAG, "Shizuku.requestPermission failed", t);
+            }
         });
     }
 
@@ -612,12 +677,12 @@ public class AdbPortService extends Service {
             adbWifi.enableAdbWifiViaShizuku();
             AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
             if (snap.status == AdbWifi.STATUS_READY) {
-                int port = adbWifi.awaitAdbPort(10, 400);
+                int port = adbWifi.awaitAdbPort(6, 350);
                 if (port > 0) {
                     snap = new AdbWifi.Snapshot(AdbWifi.STATUS_ACTIVE, snap.ip, port);
                 }
             }
-            applyEndpoint(snap, true);
+            publishSnapshot(snap, true);
             if (onComplete != null) {
                 handler.post(onComplete);
             }
@@ -625,34 +690,70 @@ public class AdbPortService extends Service {
     }
 
     /**
-     * Refreshes Enhanced ADB capability, Wi-Fi IP, and port asynchronously.
-     *
-     * @param triggerBurst True to trigger an immediate 5-second BLE advertisement burst
+     * Returns a short-lived cached snapshot for BLE probe replies to avoid
+     * spawning Shizuku shells on every probe packet.
+     */
+    private AdbWifi.Snapshot probeSnapshot() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        AdbWifi.Snapshot cached = cachedSnapshot;
+        if (cached != null && (now - cachedSnapshotAt) < PROBE_SNAPSHOT_TTL_MS) {
+            return cached;
+        }
+        return adbWifi.resolveSnapshot(true);
+    }
+
+    /**
+     * Single-flight refresh of ADB capability, Wi-Fi IP, and port without
+     * blocking on multi-second polling loops.
      */
     public void refreshEndpointAsync(boolean triggerBurst) {
+        if (triggerBurst) {
+            refreshQueuedBurst.set(true);
+        }
+        if (!refreshInFlight.compareAndSet(false, true)) {
+            refreshQueued.set(true);
+            return;
+        }
         ioExecutor.execute(() -> {
-            AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-            if (snap.status == AdbWifi.STATUS_READY) {
-                int isAdbWifiOn = Settings.Global.getInt(getContentResolver(), "adb_wifi_enabled", 0);
-                if (isAdbWifiOn == 1) {
-                    int port = adbWifi.awaitAdbPort(10, 400);
-                    if (port > 0) {
-                        snap = new AdbWifi.Snapshot(AdbWifi.STATUS_ACTIVE, snap.ip, port);
-                    }
+            try {
+                do {
+                    refreshQueued.set(false);
+                    boolean burst = refreshQueuedBurst.getAndSet(false) || triggerBurst;
+                    AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
+                    publishSnapshot(snap, burst);
+                } while (refreshQueued.get());
+            } finally {
+                refreshInFlight.set(false);
+                if (refreshQueued.getAndSet(false)) {
+                    refreshEndpointAsync(refreshQueuedBurst.getAndSet(false));
                 }
             }
-            applyEndpoint(snap, triggerBurst);
         });
     }
 
     /**
-     * Publishes Enhanced ADB status + endpoint to CB04, BLE beacon, service state,
-     * tile and ongoing notification.
+     * Publishes ADB status + endpoint to CB04, BLE beacon, service state,
+     * tile and notifications only when state changed or burst was requested.
      */
-    private void applyEndpoint(AdbWifi.Snapshot snap, boolean triggerBurst) {
-        if (bleClipboardServer != null) {
+    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst) {
+        publishSnapshot(snap, triggerBurst, false);
+    }
+
+    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst, boolean showStatusPrompt) {
+        cachedSnapshot = snap;
+        cachedSnapshotAt = android.os.SystemClock.elapsedRealtime();
+
+        boolean endpointChanged = snap.status != lastPublishedStatus
+                || snap.port != lastPublishedPort
+                || !java.util.Objects.equals(snap.ip, lastPublishedIp);
+        lastPublishedStatus = snap.status;
+        lastPublishedPort = snap.port;
+        lastPublishedIp = snap.ip;
+
+        if ((endpointChanged || showStatusPrompt) && bleClipboardServer != null) {
             bleClipboardServer.notifyAdbResult(snap.status, snap.port, snap.ip);
         }
+
         handler.post(() -> {
             currentIp = snap.ip;
             currentPort = snap.port;
@@ -667,15 +768,34 @@ public class AdbPortService extends Service {
                     bleServer.burstAdvertise(5000);
                 }
             }
-            if (stateListener != null) {
+            if (endpointChanged && stateListener != null) {
                 stateListener.onEndpointChanged(currentIp, currentPort);
             }
             if (adbPortNotifications != null) {
-                adbPortNotifications.onEndpointUpdated(currentIp, isAdbWifiActive ? currentPort : 0);
+                adbPortNotifications.onEndpointUpdated(currentIp, isAdbWifiActive ? currentPort : 0, showStatusPrompt);
+                if (showStatusPrompt) {
+                    adbPortNotifications.onStatusPrompt(snap.status);
+                } else if (snap.status == AdbWifi.STATUS_READY || snap.status == AdbWifi.STATUS_ACTIVE) {
+                    adbPortNotifications.clearPrompt();
+                }
             }
-            refreshSilentNotification();
-            AdbTileService.requestListeningState(this);
+            if (endpointChanged) {
+                refreshSilentNotification();
+            }
+            requestTileUpdateIfChanged();
         });
+    }
+
+    private void requestTileUpdateIfChanged() {
+        String key = snapKey(isMacConnected, isMacAdbConnected, isAdbWifiActive, currentPort);
+        if (!key.equals(lastTileStateKey)) {
+            lastTileStateKey = key;
+            AdbTileService.requestListeningState(this);
+        }
+    }
+
+    private static String snapKey(boolean macConn, boolean adbConn, boolean adbWifi, int port) {
+        return macConn + "|" + adbConn + "|" + adbWifi + "|" + port;
     }
 
     /** Reposts the ongoing status notification; the one place that refreshes it. */
@@ -941,6 +1061,8 @@ public class AdbPortService extends Service {
             Log.i(TAG, "Restart action received, force stopping and restarting...");
             forceStopAndRestart(this);
             return START_NOT_STICKY;
+        } else if (intent != null && ACTION_REQUEST_SHIZUKU_PERM.equals(intent.getAction())) {
+            requestShizukuPermissionFlow();
         } else if (intent != null && "BURST".equals(intent.getAction())) {
             refreshEndpointAsync(true);
         } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
@@ -1110,6 +1232,7 @@ public class AdbPortService extends Service {
         try {
             Shizuku.removeBinderReceivedListener(shizukuBinderListener);
             Shizuku.removeBinderDeadListener(shizukuDeadListener);
+            Shizuku.removeRequestPermissionResultListener(shizukuPermListener);
         } catch (Throwable ignored) {}
         if (connectivityManager != null && wifiCallback != null) {
             try {
@@ -1119,6 +1242,9 @@ public class AdbPortService extends Service {
         }
         if (telemetryMonitor != null) {
             telemetryMonitor.stop();
+        }
+        if (usageTracker != null) {
+            usageTracker.flushStatsIfDirty();
         }
         if (settingsObserver != null) {
             getContentResolver().unregisterContentObserver(settingsObserver);

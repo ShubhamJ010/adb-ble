@@ -118,7 +118,6 @@ extension AppModel {
         if enabled {
             ClipboardNotifier.shared.requestAuthorization()
         }
-        updateClipboardWatch()
         applySmartSyncState()
         appendLog("clipboard notifications: \(enabled ? "on" : "off")")
     }

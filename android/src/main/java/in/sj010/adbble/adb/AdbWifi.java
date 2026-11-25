@@ -69,16 +69,17 @@ public final class AdbWifi {
     }
 
     public Snapshot resolveSnapshot(boolean queryActivePort) {
-        if (!isShizukuInstalled()) {
-            return new Snapshot(STATUS_NO_SHIZUKU_APP, getLocalWifiIp(), 0);
-        }
+        String ip = getLocalWifiIp();
         if (!Shizuku.pingBinder()) {
-            return new Snapshot(STATUS_SHIZUKU_STOPPED, getLocalWifiIp(), 0);
+            return new Snapshot(
+                    isShizukuInstalled() ? STATUS_SHIZUKU_STOPPED : STATUS_NO_SHIZUKU_APP,
+                    ip,
+                    0
+            );
         }
         if (!isShizukuPermitted()) {
-            return new Snapshot(STATUS_SHIZUKU_NO_PERM, getLocalWifiIp(), 0);
+            return new Snapshot(STATUS_SHIZUKU_NO_PERM, ip, 0);
         }
-        String ip = getLocalWifiIp();
         if ("0.0.0.0".equals(ip) || !hasActiveWifiTransport()) {
             return new Snapshot(STATUS_NO_WIFI, "0.0.0.0", 0);
         }

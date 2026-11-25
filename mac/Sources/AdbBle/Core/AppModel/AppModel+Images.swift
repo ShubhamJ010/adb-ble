@@ -117,7 +117,6 @@ extension AppModel {
                 if let pbData, !pbData.isEmpty {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setData(pbData, forType: Self.pasteboardType(for: mimeType))
-                    self.lastMacClipboardChange = NSPasteboard.general.changeCount
                     self.ble.markLocalPasteboardChange()
                 }
                 // Keep exact wire hash so identical phone notifications remain deduplicated.
@@ -136,7 +135,6 @@ extension AppModel {
         let mime = Self.detectImageMime(at: url)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setData(data, forType: Self.pasteboardType(for: mime))
-        lastMacClipboardChange = NSPasteboard.general.changeCount
         ble.markLocalPasteboardChange()
         NSSound(named: "Tink")?.play()
     }

@@ -14,7 +14,7 @@ import android.service.quicksettings.TileService;
 import android.util.Log;
 
 /**
- * Quick Settings tile for Mac BLE link + Enhanced ADB connection feedback/preview.
+ * Quick Settings tile for Mac BLE link + ADB connection feedback/preview.
  * ADB port resolution and notifications live separately in AdbPortService and AdbPortNotifications.
  */
 public class AdbTileService extends TileService {

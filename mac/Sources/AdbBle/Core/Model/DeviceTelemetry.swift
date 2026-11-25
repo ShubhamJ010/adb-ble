@@ -56,8 +56,8 @@ struct DeviceTelemetry: Equatable, Sendable {
     }
 }
 
-/// Phone-reported Enhanced ADB capability & endpoint state over `CB04`.
-enum EnhancedAdbState: Equatable, Sendable {
+/// Phone-reported ADB capability & endpoint state over `CB04`.
+enum AdbState: Equatable, Sendable {
     case unknown
     case active(Endpoint)
     case ready(ip: String)
@@ -84,7 +84,7 @@ enum EnhancedAdbState: Equatable, Sendable {
 
     var statusSummary: String {
         switch self {
-        case .unknown: return "Checking Enhanced ADB support…"
+        case .unknown: return "Checking ADB support…"
         case .active(let ep): return "Listening on \(ep.address)"
         case .ready: return "Ready (Shizuku active)"
         case .noShizukuApp: return "Install Shizuku on phone to enable"

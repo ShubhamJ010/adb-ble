@@ -1,6 +1,6 @@
 import Foundation
 
-/// Runs `adb` transport commands for Enhanced ADB (no shell telemetry polling).
+/// Runs `adb` transport commands (no shell telemetry polling).
 protocol AdbRunning {
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String

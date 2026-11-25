@@ -50,6 +50,7 @@ final class BleHandshake: NSObject {
     var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String) -> Void)?
     var onImagePushPortReady: ((_ port: Int) -> Void)?
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
+    var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
@@ -67,7 +68,7 @@ final class BleHandshake: NSObject {
     var onPhoneScreenState: ((Bool) -> Void)?
     var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
-    var onEnhancedAdbState: ((EnhancedAdbState) -> Void)?
+    var onAdbState: ((AdbState) -> Void)?
 
     // MARK: - CoreBluetooth Objects
 
@@ -98,6 +99,7 @@ final class BleHandshake: NSObject {
     private var isLinkProbe = false
 
     private(set) var isLiveSyncing = false
+    private(set) var isPasteboardAlertEnabled = false
     /// Gates whether Mac pasteboard image changes are read & pushed.
     var syncClipboardImagesEnabled = true
     /// `CB01` is watched for alerts even when the two-way bridge is off.
@@ -525,14 +527,18 @@ final class BleHandshake: NSObject {
         }
     }
 
-    // MARK: - Enhanced ADB (CB04)
+    // MARK: - ADB (CB04)
 
-    func refreshEnhancedAdbState() {
-        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
-        p.writeValue(Data([0x02]), for: char, type: .withResponse)
+    func refreshAdbState() {
+        ensureGattConnected { [weak self] result in
+            guard let self, case .success = result,
+                  let char = self.charControl, let p = self.activePeripheral
+            else { return }
+            p.writeValue(Data([0x02]), for: char, type: .withResponse)
+        }
     }
 
-    func disableEnhancedAdb() {
+    func disableAdb() {
         guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
         p.writeValue(Data([0x03]), for: char, type: .withResponse)
     }
@@ -620,7 +626,7 @@ final class BleHandshake: NSObject {
         guard !isLiveSyncing else { return }
         isLiveSyncing = true
         isLinkProbe = false
-        startPasteboardWatcher()
+        syncPasteboardWatcher()
 
         ensureGattConnected { [weak self] result in
             guard let self, self.isLiveSyncing else { return }
@@ -632,11 +638,16 @@ final class BleHandshake: NSObject {
 
     func stopLiveSync() {
         isLiveSyncing = false
-        stopPasteboardWatcher()
+        syncPasteboardWatcher()
         if let char = charLatest, let p = activePeripheral, p.state == .connected {
             // Clip notifications may still want `CB01`.
             p.setNotifyValue(isClipboardNotifySubscribed, for: char)
         }
+    }
+
+    func setPasteboardAlertEnabled(_ enabled: Bool) {
+        isPasteboardAlertEnabled = enabled
+        syncPasteboardWatcher()
     }
 
     /// Subscribes to `CB01` without starting the two-way clipboard bridge.
@@ -735,14 +746,23 @@ final class BleHandshake: NSObject {
         return out
     }
 
-    private func startPasteboardWatcher() {
-        lastMacChangeCount = NSPasteboard.general.changeCount
-        liveSyncTimer?.invalidate()
-        liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.checkMacPasteboard()
+    private var wantsPasteboardWatcher: Bool {
+        isLiveSyncing || isPasteboardAlertEnabled
+    }
+
+    private func syncPasteboardWatcher() {
+        if wantsPasteboardWatcher {
+            guard liveSyncTimer == nil else { return }
+            lastMacChangeCount = NSPasteboard.general.changeCount
+            liveSyncTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
+                self?.checkMacPasteboard()
+            }
+            // Coarse poll with tolerance so macOS coalesces wakeups.
+            liveSyncTimer?.tolerance = 0.4
+        } else {
+            liveSyncTimer?.invalidate()
+            liveSyncTimer = nil
         }
-        // The pasteboard only needs a coarse poll; tolerance lets the system batch wakeups.
-        liveSyncTimer?.tolerance = 0.35
     }
 
     /// Syncs the watcher's changeCount after AppModel writes a phone-synced clip/image
@@ -751,27 +771,26 @@ final class BleHandshake: NSObject {
         lastMacChangeCount = NSPasteboard.general.changeCount
     }
 
-    private func stopPasteboardWatcher() {
-        liveSyncTimer?.invalidate()
-        liveSyncTimer = nil
-    }
-
     private func checkMacPasteboard() {
-        guard isLiveSyncing else { return }
+        guard wantsPasteboardWatcher else { return }
         let currentCount = NSPasteboard.general.changeCount
         guard currentCount != lastMacChangeCount else { return }
         lastMacChangeCount = currentCount
 
-        if syncClipboardImagesEnabled, let picked = Self.readPasteboardImage() {
+        if isLiveSyncing, syncClipboardImagesEnabled, let picked = Self.readPasteboardImage() {
             onMacImageDetected?(picked.data, picked.mimeType)
             return
         }
 
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty,
-              text != lastKnownClipText
+              !text.isEmpty
         else { return }
 
+        if isPasteboardAlertEnabled {
+            onMacClipCopied?(text)
+        }
+
+        guard isLiveSyncing, text != lastKnownClipText else { return }
         lastKnownClipText = text
         writeClip(text) { _ in }
     }
@@ -1031,18 +1050,18 @@ extension BleHandshake: CBPeripheralDelegate {
             }
 
             guard let data = characteristic.value,
-                  let state = EnhancedAdbState(controlPayload: data)
+                  let state = AdbState(controlPayload: data)
             else {
                 let ops = pendingAdbPortQueue
                 pendingAdbPortQueue.removeAll()
                 ops.forEach {
                     $0.workItem.cancel()
-                    $0.completion(.failure(BleError.adbFailed("Invalid Enhanced ADB payload from phone")))
+                    $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from phone")))
                 }
                 return
             }
 
-            onEnhancedAdbState?(state)
+            onAdbState?(state)
 
             switch state {
             case .active(let ep):

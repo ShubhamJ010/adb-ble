@@ -58,13 +58,13 @@ final class AppModel {
         }
     }
 
-    // MARK: - Published state: Enhanced ADB
+    // MARK: - Published state: ADB
 
     var isProbing = false
     var probeStarted: Date?
     var endpoint: Endpoint?
     var deviceName: String?
-    var enhancedAdbState: EnhancedAdbState = .unknown
+    var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
     var rssi: Int?
@@ -108,7 +108,7 @@ final class AppModel {
     var isClipboardNotifyEnabled: Bool {
         didSet {
             defaults.set(isClipboardNotifyEnabled, forKey: Keys.clipboardNotify)
-            updateClipboardWatch()
+            ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         }
     }
 
@@ -220,9 +220,6 @@ final class AppModel {
     var isClearingNotifications = false
     /// Long-lived `adb track-devices` monitor task.
     var adbTrackTask: Task<Void, Never>?
-    /// Pasteboard polling for “Notify Clipboard Changes”.
-    var clipboardWatchTask: Task<Void, Never>?
-    var lastMacClipboardChange = NSPasteboard.general.changeCount
     /// Last clip announced (either side), so a phone copy isn't echoed as a Mac one.
     var lastNotifiedClip: String?
 
@@ -380,6 +377,11 @@ final class AppModel {
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
         }
+        ble.onMacClipCopied = { [weak self] text in
+            guard let self, text != self.lastNotifiedClip else { return }
+            self.lastNotifiedClip = text
+            self.notifyClipAlert(text, source: "Mac")
+        }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
         }
@@ -421,8 +423,8 @@ final class AppModel {
         ble.onTelemetryReceived = { [weak self] telemetry in
             self?.applyTelemetry(telemetry)
         }
-        ble.onEnhancedAdbState = { [weak self] state in
-            self?.handleEnhancedAdbState(state)
+        ble.onAdbState = { [weak self] state in
+            self?.handleAdbState(state)
         }
 
         NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
@@ -452,7 +454,7 @@ final class AppModel {
         appendLog("ready")
 
         observeSystemWake()
-        updateClipboardWatch()
+        ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
 
         if !CommandLine.arguments.contains("--snapshot") {
@@ -481,7 +483,7 @@ final class AppModel {
 
     var statusText: String {
         if isProbing { return "Searching…" }
-        if isAdbConnected, let endpoint { return endpoint.address }
+        if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
         if isGattConnected { return "Connected" }
         if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
         return "No phone yet"
@@ -562,7 +564,13 @@ final class AppModel {
         stopProbing()
         self.rssi = rssi
 
-        self.endpoint = endpoint
+        let keepExistingAdbPort = isAdbConnected
+            && !endpoint.hasAdb
+            && self.endpoint?.ip == endpoint.ip
+            && self.endpoint?.hasAdb == true
+        if !keepExistingAdbPort {
+            self.endpoint = endpoint
+        }
         if let name, !name.isEmpty {
             self.deviceName = name
         }
@@ -590,7 +598,7 @@ final class AppModel {
         self.endpoint = ep
         self.isGattConnected = true
         self.isAdbConnected = hasAdb
-        self.enhancedAdbState = hasAdb ? .active(ep) : .ready(ip: ip)
+        self.adbState = hasAdb ? .active(ep) : .ready(ip: ip)
         self.batteryPct = 85
         self.isCharging = true
         self.ringerMode = .normal
@@ -684,6 +692,7 @@ final class AppModel {
     func copyToMacPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+        ble.markLocalPasteboardChange()
     }
 
     func copy(_ text: String?, label: String) {

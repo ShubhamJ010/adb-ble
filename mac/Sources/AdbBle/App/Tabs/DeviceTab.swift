@@ -11,11 +11,8 @@ extension MenuBarView {
             // Live GATT telemetry: battery, sound profile, notifications.
             telemetryCard
 
-            // Discovery strip: shown while neither GATT nor Enhanced ADB is linked.
+            // Discovery strip: shown while neither GATT nor ADB is linked.
             discoveryStrip
-
-            // Enhanced ADB: capability-gated wireless ADB control & monitoring.
-            enhancedAdbSection
 
             if let error = model.errorText {
                 HStack(alignment: .top, spacing: 6) {
@@ -28,7 +25,7 @@ extension MenuBarView {
                             .foregroundStyle(.primary)
                             .lineLimit(2)
                         if error.localizedCaseInsensitiveContains("Shizuku") {
-                            Text("Launch Shizuku on phone to enable Enhanced ADB")
+                            Text("Launch Shizuku on phone to enable ADB")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -36,179 +33,16 @@ extension MenuBarView {
                 }
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.7), value: model.isAdbConnected)
         .animation(.easeInOut(duration: 0.25), value: model.isGattConnected)
-    }
-
-
-    // MARK: - Enhanced ADB Section
-
-    @ViewBuilder
-    var enhancedAdbSection: some View {
-        if model.isAdbConnected {
-            HStack(spacing: 8) {
-                Image(systemName: "bolt.horizontal.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.green)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Enhanced ADB")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(model.endpoint?.address ?? "Connected")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-
-                if model.endpoint != nil {
-                    Button {
-                        model.copyAddress()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Copy ADB address")
-                }
-
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        model.adbDisconnect()
-                    }
-                } label: {
-                    Text("Disconnect")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .background(Color.green, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("Disconnect Enhanced ADB (keeps Bluetooth link alive)")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.green.opacity(0.22)))
-        } else if model.isAdbConnecting {
-            HStack(spacing: 7) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Connecting Enhanced ADB…")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-        } else if !model.isGattConnected {
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                    model.toggleProbe()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: model.isProbing ? "xmark" : "dot.radiowaves.left.and.right")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(model.isProbing ? "Cancel Scan" : "Connect Phone")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 34)
-                .background(model.isProbing ? Color.orange : Color.blue, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("k", modifiers: .command)
-        } else if model.enhancedAdbState.isSupported {
-            HStack(spacing: 8) {
-                Image(systemName: "bolt.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.blue)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Enhanced ADB")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    Text(model.enhancedAdbState.statusSummary)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        if model.endpoint?.hasAdb == true {
-                            model.adbConnect()
-                        } else {
-                            model.enableAdb()
-                        }
-                    }
-                } label: {
-                    Text("Connect")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 26)
-                        .background(Color.blue, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("k", modifiers: .command)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.primary.opacity(0.08)))
-        } else {
-            HStack(spacing: 8) {
-                Image(systemName: "bolt.slash")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Enhanced ADB")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(model.enhancedAdbState.statusSummary)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-
-                Button {
-                    model.ble.refreshEnhancedAdbState()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("Re-check Enhanced ADB availability")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
     }
 
 
     // MARK: - Discovery strip
 
-    /// Shown only while nothing is connected: reports the scan result so the
-    /// device-info space still says whether a phone answered the probe.
+    /// Shown only while BLE GATT is disconnected: reports scan state with inline Scan control.
     @ViewBuilder
     var discoveryStrip: some View {
-        if !model.isGattConnected && !model.isAdbConnected {
+        if !model.isGattConnected {
             HStack(spacing: 9) {
                 Image(systemName: discoveryIcon)
                     .font(.system(size: 15, weight: .semibold))
@@ -235,6 +69,12 @@ extension MenuBarView {
                     ProgressView()
                         .controlSize(.small)
                 }
+
+                Button(model.isProbing ? "Cancel" : "Scan") {
+                    model.toggleProbe()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 8)
@@ -274,7 +114,7 @@ extension MenuBarView {
         }
         return model.isProbing
             ? "Searching…"
-            : "Tap to connect"
+            : "Tap Scan to link phone"
     }
 
 

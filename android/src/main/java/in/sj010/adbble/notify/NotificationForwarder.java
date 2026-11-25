@@ -367,6 +367,8 @@ public class NotificationForwarder extends NotificationListenerService {
 
         String key = sbn.getKey();
         String bodyHash = NotificationMeta.sha1Short(title + "\n" + body);
+        Notification.Action replyAction = NotificationMeta.findReplyAction(n);
+        Notification.Action markReadAction = NotificationMeta.findMarkReadAction(n);
 
         // Delta update check for existing notification key
         ActiveNotifRecord prev = activeNotifs.get(key);
@@ -374,8 +376,7 @@ public class NotificationForwarder extends NotificationListenerService {
             if (bodyHash.equals(prev.lastBodyHash)) {
                 return;
             }
-            prev.lastBodyHash = bodyHash;
-            activeNotifs.put(key, new ActiveNotifRecord(sbn, bodyHash));
+            activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction));
             Map<String, Object> delta = new LinkedHashMap<>();
             delta.put("nk", key);
             delta.put("t", NotificationMeta.clamp(title, 120));
@@ -404,7 +405,7 @@ public class NotificationForwarder extends NotificationListenerService {
             Iterator<String> it = activeNotifs.keySet().iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        activeNotifs.put(key, new ActiveNotifRecord(sbn, bodyHash));
+        activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction));
 
         // Build full CBOR payload off main binder path if images/contacts need extraction
         final StatusBarNotification sbnRef = sbn;
@@ -546,7 +547,7 @@ public class NotificationForwarder extends NotificationListenerService {
                 String nk = NotificationMeta.strVal(payload, "nk");
                 if (nk != null) {
                     ActiveNotifRecord rec = activeNotifs.remove(nk);
-                    String pkg = rec != null ? rec.sbn.getPackageName() : seenNotifPkgs.remove(nk);
+                    String pkg = rec != null ? rec.pkg : seenNotifPkgs.remove(nk);
                     AdbPortService svc = AdbPortService.getInstance();
                     if (pkg != null && svc != null && svc.getUsageTracker() != null) {
                         svc.getUsageTracker().recordDismiss(pkg, 1);
@@ -587,10 +588,8 @@ public class NotificationForwarder extends NotificationListenerService {
 
     private void executeInlineReply(String notifKey, String replyText) {
         ActiveNotifRecord rec = activeNotifs.get(notifKey);
-        if (rec == null || rec.sbn.getNotification() == null) return;
-        Notification.Action action = NotificationMeta.findReplyAction(rec.sbn.getNotification());
-        if (action == null || action.actionIntent == null) return;
-        RemoteInput[] inputs = action.getRemoteInputs();
+        if (rec == null || rec.replyAction == null || rec.replyAction.actionIntent == null) return;
+        RemoteInput[] inputs = rec.replyAction.getRemoteInputs();
         if (inputs == null || inputs.length == 0) return;
 
         try {
@@ -600,8 +599,8 @@ public class NotificationForwarder extends NotificationListenerService {
                 results.putCharSequence(ri.getResultKey(), replyText);
             }
             RemoteInput.addResultsToIntent(inputs, fill, results);
-            action.actionIntent.send(this, 0, fill);
-            recordInteractionAndMaybePush(AdbPortService.getInstance(), rec.sbn.getPackageName(), 6);
+            rec.replyAction.actionIntent.send(this, 0, fill);
+            recordInteractionAndMaybePush(AdbPortService.getInstance(), rec.pkg, 6);
             Log.i(TAG, "Sent inline reply via RemoteInput for key=" + notifKey);
         } catch (Throwable t) {
             Log.w(TAG, "Failed sending RemoteInput reply", t);
@@ -610,19 +609,16 @@ public class NotificationForwarder extends NotificationListenerService {
 
     private void executeMarkRead(String notifKey) {
         ActiveNotifRecord rec = activeNotifs.get(notifKey);
-        String pkg = rec != null ? rec.sbn.getPackageName() : seenNotifPkgs.get(notifKey);
-        if (rec != null && rec.sbn.getNotification() != null) {
-            Notification.Action readAction = NotificationMeta.findMarkReadAction(rec.sbn.getNotification());
-            if (readAction != null && readAction.actionIntent != null) {
-                try {
-                    readAction.actionIntent.send(this, 0, null);
-                    activeNotifs.remove(notifKey);
-                    recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
-                    Log.i(TAG, "Fired mark-read action for key=" + notifKey);
-                    return;
-                } catch (Throwable t) {
-                    Log.w(TAG, "Mark-read action send failed", t);
-                }
+        String pkg = rec != null ? rec.pkg : seenNotifPkgs.get(notifKey);
+        if (rec != null && rec.markReadAction != null && rec.markReadAction.actionIntent != null) {
+            try {
+                rec.markReadAction.actionIntent.send(this, 0, null);
+                activeNotifs.remove(notifKey);
+                recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
+                Log.i(TAG, "Fired mark-read action for key=" + notifKey);
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "Mark-read action send failed", t);
             }
         }
         // Only update interaction stats when no native Mark-Read action exists;

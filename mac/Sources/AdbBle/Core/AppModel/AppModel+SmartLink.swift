@@ -162,7 +162,7 @@ extension AppModel {
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
             resetTelemetry()
-            enhancedAdbState = .unknown
+            adbState = .unknown
         }
         guard wantsLiveLink else {
             smartLinkPhase = .off

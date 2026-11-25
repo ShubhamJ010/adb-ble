@@ -16,6 +16,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -163,6 +165,10 @@ public class UsageTracker {
 
     private final Context context;
     private final SharedPreferences prefs;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable flushRunnable = this::flushStatsIfDirty;
+    private static final long STATS_FLUSH_DEBOUNCE_MS = 5_000L;
+    private boolean statsDirty = false;
     private final List<AppEntry> currentApps = new ArrayList<>();
     private final Map<Integer, String> hashToPkg = new HashMap<>();
     private final Map<String, PkgStat> statsMap = new HashMap<>();
@@ -290,7 +296,7 @@ public class UsageTracker {
                 stat.rawPoints += 1;
             }
         }
-        persistStats();
+        schedulePersistStats();
     }
 
     /**
@@ -305,7 +311,7 @@ public class UsageTracker {
         stat.interactions += 1;
         stat.lastUpdatedMs = now;
         stat.lastPostMs = 0;
-        persistStats();
+        schedulePersistStats();
 
         int newEff = stat.effectiveScore();
         boolean inTop = false;
@@ -330,7 +336,7 @@ public class UsageTracker {
         stat.dismisses += 1;
         stat.lastPostMs = 0;
         stat.lastUpdatedMs = System.currentTimeMillis();
-        persistStats();
+        schedulePersistStats();
 
         for (AppEntry e : currentApps) {
             if (e.pkg.equals(pkg)) {
@@ -621,7 +627,22 @@ public class UsageTracker {
         }
     }
 
+    private void schedulePersistStats() {
+        statsDirty = true;
+        handler.removeCallbacks(flushRunnable);
+        handler.postDelayed(flushRunnable, STATS_FLUSH_DEBOUNCE_MS);
+    }
+
+    public synchronized void flushStatsIfDirty() {
+        handler.removeCallbacks(flushRunnable);
+        if (!statsDirty) return;
+        statsDirty = false;
+        persistStats();
+    }
+
     private void persistStats() {
+        statsDirty = false;
+        handler.removeCallbacks(flushRunnable);
         try {
             JSONObject root = new JSONObject();
             for (Map.Entry<String, PkgStat> e : statsMap.entrySet()) {

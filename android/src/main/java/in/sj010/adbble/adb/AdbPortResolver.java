@@ -25,11 +25,22 @@ final class AdbPortResolver {
      * Single-pass shell command emitting {@code service.adb.tls.port}, listening {@code netstat}
      * sockets with PID/program metadata, and {@code TCP_LISTEN} ({@code 0A}) rows from
      * {@code /proc/net/tcp*}.
+     *
+     * <p>Fast path: when the {@code service.adb.tls.port} property already holds a usable port
+     * (the common case while wireless ADB is on), skip the expensive {@code netstat} process
+     * and only emit the property plus the {@code /proc} rows used to validate it. The parser
+     * still rejects a stale property that no longer appears in {@code /proc}.
      */
     static final String PORT_QUERY_CMD =
-            "echo '" + MARKER_PROP + "'; getprop service.adb.tls.port 2>/dev/null; "
+            "P=$(getprop service.adb.tls.port); "
+            + "if [ -n \"$P\" ] && [ \"$P\" -gt 1024 ] 2>/dev/null; then "
+            + "echo '" + MARKER_PROP + "'; echo \"$P\"; "
+            + "echo '" + MARKER_PROC + "'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep ' 0A '; "
+            + "else "
+            + "echo '" + MARKER_PROP + "'; getprop service.adb.tls.port 2>/dev/null; "
             + "echo '" + MARKER_NETSTAT + "'; netstat -tlnp 2>/dev/null | grep -E 'LISTEN|PID/Program'; "
-            + "echo '" + MARKER_PROC + "'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep ' 0A '";
+            + "echo '" + MARKER_PROC + "'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep ' 0A '; "
+            + "fi";
 
     private enum Section {
         NONE, PROP, NETSTAT, PROC

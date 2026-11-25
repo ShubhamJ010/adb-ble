@@ -113,6 +113,7 @@ struct MenuBarView: View {
             }
             Spacer(minLength: 6)
             HStack(spacing: 8) {
+                AdbButton(model: model)
                 if !model.bluetoothOK {
                     Image(systemName: "bluetooth.slash")
                         .font(.system(size: 14, weight: .bold))

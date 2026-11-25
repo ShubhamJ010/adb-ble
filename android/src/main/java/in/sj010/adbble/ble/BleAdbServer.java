@@ -58,6 +58,7 @@ public class BleAdbServer {
     private boolean isAdvertising = false;
     private boolean isScanning = false;
     private Runnable stopBurstRunnable;
+    private Runnable taperBurstRunnable;
 
     /** Callback invoked when a Mac probe BLE packet is received.
      * The Mac advertises its computer name alongside the probe UUID; it is empty
@@ -176,7 +177,33 @@ public class BleAdbServer {
         if (stopBurstRunnable != null) {
             handler.removeCallbacks(stopBurstRunnable);
         }
+        if (taperBurstRunnable != null) {
+            handler.removeCallbacks(taperBurstRunnable);
+            taperBurstRunnable = null;
+        }
 
+        startAdvertiseWithSettings(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY, AdvertiseSettings.ADVERTISE_TX_POWER_HIGH);
+        Log.i(TAG, "BLE burst advertising started for " + currentIp + ":" + currentPort + " (" + durationMs + "ms)");
+
+        if (durationMs > 1500) {
+            taperBurstRunnable = () -> {
+                if (!isAdvertising) return;
+                startAdvertiseWithSettings(AdvertiseSettings.ADVERTISE_MODE_BALANCED, AdvertiseSettings.ADVERTISE_TX_POWER_HIGH);
+            };
+            handler.postDelayed(taperBurstRunnable, 1500);
+        }
+
+        stopBurstRunnable = () -> {
+            stopAdvertising();
+            if (context != null) {
+                AdbTileService.requestListeningState(context);
+            }
+        };
+        handler.postDelayed(stopBurstRunnable, durationMs);
+    }
+
+    private void startAdvertiseWithSettings(int mode, int txPower) {
+        if (advertiser == null) return;
         if (isAdvertising) {
             try {
                 advertiser.stopAdvertising(advertiseCallback);
@@ -185,8 +212,8 @@ public class BleAdbServer {
         }
 
         AdvertiseSettings settings = new AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setAdvertiseMode(mode)
+                .setTxPowerLevel(txPower)
                 .setConnectable(true)
                 .setTimeout(0)
                 .build();
@@ -207,18 +234,9 @@ public class BleAdbServer {
         try {
             advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
             isAdvertising = true;
-            Log.i(TAG, "BLE burst advertising started for " + currentIp + ":" + currentPort + " (" + durationMs + "ms)");
         } catch (Throwable t) {
             Log.e(TAG, "Error starting burst advertising", t);
         }
-
-        stopBurstRunnable = () -> {
-            stopAdvertising();
-            if (context != null) {
-                AdbTileService.requestListeningState(context);
-            }
-        };
-        handler.postDelayed(stopBurstRunnable, durationMs);
     }
 
     public synchronized boolean isAdvertising() {
@@ -232,6 +250,10 @@ public class BleAdbServer {
         if (stopBurstRunnable != null) {
             handler.removeCallbacks(stopBurstRunnable);
             stopBurstRunnable = null;
+        }
+        if (taperBurstRunnable != null) {
+            handler.removeCallbacks(taperBurstRunnable);
+            taperBurstRunnable = null;
         }
         if (advertiser != null && isAdvertising) {
             try {

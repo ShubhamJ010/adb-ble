@@ -1,10 +1,10 @@
 # adb-ble
 
-Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB enhancement.
+Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB.
 
 Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` runs a 100% headless background daemon on the phone and a lightweight SwiftUI menu bar app on macOS:
 * **Basic Mode (Default)**: Auto-connects over BLE GATT on launch. ADB is OFF by default. Works 100% without Shizuku and without wireless ADB. Phone advertises port 0; clipboard sync and smart handover work immediately.
-* **Enhanced Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
+* **ADB Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
 * **Auto-Fallback**: If ADB socket disconnects (Wi-Fi drop, sleep), Mac falls back to Basic BLE link. GATT connection and clipboard sync stay alive.
 
 ### 1. Basic & Image Modes (`CB01`–`CB05`)
@@ -31,7 +31,7 @@ sequenceDiagram
     P-->>M: Notify CB05 (0x03 + port)
     M->>H: POST /clip/image (Mac copy -> Phone notification & clipboard)
 
-    Note over M,P: 3. Enhanced Mode (On-Demand ADB via CB04)
+    Note over M,P: 3. On-Demand ADB via CB04
     M->>P: Write CB04 (0x01: Request ADB Port)
     P->>S: Check & enable adb_wifi
     P->>S: Query /proc/net/tcp6 for listening port
@@ -85,7 +85,7 @@ graph TD
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
     BLE_Mac <-->|"GATT: CB01–CB05"| GATT
     Model <-->|"LAN HTTP /clip/image (or adb forward)"| ImgServ
-    ADB_Run -.->|"TCP Socket Connection (Enhanced Mode)"| Android
+    ADB_Run -.->|"TCP Socket Connection (ADB Mode)"| Android
 ```
 
 ---
@@ -190,7 +190,7 @@ adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
 adb shell "pm grant in.sj010.adbble android.permission.POST_NOTIFICATIONS"
 adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"   # Required on Android 13+ for screenshot auto-sync
 
-# 3. (Optional) Enable Shizuku for Enhanced wireless ADB
+# 3. (Optional) Enable Shizuku for wireless ADB
 # Shizuku v11+ keeps its own per-app grant, so `pm grant ...API_V23` does NOT authorize the app.
 # Phone UI: Open Shizuku -> Authorized applications -> Toggle "ADB BLE" ON.
 # Zero-UI: add the ADB BLE Quick Settings tile and tap it once — the Shizuku prompt appears.
