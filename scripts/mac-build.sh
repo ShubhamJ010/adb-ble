@@ -18,10 +18,50 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/AdbBle"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
-[[ -f "$ROOT/mac/Resources/AppIcon.icns" ]] && cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"
+if [[ -d "$ICON_SRC" ]] && xcrun --find actool >/dev/null 2>&1; then
+  PARTIAL_PLIST="$(mktemp -t adbble-icon).plist"
+  xcrun actool "$ICON_SRC" \
+    --compile "$APP/Contents/Resources" \
+    --app-icon AppIcon \
+    --standalone-icon-behavior all \
+    --platform macosx \
+    --minimum-deployment-target 14.0 \
+    --target-device mac \
+    --output-partial-info-plist "$PARTIAL_PLIST" \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --errors --warnings --output-format human-readable-text >/dev/null
+  rm -f "$PARTIAL_PLIST"
+elif [[ -f "$ROOT/mac/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
-echo "✍️  [3/3] sign (ad-hoc)"
-codesign --force --deep --sign - "$APP"
+resolve_sign_identity() {
+  if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    echo "$SIGN_IDENTITY"
+    return
+  fi
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  for candidate in "AdbBle Signing" "Apple Development" "Developer ID Application"; do
+    local match
+    match="$(echo "$identities" | grep -F "$candidate" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+    if [[ -n "$match" ]]; then
+      echo "$match"
+      return
+    fi
+  done
+  echo "-"
+}
+
+IDENTITY="$(resolve_sign_identity)"
+if [[ "$IDENTITY" == "-" ]]; then
+  echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"
+else
+  echo "✍️  [3/3] sign ($IDENTITY)"
+fi
+codesign --force --deep --sign "$IDENTITY" "$APP"
 
 echo "✅ mac: $APP"

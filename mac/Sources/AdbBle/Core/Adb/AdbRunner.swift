@@ -1,0 +1,236 @@
+import Foundation
+
+/// Runs `adb` transport commands (no shell telemetry polling).
+protocol AdbRunning {
+    func connect(to endpoint: Endpoint) async throws -> String
+    func disconnect(_ endpoint: Endpoint) async throws -> String
+    func getConnectedEndpoints() async -> [Endpoint]
+    func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
+    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
+}
+
+/// Real `adb` runner. Resolves the binary once from `$ADB` or common install
+/// paths and never builds a shell string.
+struct AdbRunner: AdbRunning {
+    enum AdbError: LocalizedError {
+        case notFound
+        case failed(String)
+        case timedOut
+
+        var errorDescription: String? {
+            switch self {
+            case .notFound:
+                return "adb not found — install platform-tools or set $ADB"
+            case .failed(let output):
+                return output.isEmpty ? "adb failed" : output
+            case .timedOut:
+                return "adb timed out — device stopped responding"
+            }
+        }
+    }
+
+    private let executable: String?
+
+    init() {
+        executable = Self.resolveAdb()
+    }
+
+    func connect(to endpoint: Endpoint) async throws -> String {
+        let connected = await getConnectedEndpoints()
+        if connected.contains(endpoint) {
+            return "already connected to \(endpoint.address)"
+        }
+
+        for existing in connected where existing.ip == endpoint.ip && existing != endpoint {
+            _ = try? await run(["disconnect", existing.address])
+        }
+
+        var output: String
+        do {
+            output = try await run(["connect", endpoint.address], timeout: 5)
+        } catch AdbError.timedOut {
+            throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+        }
+
+        if Self.isConnectionFailure(output) {
+            _ = try? await run(["kill-server"])
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            do {
+                output = try await run(["connect", endpoint.address], timeout: 5)
+            } catch AdbError.timedOut {
+                throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+            }
+        }
+
+        if Self.isConnectionFailure(output) || output.contains("timed out") {
+            throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+        }
+
+        return output
+    }
+
+    func disconnect(_ endpoint: Endpoint) async throws -> String {
+        try await run(["disconnect", endpoint.address])
+    }
+
+    func getConnectedEndpoints() async -> [Endpoint] {
+        guard let output = try? await run(["devices"]) else { return [] }
+        return Self.parseEndpoints(from: output)
+    }
+
+    func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never> {
+        let exec = executable
+        return Task.detached(priority: .utility) {
+            guard let exec else { return }
+            while !Task.isCancelled {
+                let process = Process()
+                let pipe = Pipe()
+                process.executableURL = URL(fileURLWithPath: exec)
+                process.arguments = ["track-devices"]
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+
+                var env = ProcessInfo.processInfo.environment
+                env["ADB_MDNS_OPENSCREEN"] = "0"
+                process.environment = env
+
+                do {
+                    try process.run()
+                } catch {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+
+                let handle = pipe.fileHandleForReading
+                while !Task.isCancelled {
+                    guard let header = Self.readExact(4, from: handle),
+                          let hex = String(data: header, encoding: .ascii),
+                          let length = Int(hex, radix: 16)
+                    else { break }
+
+                    let payload: String
+                    if length == 0 {
+                        payload = ""
+                    } else if let body = Self.readExact(length, from: handle) {
+                        payload = String(decoding: body, as: UTF8.self)
+                    } else {
+                        break
+                    }
+                    onChange(Self.parseEndpoints(from: payload))
+                }
+
+                if process.isRunning {
+                    process.terminate()
+                }
+                if !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
+        }
+    }
+
+    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {
+        try await run(["-s", endpoint.address, "forward", "tcp:\(localPort)", "tcp:\(remotePort)"])
+    }
+
+    private static func isConnectionFailure(_ output: String) -> Bool {
+        output.contains("failed to connect")
+            || output.contains("No route to host")
+            || output.contains("Connection refused")
+    }
+
+    private static func parseEndpoints(from output: String) -> [Endpoint] {
+        var result: [Endpoint] = []
+        for line in output.components(separatedBy: "\n") {
+            let parts = line.trimmingCharacters(in: .whitespaces)
+                .split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2, parts[1] == "device",
+                  let ep = Endpoint(address: String(parts[0]))
+            else { continue }
+            result.append(ep)
+        }
+        return result
+    }
+
+    private static func readExact(_ count: Int, from handle: FileHandle) -> Data? {
+        var out = Data()
+        out.reserveCapacity(count)
+        while out.count < count {
+            guard let chunk = try? handle.read(upToCount: count - out.count), !chunk.isEmpty else {
+                return nil
+            }
+            out.append(chunk)
+        }
+        return out
+    }
+
+    private final class RunLatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+
+        func finish() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return false }
+            finished = true
+            return true
+        }
+    }
+
+    private func run(_ arguments: [String], timeout: TimeInterval = 10) async throws -> String {
+        guard let executable else { throw AdbError.notFound }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            let pipe = Pipe()
+            let latch = RunLatch()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = arguments
+            process.standardOutput = pipe
+            process.standardError = pipe
+
+            var environment = ProcessInfo.processInfo.environment
+            environment["ADB_MDNS_OPENSCREEN"] = "0"
+            process.environment = environment
+
+            process.terminationHandler = { process in
+                guard latch.finish() else { return }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                let output = String(decoding: data, as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if process.terminationStatus == 0 {
+                    continuation.resume(returning: output)
+                } else {
+                    continuation.resume(throwing: AdbError.failed(output))
+                }
+            }
+
+            do {
+                try process.run()
+            } catch {
+                if latch.finish() {
+                    continuation.resume(throwing: error)
+                }
+                return
+            }
+
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                guard latch.finish() else { return }
+                if process.isRunning { process.terminate() }
+                continuation.resume(throwing: AdbError.timedOut)
+            }
+        }
+    }
+
+    private static func resolveAdb() -> String? {
+        var candidates: [String] = []
+        if let override = ProcessInfo.processInfo.environment["ADB"] { candidates.append(override) }
+        candidates += [
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            "/opt/local/bin/adb",
+            NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb",
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}

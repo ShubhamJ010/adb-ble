@@ -1,0 +1,135 @@
+import Foundation
+
+/// Sound profile reported by Android `AudioManager.getRingerMode()`.
+enum RingerMode: String, Sendable {
+    case silent
+    case vibrate
+    case normal
+}
+
+/// Device telemetry delivered over BLE GATT `CB07` without ADB.
+struct DeviceTelemetry: Equatable, Sendable {
+    let batteryPct: Int?
+    let isCharging: Bool
+    let ringerMode: RingerMode?
+    let notificationCount: Int
+    let deviceName: String?
+
+    init(
+        batteryPct: Int?,
+        isCharging: Bool,
+        ringerMode: RingerMode?,
+        notificationCount: Int,
+        deviceName: String? = nil
+    ) {
+        self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
+        self.isCharging = isCharging
+        self.ringerMode = ringerMode
+        self.notificationCount = max(0, notificationCount)
+        self.deviceName = deviceName
+    }
+
+    init?(cborData: Data) {
+        guard let dict = (try? CborCodec.decode(cborData)) as? [String: Any] else { return nil }
+        let bat = (dict["bat"] as? Int64).map(Int.init)
+        let chg = (dict["chg"] as? Bool) ?? false
+        let rngVal = (dict["rng"] as? Int64).map(Int.init) ?? -1
+        let nc = (dict["nc"] as? Int64).map(Int.init) ?? 0
+        let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (rawName?.isEmpty == false) ? rawName : nil
+
+        let ringer: RingerMode?
+        switch rngVal {
+        case 0: ringer = .silent
+        case 1: ringer = .vibrate
+        case 2: ringer = .normal
+        default: ringer = nil
+        }
+
+        self.init(
+            batteryPct: bat,
+            isCharging: chg,
+            ringerMode: ringer,
+            notificationCount: nc,
+            deviceName: name
+        )
+    }
+}
+
+/// Phone-reported ADB capability & endpoint state over `CB04`.
+enum AdbState: Equatable, Sendable {
+    case unknown
+    case active(Endpoint)
+    case ready(ip: String)
+    case noShizukuApp
+    case shizukuStopped
+    case shizukuNoPermission
+    case noWifi
+    case error
+
+    var isSupported: Bool {
+        switch self {
+        case .active, .ready: return true
+        default: return false
+        }
+    }
+
+    var endpoint: Endpoint? {
+        switch self {
+        case .active(let ep): return ep
+        case .ready(let ip): return ip == "0.0.0.0" ? nil : Endpoint(ip: ip, port: 0)
+        default: return nil
+        }
+    }
+
+    var statusSummary: String {
+        switch self {
+        case .unknown: return "Checking ADB support…"
+        case .active(let ep): return "Listening on \(ep.address)"
+        case .ready: return "Ready (Shizuku active)"
+        case .noShizukuApp: return "Install Shizuku on phone to enable"
+        case .shizukuStopped: return "Start Shizuku on phone to enable"
+        case .shizukuNoPermission: return "Authorize AdbBle in Shizuku"
+        case .noWifi: return "Connect phone to Wi-Fi"
+        case .error: return "Could not start Wireless ADB"
+        }
+    }
+
+    var failureMessage: String {
+        switch self {
+        case .noShizukuApp: return "Shizuku is not installed on phone"
+        case .shizukuStopped: return "Shizuku is not running on phone"
+        case .shizukuNoPermission: return "Authorize AdbBle in Shizuku on phone"
+        case .noWifi: return "Phone is not connected to Wi-Fi"
+        case .error, .ready, .unknown:
+            return "Could not start Wireless ADB on phone (check Wi-Fi & Developer Options)"
+        case .active:
+            return ""
+        }
+    }
+
+    init?(controlPayload data: Data) {
+        guard data.count >= 7 else { return nil }
+        let bytes = [UInt8](data)
+        let status = bytes[0]
+        let port = Int(bytes[1]) << 8 | Int(bytes[2])
+        let ip = "\(bytes[3]).\(bytes[4]).\(bytes[5]).\(bytes[6])"
+
+        switch status {
+        case 0x01 where port > 0 && ip != "0.0.0.0":
+            self = .active(Endpoint(ip: ip, port: port))
+        case 0x02:
+            self = .ready(ip: ip)
+        case 0x03:
+            self = .noShizukuApp
+        case 0x04:
+            self = .shizukuStopped
+        case 0x05:
+            self = .shizukuNoPermission
+        case 0x06:
+            self = .noWifi
+        default:
+            self = .error
+        }
+    }
+}

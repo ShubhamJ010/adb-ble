@@ -1,10 +1,16 @@
-# adb-ble
+<p align="center">
+  <img src="docs/assets/icon.png" alt="ADB BLE" width="112" height="112" />
+</p>
 
-Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB enhancement.
+<h1 align="center">adb-ble</h1>
+
+<p align="center">
+  Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB.
+</p>
 
 Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` runs a 100% headless background daemon on the phone and a lightweight SwiftUI menu bar app on macOS:
 * **Basic Mode (Default)**: Auto-connects over BLE GATT on launch. ADB is OFF by default. Works 100% without Shizuku and without wireless ADB. Phone advertises port 0; clipboard sync and smart handover work immediately.
-* **Enhanced Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
+* **ADB Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
 * **Auto-Fallback**: If ADB socket disconnects (Wi-Fi drop, sleep), Mac falls back to Basic BLE link. GATT connection and clipboard sync stay alive.
 
 ### 1. Basic & Image Modes (`CB01`–`CB05`)
@@ -31,7 +37,7 @@ sequenceDiagram
     P-->>M: Notify CB05 (0x03 + port)
     M->>H: POST /clip/image (Mac copy -> Phone notification & clipboard)
 
-    Note over M,P: 3. Enhanced Mode (On-Demand ADB via CB04)
+    Note over M,P: 3. On-Demand ADB via CB04
     M->>P: Write CB04 (0x01: Request ADB Port)
     P->>S: Check & enable adb_wifi
     P->>S: Query /proc/net/tcp6 for listening port
@@ -85,7 +91,7 @@ graph TD
     BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
     BLE_Mac <-->|"GATT: CB01–CB05"| GATT
     Model <-->|"LAN HTTP /clip/image (or adb forward)"| ImgServ
-    ADB_Run -.->|"TCP Socket Connection (Enhanced Mode)"| Android
+    ADB_Run -.->|"TCP Socket Connection (ADB Mode)"| Android
 ```
 
 ---
@@ -116,30 +122,30 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 
 ```
 .
-├── Makefile                # Build targets: all, android, mac, install, clean
+├── Makefile                # Build targets: all, android, mac, install, cert, clean
 ├── README.md               # Architecture and protocol reference
 ├── docs/
-│   └── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
+│   ├── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
+│   └── assets/             # README icon PNG & Android source SVGs
 ├── .gitignore              # Ignores build artifacts and local tooling
 ├── android/                # Android background service & QS tile
 │   ├── build.gradle        # Standalone Gradle configuration
 │   ├── libs/               # Shizuku runtime dependencies
 │   └── src/main/           # Manifest, Java source, resources
 │       └── java/in/sj010/adbble/
-│           ├── AdbPortService.java       # Silent foreground daemon & rich notifications
-│           ├── AdbTileService.java       # Quick Settings tile (shows port)
-│           ├── BleAdbServer.java         # Probe scanner & beacon advertiser
-│           ├── BleClipboardServer.java   # GATT server (ADBB…CB00, CB01–CB05)
-│           ├── ClipFileProvider.java     # ContentProvider (in.sj010.adbble.clipfiles)
-│           ├── ClipImageServer.java      # Bounded HTTP image server (POST/GET /clip/image)
-│           ├── ClipboardHistory.java     # Ring buffer (max 10 items, 500 chars)
-│           ├── ClipboardMonitor.java     # Shizuku clipboard & OEM screenshot monitor
-│           ├── BootReceiver.java         # Headless boot autostart receiver
-│           ├── RestartReceiver.java      # Force-stop & restart broadcast receiver
-│           └── SaveImageReceiver.java    # Saves synced images to MediaStore Downloads
+│           ├── service/       # AdbPortService (silent daemon), AdbTileService (QS tile)
+│           ├── ble/           # BleAdbServer (beacon), BleClipboardServer (GATT ADBB…CB00–CB05)
+│           ├── clipboard/     # ClipboardHistory (10-item ring), ClipboardMonitor
+│           ├── transfer/      # HTTP/L2CAP asset servers, NotifAssets, HttpAuth, LanAddress
+│           ├── notify/        # NotificationForwarder, handover banners, notification meta
+│           ├── adb/           # AdbWifi (Shizuku wireless ADB bridge)
+│           ├── usage/         # UsageTracker (top-app ranking)
+│           ├── protocol/      # CborCodec
+│           ├── provider/      # ClipFileProvider (in.sj010.adbble.clipfiles)
+│           └── receiver/      # Boot, Restart & SaveImage (MediaStore Downloads) receivers
 ├── mac/                    # macOS SwiftUI menubar application
 │   ├── Package.swift       # Swift package manifest
-│   ├── Resources/          # Info.plist bundle config & AppIcon.icns
+│   ├── Resources/          # Info.plist, AppIcon.icon (Icon Composer), AppIcon.icns
 │   └── Sources/AdbBle/
 │       ├── App/
 │       │   ├── AdbBleApp.swift           # MenuBarExtra entry point
@@ -156,8 +162,9 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 │           └── Log.swift                 # In-app logging buffer
 └── scripts/
     ├── android-build.sh    # Direct SDK toolchain (aapt2 + d8 + apksigner)
-    ├── mac-build.sh        # Swift release build + bundle packaging
-    └── mac-install.sh      # Installs app to /Applications and relaunches
+    ├── mac-build.sh        # Swift release build, icon compile, bundle & signing
+    ├── mac-install.sh      # Installs app to /Applications and relaunches
+    └── mac-setup-cert.sh   # Creates & trusts local "AdbBle Signing" certificate
 ```
 
 ---
@@ -165,7 +172,7 @@ The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: an
 ## Build & Install
 
 ### Requirements
-- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`).
+- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`), plus optional Xcode (`actool`) to recompile `AppIcon.icon` (falls back to `AppIcon.icns`).
 - **Android**: Android SDK (`build-tools`, `platforms`), Shizuku installed on test device.
 
 ### 1. Build Both Targets
@@ -191,16 +198,16 @@ adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
 adb shell "pm grant in.sj010.adbble android.permission.POST_NOTIFICATIONS"
 adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"   # Required on Android 13+ for screenshot auto-sync
 
-# 3. (Optional) Enable Shizuku for Enhanced wireless ADB
-# Terminal method (zero UI):
-adb shell "pm grant in.sj010.adbble moe.shizuku.manager.permission.API_V23"
-# Or in Phone UI: Open Shizuku App -> Authorized Applications -> Toggle "ADB BLE" ON.
+# 3. (Optional) Enable Shizuku for wireless ADB
+# Shizuku v11+ keeps its own per-app grant, so `pm grant ...API_V23` does NOT authorize the app.
+# Phone UI: Open Shizuku -> Authorized applications -> Toggle "ADB BLE" ON.
+# Zero-UI: add the ADB BLE Quick Settings tile and tap it once — the Shizuku prompt appears.
 
 # 4. Start the background service (first install bootstrap)
-adb shell "am start-foreground-service in.sj010.adbble/.AdbPortService"
+adb shell "am start-foreground-service in.sj010.adbble/.service.AdbPortService"
 
 # 5. Optional: Add Quick Settings tile to status bar
-adb shell "cmd statusbar add-tile in.sj010.adbble/.AdbTileService"
+adb shell "cmd statusbar add-tile in.sj010.adbble/.service.AdbTileService"
 
 # 6. Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
 adb shell settings put secure clipboard_show_access_notifications 0

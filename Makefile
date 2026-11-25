@@ -2,9 +2,10 @@
 #   make android   build debug APK      -> build/android/adb-ble.apk
 #   make mac       build menubar .app   -> build/mac/AdbBle.app
 #   make install   build + install mac  -> /Applications/AdbBle.app
+#   make cert      create local "AdbBle Signing" cert in login keychain
 #   make clean     remove all build output
 
-.PHONY: all android mac install clean
+.PHONY: all android mac install cert clean
 
 all: android mac
 
@@ -16,6 +17,9 @@ mac:
 
 install: mac
 	@./scripts/mac-install.sh
+
+cert:
+	@./scripts/mac-setup-cert.sh
 
 clean:
 	@rm -rf build android/build mac/.build

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Launcher Icon Colors (Material 3 Multi-Tone Palette Fallback) -->
-    <color name="ic_launcher_background">#0F1416</color>
-    <color name="ic_launcher_foreground_color">#A8E8A2</color>
-    <color name="ic_launcher_body">#48E585</color>
-    <color name="ic_launcher_accent">#8CF4FF</color>
+    <!-- Launcher Icon Colors (Material You Expressive Fallback Palette) -->
+    <color name="ic_launcher_background">#1E3F3B</color>
+    <color name="ic_launcher_foreground_color">#9EF5A5</color>
+    <color name="ic_launcher_body">#5EE274</color>
+    <color name="ic_launcher_accent">#5EB4FF</color>
 </resources>
