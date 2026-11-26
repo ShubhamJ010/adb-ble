@@ -46,13 +46,10 @@ extension MenuBarView {
                     soundProfileSymbol
                 }
 
-                HStack(spacing: 8) {
-                    notificationCountBox
-                    clearNotificationsButton
-                }
+                notificationRow
             }
             .padding(12)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
             linkStateCard
         }
@@ -331,9 +328,30 @@ extension MenuBarView {
     }
 
 
-    /// Rectangular, code-styled notification counter.
+    @ViewBuilder
+    private var notificationRow: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    notificationCountBox
+                    clearNotificationsButton
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                notificationCountBox
+                clearNotificationsButton
+            }
+        }
+    }
+
+    private var notificationPillShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+    }
+
+    /// Glass-styled notification counter with stacked marble app icons.
     var notificationCountBox: some View {
-        HStack(spacing: 7) {
+        let content = HStack(spacing: 7) {
             Image(systemName: model.notificationCount > 0 ? "bell.badge.fill" : "bell")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(model.notificationCount > 0 ? Color.orange : Color.secondary)
@@ -352,7 +370,7 @@ extension MenuBarView {
             Spacer(minLength: 4)
 
             if !notifApps.isEmpty {
-                HStack(spacing: notifOverflow > 0 ? -5 : -6) {
+                HStack(spacing: notifOverflow > 0 ? -4 : -5) {
                     ForEach(Array(notifApps.prefix(5).enumerated()), id: \.element.hash) { index, app in
                         NotifAppIcon(
                             hash: app.hash,
@@ -373,16 +391,29 @@ extension MenuBarView {
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 34)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08))
-        )
+        .frame(height: 36)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: notifApps.map(\.hash))
+
+        return Group {
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.regular, in: notificationPillShape)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: notificationPillShape)
+                    .overlay(
+                        notificationPillShape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
+        }
     }
 
     /// One entry per app with a live notification, newest first. Top-app icons
@@ -403,14 +434,14 @@ extension MenuBarView {
     }
 
     private var notifIconSize: CGFloat {
-        notifOverflow > 0 ? 16 : 18
+        notifOverflow > 0 ? 18 : 20
     }
 
 
-    /// Square clear button: dismisses every notification on the phone.
+    /// Square glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
-            Group {
+            let icon = Group {
                 if model.isClearingNotifications {
                     ProgressView()
                         .controlSize(.small)
@@ -420,16 +451,31 @@ extension MenuBarView {
                 }
             }
             .foregroundStyle(Color.orange)
-            .frame(width: 34, height: 34)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.22))
-            )
-            .contentShape(Rectangle())
+            .frame(width: 36, height: 36)
+            .contentShape(notificationPillShape)
+
+            if #available(macOS 26.0, *) {
+                icon
+                    .glassEffect(
+                        .regular.tint(Color.orange.opacity(0.22)).interactive(),
+                        in: notificationPillShape
+                    )
+            } else {
+                icon
+                    .background(.ultraThinMaterial, in: notificationPillShape)
+                    .background(Color.orange.opacity(0.10), in: notificationPillShape)
+                    .overlay(
+                        notificationPillShape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.orange.opacity(0.35), Color.orange.opacity(0.12)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
         }
         .buttonStyle(.plain)
         .disabled(!model.isGattConnected || model.isClearingNotifications)
@@ -543,10 +589,55 @@ private struct LoadingRing: View {
     }
 }
 
-/// `+N` circle shown when more than five apps have notifications.
+/// Shared glass-marble shading & blended rim for circular notification badges.
+private struct MarbleCircleOverlay: View {
+    var body: some View {
+        ZStack {
+            // Subtle spherical depth: soft shadow along the lower-right limb
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [.clear, .clear, Color.black.opacity(0.24)],
+                        center: UnitPoint(x: 0.35, y: 0.3),
+                        startRadius: 2,
+                        endRadius: 14
+                    )
+                )
+
+            // Top-left glossy marble specular highlight
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.52), Color.white.opacity(0.12), .clear],
+                        center: UnitPoint(x: 0.30, y: 0.24),
+                        startRadius: 0,
+                        endRadius: 9
+                    )
+                )
+
+            // Blended translucent rim so edges melt smoothly into the glass pill
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.50),
+                            Color.white.opacity(0.10),
+                            Color.white.opacity(0.24),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// `+N` marble circle shown when more than five apps have notifications.
 private struct NotifOverflowIcon: View {
     let count: Int
-    var size: CGFloat = 18
+    var size: CGFloat = 20
 
     var body: some View {
         Text("+\(count)")
@@ -554,52 +645,77 @@ private struct NotifOverflowIcon: View {
             .monospacedDigit()
             .foregroundStyle(.primary)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.primary.opacity(0.14)))
-            .overlay(
-                Circle()
-                    .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
-            )
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(MarbleCircleOverlay())
+            .clipShape(Circle())
+            .shadow(color: .black.opacity(0.22), radius: 2.5, y: 1)
             .help(count == 1 ? "1 more app with notifications" : "\(count) more apps with notifications")
             .accessibilityLabel("\(count) more apps with notifications")
     }
 }
 
-/// Small circular app icon used in the notification stack.
+/// Small circular app icon styled as a blended glass marble in the notification stack.
 private struct NotifAppIcon: View {
     let hash: UInt16
     let label: String
     let epoch: Int
-    var size: CGFloat = 18
+    var size: CGFloat = 20
 
     var body: some View {
         let _ = epoch // subscribe to icon downloads
-        Group {
-            if let image = IconCache.shared.cachedAppIconImage(for: hash) {
-                Image(nsImage: image)
+        let marble = IconCache.shared.cachedMarbleAppIcon(for: hash)
+        let baseColor = marble.map { Color(nsColor: $0.mainColor) } ?? fallbackColor
+
+        ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            baseColor.opacity(0.38),
+                            baseColor.opacity(0.78),
+                        ],
+                        center: UnitPoint(x: 0.35, y: 0.3),
+                        startRadius: 1,
+                        endRadius: size * 0.65
+                    )
+                )
+
+            if let marble {
+                Image(nsImage: marble.image)
                     .resizable()
                     .scaledToFill()
+                    .scaleEffect(marble.strippedBackground ? 0.92 : 1.06)
+            } else if let initial = label.first {
+                Text(String(initial))
+                    .font(.system(size: size * 0.52, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
             } else {
-                ZStack {
-                    Circle()
-                        .fill(fallbackColor.gradient)
-                    if let initial = label.first {
-                        Text(String(initial))
-                            .font(.system(size: size * 0.55, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                    } else {
-                        Image(systemName: "app.fill")
-                            .font(.system(size: size * 0.5))
-                            .foregroundStyle(.white)
-                    }
-                }
+                Image(systemName: "app.fill")
+                    .font(.system(size: size * 0.48))
+                    .foregroundStyle(.white)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(
-            Circle()
-                .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
+        // Softly feather the outer edge so the marble blends smoothly into the glass pill
+        .mask(
+            RadialGradient(
+                stops: [
+                    .init(color: .white, location: 0.0),
+                    .init(color: .white, location: 0.84),
+                    .init(color: .white.opacity(0.75), location: 0.96),
+                    .init(color: .clear, location: 1.0),
+                ],
+                center: .center,
+                startRadius: 0,
+                endRadius: size * 0.5
+            )
         )
+        .overlay(MarbleCircleOverlay())
+        .clipShape(Circle())
+        .shadow(color: .black.opacity(0.24), radius: 2.5, y: 1)
         .help(label)
         .accessibilityLabel(label)
     }
