@@ -51,12 +51,13 @@ extension AppModel {
                         self.appendLog("copied from phone: \"\(preview)\"")
                     }
                 case .failure(let err):
+                    finish()
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
-                        finish()
-                        self.pullClipboard(isRetry: true)
+                        self.retryAfterReconnect { [weak self] in
+                            self?.pullClipboard(isRetry: true)
+                        }
                     } else {
-                        finish()
                         self.errorText = err.localizedDescription
                         self.appendLog("clip error: \(err.localizedDescription)")
                     }
@@ -94,15 +95,39 @@ extension AppModel {
                     self.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
+                    finish()
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
-                        finish()
-                        self.pushClipboard(isRetry: true)
+                        self.retryAfterReconnect { [weak self] in
+                            self?.pushClipboard(isRetry: true)
+                        }
                     } else {
-                        finish()
                         self.errorText = err.localizedDescription
                         self.appendLog("push clip error: \(err.localizedDescription)")
                     }
+                }
+            }
+        }
+    }
+
+    func handleAutoWriteFailed(text: String, error: Error, isRetry: Bool = false) {
+        guard !isRetry else {
+            errorText = error.localizedDescription
+            appendLog("auto push clip error: \(error.localizedDescription)")
+            return
+        }
+        appendLog("re-connecting to phone…")
+        retryAfterReconnect { [weak self] in
+            guard let self else { return }
+            self.ble.writeClip(text) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.recordPushedClip(text)
+                    self.lastSync = Date()
+                    self.appendLog("pushed to phone clipboard ✅")
+                case .failure(let err):
+                    self.handleAutoWriteFailed(text: text, error: err, isRetry: true)
                 }
             }
         }

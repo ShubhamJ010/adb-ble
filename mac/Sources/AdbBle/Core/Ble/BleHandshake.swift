@@ -52,6 +52,7 @@ final class BleHandshake: NSObject {
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
+    var onAutoWriteFailed: ((String, Error) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
@@ -135,6 +136,18 @@ final class BleHandshake: NSObject {
     private var connectTimeoutWork: DispatchWorkItem?
     /// Deadline for service/characteristic discovery (`didConnect` → characteristics).
     private var discoveryTimeoutWork: DispatchWorkItem?
+
+    /// Liveness probe: a CB04 write is the only reliable way to learn that a
+    /// half-open link is dead, because CoreBluetooth keeps reporting the
+    /// peripheral as connected until the next write fails.
+    private var keepaliveTimer: Timer?
+    private var keepaliveTimeoutWork: DispatchWorkItem?
+    private var keepaliveInFlight = false
+    private var keepaliveMisses = 0
+    private static let keepaliveInterval: TimeInterval = 12
+    private static let keepaliveTimeout: TimeInterval = 4
+    private static let keepaliveOpcode: UInt8 = 0x06
+    private static let keepaliveMaxMisses = 2
 
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
@@ -272,6 +285,7 @@ final class BleHandshake: NSObject {
         if let reason {
             PersistentLogStore.shared.log("ble link reset · \(reason)")
         }
+        stopKeepalive()
         cancelConnectionTimeouts()
         if let p = activePeripheral {
             central?.cancelPeripheralConnection(p)
@@ -412,6 +426,69 @@ final class BleHandshake: NSObject {
         connectTimeoutWork = nil
         discoveryTimeoutWork?.cancel()
         discoveryTimeoutWork = nil
+    }
+
+    // MARK: - GATT Keepalive
+
+    /// Pings CB04 with the no-op opcode the phone already ignores. Any ack
+    /// proves the ATT link is alive; two silent pings mean it is half-open.
+    private func startKeepalive() {
+        stopKeepalive()
+        let timer = Timer(timeInterval: Self.keepaliveInterval, repeats: true) { [weak self] _ in
+            self?.sendKeepalive()
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        keepaliveTimer = timer
+    }
+
+    private func stopKeepalive() {
+        keepaliveTimer?.invalidate()
+        keepaliveTimer = nil
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+        keepaliveInFlight = false
+        keepaliveMisses = 0
+    }
+
+    private func sendKeepalive() {
+        guard !keepaliveInFlight,
+              let char = charControl,
+              let p = activePeripheral,
+              p.state == .connected
+        else { return }
+
+        keepaliveInFlight = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.keepaliveInFlight else { return }
+            self.keepaliveInFlight = false
+            self.registerKeepaliveMiss()
+        }
+        keepaliveTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keepaliveTimeout, execute: work)
+        p.writeValue(Data([Self.keepaliveOpcode]), for: char, type: .withResponse)
+    }
+
+    private func noteKeepaliveSuccess() {
+        keepaliveMisses = 0
+        guard keepaliveInFlight else { return }
+        keepaliveInFlight = false
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+    }
+
+    private func noteKeepaliveFailure() {
+        guard keepaliveInFlight else { return }
+        keepaliveInFlight = false
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+        registerKeepaliveMiss()
+    }
+
+    private func registerKeepaliveMiss() {
+        keepaliveMisses += 1
+        guard keepaliveMisses >= Self.keepaliveMaxMisses else { return }
+        invalidateDeadLink(reason: "keepalive timeout")
     }
 
     // MARK: - Clipboard Operations
@@ -755,7 +832,11 @@ final class BleHandshake: NSObject {
 
         guard isLiveSyncing, text != lastKnownClipText else { return }
         lastKnownClipText = text
-        writeClip(text) { _ in }
+        writeClip(text) { [weak self] result in
+            if case .failure(let err) = result {
+                self?.onAutoWriteFailed?(text, err)
+            }
+        }
     }
 
     /// Reads the lightest available image representation from NSPasteboard without forced transcoding.
@@ -788,6 +869,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             }
         } else {
             stop()
+            stopKeepalive()
             cancelConnectionTimeouts()
             activePeripheral = nil
             clearDiscoveredCharacteristics()
@@ -851,6 +933,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
@@ -861,6 +944,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
@@ -873,8 +957,8 @@ extension BleHandshake: CBCentralManagerDelegate {
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
 
-        // The owner (AppModel) owns the reconnect policy: instant retry while at
-        // the desk, back-off 5s → 30s → sleep when the phone walks away.
+        // The owner (AppModel) owns the reconnect policy: 1s→60s back-off, then
+        // standby with a slow probe while the phone is away.
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
         }
@@ -959,6 +1043,7 @@ extension BleHandshake: CBPeripheralDelegate {
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
         }
+        startKeepalive()
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()
@@ -1157,6 +1242,17 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        // Any successful GATT write proves the link is alive.
+        if error == nil {
+            noteKeepaliveSuccess()
+        }
+        if characteristic.uuid == BleProtocol.charAdbControl {
+            if let error {
+                PersistentLogStore.shared.log("control write error: \(error.localizedDescription)")
+                noteKeepaliveFailure()
+            }
+            return
+        }
         guard characteristic.uuid == BleProtocol.charClipWrite else {
             if let error = error {
                 PersistentLogStore.shared.log("write error (\(characteristic.uuid.uuidString)): \(error.localizedDescription)")

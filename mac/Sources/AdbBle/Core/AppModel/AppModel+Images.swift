@@ -218,7 +218,7 @@ extension AppModel {
         }
     }
 
-    func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String) {
+    func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String, isRetry: Bool = false) {
         ble.requestImagePushPort { [weak self] result in
             guard let self else { return }
             switch result {
@@ -233,20 +233,28 @@ extension AppModel {
                         ip: endpoint.ip,
                         port: info.port,
                         psm: effectivePsm,
-                        sha256: sha256
+                        sha256: sha256,
+                        isRetry: isRetry
                     )
                 } else if effectivePsm > 0 {
-                    self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: effectivePsm, sha256: sha256)
+                    self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: effectivePsm, sha256: sha256, isRetry: isRetry)
                 } else {
                     self.appendLog("failed uploading image: neither Wi-Fi HTTP nor L2CAP available")
                 }
             case .failure(let err):
                 self.appendLog("failed getting image push port: \(err.localizedDescription)")
+                if !isRetry {
+                    self.retryAfterReconnect { [weak self] in
+                        self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                    }
+                } else {
+                    self.errorText = err.localizedDescription
+                }
             }
         }
     }
 
-    func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, psm: Int, sha256: String) {
+    func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, psm: Int, sha256: String, isRetry: Bool = false) {
         let urlStr = "http://\(ip):\(port)/clip/image"
         guard let url = URL(string: urlStr) else { return }
         var request = URLRequest(url: url)
@@ -267,16 +275,23 @@ extension AppModel {
                     let reason = error?.localizedDescription ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
                     if psm > 0 {
                         self.appendLog("Wi-Fi upload failed (\(reason)), trying BLE L2CAP…")
-                        self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: psm, sha256: sha256)
+                        self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: psm, sha256: sha256, isRetry: isRetry)
                     } else {
                         self.appendLog("failed uploading image: \(reason)")
+                        if !isRetry {
+                            self.retryAfterReconnect { [weak self] in
+                                self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                            }
+                        } else {
+                            self.errorText = reason
+                        }
                     }
                 }
             }
         }.resume()
     }
 
-    func uploadImageViaL2cap(_ imageData: Data, mimeType: String, psm: Int, sha256: String) {
+    func uploadImageViaL2cap(_ imageData: Data, mimeType: String, psm: Int, sha256: String, isRetry: Bool = false) {
         guard psm > 0 else { return }
         let started = Date()
         Task {
@@ -288,6 +303,13 @@ extension AppModel {
             ) else {
                 await MainActor.run {
                     self.appendLog("failed uploading image via BLE L2CAP")
+                    if !isRetry {
+                        self.retryAfterReconnect { [weak self] in
+                            self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                        }
+                    } else {
+                        self.errorText = "BLE L2CAP image upload failed"
+                    }
                 }
                 return
             }

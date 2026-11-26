@@ -46,7 +46,7 @@ Measured via `top` and `vmmap -summary` on `PID 85899`:
 
 | Metric | Value | Detail |
 | :--- | :--- | :--- |
-| Energy impact | 0.0 | BLE central scans only during 10s Smart Link probes (`[5s, 30s]` backoff, then Standby until wake/unlock) |
+| Energy impact | 0.0 | BLE central scans only during 10s Smart Link probes (`[1s, 2s, 5s, 10s, 30s, 60s]` backoff, then a 60s standby probe) |
 | CPU time | 12.29s | ~1.55s/hr (~0.04% average) across 7h 55m |
 | Idle wakeups | 959 | ~2/min across pasteboard polling (1.2s timer, 0.4s tolerance) |
 | Memory footprint | 45.6 MB | 82.4 MB peak, 12.6 MB allocated malloc heap; image transfers stay file-backed on disk |

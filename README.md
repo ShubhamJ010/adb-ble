@@ -5,46 +5,103 @@
 <h1 align="center">adb-ble</h1>
 
 <p align="center">
-  Zero-click BLE GATT clipboard synchronization with on-demand wireless ADB.
+  Headless Android BLE GATT daemon + macOS menubar app: clipboard, images, notifications, media/calls, telemetry, on-demand wireless ADB.
 </p>
 
-Android 11+ randomizes the wireless ADB port every time Wi-Fi reconnects. `adb-ble` runs a 100% headless background daemon on the phone and a lightweight SwiftUI menu bar app on macOS:
-* **Basic Mode (Default)**: Auto-connects over BLE GATT on launch. ADB is OFF by default. Works 100% without Shizuku and without wireless ADB. Phone advertises port 0; clipboard sync and smart handover work immediately.
-* **ADB Mode (On-Demand)**: User clicks "Connect" on Mac -> Mac asks phone over BLE characteristic `CB04` -> phone activates wireless ADB via Shizuku -> returns dynamic port -> Mac connects ADB socket (`:41929`).
-* **Auto-Fallback**: If ADB socket disconnects (Wi-Fi drop, sleep), Mac falls back to Basic BLE link. GATT connection and clipboard sync stay alive.
+## Core Flow (TL;DR)
 
-### 1. Basic & Image Modes (`CB01`–`CB05`)
+* **Central-only Mac (`0xADB0`)**: Phone passively advertises `0xADB0` (`0.0.0.0:0`) while disconnected; Mac scans + owns GATT connect, keepalive, and reconnect.
+* **Connection-gated phone**: When Mac disconnects, Android stops telemetry, notification receivers, screenshot observer, HTTP/L2CAP servers, and Shizuku refreshes.
+* **Self-healing link**: `12s` `CB04` `0x06` keepalive catches half-open drops in ~24s -> backoff `1s -> 2s -> 5s -> 10s -> 30s -> 60s` -> `60s` slow probe -> replays 1 parked op on reconnect.
+* **Dual asset transport**: Images & notification assets stream over LAN HTTP with auth token, or **BLE L2CAP CoC** when Wi-Fi is unavailable.
+* **On-demand ADB**: `CB04` `0x01` wakes Shizuku -> resolves dynamic `adb_wifi` port -> Mac runs `adb connect`.
+
+---
+
+## Flows & Diagrams
+
+### 1. Discovery, GATT Handshake & Keepalive Recovery
+
 ```mermaid
 sequenceDiagram
-    participant M as macOS Menubar App
-    participant P as Android Headless Daemon
-    participant H as ClipImageServer (HTTP :port)
-    participant S as Shizuku (Optional)
-    participant A as adb binary
+    participant M as macOS AppModel + BleHandshake
+    participant P as Android AdbPortService + BleAdbServer
+    participant G as Android BleClipboardServer (GATT)
 
-    Note over M,P: 1. Basic Mode (Default — Auto BLE Connect)
-    M->>P: BLE Probe (0xADB2, Mac computer name)
-    P-->>M: BLE Beacon (0xADB0 [IP: 4B, Port: 0x0000])
-    M->>P: Connect GATT (ADBB…CB00)
-    P-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
-    M->>P: Write CB03 (Mac copy -> Phone pasteboard)
+    Note over M,P: 1. Passive Discovery (Phone stays cheap)
+    P->>P: Low-power TX 0xADB0 (0.0.0.0:0)
+    M->>M: Scan 0xADB0 (ProcessInfo App Nap off)
+    M->>G: didDiscover -> connectGatt()
+    G-->>P: onConnected -> stop 0xADB0, start telemetry/monitors
+    M->>G: Discover CB00 (CB01..CB07), subscribe notify
+    M->>G: CB06 0x17 {"name": MacName}
+    G-->>M: CB04 [status, port, ip] + CB07 telemetry
 
-    Note over M,H: 2. Bidirectional Image & Screenshot Sync (CB05 + HTTP)
-    P-->>M: Notify CB05 (0x01 + port + size + sha256)
-    M->>H: GET /clip/image (LAN Wi-Fi, or adb forward fallback)
-    H-->>M: Streamed image bytes -> pasteboard + macOS notification
-    M->>P: Write CB05 (0x02: Request HTTP push port)
-    P-->>M: Notify CB05 (0x03 + port)
-    M->>H: POST /clip/image (Mac copy -> Phone notification & clipboard)
+    Note over M,G: 2. Liveness Keepalive (12s interval, 4s deadline)
+    loop Every 12s while GATT ready
+        M->>G: Write CB04 [0x06] (withResponse)
+        alt Link alive
+            G-->>M: ATT Write Response (misses = 0)
+        else 2 silent misses (~24s)
+            M->>M: invalidateDeadLink("keepalive timeout")
+        end
+    end
 
-    Note over M,P: 3. On-Demand ADB via CB04
-    M->>P: Write CB04 (0x01: Request ADB Port)
-    P->>S: Check & enable adb_wifi
-    P->>S: Query /proc/net/tcp6 for listening port
-    S-->>P: Dynamic Port: 41929
-    P-->>M: Notify CB04 (Status: OK, Port: 41929)
-    M->>A: adb connect 192.168.1.80:41929
-    A-->>M: connected
+    Note over M,G: 3. Failed Op + Half-Open Recovery
+    M->>G: Write CB03 / Image Port fails
+    M->>M: Park 1 op in pendingReconnectRetry
+    M->>M: Backoff 1,2,5,10,30,60s -> 60s slow probe
+    P-->>M: 0xADB0 beacon returns
+    M->>G: Reconnect GATT ready
+    M->>G: Replay parked op once (2nd fail -> show error)
+```
+
+### 2. Smart Link & Keepalive State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Probing : wantsLiveLink & BT on
+    Probing --> Connected : didDiscover -> CB01..CB07 ready
+    Probing --> Backoff : 10s probe timeout
+    Connected --> Connected : CB04 0x06 ack / GATT write ok (misses=0)
+    Connected --> Reconnecting : 2 keepalive misses / disconnect / write timeout
+    Reconnecting --> Backoff : Park failed op (max 1 slot)
+    Backoff --> Probing : Wait 1s, 2s, 5s, 10s, 30s, 60s
+    Backoff --> Sleeping : Chain exhausted
+    Sleeping --> Probing : Slow probe every 60s
+    Probing --> Connected : Reconnected -> reset step=0 + replay parked op
+```
+
+### 3. Clipboard, Image (HTTP / L2CAP), Notifications & ADB
+
+```mermaid
+sequenceDiagram
+    participant M as macOS App
+    participant G as Android GATT (CB01..CB07)
+    participant H as ClipImageServer (HTTP)
+    participant L as L2capAssetServer (BLE CoC)
+    participant S as Shizuku / AdbWifi
+
+    Note over M,G: Clipboard Text
+    G-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
+    M->>G: Write CB03 (Mac copy -> Phone stage/handover)
+    M->>G: Read CB02 (History ring, RS \x1E delimited)
+
+    Note over M,L: Images & Notification Assets
+    G-->>M: Notify CB05 [0x01, port, size, sha256, psm]
+    alt LAN Wi-Fi reachable
+        M->>H: GET /clip/image or /app/* (Bearer token)
+    else Wi-Fi unavailable
+        M->>L: BLE L2CAP CoC (psm) GET /clip/image or /app/*
+    end
+    M->>G: Write CB05 [0x02] -> Notify [0x03, port, psm, token]
+    M->>H: POST /clip/image (or L2CAP fallback)
+
+    Note over M,S: Notifications, Media & On-Demand ADB
+    G-->>M: Notify CB06 (Notifs, calls, media, screen, low battery)
+    M->>G: Write CB06 (Reply, mark read, dismiss, media cmd, app config)
+    M->>G: Write CB04 [0x01] -> Enable wireless ADB via Shizuku
+    S-->>G: IP + dynamic port -> Notify CB04 -> Mac runs adb connect
 ```
 
 ---
@@ -53,206 +110,176 @@ sequenceDiagram
 
 ```mermaid
 graph TD
-    subgraph macOS ["macOS (SwiftUI Menubar Extra)"]
-        UI["MenuBarView (Tabs: ADB, Clipboard, Settings)"]
-        Model["AppModel (@Observable)"]
-        BLE_Mac["BleHandshake (Central + Peripheral)"]
-        Notif["ClipboardNotifier (Links & Stacked Images)"]
-        ADB_Run["AdbRunner (Async Process)"]
+    subgraph macOS ["macOS (SwiftUI MenuBarExtra - 4 Tabs)"]
+        UI["MenuBarView (Device, Alerts, Clip, Settings)"]
+        Model["AppModel (SmartLink, Clipboard, Images, Notifs, Device)"]
+        BLE_Mac["BleHandshake (Central-only, Keepalive, 1-slot Retry)"]
+        L2_Mac["L2capClient (BLE CoC HTTP-over-L2CAP)"]
+        Notif_Mac["ClipboardNotifier + NotificationForwarder + MacNowPlayingBridge"]
+        ADB_Run["AdbRunner (Non-shell adb process)"]
 
         UI --> Model
         Model --> BLE_Mac
-        Model --> Notif
+        Model --> L2_Mac
+        Model --> Notif_Mac
         Model --> ADB_Run
     end
 
-    subgraph Android ["Android (100% Headless Daemon)"]
-        Boot["BootReceiver (Auto-start on boot)"]
-        Tile["AdbTileService (Quick Settings)"]
+    subgraph Android ["Android (Headless Daemon - Gated on Mac Link)"]
+        Boot["BootReceiver + RestartReceiver + AdbTileService"]
         Service["AdbPortService (Foreground Service)"]
-        BLE_Serv["BleAdbServer (Scanner + Beacon Advertiser)"]
-        GATT["BleClipboardServer (GATT ADBB…CB00)"]
-        ImgServ["ClipImageServer (Streaming HTTP :port)"]
-        ClipMon["ClipboardMonitor (Shizuku + OEM Screenshot Observer)"]
-        ClipHist["ClipboardHistory (RAM Ring Buffer)"]
-        FileProv["ClipFileProvider & SaveImageReceiver"]
+        Beacon["BleAdbServer (Passive 0xADB0 + Tile Burst)"]
+        GATT["BleClipboardServer (GATT CB00: CB01-CB07)"]
+        HTTP["ClipImageServer + MiniHttpServer (Token Auth)"]
+        L2_And["L2capAssetServer (BLE CoC Fallback)"]
+        Assets["NotifAssets + AssetStore (Lazy Decode, No Icon LRU)"]
+        Monitors["ClipboardMonitor + NotificationForwarder + DeviceTelemetryMonitor"]
 
         Boot --> Service
-        Tile --> Service
-        Service --> BLE_Serv
+        Service --> Beacon
         Service --> GATT
-        Service --> ImgServ
-        Service --> ClipMon
-        Service --> FileProv
-        ClipMon --> ClipHist
-        GATT --> ClipHist
+        Service --> HTTP
+        Service --> L2_And
+        Service --> Monitors
+        HTTP --> Assets
+        L2_And --> Assets
     end
 
-    BLE_Mac <-->|"Probe 0xADB2 / Beacon 0xADB0"| BLE_Serv
-    BLE_Mac <-->|"GATT: CB01–CB05"| GATT
-    Model <-->|"LAN HTTP /clip/image (or adb forward)"| ImgServ
-    ADB_Run -.->|"TCP Socket Connection (ADB Mode)"| Android
+    BLE_Mac <-->|"0xADB0 Beacon / GATT CB01-CB07"| GATT
+    BLE_Mac <-->|"0xADB0 Scan"| Beacon
+    Model <-->|"LAN HTTP (Token Auth)"| HTTP
+    L2_Mac <-->|"BLE L2CAP CoC (PSM)"| L2_And
+    ADB_Run -.->|"Wireless ADB TCP"| Android
 ```
 
 ---
 
 ## Wire Protocol
 
-| Type | Direction | Identifier | Payload | Notes |
-|------|-----------|------------|---------|-------|
-| **Probe** | Mac -> Phone | `0xADB2` | None | Service UUID `ADB2`, with the Mac's computer name as the local name (clamped to 20 UTF-8 bytes). |
-| **Response** | Phone -> Mac | `0xADB0` | 6 bytes: `[IPv4 (4B)][Port (2B BE)]` | Advertised by phone for 5s upon receiving probe or tile tap. Port is `0x0000` when ADB is inactive. |
-| **Latest Clip** | Phone -> Mac | `ADBB0000-CB01-4400-8000-ADB0CB000001` | UTF-8 String | Read, or notify on phone clipboard copy once subscribed. Truncated to 500 bytes with `…`. |
-| **History** | Phone -> Mac | `ADBB0000-CB02-4400-8000-ADB0CB000001` | Newline-delimited UTF-8 | Read the top 10 recent items from phone RAM buffer, each truncated to 500 bytes. |
-| **Write Clip** | Mac -> Phone | `ADBB0000-CB03-4400-8000-ADB0CB000001` | UTF-8 String | Write with or without response; long writes assembled per device. Triggers handover notification on disconnect. |
-| **ADB Control** | Bidirectional | `ADBB0000-CB04-4400-8000-ADB0CB000001` | Byte command / result | Mac writes `0x01` (Request ADB) or `0x02` (Stop ADB). Phone notifies `[status (1B)][port (2B BE)]` (`0x01`=OK, `0x02`=No Shizuku, `0x03`=Error). |
-| **Image Sync** | Bidirectional | `ADBB0000-CB05-4400-8000-ADB0CB000001` | Binary frame / opcodes | Phone notifies `0x01` + `[port (2B BE)][size (4B BE)][sha256 (32B)]` for `GET /clip/image`, or `0x03` + `[port (2B BE)]` after Mac writes `0x02` to push via `POST /clip/image`. Mac writes `[0x04, 0\|1]` (Auto-Sync Screenshots) and `[0x05, 0\|1]` (Sync Clipboard Images). |
-| **Mac Name** | Mac -> Phone | `ADBB0000-CB06-4400-8000-ADB0CB000001` opcode `0x17` | CBOR map `{"name": "<computer name>"}` | Sent once per GATT connection after characteristic discovery. Phone uses it for the quick tile label and ongoing notification title. |
+### Discovery & GATT Characteristics (`ADBB0000-CB00-4400-8000-ADB0CB000001`)
 
-All seven characteristics live in the primary GATT service `ADBB0000-CB00-4400-8000-ADB0CB000001`. Large image binaries never traverse BLE GATT — `CB05` carries compact metadata while pixels stream over raw LAN HTTP (`ClipImageServer`, capped at 12 MB) with automatic `adb forward` fallback.
+| Type | Dir | UUID / ID | Payload | Notes |
+|------|-----|-----------|---------|-------|
+| **Beacon** | Phone -> Mac | `0xADB0` | 6B `[IPv4(4B)][Port(2B BE)]` | Passive `LOW_POWER` advertises `0.0.0.0:0` when disconnected; stops on GATT connect; QS tile tap triggers brief `BALANCED`/`HIGH` burst |
+| **Latest Clip** | Phone -> Mac | `…CB01…` | UTF-8 | Read / Notify on phone copy (clamped 2000B with `…`) |
+| **History** | Phone -> Mac | `…CB02…` | `\x1E`-delimited UTF-8 | Top 10 items from RAM ring (`<=2000B` each); `\x1E` preserves multiline clips (`\n` fallback) |
+| **Write Clip** | Mac -> Phone | `…CB03…` | UTF-8 | Write with response; stages handover banner on disconnect |
+| **ADB Control** | Bidir | `…CB04…` | Byte cmd / 7B status | Write ops below; Read/Notify `[status(1B)][port(2B BE)][ip(4B)]` |
+| **Image Sync** | Bidir | `…CB05…` | Binary frame | Notify `0x01` `[port(2B)][size(4B)][sha256(32B)][psm(2B)]`; `0x03` `[port(2B)][psm(2B)][token]` |
+| **Notif / Media / Name** | Bidir | `…CB06…` | CBOR / `[0x80][seq][idx][total]` | Chunked above ATT MTU; direct read returns raw CBOR config map (`0xA0..0xBF`) |
+| **Telemetry** | Phone -> Mac | `…CB07…` | CBOR map | Battery %, charging, ringer mode, active notif count |
 
-Circular sync loops are prevented through in-memory deduplication (text values + SHA-256 image digests) on both platforms.
+### Control Opcodes (`CB04`, `CB05`, `CB06`)
 
-Handover is behaviour on the Write Clip path, not a separate characteristic: the phone stages the last clip it received over `CB03` and posts a "From Mac" notification when the Mac disconnects or sleeps. A link that arrives while the Mac link is live is surfaced immediately, and is tappable.
+| Char | Opcode | Direction | Action |
+|------|--------|-----------|--------|
+| `CB04` | `0x01` | Mac -> Phone | Enable/resolve wireless ADB via Shizuku |
+| `CB04` | `0x02` | Mac -> Phone | Refresh ADB capability + Wi-Fi IP/port |
+| `CB04` | `0x03` | Mac -> Phone | Disable wireless ADB |
+| `CB04` | `0x04` / `0x05` | Mac -> Phone | Mac ADB connected / disconnected feedback (updates Android notification & QS tile) |
+| `CB04` | `0x06` | Mac -> Phone | **Keepalive ping** (`12s` interval, `4s` timeout, `2` misses -> link reset); phone logs debug & returns immediately |
+| `CB05` | `0x02` | Mac -> Phone | Request HTTP + L2CAP push port & auth token (`0x03` reply) |
+| `CB05` | `0x04` / `0x05` | Mac -> Phone | Toggle Auto-Sync Screenshots / Sync Clipboard Images (`[op, 0\|1]`) |
+| `CB06` | `0x03`–`0x06` | Mac -> Phone | Refresh top-N apps (`0x03`), toggle app (`0x04`), pin app (`0x05`), config flags (`0x06`) |
+| `CB06` | `0x14`–`0x17` | Mac -> Phone | Grant perms (`0x14`), clear notifs (`0x15`), query screen (`0x16`), send Mac name (`0x17`) |
+| `CB06` | `0x01`, `0x06`–`0x0C`, `0x20` | Phone -> Mac | Notif (`0x01`), batch (`0x06`), delta (`0x07`), remove (`0x08`), call (`0x09`), media (`0x0A`), screen (`0x0B`), low battery (`0x0C`), config (`0x20`) |
 
-The GATT service and local `ClipImageServer` HTTP socket are unauthenticated: any central that connects can write `CB03`/`CB05`. The bridge assumes a trusted nearby device and local Wi-Fi network, shipping no pairing or auth layer.
+---
+
+## Link Reliability & Android Power Rules
+
+| Component | Behavior | Purpose |
+|-----------|----------|---------|
+| **Keepalive (`BleHandshake`)** | `CB04` `0x06` every `12s`, `4s` timeout, `2` misses | Catches half-open GATT in ~24s; any ok GATT write resets `keepaliveMisses = 0` |
+| **App Nap Guard (`AppModel+SmartLink`)** | `ProcessInfo.beginActivity(.userInitiatedAllowingIdleSystemSleep)` while `wantsLiveLink` | Stops macOS throttling reconnect/keepalive timers; still allows idle system sleep |
+| **Single-slot Retry (`AppModel`)** | `pendingReconnectRetry` (budget `1` per drop) | Parks 1 failed clipboard/image op -> replays `0.8s` after GATT ready -> drops w/ error on 2nd fail |
+| **Reconnect Backoff** | `[1, 2, 5, 10, 30, 60]s` -> `.sleeping` w/ `60s` slow probe | Fast recovery at desk; stays reachable forever without wake-only dead end |
+| **Single Connect Path** | Only `didDiscover` calls `connectPeripheral` | Eliminates duplicate `connectGatt()` calls & duplicate logs |
+| **Connection Gating (ADR-001)** | Subsystems start on `onConnected`, stop on `onDisconnected`; thread pools `60s` idle timeout | Cuts idle Android battery drain to near zero when Mac disconnected |
 
 ---
 
 ## Monorepo Layout
 
-```
+```text
 .
-├── Makefile                # Build targets: all, android, mac, install, cert, clean
-├── README.md               # Architecture and protocol reference
+├── Makefile
+├── README.md
 ├── docs/
-│   ├── PERFORMANCE.md      # Benchmarks, live meminfo/batterystats & safeguards
-│   └── assets/             # README icon PNG & Android source SVGs
-├── .gitignore              # Ignores build artifacts and local tooling
-├── android/                # Android background service & QS tile
-│   ├── build.gradle        # Standalone Gradle configuration
-│   ├── libs/               # Shizuku runtime dependencies
-│   └── src/main/           # Manifest, Java source, resources
-│       └── java/in/sj010/adbble/
-│           ├── service/       # AdbPortService (silent daemon), AdbTileService (QS tile)
-│           ├── ble/           # BleAdbServer (beacon), BleClipboardServer (GATT ADBB…CB00–CB05)
-│           ├── clipboard/     # ClipboardHistory (10-item ring), ClipboardMonitor
-│           ├── transfer/      # HTTP/L2CAP asset servers, NotifAssets, HttpAuth, LanAddress
-│           ├── notify/        # NotificationForwarder, handover banners, notification meta
-│           ├── adb/           # AdbWifi (Shizuku wireless ADB bridge)
-│           ├── usage/         # UsageTracker (top-app ranking)
-│           ├── protocol/      # CborCodec
-│           ├── provider/      # ClipFileProvider (in.sj010.adbble.clipfiles)
-│           └── receiver/      # Boot, Restart & SaveImage (MediaStore Downloads) receivers
-├── mac/                    # macOS SwiftUI menubar application
-│   ├── Package.swift       # Swift package manifest
-│   ├── Resources/          # Info.plist, AppIcon.icon (Icon Composer), AppIcon.icns
-│   └── Sources/AdbBle/
-│       ├── App/
-│       │   ├── AdbBleApp.swift           # MenuBarExtra entry point
-│       │   └── MenuBarView.swift         # 3-tab UI layout (ADB, Clipboard, Settings)
-│       └── Core/
-│           ├── AdbRunner.swift           # Non-shell adb process & forward wrapper
-│           ├── AppModel.swift            # Observable state, image sync & pasteboard
-│           ├── BleHandshake.swift        # CoreBluetooth central & peripheral
-│           ├── BleProtocol.swift         # UUID definitions (ADB0/ADB2, CB01–CB05)
-│           ├── ClipboardNotifier.swift   # macOS banners (links & stacked image previews)
-│           ├── DeviceMetrics.swift       # Optional ADB device battery/status metrics
-│           ├── Endpoint.swift            # IPv4 + Port binary decoder
-│           ├── LaunchAtLogin.swift       # SMAppService helper
-│           └── Log.swift                 # In-app logging buffer
+│   ├── PERFORMANCE.md
+│   ├── assets/
+│   └── decisions/
+│       └── 0001-passive-ble-beacon-and-lazy-connection-gating.md
+├── android/src/main/java/in/sj010/adbble/
+│   ├── adb/          # AdbPortResolver, AdbWifi
+│   ├── ble/          # BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
+│   ├── clipboard/    # ClipboardHistory, ClipboardMonitor
+│   ├── notify/       # AdbPortNotifications, HandoverNotifications, NotificationForwarder
+│   ├── protocol/     # CborCodec
+│   ├── provider/     # ClipFileProvider
+│   ├── receiver/     # BootReceiver, RestartReceiver, SaveImageReceiver
+│   ├── service/      # AdbPortService, AdbTileService, DeviceTelemetryMonitor
+│   ├── transfer/     # ClipImageServer, MiniHttpServer, L2capAssetServer, AssetStore, NotifAssets, HttpAuth, LanAddress
+│   └── usage/        # UsageTracker
+├── mac/Sources/AdbBle/
+│   ├── App/
+│   │   ├── AdbBleApp.swift, MenuBarView.swift, AlertsTabView.swift
+│   │   ├── Tabs/        # DeviceTab, ClipboardTab, SettingsTab
+│   │   ├── Components/  # AppTabBar, AdbButton, ClipComponents, ForwardedAppsSection, HeaderStatusControls, SettingsControls, ...
+│   │   └── Notify/      # MediaWidgetView, NotifHistoryControls, NotifHistoryRow
+│   └── Core/
+│       ├── Adb/         # AdbRunner, Endpoint
+│       ├── AppModel/    # AppModel + Clipboard, Device, Images, Notifications, SmartLink
+│       ├── Ble/         # BleHandshake, BleProtocol, L2capClient
+│       ├── Model/       # AppTab, ClipEntry, DeviceTelemetry, SmartLinkPhase
+│       ├── Notify/      # ClipboardNotifier, NotificationForwarder, MacNowPlayingBridge
+│       ├── Protocol/    # CborCodec
+│       ├── Support/     # LaunchAtLogin, Log
+│       └── Transfer/    # IconCache, PhoneHttp
 └── scripts/
-    ├── android-build.sh    # Direct SDK toolchain (aapt2 + d8 + apksigner)
-    ├── mac-build.sh        # Swift release build, icon compile, bundle & signing
-    ├── mac-install.sh      # Installs app to /Applications and relaunches
-    └── mac-setup-cert.sh   # Creates & trusts local "AdbBle Signing" certificate
+    ├── android-build.sh
+    ├── mac-build.sh
+    ├── mac-install.sh
+    └── mac-setup-cert.sh
 ```
 
 ---
 
 ## Build & Install
 
-### Requirements
-- **macOS**: Xcode Command Line Tools (`swift build`, `codesign`), plus optional Xcode (`actool`) to recompile `AppIcon.icon` (falls back to `AppIcon.icns`).
-- **Android**: Android SDK (`build-tools`, `platforms`), Shizuku installed on test device.
+| Target | Command | Output / Notes |
+|--------|---------|----------------|
+| **Both** | `make all` | `build/android/adb-ble.apk` + `build/mac/AdbBle.app` |
+| **Android** | `make android` + `adb install -r build/android/adb-ble.apk` | Headless daemon; grant perms + start service below |
+| **macOS** | `make install` | Builds release `.app`, signs (`AdbBle Signing`), installs `/Applications/AdbBle.app` |
 
-### 1. Build Both Targets
-```bash
-make all
-# Outputs:
-#   build/android/adb-ble.apk
-#   build/mac/AdbBle.app
-```
-
-### 2. Install & Setup Android
-
-The Android app is **100% headless** (daemon only, zero UI activities). It auto-starts on device startup via `BootReceiver` and runs silently in the background.
+### Android Bootstrap Commands
 
 ```bash
-# 1. Install APK
-adb install -r build/android/adb-ble.apk
-
-# 2. Grant Bluetooth, notification & media image permissions
+# Permissions (Android 13+ needs READ_MEDIA_IMAGES for screenshot sync)
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_CONNECT"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_SCAN"
 adb shell "pm grant in.sj010.adbble android.permission.BLUETOOTH_ADVERTISE"
 adb shell "pm grant in.sj010.adbble android.permission.POST_NOTIFICATIONS"
-adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"   # Required on Android 13+ for screenshot auto-sync
+adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"
 
-# 3. (Optional) Enable Shizuku for wireless ADB
-# Shizuku v11+ keeps its own per-app grant, so `pm grant ...API_V23` does NOT authorize the app.
-# Phone UI: Open Shizuku -> Authorized applications -> Toggle "ADB BLE" ON.
-# Zero-UI: add the ADB BLE Quick Settings tile and tap it once — the Shizuku prompt appears.
-
-# 4. Start the background service (first install bootstrap)
+# Start headless service + add Quick Settings tile
 adb shell "am start-foreground-service in.sj010.adbble/.service.AdbPortService"
-
-# 5. Optional: Add Quick Settings tile to status bar
 adb shell "cmd statusbar add-tile in.sj010.adbble/.service.AdbTileService"
 
-# 6. Optional: Disable "Shell pasted from your clipboard" privacy toast (Android 12+)
+# Optional: hide Android 12+ clipboard access toast
 adb shell settings put secure clipboard_show_access_notifications 0
-```
-
-#### Disable "Shell pasted from your clipboard" Toast (Android 12+)
-- **Kill toast completely?** Yes. Native Android toggle via ADB:
-  ```bash
-  adb shell settings put secure clipboard_show_access_notifications 0
-  ```
-  *(Or Phone UI: **Settings → Security & privacy → More privacy → Show clipboard access → OFF**)*.
-
-  Toast gone. Background clipboard sync stays 100% working.
-
-### 3. Install macOS App
-```bash
-# Build and copy AdbBle.app to /Applications
-make install
 ```
 
 ---
 
-## macOS Features
+## macOS 4-Tab UI (`MenuBarView`)
 
-Everything is accessible from the menubar icon popover (`⚡ ADB`, `📋 Clipboard`, `⚙ Settings`):
+| Tab | Controls & Features |
+|-----|---------------------|
+| **Device** | Phone status, RSSI/ADB badge, `Connect ADB` (`⌘K`), battery/charging/ringer telemetry, active media widget + playback controls |
+| **Alerts** | Live forwarded notifications, inline reply / mark read / dismiss, incoming call actions, notification history |
+| **Clip** | `Pull` / `Push`, `Auto Sync` state, `ImageClipCard` preview/Save/Copy, link cards, `\x1E` multiline history, pull-to-refresh (`CB02`) |
+| **Settings** | Auto ADB, probe timeout (`2s`–`15s`), Smart Auto Sync, clip/link alerts, image/screenshot sync, forwarded app list (hide/restore), Quiet Hours, DND/screen gate, launch at login, diagnostics (`~/Library/Logs/AdbBle/app.log`) |
 
-- **⚡ ADB Tab**:
-  - Displays device name (extracted over BLE / ADB), connection status, and endpoint `IP:port` badge.
-  - One-click `Connect ADB` (⌘K) action that smoothly animates into green `✓ Connected` tick.
-  - Direct disconnect/reconnect control.
-- **📋 Clipboard Tab**:
-  - Two minimal Liquid Glass buttons with SF Symbols only — `Pull` (`arrow.down.doc.fill`, phone → Mac) and `Push` (`arrow.up.doc.fill`, Mac → phone), plus live `Auto Sync` lane indicator when Smart Auto Sync is active.
-  - **Synced Image Card (`ImageClipCard`)**: When an image is synced between phone and Mac, displays a clickable `44×44` thumbnail preview (opens full resolution in macOS **Preview**), byte size & dimensions metadata, and icon buttons to **Save to Downloads** (`arrow.down.circle`) or **Copy to Clipboard** (`doc.on.doc`).
-  - Dynamic entry cards, one per clipboard entry (`×N` count in the header). Long clips truncate to two lines with an ellipsis.
-  - The newest entry sits above the scrolling history container, unnumbered and marked with a `heart.text.clipboard.fill` symbol on the right.
-  - History cards are numbered and carry an interactive copy button that copies that entry to the Mac pasteboard, animating the symbol to `checkmark.seal.fill` (`.symbolEffect(.replace)`).
-  - **Link cards**: history entries that are `http(s)` URLs render with a parsed title (humanised domain/path) and the link itself as subtext, with primary click opening in browser and copy button beside it.
-  - **Pull to refresh**: two-finger pull down anywhere in the popover refreshes phone history via `CB02` once released past the threshold.
-- **⚙ Settings Tab**:
-  - **Wireless & ADB**: Auto-connect ADB when phone answers probe; Probe timeout stepper (`2s` to `15s`).
-  - **Smart Auto Sync**: Instant two-way text clipboard sync + handover on sleep/wake (default ON) with always-on backoff (`5s → 30s → sleep`).
-  - **Notify on Changes** & **Notify on Links**: Independent alerts on Mac clipboard/phone changes and rich domain banners with an **Open Link** action.
-  - **Sync Clipboard Images** *(Default ON, `CB05` `0x05`)*: Automatically syncs copied images (PNG/JPEG/TIFF) bidirectionally over LAN HTTP / `adb forward`, posting rich stacked macOS notifications (`UUID`-keyed so consecutive screenshots `X → Y → Z` remain stacked) and Android `BigPictureStyle` notifications with **Save to Downloads** and **Share** actions.
-  - **Auto-Sync Screenshots** *(Default OFF, `CB05` `0x04`)*: Monitors phone `MediaStore.Images` with 300 ms debounce + OEM folder detection based on `Build.MANUFACTURER` (Samsung, Xiaomi/Redmi/Poco, Vivo/iQOO, OnePlus, Pixel/AOSP) and streams new screenshots straight to Mac without touching phone clipboard.
-  - **System & Status**: Launch at login (`SMAppService`), Bluetooth radio state, GATT connection state, smart link phase, and diagnostics (`~/Library/Logs/AdbBle/app.log` + `OSLog`).
-
-See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for full macOS + Android footprint metrics, HTTP image benchmarks, and streaming safeguards.
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) & [ADR-001](docs/decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) for profiling data and lazy-asset design.

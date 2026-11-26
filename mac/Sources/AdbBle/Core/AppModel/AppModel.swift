@@ -235,9 +235,18 @@ final class AppModel {
     var nextReconnectAt: Date?
 
     var backoffStep = 0
-    let backoffDelays: [TimeInterval] = [5, 30]
+    let backoffDelays: [TimeInterval] = [1, 2, 5, 10, 30, 60]
+    /// Slow probe cadence once the back-off chain is exhausted (standby).
+    static let sleepProbeInterval: TimeInterval = 60
     var reconnectWork: DispatchWorkItem?
     var linkGeneration = 0
+
+    /// One operation replayed after the link comes back, so a timeout does not
+    /// force the user to press the button again. Budget resets on each drop.
+    var pendingReconnectRetry: (() -> Void)?
+    var reconnectRetryBudget = 0
+    /// Keeps App Nap from throttling the reconnect timers while a live link is wanted.
+    var activityToken: NSObjectProtocol?
 
     /// Run `adb connect` automatically when the phone replies.
     var autoConnect: Bool {
@@ -403,6 +412,9 @@ final class AppModel {
         }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
+        }
+        ble.onAutoWriteFailed = { [weak self] text, err in
+            self?.handleAutoWriteFailed(text: text, error: err)
         }
         ble.onGattStatusChange = { [weak self] connected in
             self?.handleGattStatus(connected)
@@ -612,10 +624,8 @@ final class AppModel {
         } else {
             appendLog("found phone · \(rssi) dBm")
         }
-
-        if autoGattConnect && !isGattConnected {
-            connectGatt()
-        }
+        // The discovery callback owns GATT connect for every probe, so no
+        // second connect is started here (it queued duplicate completions).
     }
 
     func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {

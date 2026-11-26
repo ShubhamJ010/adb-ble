@@ -609,6 +609,11 @@ public class AdbPortService extends Service {
      * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback.
      */
     public void handleAdbCommandFromMac(byte opcode) {
+        if (opcode == 0x06) {
+            // Keepalive ping: the GATT server already acked it. No work, no thread hop.
+            Log.d(TAG, "BLE keepalive ping from Mac");
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
