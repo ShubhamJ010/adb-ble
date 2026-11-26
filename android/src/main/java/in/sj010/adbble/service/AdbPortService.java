@@ -109,9 +109,7 @@ public class AdbPortService extends Service {
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
-            if (l2capAssetServer != null && isMacConnected && notifForwardingRequested) {
-                l2capAssetServer.start();
-            }
+            syncL2capServerState();
             if (bleServer != null && !isMacConnected) {
                 bleServer.startPassiveBeacon();
             }
@@ -319,12 +317,8 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
-        bleClipboardServer.setImagePushRequestedListener(device -> {
-            if (bleClipboardServer != null && clipImageServer != null) {
-                int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
-                bleClipboardServer.notifyImageServerReady(device, port);
-            }
-        });
+        bleClipboardServer.setImageSubscriptionListener(this::sendImageServerReady);
+        bleClipboardServer.setImagePushRequestedListener(this::sendImageServerReady);
         bleClipboardServer.setScreenshotSyncToggleListener(enabled -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
@@ -338,7 +332,8 @@ public class AdbPortService extends Service {
             }
         });
         usageTracker = new UsageTracker(this);
-        l2capAssetServer = new L2capAssetServer(this, assetStore);
+        clipImageServer = new ClipImageServer(this, assetStore);
+        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
         telemetryMonitor.setListener(payload -> {
             if (bleClipboardServer != null) {
@@ -357,15 +352,11 @@ public class AdbPortService extends Service {
             syncImageServerState();
             if (hasSubs && isMacConnected) {
                 usageTracker.refreshIfStale();
-                if (l2capAssetServer != null) l2capAssetServer.start();
-            } else if (l2capAssetServer != null) {
-                l2capAssetServer.stop();
             }
         });
         bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
 
-        clipImageServer = new ClipImageServer(this, assetStore);
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
@@ -383,9 +374,12 @@ public class AdbPortService extends Service {
         clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) -> {
             if (isMacConnected && clipImageServer != null && bleClipboardServer != null) {
                 int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+                int psm = l2capAssetServer != null
+                        ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
+                        : 0;
                 clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
                 byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
-                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes);
+                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
             }
         });
         clipboardMonitor.setMacConnected(isMacConnected);
@@ -1073,6 +1067,15 @@ public class AdbPortService extends Service {
         return START_STICKY;
     }
 
+    private void sendImageServerReady(BluetoothDevice device) {
+        if (bleClipboardServer == null || clipImageServer == null) return;
+        int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+        int psm = l2capAssetServer != null
+                ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
+                : 0;
+        bleClipboardServer.notifyImageServerReady(device, port, psm);
+    }
+
     private void syncImageServerState() {
         if (clipImageServer == null || clipboardMonitor == null) return;
         boolean needImageServer = isMacConnected && (clipboardMonitor.isSyncClipboardImagesEnabled()
@@ -1085,10 +1088,25 @@ public class AdbPortService extends Service {
             clipImageServer.stop();
         }
         int portAfter = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
-        // The listener binds an ephemeral port; tell the Mac when it changes.
-        if (portAfter != portBefore) {
+        boolean l2capChanged = syncL2capServerState();
+        // The listener binds an ephemeral port/PSM; tell the Mac when either changes.
+        if (portAfter != portBefore || l2capChanged) {
             broadcastNotifConfigIfSubscribed();
         }
+    }
+
+    private boolean syncL2capServerState() {
+        if (l2capAssetServer == null || clipboardMonitor == null) return false;
+        boolean needL2cap = isMacConnected && (notifForwardingRequested
+                || clipboardMonitor.isSyncClipboardImagesEnabled()
+                || clipboardMonitor.isAutoSyncScreenshotsEnabled());
+        int psmBefore = l2capAssetServer.getPsm();
+        if (needL2cap && psmBefore == 0) {
+            l2capAssetServer.start();
+        } else if (!needL2cap && psmBefore != 0) {
+            l2capAssetServer.stop();
+        }
+        return l2capAssetServer.getPsm() != psmBefore;
     }
 
     private void registerBluetoothReceiver() {

@@ -68,13 +68,14 @@ public class ClipImageServer {
         this.onImageReceivedListener = listener;
     }
 
-    /** Binds the Wi-Fi address for the Mac and loopback for `adb forward` fallbacks. */
+    /** Binds the Wi-Fi address for LAN transfers (L2CAP CoC handles offline fallback). */
     public int start() {
         String wifiIp = LanAddress.wifiIpv4(context);
         bindWifiIp = wifiIp;
-        return wifiIp != null
-                ? server.start(wifiIp, "127.0.0.1")
-                : server.start("127.0.0.1");
+        if (wifiIp == null) {
+            return 0;
+        }
+        return server.start(wifiIp);
     }
 
     /** False when the phone moved to another Wi-Fi address after the last bind. */
@@ -138,18 +139,23 @@ public class ClipImageServer {
         }
 
         long receivedLen = outFile.length();
-        synchronized (imageLock) {
-            this.latestImageFile = outFile;
-            this.latestImageMime = mime;
-            this.latestImageSha256 = sha256Hex;
-        }
-        pruneCacheDir(outFile.getParentFile(), outFile);
+        acceptUploadedImage(outFile, mime, sha256Hex);
 
         res.sendStream("text/plain", 0, java.util.Collections.singletonMap("X-SHA256", sha256Hex),
                 new java.io.ByteArrayInputStream(new byte[0]));
 
         Log.i(TAG, "Received image from Mac (" + receivedLen + " bytes, sha="
                 + sha256Hex.substring(0, Math.min(8, sha256Hex.length())) + ")");
+    }
+
+    /** Records an uploaded image from HTTP or L2CAP and notifies the clipboard listener. */
+    public void acceptUploadedImage(File outFile, String mime, String sha256Hex) {
+        synchronized (imageLock) {
+            this.latestImageFile = outFile;
+            this.latestImageMime = mime;
+            this.latestImageSha256 = sha256Hex;
+        }
+        pruneCacheDir(outFile.getParentFile(), outFile);
         if (onImageReceivedListener != null) {
             onImageReceivedListener.onImageReceived(outFile, mime, sha256Hex);
         }

@@ -6,7 +6,6 @@ protocol AdbRunning {
     func disconnect(_ endpoint: Endpoint) async throws -> String
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
-    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -127,10 +126,6 @@ struct AdbRunner: AdbRunning {
                 }
             }
         }
-    }
-
-    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {
-        try await run(["-s", endpoint.address, "forward", "tcp:\(localPort)", "tcp:\(remotePort)"])
     }
 
     private static func isConnectionFailure(_ output: String) -> Bool {

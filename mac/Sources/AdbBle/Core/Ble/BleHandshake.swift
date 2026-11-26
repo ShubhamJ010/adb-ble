@@ -47,8 +47,8 @@ final class BleHandshake: NSObject {
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
-    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String) -> Void)?
-    var onImagePushPortReady: ((_ port: Int) -> Void)?
+    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String, _ psm: Int) -> Void)?
+    var onImagePushPortReady: ((_ port: Int, _ psm: Int) -> Void)?
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
@@ -129,7 +129,7 @@ final class BleHandshake: NSObject {
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
     private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
-    private var pendingImagePortQueue: [PendingOp<Int>] = []
+    private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -561,7 +561,7 @@ final class BleHandshake: NSObject {
         }
     }
 
-    func requestImagePushPort(completion: @escaping (Result<Int, Error>) -> Void) {
+    func requestImagePushPort(completion: @escaping (Result<(port: Int, psm: Int), Error>) -> Void) {
         ensureGattConnected { [weak self] result in
             guard let self else { return }
             switch result {
@@ -666,65 +666,47 @@ final class BleHandshake: NSObject {
         activePeripheral?.maximumWriteValueLength(for: .withResponse) ?? 180
     }
 
-    /// Fetches `/app/...` asset over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
+    /// Fetches `/app/...` or `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
     @MainActor
-    func fetchViaL2cap(psm: UInt16, path: String) async -> Data? {
+    func fetchViaL2cap(psm: UInt16, path: String, maxBytes: Int = 2 * 1024 * 1024) async -> Data? {
+        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let res = await L2capSession.exchange(
+            channel: channel,
+            method: "GET",
+            path: path,
+            token: PhoneHttp.authToken,
+            maxResponseBytes: maxBytes
+        ), res.status == 200, !res.body.isEmpty else {
+            return nil
+        }
+        return res.body
+    }
+
+    /// Uploads `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
+    @MainActor
+    func uploadViaL2cap(psm: UInt16, path: String, mimeType: String, body: Data) async -> Data? {
+        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let res = await L2capSession.exchange(
+            channel: channel,
+            method: "POST",
+            path: path,
+            token: PhoneHttp.authToken,
+            mime: mimeType,
+            body: body,
+            maxResponseBytes: 4096
+        ), res.status == 200 else {
+            return nil
+        }
+        return res.body
+    }
+
+    @MainActor
+    private func openL2capChannel(psm: UInt16) async -> CBL2CAPChannel? {
         guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
-        let channel: CBL2CAPChannel? = await withCheckedContinuation { cont in
+        return await withCheckedContinuation { cont in
             self.pendingL2capContinuations.append(cont)
             p.openL2CAPChannel(CBL2CAPPSM(psm))
         }
-        guard let channel else { return nil }
-        return await Task.detached(priority: .utility) {
-            Self.performL2capExchange(channel: channel, path: path)
-        }.value
-    }
-
-    private static func performL2capExchange(channel: CBL2CAPChannel, path: String) -> Data? {
-        guard let out = channel.outputStream, let inp = channel.inputStream else { return nil }
-        out.open()
-        inp.open()
-        defer {
-            out.close()
-            inp.close()
-        }
-        let pathData = Data(path.utf8)
-        var reqLen = UInt32(pathData.count).bigEndian
-        var req = Data(bytes: &reqLen, count: 4)
-        req.append(pathData)
-        guard writeAll(req, to: out) else { return nil }
-
-        guard let header = readExact(6, from: inp) else { return nil }
-        let status = Int(header[0]) << 8 | Int(header[1])
-        let bodyLen = Int(UInt32(header[2]) << 24 | UInt32(header[3]) << 16 | UInt32(header[4]) << 8 | UInt32(header[5]))
-        guard status == 200, bodyLen > 0, bodyLen <= 2 * 1024 * 1024 else { return nil }
-        return readExact(bodyLen, from: inp)
-    }
-
-    private static func writeAll(_ data: Data, to stream: OutputStream) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
-            var offset = 0
-            while offset < data.count {
-                let n = stream.write(base.advanced(by: offset), maxLength: data.count - offset)
-                if n <= 0 { return false }
-                offset += n
-            }
-            return true
-        }
-    }
-
-    private static func readExact(_ count: Int, from stream: InputStream) -> Data? {
-        var out = Data()
-        out.reserveCapacity(count)
-        var buf = [UInt8](repeating: 0, count: min(count, 4096))
-        while out.count < count {
-            let need = min(buf.count, count - out.count)
-            let n = stream.read(&buf, maxLength: need)
-            if n <= 0 { return nil }
-            out.append(buf, count: n)
-        }
-        return out
     }
 
     private var wantsPasteboardWatcher: Bool {
@@ -1072,28 +1054,25 @@ extension BleHandshake: CBPeripheralDelegate {
             guard let data = characteristic.value, !data.isEmpty else { return }
             let bytes = [UInt8](data)
             let action = bytes[0]
-            if action == 0x01 && bytes.count >= 7 { // Image Available
+            if action == 0x01 && bytes.count >= 41 { // Image Available
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
                 let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
-                var shaHex = ""
-                if bytes.count >= 39 {
-                    let shaSlice = bytes[7..<39]
-                    shaHex = shaSlice.map { String(format: "%02x", $0) }.joined()
-                }
-                onPhoneImageAvailable?(port, size, shaHex)
-            } else if action == 0x03 && bytes.count >= 3 { // Server Ready for Push
+                let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
+                let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+                onPhoneImageAvailable?(port, size, shaHex, psm)
+            } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                if bytes.count - 3 == PhoneHttp.tokenLength,
-                   let token = String(bytes: bytes[3...], encoding: .utf8) {
+                let psm = Int(bytes[3]) << 8 | Int(bytes[4])
+                if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
                     PhoneHttp.setToken(token)
                 }
                 let ops = pendingImagePortQueue
                 pendingImagePortQueue.removeAll()
                 ops.forEach {
                     $0.workItem.cancel()
-                    $0.completion(.success(port))
+                    $0.completion(.success((port: port, psm: psm)))
                 }
-                onImagePushPortReady?(port)
+                onImagePushPortReady?(port, psm)
             }
         } else if characteristic.uuid == BleProtocol.charNotifForward {
             guard let data = characteristic.value, !data.isEmpty else { return }

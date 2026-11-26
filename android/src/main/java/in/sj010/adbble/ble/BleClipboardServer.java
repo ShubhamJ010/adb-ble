@@ -76,6 +76,15 @@ public class BleClipboardServer {
         void onImagePushRequested(BluetoothDevice device);
     }
 
+    public interface OnImageSubscriptionListener {
+        void onImageSubscribed(BluetoothDevice device);
+    }
+    private OnImageSubscriptionListener imageSubscriptionListener;
+
+    public void setImageSubscriptionListener(OnImageSubscriptionListener listener) {
+        this.imageSubscriptionListener = listener;
+    }
+
     public interface OnScreenshotSyncToggleListener {
         void onScreenshotSyncToggled(boolean enabled);
     }
@@ -503,9 +512,9 @@ public class BleClipboardServer {
         notifySubscribers(subscribedClipDevices, charLatest, clip.getBytes(StandardCharsets.UTF_8));
     }
 
-    public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes) {
-        // [Action: 0x01][Port (2B BE)][Size (4B BE)][SHA256 (32B)]
-        byte[] payload = new byte[1 + 2 + 4 + 32];
+    public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes, int psm) {
+        // [Action: 0x01][Port (2B BE)][Size (4B BE)][SHA256 (32B)][PSM (2B BE)]
+        byte[] payload = new byte[1 + 2 + 4 + 32 + 2];
         payload[0] = 0x01;
         payload[1] = (byte) ((port >> 8) & 0xFF);
         payload[2] = (byte) (port & 0xFF);
@@ -516,6 +525,8 @@ public class BleClipboardServer {
         if (sha256Bytes != null && sha256Bytes.length == 32) {
             System.arraycopy(sha256Bytes, 0, payload, 7, 32);
         }
+        payload[39] = (byte) ((psm >> 8) & 0xFF);
+        payload[40] = (byte) (psm & 0xFF);
         lastImagePayload = payload;
 
         if (gattServer == null || charImage == null || subscribedImageDevices.isEmpty()) {
@@ -523,23 +534,25 @@ public class BleClipboardServer {
         }
 
         notifySubscribers(subscribedImageDevices, charImage, payload);
-        Log.i(TAG, "Notified image available (port=" + port + ", size=" + size + ")");
+        Log.i(TAG, "Notified image available (port=" + port + ", psm=" + psm + ", size=" + size + ")");
     }
 
-    public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port) {
+    public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port, int psm) {
         if (gattServer == null || charImage == null) return;
-        // [0x03][port:2B][http token UTF-8] so a fresh Mac can authenticate at once.
+        // [0x03][port:2B][psm:2B][http token UTF-8] so a fresh Mac can authenticate over HTTP & L2CAP at once.
         byte[] token = HttpAuth.token(context).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] payload = new byte[3 + token.length];
+        byte[] payload = new byte[5 + token.length];
         payload[0] = 0x03; // Action: Server Ready
         payload[1] = (byte) ((port >> 8) & 0xFF);
         payload[2] = (byte) (port & 0xFF);
-        System.arraycopy(token, 0, payload, 3, token.length);
+        payload[3] = (byte) ((psm >> 8) & 0xFF);
+        payload[4] = (byte) (psm & 0xFF);
+        System.arraycopy(token, 0, payload, 5, token.length);
         Set<BluetoothDevice> targets = targetDevice != null
                 ? java.util.Collections.singleton(targetDevice)
                 : subscribedImageDevices;
         notifySubscribers(targets, charImage, payload);
-        Log.i(TAG, "Notified image server ready on port " + port);
+        Log.i(TAG, "Notified image server ready (port=" + port + ", psm=" + psm + ")");
     }
 
     private final BluetoothGattServerCallback gattServerCallback = new BluetoothGattServerCallback() {
@@ -712,6 +725,7 @@ public class BleClipboardServer {
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
                 boolean notifyNotifSub = false;
                 boolean hasNotifSubsNow = false;
+                boolean notifyImageSub = false;
                 synchronized (BleClipboardServer.this) {
                     if (targetSet != null) {
                         boolean isNotif = targetSet == subscribedNotifDevices;
@@ -725,11 +739,17 @@ public class BleClipboardServer {
                             hasNotifSubsNow = !subscribedNotifDevices.isEmpty();
                             notifyNotifSub = (hadNotif != hasNotifSubsNow) || enable;
                         }
+                        if (targetSet == subscribedImageDevices && enable) {
+                            notifyImageSub = true;
+                        }
                     }
                 }
                 if (notifyNotifSub && notifSubscriptionListener != null) {
                     final boolean finalSubs = hasNotifSubsNow;
                     handler.post(() -> notifSubscriptionListener.onNotifSubscriptionChanged(finalSubs));
+                }
+                if (notifyImageSub && imageSubscriptionListener != null) {
+                    handler.post(() -> imageSubscriptionListener.onImageSubscribed(device));
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);

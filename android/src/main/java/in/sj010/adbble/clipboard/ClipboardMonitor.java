@@ -719,33 +719,46 @@ public class ClipboardMonitor {
 
     public void setClipboardImage(java.io.File imageFile, String mimeType) {
         if (imageFile == null || !imageFile.exists()) return;
+        final String effectiveMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "image/png";
         ioExecutor.execute(() -> {
-            if (shizukuClipboardService == null) {
-                Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
-                return;
-            }
-            try {
-                if (cachedSetPrimaryClipMethod == null) {
-                    Class<?> iface = clipboardInterface();
-                    cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
+            android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
+            android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
+            ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
+
+            if (shizukuClipboardService != null) {
+                try {
+                    context.grantUriPermission("com.android.shell", contentUri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (cachedSetPrimaryClipMethod == null) {
+                        Class<?> iface = clipboardInterface();
+                        cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
+                    }
+                    if (cachedSetPrimaryClipMethod != null) {
+                        Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
+                        Object[] invokeArgs = new Object[pTypes.length];
+                        invokeArgs[0] = clip;
+                        if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
+                        if (pTypes.length > 2) invokeArgs[2] = null;
+                        if (pTypes.length > 3) invokeArgs[3] = 0;
+                        if (pTypes.length > 4) invokeArgs[4] = 0;
+                        cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
+                        Log.i(TAG, "Phone clipboard successfully set with image via Shizuku (" + contentUri + ")");
+                        return;
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Shizuku image clipboard set failed, trying ClipboardManager", t);
                 }
-                if (cachedSetPrimaryClipMethod == null) return;
+            }
 
-                android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
-                android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{mimeType});
-                ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
-
-                Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
-                Object[] invokeArgs = new Object[pTypes.length];
-                invokeArgs[0] = clip;
-                if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                if (pTypes.length > 2) invokeArgs[2] = null;
-                if (pTypes.length > 3) invokeArgs[3] = 0;
-                if (pTypes.length > 4) invokeArgs[4] = 0;
-                cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
-                Log.i(TAG, "Phone clipboard successfully set with image via Shizuku shell! (" + contentUri + ")");
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed setting image clipboard via Shizuku", t);
+            if (clipboardManager != null) {
+                handler.post(() -> {
+                    try {
+                        clipboardManager.setPrimaryClip(clip);
+                        Log.i(TAG, "Phone clipboard set via ClipboardManager (" + contentUri + ")");
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Failed setting image clipboard", t);
+                    }
+                });
             }
         });
     }
@@ -793,12 +806,13 @@ public class ClipboardMonitor {
                 IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
                 if (service == null) return;
 
+                String pkg = context.getPackageName();
                 IRemoteProcess proc = service.newProcess(
-                        new String[]{"sh", "-c", "cmd appops set " + context.getPackageName() + " READ_CLIPBOARD allow"},
+                        new String[]{"sh", "-c", "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow"},
                         null, null
                 );
                 proc.waitFor();
-                Log.i(TAG, "Granted READ_CLIPBOARD appop to " + context.getPackageName());
+                Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to run appops command via Shizuku", t);
             }

@@ -385,8 +385,13 @@ final class AppModel {
         ble.onPhoneClipReceived = { [weak self] text in
             self?.handlePhoneClipNotify(text)
         }
-        ble.onPhoneImageAvailable = { [weak self] port, size, sha256 in
-            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256)
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm in
+            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256, psm: psm)
+        }
+        ble.onImagePushPortReady = { [weak self] port, psm in
+            guard let self else { return }
+            if port > 0 { self.phoneHttpPort = port }
+            if psm > 0 { self.phoneL2capPsm = psm }
         }
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
