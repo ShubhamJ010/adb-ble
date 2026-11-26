@@ -24,7 +24,6 @@ struct HeaderStatusControls: View {
             ZStack {
                 if model.isGattConnected {
                     Image(systemName: "checkmark.circle.fill")
-                        .transition(.opacity)
                 } else if !model.bluetoothOK {
                     Image(systemName: "bluetooth.slash")
                 } else if model.isSmartAutoSync {
@@ -54,6 +53,7 @@ struct HeaderStatusControls: View {
         }
     }
 
+    /// Blue marks the GATT control whenever the radio is usable; red blocks it.
     private var gattIconColor: Color {
         if !model.bluetoothOK { return .red }
         return .blue
@@ -105,13 +105,13 @@ struct HeaderStatusControls: View {
                     gattInfoRow(
                         label: "Battery",
                         value: "\(battery)%\(model.isCharging ? " · Charging" : "")",
-                        valueColor: battery <= 20 ? .orange : .primary
+                        valueColor: battery <= 10 ? .red : (battery <= 20 ? .orange : .primary)
                     )
                 }
                 gattInfoRow(
                     label: "Radio",
                     value: model.bluetoothText,
-                    valueColor: model.bluetoothOK ? .green : .orange
+                    valueColor: model.bluetoothOK ? .green : .red
                 )
                 HStack {
                     Text("Last Sync")
@@ -142,8 +142,8 @@ struct HeaderStatusControls: View {
 
     private var gattStatusText: String {
         if !model.bluetoothOK { return "Bluetooth is off" }
-        if model.smartLinkPhase == .reconnecting { return "Reconnecting…" }
         if model.isProbing { return "Scanning…" }
+        if model.smartLinkPhase == .reconnecting { return "Reconnecting…" }
         return "Waiting for phone"
     }
 

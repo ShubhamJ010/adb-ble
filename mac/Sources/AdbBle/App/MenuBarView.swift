@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Popover menu bar UI with tabbed layout: [ ⚡ ADB ]  [ 📋 Clipboard ]  [ ⚙ Settings ]
+/// Popover menu bar UI: header, tab bar, tab content.
 struct MenuBarView: View {
     @Bindable var model: AppModel
     @State var swipe = SwipeRefreshGate()
@@ -13,86 +13,86 @@ struct MenuBarView: View {
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State var syncFlash = false
 
+    /// The tab whose content is mounted. Lags `selectedTab` by one frame so the
+    /// swap happens while the content is invisible.
+    @State private var displayedTab: AppTab
+    @State private var contentOpacity: Double = 1
+    @State private var contentOffset: CGFloat = 0
+    @State private var contentBlur: CGFloat = 0
+    @State private var contentScale: CGFloat = 1
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+
+    init(model: AppModel) {
+        self.model = model
+        let initialTab: AppTab = (model.isGattConnected || model.selectedTab == .settings)
+            ? model.selectedTab
+            : .device
+        _displayedTab = State(initialValue: initialTab)
+    }
+
+    private var activeTab: AppTab { displayedTab }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            statusBanner
-                .animation(.easeInOut(duration: 0.22), value: showsStatusBanner)
-            tabSelector
+            AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
             tabContent
-                .id(model.selectedTab)
-                // Fade the incoming tab in; the outgoing one leaves immediately so
-                // the popover never flashes the height of both tabs at once.
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
-                    removal: .identity
-                ))
+                .id(activeTab)
+                .opacity(contentOpacity)
+                .offset(y: contentOffset)
+                .blur(radius: contentBlur)
+                .scaleEffect(contentScale, anchor: .top)
+                // AppKit animates the popover's size change. Animating layout
+                // here would run a second clock against it and stutter, so only
+                // drawing properties move.
+                .onChange(of: model.selectedTab) { _, newTab in
+                    guard newTab != displayedTab else { return }
+                    var snap = Transaction()
+                    snap.disablesAnimations = true
+                    withTransaction(snap) {
+                        contentOpacity = 0
+                        contentOffset = reduceMotion ? 0 : 7
+                        contentBlur = reduceMotion ? 0 : 4
+                        contentScale = reduceMotion ? 1 : 0.985
+                        displayedTab = newTab
+                    }
+                    DispatchQueue.main.async {
+                        guard model.selectedTab == newTab else { return }
+                        if reduceMotion {
+                            contentOpacity = 1
+                        } else {
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
+                                contentOpacity = 1
+                                contentOffset = 0
+                                contentBlur = 0
+                                contentScale = 1
+                            }
+                        }
+                    }
+                }
         }
         .padding(14)
         .frame(width: 360)
-        .animation(.easeInOut(duration: 0.18), value: model.selectedTab)
-        .onAppear { startSwipeMonitor() }
+        .onAppear {
+            startSwipeMonitor()
+        }
         .onDisappear { stopSwipeMonitor() }
     }
 
-    // MARK: - Status Banner
+    // MARK: - Header
 
-    /// Every state that shows or hides the banner, so one animation covers all of them.
-    var showsStatusBanner: Bool {
-        !model.bluetoothOK || (model.isSmartAutoSync && !model.isGattConnected)
-    }
-
-    @ViewBuilder
-    var statusBanner: some View {
-        if !model.bluetoothOK {
-            HStack(spacing: 8) {
-                Image(systemName: "bluetooth.slash")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.red)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Mac Bluetooth is Off")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Turn on to connect phone")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Settings") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-            }
-            .padding(8)
-            .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red.opacity(0.3), lineWidth: 1))
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        } else if model.isSmartAutoSync && !model.isGattConnected {
-            HStack(spacing: 8) {
-                Image(systemName: model.smartLinkPhase == .reconnecting ? "arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right.slash")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.smartLinkPhase == .reconnecting ? "Reconnecting…" : "Sync Paused")
-                        .font(.system(size: 11, weight: .semibold))
-                    smartLinkStatusLabel(fontSize: 9.5)
-                }
-                Spacer()
-                Button("Reconnect") {
-                    model.forceReconnectSmartLink()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-            }
-            .padding(8)
-            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-            .transition(.opacity.combined(with: .move(edge: .top)))
+    var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(model.deviceName ?? "ADB BLE")
+                .font(.system(size: 16, weight: .bold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 6)
+            HeaderStatusControls(model: model)
         }
     }
+
+    // MARK: - Shared smart-link wording
 
     @ViewBuilder
     func smartLinkStatusLabel(fontSize: CGFloat) -> some View {
@@ -111,44 +111,11 @@ struct MenuBarView: View {
         }
     }
 
-    // MARK: - Header
-
-    var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(model.deviceName ?? "ADB BLE")
-                    .font(.system(size: 16, weight: .bold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(model.statusText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            Spacer(minLength: 6)
-            HStack(spacing: 8) {
-                HeaderStatusControls(model: model)
-            }
-        }
-        .animation(.easeInOut(duration: 0.45), value: model.isGattConnected)
-    }
-
     // MARK: - Tabs
-
-    var tabSelector: some View {
-        Picker("Mode", selection: $model.selectedTab) {
-            ForEach(AppTab.allCases) { tab in
-                Label(tab.rawValue, systemImage: tab.icon).tag(tab)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-    }
 
     @ViewBuilder
     var tabContent: some View {
-        switch model.selectedTab {
+        switch activeTab {
         case .device:
             deviceTab
         case .alerts:

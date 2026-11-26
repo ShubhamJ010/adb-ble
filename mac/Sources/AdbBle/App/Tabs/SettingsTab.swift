@@ -7,7 +7,7 @@ extension MenuBarView {
     // MARK: - Tab 3: Settings
 
     var settingsTab: some View {
-        ScrollView {
+        AdaptiveScrollView(maxHeight: settingsMaxHeight) {
             VStack(alignment: .leading, spacing: 10) {
                 connectionCategory
                 alertsCategory
@@ -16,8 +16,13 @@ extension MenuBarView {
             }
             .toggleStyle(.switch)
         }
-        .frame(maxHeight: 1600)
-        .scrollIndicators(.never)
+    }
+
+    /// Leave room for the menu bar, header and tab bar so the popover never
+    /// runs past the bottom of the display.
+    private var settingsMaxHeight: CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        return max(360, visible - 240)
     }
 
 
@@ -181,26 +186,20 @@ extension MenuBarView {
                         .padding(.top, 2)
 
                         ForwardedAppsList(model: model)
+                    }
 
-                        if !disabledTopApps.isEmpty {
-                            SettingDivider()
+                    if model.isGattConnected, !model.disabledTopApps.isEmpty {
+                        SettingDivider()
 
-                            HiddenAppsSection(
-                                apps: disabledTopApps,
-                                epoch: model.iconCacheEpoch,
-                                onToggle: { model.toggleTopApp($0) }
-                            )
-                        }
+                        HiddenAppsSection(
+                            apps: model.disabledTopApps,
+                            epoch: model.iconCacheEpoch,
+                            onToggle: { model.toggleTopApp($0) }
+                        )
                     }
                 }
             }
         }
-    }
-
-
-    /// Apps toggled off in the forwarded-apps list; shown in the collapsed tray.
-    var disabledTopApps: [TopAppInfo] {
-        model.topApps.filter { !$0.enabled }
     }
 
 

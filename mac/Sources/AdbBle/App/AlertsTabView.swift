@@ -89,8 +89,11 @@ struct AlertsTabView: View {
             .controlSize(.mini)
         }
         .padding(8)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
+        )
     }
 
     // MARK: - Call & Media Widgets
@@ -139,8 +142,11 @@ struct AlertsTabView: View {
             .controlSize(.mini)
         }
         .padding(8)
-        .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.green.opacity(0.28), lineWidth: 1))
+        .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.8)
+        )
     }
 
     private func mediaBar(_ media: PhoneMediaState) -> some View {
@@ -150,7 +156,8 @@ struct AlertsTabView: View {
     // MARK: - Top 5 Filter Strip
 
     private var topAppsStrip: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let enabledApps = model.topApps.filter(\.enabled)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text("TOP \(model.topAppLimit) APPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -176,7 +183,7 @@ struct AlertsTabView: View {
                     .accessibilityLabel("Pull to refresh forwarded apps")
             }
 
-            if model.topApps.filter(\.enabled).isEmpty {
+            if enabledApps.isEmpty {
                 Text("Waiting for forwarded phone apps…")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -184,7 +191,7 @@ struct AlertsTabView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(model.topApps.filter(\.enabled)) { app in
+                        ForEach(enabledApps) { app in
                             let selected = model.notifFilterAppHash == app.hash
                             Button {
                                 model.notifFilterAppHash = selected ? nil : app.hash
@@ -207,7 +214,6 @@ struct AlertsTabView: View {
                                         lineWidth: 0.8
                                     )
                                 )
-                                .opacity(app.enabled ? 1.0 : 0.45)
                             }
                             .buttonStyle(.plain)
                         }
@@ -222,7 +228,7 @@ struct AlertsTabView: View {
     private var historyHeader: some View {
         HStack(spacing: 6) {
             Text("NOTIFICATIONS")
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
             if !model.notifHistory.isEmpty {

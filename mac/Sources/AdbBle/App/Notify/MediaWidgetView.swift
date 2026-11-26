@@ -79,12 +79,12 @@ struct MediaWidgetView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
         .background(
-            Color.primary.opacity(0.045),
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
         )
     }
 

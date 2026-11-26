@@ -74,8 +74,8 @@ struct ForwardedAppRow: View {
     }
 }
 
-/// Compact, collapsed-by-default tray for apps that were toggled off,
-/// so they stay reachable and can be switched back on.
+/// Tray for apps that were switched off. Collapsed to a single header by
+/// default; click it to reveal the toggles that switch an app back on.
 struct HiddenAppsSection: View {
     let apps: [TopAppInfo]
     let epoch: Int
@@ -84,16 +84,15 @@ struct HiddenAppsSection: View {
     @State private var isExpanded = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 3) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 9, weight: .semibold))
                     Text("Hidden Apps")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                     Text("\(apps.count)")
                         .font(.system(size: 9, weight: .semibold))
                         .monospacedDigit()
@@ -102,42 +101,38 @@ struct HiddenAppsSection: View {
                         .padding(.vertical, 1)
                         .background(Capsule().fill(Color.secondary.opacity(0.16)))
                     Spacer(minLength: 4)
-                    if !isExpanded {
-                        Text(apps.map(\.label).joined(separator: ", "))
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
                 .foregroundStyle(.secondary)
                 .contentShape(Rectangle())
+                .padding(.leading, 2)
                 .padding(.vertical, 3)
             }
             .buttonStyle(.plain)
             .help(isExpanded ? "Hide disabled apps" : "Show disabled apps")
 
             if isExpanded {
-                VStack(spacing: 0) {
-                    ForEach(apps) { app in
-                        HStack(spacing: 6) {
-                            AppIconBadge(appHash: app.hash, epoch: epoch, size: 14)
-                            Text(app.label)
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Toggle("", isOn: Binding(get: { false }, set: { _ in onToggle(app) }))
-                                .labelsHidden()
-                                .controlSize(.mini)
-                        }
-                        .padding(.vertical, 1)
+                ForEach(apps) { app in
+                    HStack(spacing: 6) {
+                        AppIconBadge(appHash: app.hash, epoch: epoch, size: 14)
+                        Text(app.label)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Toggle("", isOn: Binding(get: { false }, set: { _ in onToggle(app) }))
+                            .labelsHidden()
+                            .controlSize(.mini)
+                            .help("Turn forwarding back on for \(app.label)")
                     }
+                    .padding(.vertical, 1)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                .padding(.leading, 2)
-                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: apps.map(\.hash))
     }
 }
 

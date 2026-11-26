@@ -50,36 +50,32 @@ struct SyncFlowLane: View {
     let isLive: Bool
     let isFlashing: Bool
 
-    @State private var travel = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            Capsule()
-                .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
-                .frame(height: 2)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isLive || reduceMotion)) { timeline in
+            let elapsed = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                Capsule()
+                    .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
+                    .frame(height: 2)
 
-            HStack(spacing: 6) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 3, height: 3)
-                        .opacity(isLive ? 1 : 0.35)
-                        .offset(y: isLive && travel ? -2 : 2)
-                        .animation(
-                            isLive
-                                ? .easeInOut(duration: 0.9)
-                                    .repeatForever(autoreverses: true)
-                                    .delay(Double(index) * 0.15)
-                                : .default,
-                            value: travel
-                        )
+                HStack(spacing: 6) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let phase = (elapsed - Double(index) * 0.15) * (.pi / 0.9)
+                        let yOffset: CGFloat = (isLive && !reduceMotion) ? CGFloat(sin(phase)) * 2.0 : 0
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 3, height: 3)
+                            .opacity(isLive ? 1 : 0.35)
+                            .offset(y: yOffset)
+                    }
                 }
             }
+            .frame(width: 54, height: 10)
+            .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
+            .animation(.easeOut(duration: 0.3), value: isFlashing)
         }
-        .frame(width: 54, height: 10)
-        .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
-        .animation(.easeOut(duration: 0.3), value: isFlashing)
-        .onAppear { travel = true }
     }
 }
 
@@ -91,7 +87,7 @@ struct ImageClipCard: View {
     @State private var isThumbHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
         HStack(alignment: .center, spacing: 9) {
             if let thumb = model.phoneClipboardImageThumbnail {

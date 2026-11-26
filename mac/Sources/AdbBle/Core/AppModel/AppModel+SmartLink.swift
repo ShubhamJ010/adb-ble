@@ -119,6 +119,9 @@ extension AppModel {
 
     func forceReconnectSmartLink() {
         cancelReconnect()
+        errorText = nil
+        stopProbing()
+        ble.stop()
         smartLinkPhase = .reconnecting
         appendLog("smart link: manual reconnect")
         beginLinkSession(reason: "manual")

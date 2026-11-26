@@ -79,11 +79,51 @@ extension AppModel {
     }
 
     func toggleTopApp(_ app: TopAppInfo) {
+        guard isGattConnected else { return }
         let next = !app.enabled
         if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
             topApps[idx].enabled = next
+        } else if next {
+            var enabled = app
+            enabled.enabled = true
+            topApps.append(enabled)
         }
+
+        if next {
+            hiddenTopApps.removeAll { $0.hash == app.hash }
+        } else {
+            if notifFilterAppHash == app.hash {
+                notifFilterAppHash = nil
+            }
+            if !hiddenTopApps.contains(where: { $0.hash == app.hash }) {
+                var hidden = app
+                hidden.enabled = false
+                hiddenTopApps.append(hidden)
+            }
+        }
+        persistHiddenTopApps()
+
         ble.writeNotifCommand(opcode: 0x04, body: ["h": Int(app.hash), "on": next])
+    }
+
+    /// Apps available in the Hidden Apps tray. Disabled entries from the live
+    /// config and locally remembered ones are merged by hash.
+    var disabledTopApps: [TopAppInfo] {
+        var seen = Set<UInt16>()
+        var result: [TopAppInfo] = []
+        for app in topApps where !app.enabled {
+            if seen.insert(app.hash).inserted { result.append(app) }
+        }
+        for app in hiddenTopApps where seen.insert(app.hash).inserted {
+            result.append(app)
+        }
+        return result
+    }
+
+    private func persistHiddenTopApps() {
+        if let data = try? JSONEncoder().encode(hiddenTopApps) {
+            defaults.set(data, forKey: Keys.hiddenTopApps)
+        }
     }
 
     func togglePinApp(_ app: TopAppInfo) {
@@ -235,13 +275,19 @@ extension AppModel {
                 let pin = (m["pin"] as? Bool) ?? false
                 return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
             }
-            topApps = parsed
+            // Keep locally hidden apps reachable when the phone omits them.
+            let parsedHashes = Set(parsed.map(\.hash))
+            topApps = parsed + hiddenTopApps.filter { !parsedHashes.contains($0.hash) }
+            hiddenTopApps.removeAll { hidden in
+                parsed.first(where: { $0.hash == hidden.hash })?.enabled == true
+            }
+            persistHiddenTopApps()
 
-            let activeHashes = Set(parsed.map(\.hash))
+            let activeHashes = Set(topApps.map(\.hash))
             IconCache.shared.pruneStale(activeHashes: activeHashes)
 
             // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
-            let batchInput = parsed.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
+            let batchInput = topApps.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
             IconCache.shared.prefetchBatch(
                 apps: batchInput,
                 endpoint: endpoint,

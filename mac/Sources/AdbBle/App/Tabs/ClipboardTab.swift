@@ -96,10 +96,10 @@ extension MenuBarView {
         .frame(height: 52)
         .background(
             Color.primary.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
         )
         .onChange(of: model.clipSyncCount) { _, _ in
@@ -125,8 +125,8 @@ extension MenuBarView {
     var clipEntryList: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("Clipboard Entries")
-                    .font(.caption)
+                Text("CLIPBOARD ENTRIES")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                 if !model.clipboardEntries.isEmpty {
                     Text("×\(model.clipboardEntries.count)")
@@ -154,7 +154,7 @@ extension MenuBarView {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 18)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
                 let entries = model.clipboardEntries
                 let history = Array(entries.dropFirst())

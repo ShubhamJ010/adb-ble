@@ -10,6 +10,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
 
+    // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
+    // on one timer, so the menu bar keeps its native click and highlight.
+    private var animationTimer: Timer?
+    private var currentFrames: [NSImage] = []
+    private var animationFrameIndex = 0
+    private var animationKey: String?
+    private var frameCache: [String: [NSImage]] = [:]
+
     static func main() {
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
             let outPath = CommandLine.arguments[idx + 1]
@@ -135,16 +143,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func applyStatusItem() {
         guard let button = statusItem?.button else { return }
         let style = MenuBarIconStyle.resolve(for: model)
+        let image = staticImage(for: style)
 
-        var image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
-        if let tint = style.tintColor {
-            let config = NSImage.SymbolConfiguration(paletteColors: [tint])
-            image = image?.withSymbolConfiguration(config)
-            image?.isTemplate = false
+        if let motion = MenuBarIconStyle.motion(for: model),
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            startSymbolAnimation(
+                key: "\(motion.rawValue):\(style.symbol)",
+                frames: animationFrames(for: motion, symbol: style.symbol),
+                fallback: image,
+                on: button
+            )
         } else {
-            image?.isTemplate = true
+            stopSymbolAnimation()
+            button.image = image
         }
-        button.image = image
+
         button.imagePosition = .imageLeading
 
         if let title = style.title {
@@ -159,6 +172,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             button.attributedTitle = NSAttributedString()
         }
+    }
+
+    // MARK: - Status item loading animation
+
+    private func staticImage(for style: MenuBarIconStyle.Style) -> NSImage? {
+        var image = NSImage(systemSymbolName: style.symbol, accessibilityDescription: "ADB BLE")
+        if let tint = style.tintColor {
+            let config = NSImage.SymbolConfiguration(paletteColors: [tint])
+            image = image?.withSymbolConfiguration(config)
+            image?.isTemplate = false
+        } else {
+            image?.isTemplate = true
+        }
+        return image
+    }
+
+    private func animationFrames(for motion: MenuBarIconStyle.Motion, symbol: String) -> [NSImage] {
+        let key = "\(motion.rawValue):\(symbol)"
+        if let cached = frameCache[key] { return cached }
+
+        let frames: [NSImage]
+        switch motion {
+        case .spin:
+            frames = (0..<30).compactMap { index in
+                MenuBarSymbolFrames.rotated(
+                    symbol,
+                    angle: CGFloat(index) / 30 * 2 * .pi
+                )
+            }
+        case .pulse:
+            frames = (0..<30).compactMap { index in
+                let phase = CGFloat(index) / 30 * 2 * .pi
+                return MenuBarSymbolFrames.scaled(
+                    symbol,
+                    scale: 0.90 + 0.10 * (0.5 + 0.5 * sin(phase))
+                )
+            }
+        }
+
+        frameCache[key] = frames
+        return frames
+    }
+
+    private func startSymbolAnimation(
+        key: String,
+        frames: [NSImage],
+        fallback: NSImage?,
+        on button: NSStatusBarButton
+    ) {
+        guard !frames.isEmpty else {
+            stopSymbolAnimation()
+            button.image = fallback
+            return
+        }
+        if animationKey == key, animationTimer != nil { return }
+
+        stopSymbolAnimation()
+        animationKey = key
+        currentFrames = frames
+        animationFrameIndex = 0
+        button.image = frames[0]
+
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak button] _ in
+            guard let self, let button, !self.currentFrames.isEmpty else { return }
+            self.animationFrameIndex = (self.animationFrameIndex + 1) % self.currentFrames.count
+            button.image = self.currentFrames[self.animationFrameIndex]
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        animationTimer = timer
+    }
+
+    private func stopSymbolAnimation() {
+        animationTimer?.invalidate()
+        animationTimer = nil
+        animationKey = nil
+        currentFrames = []
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -219,9 +308,28 @@ private enum MenuBarIconStyle {
         }
     }
 
+    enum Motion: String {
+        case spin
+        case pulse
+    }
+
+    /// Which status-item glyph should animate, if any.
+    static func motion(for model: AppModel) -> Motion? {
+        guard model.bluetoothOK else { return nil }
+        if model.isProbing { return .pulse }
+        if model.isSmartAutoSync, !model.isGattConnected, model.smartLinkPhase == .reconnecting {
+            return .spin
+        }
+        return nil
+    }
+
     static func resolve(for model: AppModel) -> Style {
         guard model.bluetoothOK else {
             return Style(symbol: "bluetooth.slash", title: "BT Off", tintColor: .systemRed)
+        }
+
+        if model.isProbing {
+            return Style(symbol: "dot.radiowaves.left.and.right", title: "Scanning…")
         }
 
         if model.isSmartAutoSync {
@@ -279,5 +387,62 @@ private enum MenuBarIconStyle {
         case 63..<88:  return "battery.75percent"
         default:       return "battery.100percent"
         }
+    }
+}
+
+// MARK: - SF Symbol frame rendering
+
+/// Renders rotated and scaled SF Symbol frames for the status item. Every frame
+/// is a template image, so the menu bar keeps the system tint.
+private enum MenuBarSymbolFrames {
+    static func rotated(_ name: String, angle: CGFloat) -> NSImage? {
+        guard let symbol = baseSymbol(name) else { return nil }
+        return canvasImage { rect, context in
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.rotate(by: angle)
+            let size = symbol.size
+            symbol.draw(in: NSRect(
+                x: -size.width / 2,
+                y: -size.height / 2,
+                width: size.width,
+                height: size.height
+            ))
+        }
+    }
+
+    static func scaled(_ name: String, scale: CGFloat) -> NSImage? {
+        guard let symbol = baseSymbol(name) else { return nil }
+        return canvasImage { rect, _ in
+            let size = NSSize(
+                width: symbol.size.width * scale,
+                height: symbol.size.height * scale
+            )
+            symbol.draw(in: NSRect(
+                x: rect.midX - size.width / 2,
+                y: rect.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            ))
+        }
+    }
+
+    private static func baseSymbol(_ name: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+    }
+
+    private static func canvasImage(
+        _ draw: @escaping (NSRect, CGContext) -> Void
+    ) -> NSImage {
+        let image = NSImage(size: NSSize(width: 22, height: 20), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            draw(rect, context)
+            context.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
