@@ -210,11 +210,33 @@ extension AppModel {
     }
 
     func respondToCall(_ action: String) {
-        ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
-        if action == "reject" {
-            activeCall = nil
-            showCallAlert(PhoneCallState(state: "ended", name: "", number: nil, contactHash: nil, notifKey: nil))
+        // TODO: Remove the demo short-circuit with the developer test button.
+        if !isDemoCall {
+            ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
         }
+        switch action {
+        case "accept":
+            // Switch the pill immediately; the phone confirms with "active".
+            activeCall?.state = "active"
+        case "reject":
+            activeCall = nil
+            isDemoCall = false
+        default:
+            break
+        }
+    }
+
+    // TODO: Remove `startDemoCall` and the Settings developer section once the
+    // call pill has been verified against a real phone.
+    func startDemoCall() {
+        isDemoCall = true
+        activeCall = PhoneCallState(
+            state: "ringing",
+            name: "Aarav Mehta",
+            number: "+91 98765 43210",
+            contactHash: nil,
+            notifKey: "demo-call"
+        )
     }
 
     func sendMediaCommand(_ cmd: String) {
@@ -383,14 +405,20 @@ extension AppModel {
         let contactHash = dict["ch"] as? String
         let nk = dict["nk"] as? String
         let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
+        isDemoCall = false
         activeCall = state == "ended" ? nil : call
-        showCallAlert(call)
     }
 
-    func showCallAlert(_ call: PhoneCallState) {
-        NotificationForwarder.shared.showCallAlert(
-            call, endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
-        )
+    /// Contact photo for the call pill, fetched on demand when the cache misses.
+    func loadCallAvatar(hash: String) async -> NSImage? {
+        if let cached = IconCache.shared.cachedContactImage(for: hash) { return cached }
+        guard let url = await IconCache.shared.ensureContactPhoto(
+            hash: hash,
+            endpoint: endpoint,
+            httpPort: phoneHttpPort,
+            l2capFetcher: makeL2capFetcher()
+        ) else { return nil }
+        return NSImage(contentsOf: url)
     }
 
     func handlePhoneMediaState(_ dict: [String: Any]) {

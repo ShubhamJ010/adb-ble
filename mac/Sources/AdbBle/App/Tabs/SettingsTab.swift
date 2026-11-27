@@ -13,6 +13,7 @@ extension MenuBarView {
                 alertsCategory
                 clipboardCategory
                 systemCategory
+                developerCategory
             }
             .toggleStyle(.switch)
         }
@@ -328,6 +329,44 @@ extension MenuBarView {
                     )
                     .labelsHidden()
                     .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    // TODO: Remove this whole developer category, and the mock in
+    // AppModel.startDemoCall / isDemoCall, once the call pill is verified on a
+    // real phone. It exists only to exercise the pill without an incoming call.
+    var developerCategory: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingSectionHeader(title: "DEVELOPER", icon: "hammer")
+            SettingCard {
+                SettingRow(
+                    title: "Test Call Pill",
+                    tooltip: "Shows the incoming-call pill without a phone call. Ring, accept, or end it to test every state."
+                ) {
+                    HStack(spacing: 6) {
+                        Button("Ring") {
+                            model.startDemoCall()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.activeCall?.state == "ringing")
+
+                        Button("Accept") {
+                            model.respondToCall("accept")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.activeCall?.state != "ringing")
+
+                        Button("End") {
+                            model.respondToCall("reject")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.activeCall == nil)
+                    }
                 }
             }
         }

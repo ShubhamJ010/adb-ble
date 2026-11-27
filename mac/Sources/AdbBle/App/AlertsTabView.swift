@@ -1,65 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Pill action for a ringing or active call. Both actions share one shape so
-/// the pair reads as a unit: filled capsule, hairline rim, tinted glow on
-/// hover and a short press dip.
-private struct CallActionButton: View {
-    enum Kind { case accept, decline }
-
-    let kind: Kind
-    let title: String
-    let systemImage: String
-    let action: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var tint: Color { kind == .accept ? .green : .red }
-
-    var body: some View {
-        let shape = Capsule(style: .continuous)
-
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .bold))
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .frame(height: 24)
-            .background(shape.fill(tint.gradient))
-            .overlay(shape.strokeBorder(.white.opacity(isHovered ? 0.4 : 0.18), lineWidth: 0.8))
-            .shadow(
-                color: tint.opacity(isHovered ? 0.45 : 0.22),
-                radius: isHovered ? 5 : 2,
-                y: isHovered ? 2 : 1
-            )
-            .contentShape(shape)
-        }
-        .buttonStyle(CallActionButtonStyle())
-        .scaleEffect(isHovered && !reduceMotion ? 1.04 : 1)
-        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72), value: isHovered)
-        .onHover { isHovered = $0 }
-        .help(kind == .accept ? "Answer this call on the phone" : "\(title) this call on the phone")
-        .accessibilityLabel(title)
-    }
-}
-
-/// Press feel for the call actions: a small dip instead of the default fade.
-private struct CallActionButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .brightness(configuration.isPressed ? -0.06 : 0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.72), value: configuration.isPressed)
-    }
-}
-
-/// Alerts tab inside the menu bar popover: active call banner, media widget,
-/// Top-5 app filter chips with cached Android icons, inline reply, and alert history.
+/// Alerts tab inside the menu bar popover: media widget, Top-5 app filter chips
+/// with cached Android icons, inline reply, and alert history.
 struct AlertsTabView: View {
     @Bindable var model: AppModel
     @Bindable var swipe: SwipeRefreshGate
@@ -70,10 +13,6 @@ struct AlertsTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let call = model.activeCall, call.state != "ended" {
-                callBanner(call)
-            }
-
             if let media = model.mediaState {
                 mediaBar(media)
             }
@@ -153,55 +92,7 @@ struct AlertsTabView: View {
         )
     }
 
-    // MARK: - Call & Media Widgets
-
-    private func callBanner(_ call: PhoneCallState) -> some View {
-        HStack(spacing: 8) {
-            if let ch = call.contactHash, let img = IconCache.shared.cachedContactImage(for: ch) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "phone.fill.arrow.down.left")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.green)
-                    .frame(width: 28, height: 28)
-                    .background(Color.green.opacity(0.16), in: Circle())
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(call.name)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                Text(call.state == "ringing" ? "Incoming call" : "Active call")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 6)
-            HStack(spacing: 6) {
-                if call.state == "ringing" {
-                    CallActionButton(kind: .accept, title: "Accept", systemImage: "phone.fill") {
-                        model.respondToCall("accept")
-                    }
-                }
-                CallActionButton(
-                    kind: .decline,
-                    title: call.state == "ringing" ? "Decline" : "End",
-                    systemImage: "phone.down.fill"
-                ) {
-                    model.respondToCall("reject")
-                }
-            }
-            .fixedSize()
-        }
-        .padding(8)
-        .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.8)
-        )
-    }
+    // MARK: - Media Widget
 
     private func mediaBar(_ media: PhoneMediaState) -> some View {
         MediaWidgetView(media: media, model: model)

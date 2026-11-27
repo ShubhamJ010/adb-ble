@@ -10,6 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
 
+    /// Floating Liquid Glass call pill that replaces the macOS call banner.
+    private lazy var callPill = CallPillPanelController { [weak self] in
+        self?.statusItem?.button?.window?.frame
+    }
+
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
     private var animationTimer: Timer?
@@ -24,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
             takeSnapshot(to: basicPath, hasAdb: false)
             takeSnapshot(to: outPath, hasAdb: true)
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
+            takeCallPillSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         let app = NSApplication.shared
@@ -60,7 +69,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.makeKeyAndOrderFront(nil)
 
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        capture(window, fallback: hostingView, to: path)
+    }
 
+    /// Renders both call pill states over a wallpaper for design review.
+    private static func takeCallPillSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        let view = CallPillShowcase(
+            ringing: PhoneCallState(
+                state: "ringing",
+                name: "Aarav Mehta",
+                number: "+91 98765 43210",
+                contactHash: "preview",
+                notifKey: nil
+            ),
+            active: PhoneCallState(
+                state: "active",
+                name: "Aarav Mehta",
+                number: "+91 98765 43210",
+                contactHash: "preview",
+                notifKey: nil
+            )
+        )
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 520, height: 300)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .black
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.9))
+        capture(window, fallback: hostingView, to: path)
+    }
+
+    private static func capture(_ window: NSWindow, fallback: NSView, to path: String) {
         if let windowNumber = CGWindowID(exactly: window.windowNumber),
            let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowNumber, [.boundsIgnoreFraming, .bestResolution]) {
             let bitmap = NSBitmapImageRep(cgImage: cgImage)
@@ -71,16 +124,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
 
-        guard let bitmap = hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds) else {
+        guard let bitmap = fallback.bitmapImageRepForCachingDisplay(in: fallback.bounds) else {
             window.orderOut(nil)
             return
         }
-        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else {
-            window.orderOut(nil)
-            return
+        fallback.cacheDisplay(in: fallback.bounds, to: bitmap)
+        if let png = bitmap.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: path))
         }
-        try? png.write(to: URL(fileURLWithPath: path))
         window.orderOut(nil)
     }
 
@@ -95,7 +146,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.statusItem = item
 
         observeMenuIcon()
+        observeActiveCall()
         setupDistributedNotifications()
+
+        // TODO: Remove the `--demo-call` launch hook with the rest of the mock.
+        if CommandLine.arguments.contains("--demo-call") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.model.startDemoCall()
+            }
+        }
     }
 
     private func setupDistributedNotifications() {
@@ -108,6 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
             self?.model.refreshClipboard()
+        }
+        // TODO: Remove demo-call distributed notifications with the rest of the mock.
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.ring"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.startDemoCall()
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.accept"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.respondToCall("accept")
+        }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.end"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.respondToCall("reject")
         }
     }
 
@@ -134,6 +203,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self?.observeMenuIcon()
             }
         }
+    }
+
+    /// The call pill follows `activeCall` through ringing → answered → ended.
+    private func observeActiveCall() {
+        withObservationTracking {
+            _ = model.activeCall
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.observeActiveCall()
+                self?.refreshCallPill()
+            }
+        }
+    }
+
+    private func refreshCallPill() {
+        guard let call = model.activeCall, call.state != "ended" else {
+            callPill.hide()
+            return
+        }
+        // The pill is the only call UI; the popover never opens during a call.
+        if popover?.isShown == true {
+            popover?.performClose(nil)
+            return
+        }
+        callPill.show(
+            call: call,
+            onAccept: { [weak self] in self?.model.respondToCall("accept") },
+            onDecline: { [weak self] in self?.model.respondToCall("reject") },
+            loadAvatar: { [weak self] hash in
+                guard let self else { return nil }
+                return await self.model.loadCallAvatar(hash: hash)
+            }
+        )
     }
 
     /// Menu bar treatment:
@@ -251,6 +353,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
+        // During a call the menu bar item surfaces the pill itself; there is no
+        // popover background behind it.
+        if model.activeCall != nil {
+            refreshCallPill()
+            return
+        }
         if let popover = self.popover, popover.isShown {
             closePopover()
             return
@@ -271,6 +379,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
 
         self.popover = popover
+        // The popover shows the same pill during a call, so the floating panel
+        // steps aside instead of duplicating it.
+        callPill.hide()
         if model.selectedTab == .alerts {
             model.clearMenuBarAlerts()
         }
@@ -289,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         popover?.contentViewController = nil
         popover = nil
+        refreshCallPill()
     }
 }
 

@@ -60,7 +60,7 @@ struct NotifEntry: Identifiable, Codable, Equatable {
 }
 
 struct PhoneCallState: Equatable {
-    let state: String // "ringing" | "active" | "ended"
+    var state: String // "ringing" | "active" | "ended"
     let name: String
     let number: String?
     let contactHash: String?
@@ -106,19 +106,15 @@ final class NotificationForwarder {
 
     static let replyCategoryId = "ADBBLE_PHONE_REPLY_CATEGORY"
     static let genericCategoryId = "ADBBLE_PHONE_GENERIC_CATEGORY"
-    static let callCategoryId = "ADBBLE_PHONE_CALL_CATEGORY"
 
     static let replyActionId = "ADBBLE_NOTIF_REPLY"
     static let markReadActionId = "ADBBLE_NOTIF_MARK_READ"
     static let dismissActionId = "ADBBLE_NOTIF_DISMISS"
-    static let callAcceptActionId = "ADBBLE_CALL_ACCEPT"
-    static let callRejectActionId = "ADBBLE_CALL_REJECT"
 
     // Callbacks wired by AppModel
     var onReplyAction: ((_ notifKey: String, _ text: String) -> Void)?
     var onMarkReadAction: ((_ notifKey: String) -> Void)?
     var onDismissAction: ((_ notifKey: String) -> Void)?
-    var onCallAction: ((_ action: String) -> Void)?
 
     private var quietQueue: [(entry: NotifEntry, sound: NotifSound)] = []
 
@@ -162,37 +158,12 @@ final class NotificationForwarder {
             options: []
         )
 
-        let acceptCall = UNNotificationAction(
-            identifier: callAcceptActionId,
-            title: "Accept",
-            options: [.foreground]
-        )
-        let rejectCall = UNNotificationAction(
-            identifier: callRejectActionId,
-            title: "Reject",
-            options: [.destructive]
-        )
-        let callCat = UNNotificationCategory(
-            identifier: callCategoryId,
-            actions: [acceptCall, rejectCall],
-            intentIdentifiers: [],
-            options: []
-        )
-        return [replyCat, genericCat, callCat]
+        return [replyCat, genericCat]
     }
 
     func handleNotificationResponse(_ response: UNNotificationResponse) -> Bool {
         let info = response.notification.request.content.userInfo
         guard let kind = info["adbbleNotifKind"] as? String else { return false }
-
-        if kind == "call" {
-            if response.actionIdentifier == Self.callAcceptActionId {
-                onCallAction?("accept")
-            } else if response.actionIdentifier == Self.callRejectActionId {
-                onCallAction?("reject")
-            }
-            return true
-        }
 
         guard kind == "phoneNotif", let nk = info["notifKey"] as? String else { return true }
         switch response.actionIdentifier {
@@ -282,43 +253,6 @@ final class NotificationForwarder {
 
     func removeDelivered(notifKey: String) {
         center?.removeDeliveredNotifications(withIdentifiers: [Self.identifier(for: notifKey)])
-    }
-
-    func showCallAlert(
-        _ call: PhoneCallState,
-        endpoint: Endpoint?,
-        httpPort: Int,
-        l2capFetcher: ((String) async -> Data?)?
-    ) {
-        guard let center else { return }
-        if call.state == "ended" {
-            center.removeDeliveredNotifications(withIdentifiers: ["adbble-phone-call"])
-            return
-        }
-        Task {
-            var attachments: [UNNotificationAttachment] = []
-            if let ch = call.contactHash,
-               let url = await IconCache.shared.ensureContactPhoto(
-                   hash: ch, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
-               ),
-               let att = makeTempAttachment(from: url, id: "caller") {
-                attachments.append(att)
-            }
-            let finalAttachments = attachments
-            await MainActor.run {
-                let content = UNMutableNotificationContent()
-                content.title = call.state == "ringing" ? "Incoming Call" : "Ongoing Call"
-                content.subtitle = call.name
-                content.body = call.number ?? "Tap Accept or Reject"
-                content.categoryIdentifier = Self.callCategoryId
-                content.sound = call.state == "ringing" ? UNNotificationSound.defaultCritical : nil
-                content.interruptionLevel = .timeSensitive
-                content.attachments = finalAttachments
-                content.userInfo = ["adbbleNotifKind": "call"]
-                let req = UNNotificationRequest(identifier: "adbble-phone-call", content: content, trigger: nil)
-                center.add(req, withCompletionHandler: nil)
-            }
-        }
     }
 
     func showLowBatteryAlert(pct: Int) {

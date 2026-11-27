@@ -33,6 +33,16 @@ struct MenuBarView: View {
     private var activeTab: AppTab { displayedTab }
 
     var body: some View {
+        menuContent
+            .padding(14)
+            .frame(width: 360)
+            .onAppear {
+                startSwipeMonitor()
+            }
+            .onDisappear { stopSwipeMonitor() }
+    }
+
+    private var menuContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
@@ -71,12 +81,6 @@ struct MenuBarView: View {
                     }
                 }
         }
-        .padding(14)
-        .frame(width: 360)
-        .onAppear {
-            startSwipeMonitor()
-        }
-        .onDisappear { stopSwipeMonitor() }
     }
 
     // MARK: - Header
