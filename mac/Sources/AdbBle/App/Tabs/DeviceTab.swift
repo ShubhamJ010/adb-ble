@@ -72,68 +72,83 @@ extension MenuBarView {
 
     /// Full trying/error state while Bluetooth is not linked. The menu bar
     /// strip stays compact; this card owns the action on the Device tab.
+    @ViewBuilder
     private var linkStateCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
-                LiquidGlassCircleSymbolBadge(
-                    systemImage: linkIcon,
+        if isRetrying, model.errorText == nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                ReconnectingStatusCard(
+                    countdown: linkProgressText(at: context.date),
                     tint: linkTint,
-                    size: 36,
-                    symbolSize: 15,
-                    tintOpacity: 0.26,
-                    isPulsing: linkIsTrying,
-                    trigger: linkIcon
+                    action: runLinkAction
                 )
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    LiquidGlassCircleSymbolBadge(
+                        systemImage: linkIcon,
+                        tint: linkTint,
+                        size: 36,
+                        symbolSize: 15,
+                        tintOpacity: 0.26,
+                        isPulsing: linkIsTrying,
+                        trigger: linkIcon
+                    )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(linkTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Text(linkDetail)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(linkTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(linkDetail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    if linkIsTrying {
-                        HStack(spacing: 6) {
-                            LoadingRing(tint: linkTint)
-                            if isRetrying && !model.isProbing {
-                                TimelineView(.periodic(from: .now, by: 1)) { context in
-                                    progressText(at: context.date)
+                        if linkIsTrying {
+                            HStack(spacing: 6) {
+                                LoadingRing(tint: linkTint)
+                                if isRetrying && !model.isProbing {
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                                        progressText(at: context.date)
+                                    }
+                                } else {
+                                    progressText(at: Date())
                                 }
-                            } else {
-                                progressText(at: Date())
                             }
+                            .padding(.top, 3)
                         }
-                        .padding(.top, 3)
                     }
+
+                    Spacer(minLength: 0)
                 }
 
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                if !model.bluetoothOK {
-                    Button {
-                        openBluetoothSettings()
-                    } label: {
-                        linkButtonLabel("Settings", systemImage: "gearshape")
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if !model.bluetoothOK {
+                        Button {
+                            openBluetoothSettings()
+                        } label: {
+                            linkButtonLabel("Settings", systemImage: "gearshape")
+                        }
+                        .buttonStyle(LinkActionButtonStyle(prominent: false))
                     }
-                    .buttonStyle(LinkActionButtonStyle(prominent: false))
-                }
-                if let title = linkActionTitle {
-                    Button {
-                        runLinkAction()
-                    } label: {
-                        linkButtonLabel(title, systemImage: linkActionIcon)
+                    if let title = linkActionTitle {
+                        if title == "Retry now" || title == "Try again" {
+                            LinkRetryButton(title: title, action: runLinkAction)
+                        } else {
+                            Button {
+                                runLinkAction()
+                            } label: {
+                                linkButtonLabel(title, systemImage: linkActionIcon)
+                            }
+                            .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                        }
                     }
-                    .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
                 }
             }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var linkIsTrying: Bool {
@@ -577,6 +592,114 @@ private struct LinkActionButtonStyle: ButtonStyle {
                 lineWidth: 0.75
             )
         }
+    }
+}
+
+private struct ReconnectingStatusCard: View {
+    let countdown: String
+    let tint: Color
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isGliding = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Reconnecting")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(countdown)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+
+                Spacer(minLength: 8)
+
+                LinkRetryButton(title: "Retry now", action: action)
+            }
+
+            progressGlow
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            isGliding = !reduceMotion
+        }
+        .onChange(of: reduceMotion) { _, isReduced in
+            var transaction = Transaction()
+            transaction.disablesAnimations = isReduced
+            withTransaction(transaction) {
+                isGliding = !isReduced
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var progressGlow: some View {
+        if reduceMotion {
+            Capsule()
+                .fill(tint.opacity(0.32))
+                .frame(height: 3)
+                .accessibilityHidden(true)
+        } else {
+            GeometryReader { proxy in
+                let glowWidth = max(36, proxy.size.width * 0.34)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    .clear,
+                                    tint.opacity(0.24),
+                                    tint.opacity(0.8),
+                                    .white.opacity(0.9),
+                                    tint.opacity(0.8),
+                                    tint.opacity(0.24),
+                                    .clear
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: glowWidth)
+                        .blur(radius: 2)
+                        .offset(x: isGliding ? proxy.size.width : -glowWidth)
+                        .animation(
+                            .linear(duration: 1.65).repeatForever(autoreverses: false),
+                            value: isGliding
+                        )
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: 3)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct LinkRetryButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.clockwise")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .liquidGlass(tint: .blue, tintOpacity: 0.24, interactive: true, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 

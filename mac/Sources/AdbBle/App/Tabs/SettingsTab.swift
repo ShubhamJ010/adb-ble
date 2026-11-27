@@ -42,22 +42,6 @@ extension MenuBarView {
                         .labelsHidden()
                         .controlSize(.small)
                 }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Probe Timeout",
-                    tooltip: "Duration in seconds the Mac broadcasts and listens for the phone's beacon before timing out."
-                ) {
-                    Stepper(value: $model.timeout, in: 2...15, step: 1) {
-                        Text("\(Int(model.timeout))s")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    .controlSize(.small)
-                    .fixedSize()
-                }
             }
         }
     }
@@ -186,7 +170,7 @@ extension MenuBarView {
                                 .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
                         }
-                        .controlSize(.small)
+                        .controlSize(.regular)
                     }
 
                     SettingDivider()

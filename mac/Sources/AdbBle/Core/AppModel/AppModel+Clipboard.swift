@@ -143,6 +143,7 @@ extension AppModel {
         isPhoneScreenOn = on
         if on && !wasOn {
             flushHeldPhoneClip()
+            flushHeldAdbConnect()
         }
     }
 

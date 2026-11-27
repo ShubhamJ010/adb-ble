@@ -109,6 +109,7 @@ struct AdbButton: View {
     private var stateText: String {
         if model.isAdbConnected { return "Device connected" }
         if model.isAdbConnecting { return "Connecting…" }
+        if model.isAdbHeldForScreenOn { return "Waiting for phone screen" }
         if case .active = model.adbState { return "Listening" }
         if case .ready = model.adbState { return "Ready" }
         return "Disconnected"

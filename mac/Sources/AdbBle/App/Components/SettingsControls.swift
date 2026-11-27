@@ -55,7 +55,7 @@ struct SettingRow<Control: View>: View {
                         .lineLimit(1)
 
                     if let tooltip, !tooltip.isEmpty {
-                        HelpTooltip(tooltip: tooltip)
+                        HelpTooltip(tooltip: tooltip, title: title)
                     }
                 }
 
@@ -74,7 +74,6 @@ struct SettingRow<Control: View>: View {
         }
         .frame(minHeight: 44)
         .padding(.vertical, 5)
-        .help(tooltip ?? "")
     }
 }
 

@@ -630,7 +630,6 @@ final class BleHandshake: NSObject {
                     guard let self else { return }
                     if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
                         let op = self.pendingAdbPortQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout requesting ADB port")
                         op.completion(.failure(BleError.timeout("requesting ADB port from phone")))
                     }
                 }

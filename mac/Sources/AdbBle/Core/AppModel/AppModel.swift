@@ -204,6 +204,8 @@ final class AppModel {
 
     /// Newest Mac clip waiting for the phone screen to wake. One slot only.
     var heldPhoneClip: HeldPhoneClip?
+    /// An ADB connect request waiting for the phone screen to wake.
+    var isAdbHeldForScreenOn = false
 
     /// True while Mac→phone clipboard must stay local (gate on, screen off).
     var isPhoneClipHeldNow: Bool {
@@ -735,6 +737,7 @@ final class AppModel {
     func enableAdb(allowAdbRecovery: Bool = true) {
         guard !isAdbConnecting else { return }
         isAdbConnecting = true
+        isAdbHeldForScreenOn = false
         errorText = nil
         appendLog("requesting ADB from phone…")
 
@@ -755,6 +758,19 @@ final class AppModel {
                 self.adbConnect(allowRecovery: allowAdbRecovery)
             case .failure(let err):
                 self.isAdbConnecting = false
+                let isSetupError: Bool
+                switch self.adbState {
+                case .noWifi, .noShizukuApp, .shizukuStopped, .shizukuNoPermission:
+                    isSetupError = true
+                default:
+                    isSetupError = false
+                }
+                if !self.isPhoneScreenOn && self.isGattConnected && !isSetupError {
+                    self.isAdbHeldForScreenOn = true
+                    self.errorText = nil
+                    self.appendLog("adb waiting · phone screen off")
+                    return
+                }
                 self.errorText = err.localizedDescription
                 self.appendLog("adb request failed · \(err.localizedDescription)")
             }
