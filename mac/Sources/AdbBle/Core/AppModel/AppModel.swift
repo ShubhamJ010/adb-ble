@@ -229,8 +229,6 @@ final class AppModel {
     var phoneL2capPsm = 0
     var phoneDndFilter = 1
     var activeCall: PhoneCallState?
-    /// TODO: Remove this mock flag with the developer "Test Call Pill" button.
-    var isDemoCall = false
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0

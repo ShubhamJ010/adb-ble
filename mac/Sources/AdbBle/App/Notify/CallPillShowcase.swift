@@ -42,7 +42,17 @@ struct CallPillShowcase: View {
            let image = NSImage(contentsOf: url) {
             return image
         }
-        return NSImage(contentsOfFile: "/System/Library/Desktop Pictures/iMac Blue.heic")
+        let fallbacks = [
+            "/System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/Sonoma Horizon.heic",
+            "/System/Library/Desktop Pictures/.thumbnails/Big Sur Horizon.heic",
+            "/System/Library/Desktop Pictures/iMac Blue.heic"
+        ]
+        for path in fallbacks {
+            if let image = NSImage(contentsOfFile: path) {
+                return image
+            }
+        }
+        return nil
     }()
 
     private func stateRow(_ caption: String, _ call: PhoneCallState) -> some View {

@@ -14,7 +14,8 @@ final class CallPillPanelController {
     private let gap: CGFloat = 6
     /// Extra vertical/horizontal room for the entrance slide & hover glow.
     private let bleed: CGFloat = 14
-    private var pendingWorkItem: DispatchWorkItem?
+    private var pendingHideWork: DispatchWorkItem?
+    private var pendingPresentWork: DispatchWorkItem?
 
     init(anchor: @escaping () -> NSRect?) {
         self.anchor = anchor
@@ -24,8 +25,9 @@ final class CallPillPanelController {
         let pillModel = CallPillModel(call: initialCall, isPresented: false)
         self.pillModel = pillModel
 
+        let canvas = CallPillView.size(isRinging: true)
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 256, height: 60),
+            contentRect: NSRect(x: 0, y: 0, width: canvas.width + bleed * 2, height: canvas.height + bleed * 2),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -55,8 +57,14 @@ final class CallPillPanelController {
         onDecline: @escaping () -> Void,
         loadAvatar: @escaping (String) async -> NSImage?
     ) {
-        pendingWorkItem?.cancel()
-        pendingWorkItem = nil
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        pendingPresentWork?.cancel()
+        pendingPresentWork = nil
+
+        if panel.contentView !== hosting {
+            panel.contentView = hosting
+        }
 
         let wasVisible = panel.isVisible && pillModel.isPresented
         pillModel.loadAvatar = loadAvatar
@@ -80,27 +88,52 @@ final class CallPillPanelController {
             panel.setFrame(target, display: true)
             panel.orderFrontRegardless()
 
-            DispatchQueue.main.async { [weak self] in
+            let present = DispatchWorkItem { [weak self] in
                 self?.pillModel.isPresented = true
             }
+            pendingPresentWork = present
+            DispatchQueue.main.async(execute: present)
         } else {
             pillModel.call = call
-            panel.setFrame(target, display: false)
+            if panel.frame != target {
+                panel.setFrame(target, display: false)
+            }
             panel.orderFrontRegardless()
         }
     }
 
-    func hide() {
-        pendingWorkItem?.cancel()
-        pendingWorkItem = nil
-        guard panel.isVisible else { return }
+    func hide(completion: (() -> Void)? = nil) {
+        pendingPresentWork?.cancel()
+        pendingPresentWork = nil
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+
+        guard panel.isVisible else {
+            tearDown()
+            completion?()
+            return
+        }
 
         pillModel.isPresented = false
         let work = DispatchWorkItem { [weak self] in
-            self?.panel.orderOut(nil)
+            self?.tearDown()
+            completion?()
         }
-        pendingWorkItem = work
+        pendingHideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+    }
+
+    private func tearDown() {
+        pendingPresentWork?.cancel()
+        pendingPresentWork = nil
+        pendingHideWork?.cancel()
+        pendingHideWork = nil
+        pillModel.loadAvatar = nil
+        pillModel.onAccept = {}
+        pillModel.onDecline = {}
+        panel.orderOut(nil)
+        panel.contentView = nil
+        panel.close()
     }
 
     // MARK: - Placement
@@ -120,7 +153,7 @@ final class CallPillPanelController {
         let visible = screen?.visibleFrame ?? fallback
 
         let pillLeft = min(
-            max(anchor.midX + 30 - visibleWidth / 2, visible.minX + 8),
+            max(anchor.midX + 25 - visibleWidth / 2, visible.minX + 8),
             visible.maxX - visibleWidth - 8
         )
         let origin = NSPoint(

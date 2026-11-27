@@ -10,10 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
 
-    /// Floating Liquid Glass call pill that replaces the macOS call banner.
-    private lazy var callPill = CallPillPanelController { [weak self] in
-        self?.statusItem?.button?.window?.frame
-    }
+    /// Floating Liquid Glass call pill, allocated only while a call is active.
+    private var callPill: CallPillPanelController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -148,13 +146,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeMenuIcon()
         observeActiveCall()
         setupDistributedNotifications()
-
-        // TODO: Remove the `--demo-call` launch hook with the rest of the mock.
-        if CommandLine.arguments.contains("--demo-call") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                self?.model.startDemoCall()
-            }
-        }
     }
 
     private func setupDistributedNotifications() {
@@ -167,16 +158,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
             self?.model.refreshClipboard()
-        }
-        // TODO: Remove demo-call distributed notifications with the rest of the mock.
-        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.ring"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.startDemoCall()
-        }
-        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.accept"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.respondToCall("accept")
-        }
-        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.demo.end"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.respondToCall("reject")
         }
     }
 
@@ -219,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func refreshCallPill() {
         guard let call = model.activeCall, call.state != "ended" else {
-            callPill.hide()
+            dismissCallPill()
             return
         }
         // The pill is the only call UI; the popover never opens during a call.
@@ -227,7 +208,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover?.performClose(nil)
             return
         }
-        callPill.show(
+        let controller = callPill ?? CallPillPanelController { [weak self] in
+            self?.statusItem?.button?.window?.frame
+        }
+        callPill = controller
+        controller.show(
             call: call,
             onAccept: { [weak self] in self?.model.respondToCall("accept") },
             onDecline: { [weak self] in self?.model.respondToCall("reject") },
@@ -236,6 +221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return await self.model.loadCallAvatar(hash: hash)
             }
         )
+    }
+
+    private func dismissCallPill() {
+        callPill?.hide { [weak self] in
+            self?.callPill = nil
+        }
     }
 
     /// Menu bar treatment:
@@ -355,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func togglePopover(_ sender: AnyObject?) {
         // During a call the menu bar item surfaces the pill itself; there is no
         // popover background behind it.
-        if model.activeCall != nil {
+        if let call = model.activeCall, call.state != "ended" {
             refreshCallPill()
             return
         }
@@ -379,9 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
 
         self.popover = popover
-        // The popover shows the same pill during a call, so the floating panel
-        // steps aside instead of duplicating it.
-        callPill.hide()
+        dismissCallPill()
         if model.selectedTab == .alerts {
             model.clearMenuBarAlerts()
         }

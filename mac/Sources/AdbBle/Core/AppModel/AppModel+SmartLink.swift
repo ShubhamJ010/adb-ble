@@ -233,6 +233,7 @@ extension AppModel {
             }
         } else {
             isPhoneScreenOn = false
+            activeCall = nil
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
             resetTelemetry()

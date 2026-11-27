@@ -17,7 +17,7 @@ private enum CallPillMetrics {
 
 /// Observable wrapper so `CallPillPanelController` can update the call state
 /// in place without recreating `NSHostingView.rootView`, preserving SwiftUI's
-/// `@Namespace` and morphing animation across `ringing` → `active`.
+/// morphing animation across `ringing` → `active`.
 @Observable
 final class CallPillModel {
     var call: PhoneCallState
@@ -51,6 +51,12 @@ struct CallPillView: View {
     var avatar: NSImage? = nil
 
     @State private var loadedAvatar: NSImage?
+    @State private var sampledAvatarColor: Color?
+    @State private var hoveredTarget: HoverTarget?
+
+    private enum HoverTarget: Equatable {
+        case avatar, accept, decline
+    }
 
     private var call: PhoneCallState { model.call }
     private var isRinging: Bool { call.state == "ringing" }
@@ -89,7 +95,7 @@ struct CallPillView: View {
     }
 
     var body: some View {
-        pillBody
+        pillShell
             .frame(width: CallPillMetrics.ringingWidth, height: CallPillMetrics.height, alignment: .center)
             .scaleEffect(model.isPresented ? 1.0 : 0.86, anchor: .top)
             .offset(y: model.isPresented ? 0 : -10)
@@ -97,19 +103,16 @@ struct CallPillView: View {
             .animation(.spring(duration: 0.32, bounce: 0.08), value: model.isPresented)
             .animation(.spring(duration: 0.34, bounce: 0.05), value: isRinging)
             .task(id: call.contactHash) { await loadAvatarIfNeeded() }
+            .onChange(of: displayedAvatar, initial: true) { _, newImage in
+                sampledAvatarColor = newImage?.dominantBleedColor
+            }
+            .onChange(of: isRinging) { _, ringing in
+                if !ringing && hoveredTarget == .accept {
+                    hoveredTarget = nil
+                }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(isRinging ? "Incoming call from \(call.name)" : "Call with \(call.name)")
-    }
-
-    @ViewBuilder
-    private var pillBody: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: CallPillMetrics.buttonGap) {
-                pillShell
-            }
-        } else {
-            pillShell
-        }
     }
 
     private var pillShell: some View {
@@ -127,41 +130,57 @@ struct CallPillView: View {
             .contentShape(shape)
     }
 
-    /// Soft ambient color bleed inside the capsule; each radial gradient's
-    /// diameter (64pt) is larger than 2 * endRadius (32pt) so it never clips
-    /// against its own frame.
+    /// Soft ambient color bleed inside the capsule when hovering the avatar or
+    /// action buttons; each radial gradient's diameter (64pt) matches its frame
+    /// and sits inside `clipShape(shape)` so it never clips harshly.
     private var colorBleedLayer: some View {
-        HStack(spacing: 0) {
-            RadialGradient(
-                colors: [Color.white.opacity(0.08), .clear],
-                center: .center,
-                startRadius: 0,
-                endRadius: 32
-            )
-            .frame(width: 64, height: 64)
-            .offset(x: -8)
+        ZStack {
+            HStack(spacing: 0) {
+                RadialGradient(
+                    colors: [avatarBleedColor.opacity(0.28), .clear],
+                    center: .center,
+                    startRadius: 0,
+                    endRadius: 32
+                )
+                .frame(width: 64, height: 64)
+                .offset(x: -8)
+                .opacity(hoveredTarget == .avatar ? 1 : 0)
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
 
-            RadialGradient(
-                colors: [Color(nsColor: .systemGreen).opacity(0.16), .clear],
-                center: .center,
-                startRadius: 0,
-                endRadius: 28
-            )
-            .frame(width: 56, height: 56)
-            .opacity(isRinging ? 1 : 0)
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
 
-            RadialGradient(
-                colors: [Color(nsColor: .systemRed).opacity(0.16), .clear],
-                center: .center,
-                startRadius: 0,
-                endRadius: 28
-            )
-            .frame(width: 56, height: 56)
-            .offset(x: 4)
+                ZStack(alignment: .trailing) {
+                    RadialGradient(
+                        colors: [Color(nsColor: .systemGreen).opacity(0.32), .clear],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 32
+                    )
+                    .frame(width: 64, height: 64)
+                    .offset(x: -(CallPillMetrics.button + CallPillMetrics.buttonGap - 8))
+                    .opacity(isRinging && hoveredTarget == .accept ? 1 : 0)
+
+                    RadialGradient(
+                        colors: [Color(nsColor: .systemRed).opacity(0.32), .clear],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: 32
+                    )
+                    .frame(width: 64, height: 64)
+                    .offset(x: 8)
+                    .opacity(hoveredTarget == .decline ? 1 : 0)
+                }
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: hoveredTarget)
         .allowsHitTesting(false)
+    }
+
+    private var avatarBleedColor: Color {
+        sampledAvatarColor ?? .white
     }
 
     private var pillRow: some View {
@@ -171,14 +190,14 @@ struct CallPillView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(call.name)
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Text(call.number ?? "Incoming call")
                     .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .foregroundStyle(.white)
             .frame(width: CallPillMetrics.textWidth, alignment: .leading)
             .padding(.leading, CallPillMetrics.gap)
             .frame(width: isRinging ? CallPillMetrics.textWidth + CallPillMetrics.gap : 0, alignment: .leading)
@@ -188,17 +207,33 @@ struct CallPillView: View {
             Spacer(minLength: 0)
 
             // Keep the green button at its true 32x32 size so its circular
-            // glassEffect never squishes; slide/fade it out as the pill narrows.
+            // shape never squishes; slide/fade it out as the pill narrows.
             ZStack(alignment: .trailing) {
-                CallPillAction(kind: .accept, action: model.onAccept)
-                    .opacity(isRinging ? 1 : 0)
-                    .allowsHitTesting(isRinging)
-                    .padding(.trailing, CallPillMetrics.buttonGap)
+                CallPillAction(
+                    kind: .accept,
+                    action: model.onAccept,
+                    onHoverChanged: { updateHover(.accept, $0) }
+                )
+                .opacity(isRinging ? 1 : 0)
+                .allowsHitTesting(isRinging)
+                .padding(.trailing, CallPillMetrics.buttonGap)
             }
             .frame(width: isRinging ? CallPillMetrics.button + CallPillMetrics.buttonGap : 0, alignment: .trailing)
             .clipped()
 
-            CallPillAction(kind: isRinging ? .decline : .end, action: model.onDecline)
+            CallPillAction(
+                kind: isRinging ? .decline : .end,
+                action: model.onDecline,
+                onHoverChanged: { updateHover(.decline, $0) }
+            )
+        }
+    }
+
+    private func updateHover(_ target: HoverTarget, _ isHovered: Bool) {
+        if isHovered {
+            hoveredTarget = target
+        } else if hoveredTarget == target {
+            hoveredTarget = nil
         }
     }
 
@@ -207,7 +242,8 @@ struct CallPillView: View {
     private var avatarView: some View {
         CallPillAvatarGem(
             image: displayedAvatar,
-            initials: initials
+            initials: initials,
+            onHoverChanged: { updateHover(.avatar, $0) }
         )
     }
 
@@ -223,12 +259,19 @@ struct CallPillView: View {
     // MARK: - Avatar loading
 
     private func loadAvatarIfNeeded() async {
-        guard avatar == nil, let hash = call.contactHash else { return }
+        guard avatar == nil else { return }
+        guard let hash = call.contactHash, !hash.isEmpty else {
+            loadedAvatar = nil
+            return
+        }
         if let cached = IconCache.shared.cachedContactImage(for: hash) {
             loadedAvatar = cached
             return
         }
-        loadedAvatar = await model.loadAvatar?(hash)
+        loadedAvatar = nil
+        let fetched = await model.loadAvatar?(hash)
+        guard !Task.isCancelled, call.contactHash == hash else { return }
+        loadedAvatar = fetched
     }
 }
 
@@ -237,6 +280,7 @@ struct CallPillView: View {
 private struct CallPillAvatarGem: View {
     let image: NSImage?
     let initials: String
+    var onHoverChanged: (Bool) -> Void = { _ in }
 
     @State private var isHovered = false
 
@@ -246,30 +290,51 @@ private struct CallPillAvatarGem: View {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
-                    .opacity(0.76)
             } else {
                 Circle()
-                    .fill(Color.white.opacity(isHovered ? 0.18 : 0.14))
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(isHovered ? 0.22 : 0.15),
+                                Color.white.opacity(isHovered ? 0.08 : 0.04)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
 
                 if initials.isEmpty {
                     Image(systemName: "person.fill")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 } else {
                     Text(initials)
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                 }
             }
         }
         .frame(width: CallPillMetrics.avatar, height: CallPillMetrics.avatar)
         .clipShape(Circle())
         .overlay(
-            Circle().strokeBorder(Color.white.opacity(isHovered ? 0.42 : 0.28), lineWidth: 0.5)
+            Circle().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isHovered ? 0.42 : 0.28),
+                        Color.white.opacity(0.04),
+                        Color.white.opacity(isHovered ? 0.18 : 0.10)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.5
+            )
         )
-        .modifier(CallPillAvatarGlass())
         .animation(.easeOut(duration: 0.16), value: isHovered)
-        .onHover { isHovered = $0 }
+        .onHover { hovering in
+            isHovered = hovering
+            onHoverChanged(hovering)
+        }
     }
 }
 
@@ -282,25 +347,11 @@ private struct CallPillGlass: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
             content
-                .glassEffect(.regular, in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .glassEffect(.clear, in: shape)
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
                 .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
-        }
-    }
-}
-
-private struct CallPillAvatarGlass: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.clear, in: .circle)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Circle())
         }
     }
 }
@@ -312,6 +363,7 @@ private struct CallPillAction: View {
 
     let kind: Kind
     let action: () -> Void
+    var onHoverChanged: (Bool) -> Void = { _ in }
 
     @State private var isHovered = false
 
@@ -335,41 +387,58 @@ private struct CallPillAction: View {
     }
 
     var body: some View {
-        if #available(macOS 26.0, *) {
-            Button(action: action) {
-                gemBody
-            }
-            .buttonStyle(.plain)
-            .animation(.easeOut(duration: 0.16), value: isHovered)
-            .onHover { isHovered = $0 }
-            .glassEffect(.clear.interactive(), in: .circle)
-            .help(label)
-            .accessibilityLabel(label)
-        } else {
-            Button(action: action) {
-                gemBody
-            }
-            .buttonStyle(CallPillPressStyle())
-            .animation(.easeOut(duration: 0.16), value: isHovered)
-            .onHover { isHovered = $0 }
-            .help(label)
-            .accessibilityLabel(label)
+        Button(action: action) {
+            gemBody
         }
+        .buttonStyle(CallPillPressStyle())
+        .animation(.easeOut(duration: 0.16), value: isHovered)
+        .onHover { hovering in
+            isHovered = hovering
+            onHoverChanged(hovering)
+        }
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private var gemBody: some View {
         ZStack {
             Circle()
-                .fill(tint.opacity(isHovered ? 0.92 : 0.85))
+                .fill(tint.opacity(0.84))
+
+            // Subtle top specular glass catchlight without shifting the button's color shade
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isHovered ? 0.22 : 0.14),
+                            Color.white.opacity(0.02),
+                            .clear
+                        ],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
 
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.16), radius: 1.5, y: 0.5)
         }
         .frame(width: CallPillMetrics.button, height: CallPillMetrics.button)
         .clipShape(Circle())
         .overlay(
-            Circle().strokeBorder(Color.white.opacity(isHovered ? 0.42 : 0.26), lineWidth: 0.5)
+            Circle().strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(isHovered ? 0.48 : 0.32),
+                        Color.white.opacity(0.08),
+                        Color.white.opacity(isHovered ? 0.24 : 0.14)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.5
+            )
         )
         .contentShape(Circle())
     }
@@ -380,5 +449,45 @@ private struct CallPillPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+private extension NSImage {
+    /// Samples an average color from the avatar for hover color bleed.
+    var dominantBleedColor: Color? {
+        guard let cgImage = cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        context.interpolationQuality = .medium
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let alpha = CGFloat(pixel[3]) / 255.0
+        guard alpha > 0.05 else { return nil }
+        let r = min(1.0, CGFloat(pixel[0]) / 255.0 / alpha)
+        let g = min(1.0, CGFloat(pixel[1]) / 255.0 / alpha)
+        let b = min(1.0, CGFloat(pixel[2]) / 255.0 / alpha)
+        // Lift dark avatars slightly so the glass bleed stays visible without muddying.
+        let peak = max(r, g, b)
+        let lift = peak > 0.05 && peak < 0.55 ? (0.55 / peak) : 1.0
+        return Color(
+            nsColor: NSColor(
+                srgbRed: min(1.0, r * lift),
+                green: min(1.0, g * lift),
+                blue: min(1.0, b * lift),
+                alpha: 1.0
+            )
+        )
     }
 }

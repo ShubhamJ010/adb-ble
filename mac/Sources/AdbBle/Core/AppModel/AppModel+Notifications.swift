@@ -32,6 +32,7 @@ extension AppModel {
             ClipboardNotifier.shared.requestAuthorization()
             syncPhoneNotifSettings()
         } else {
+            activeCall = nil
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
         }
@@ -210,33 +211,17 @@ extension AppModel {
     }
 
     func respondToCall(_ action: String) {
-        // TODO: Remove the demo short-circuit with the developer test button.
-        if !isDemoCall {
-            ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
-        }
+        guard activeCall != nil else { return }
+        ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
         switch action {
         case "accept":
             // Switch the pill immediately; the phone confirms with "active".
             activeCall?.state = "active"
         case "reject":
             activeCall = nil
-            isDemoCall = false
         default:
             break
         }
-    }
-
-    // TODO: Remove `startDemoCall` and the Settings developer section once the
-    // call pill has been verified against a real phone.
-    func startDemoCall() {
-        isDemoCall = true
-        activeCall = PhoneCallState(
-            state: "ringing",
-            name: "Aarav Mehta",
-            number: "+91 98765 43210",
-            contactHash: nil,
-            notifKey: "demo-call"
-        )
     }
 
     func sendMediaCommand(_ cmd: String) {
@@ -400,13 +385,18 @@ extension AppModel {
 
     func handlePhoneCallState(_ dict: [String: Any]) {
         guard isNotifForwardEnabled, let state = dict["state"] as? String else { return }
+        guard state != "ended" else {
+            activeCall = nil
+            return
+        }
         let name = (dict["name"] as? String) ?? "Incoming Call"
         let number = dict["number"] as? String
         let contactHash = dict["ch"] as? String
         let nk = dict["nk"] as? String
         let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
-        isDemoCall = false
-        activeCall = state == "ended" ? nil : call
+        if activeCall != call {
+            activeCall = call
+        }
     }
 
     /// Contact photo for the call pill, fetched on demand when the cache misses.
