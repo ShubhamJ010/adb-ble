@@ -30,18 +30,13 @@ struct ClipGlassButton: View {
 struct GlassSurface: ViewModifier {
     let tint: Color
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.regular.tint(tint.opacity(0.16)).interactive(), in: shape)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(tint.opacity(0.22), lineWidth: 1))
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
-        }
+        content.liquidGlass(
+            tint: tint,
+            tintOpacity: 0.16,
+            interactive: true,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
     }
 }
 
@@ -140,20 +135,22 @@ struct ImageClipCard: View {
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 6) {
-                ClipCardIconButton(
-                    systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                    tint: saved ? .green : .blue,
-                    help: "Save image to Downloads",
-                    action: saveTapped
-                )
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    ClipCardIconButton(
+                        systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                        tint: saved ? .green : .blue,
+                        help: "Save image to Downloads",
+                        action: saveTapped
+                    )
 
-                ClipCardIconButton(
-                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                    tint: copied ? .green : Color.primary.opacity(0.8),
-                    help: "Copy image to clipboard",
-                    action: copyTapped
-                )
+                    ClipCardIconButton(
+                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                        tint: copied ? .green : Color.primary.opacity(0.8),
+                        help: "Copy image to clipboard",
+                        action: copyTapped
+                    )
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -190,25 +187,27 @@ struct ClipCardIconButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(tint)
-                .contentTransition(.symbolEffect(.replace))
+                .symbolReplaceTransition()
                 .frame(width: 26, height: 26)
-                .background(
-                    tint.opacity(isHovered ? 0.2 : 0.12),
+                .contentShape(shape)
+                .liquidGlass(
+                    tint: tint,
+                    tintOpacity: isHovered ? 0.26 : 0.16,
+                    interactive: true,
                     in: shape
                 )
-                .overlay(shape.strokeBorder(tint.opacity(isHovered ? 0.4 : 0.22), lineWidth: 1))
-                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1)
         .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0.06), value: isHovered)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isHovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: systemImage)
         .help(help)
     }
 }
@@ -281,23 +280,25 @@ struct ClipEntryCard: View {
 
             // Every card carries the same 26pt action slots: Safari for links,
             // copy for everything.
-            HStack(spacing: 6) {
-                if let url = linkURL {
-                    ClipCardIconButton(
-                        systemImage: "safari",
-                        tint: .blue,
-                        help: "Open link in Safari"
-                    ) {
-                        NSWorkspace.shared.open(url)
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    if let url = linkURL {
+                        ClipCardIconButton(
+                            systemImage: "safari",
+                            tint: .blue,
+                            help: "Open link in Safari"
+                        ) {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
-                }
 
-                ClipCardIconButton(
-                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                    tint: copied ? .green : Color.primary.opacity(0.8),
-                    help: "Copy to clipboard",
-                    action: copyTapped
-                )
+                    ClipCardIconButton(
+                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                        tint: copied ? .green : Color.primary.opacity(0.8),
+                        help: "Copy to clipboard",
+                        action: copyTapped
+                    )
+                }
             }
         }
         .padding(.horizontal, 9)

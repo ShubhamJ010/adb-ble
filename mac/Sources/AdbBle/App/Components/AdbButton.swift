@@ -18,6 +18,7 @@ struct AdbButton: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button {
             showInfo.toggle()
         } label: {
@@ -33,15 +34,14 @@ struct AdbButton: View {
                 }
             }
             .frame(width: 26, height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(iconColor.opacity(0.10))
+            .contentShape(shape)
+            .liquidGlass(
+                tint: iconColor,
+                tintOpacity: model.isAdbConnected ? 0.34 : 0.16,
+                interactive: true,
+                in: shape
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(iconColor.opacity(0.24))
-            )
-            .contentShape(Rectangle())
+            .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
         }
         .buttonStyle(.plain)
         .help(helpText)

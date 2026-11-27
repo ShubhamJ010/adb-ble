@@ -42,24 +42,26 @@ extension MenuBarView {
 
     /// Top section: two minimal glass buttons — Pull (phone → Mac) and Push (Mac → phone).
     var clipActionDeck: some View {
-        HStack(spacing: 10) {
-            ClipGlassButton(
-                systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
-                subtext: "Pull",
-                tint: .cyan
-            ) {
-                model.pullClipboard()
-            }
-            .help("Pull the newest phone clipboard to this Mac")
+        GlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
+                ClipGlassButton(
+                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
+                    subtext: "Pull",
+                    tint: .cyan
+                ) {
+                    model.pullClipboard()
+                }
+                .help("Pull the newest phone clipboard to this Mac")
 
-            ClipGlassButton(
-                systemImage: "arrow.up.page.on.clipboard",
-                subtext: "Push",
-                tint: .indigo
-            ) {
-                model.pushClipboard()
+                ClipGlassButton(
+                    systemImage: "arrow.up.page.on.clipboard",
+                    subtext: "Push",
+                    tint: .indigo
+                ) {
+                    model.pushClipboard()
+                }
+                .help("Push this Mac's clipboard to the phone")
             }
-            .help("Push this Mac's clipboard to the phone")
         }
         .disabled(!model.bluetoothOK || model.isClipOperating)
         .opacity(model.bluetoothOK ? 1 : 0.5)

@@ -18,38 +18,50 @@ extension MenuBarView {
     @ViewBuilder
     var telemetryCard: some View {
         if model.isGattConnected {
-            VStack(spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(alignment: .firstTextBaseline, spacing: 1) {
-                            Text(model.batteryPct.map(String.init) ?? "—")
-                                .font(.system(size: 46, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .contentTransition(.numericText())
-                                .animation(.snappy(duration: 0.3), value: model.batteryPct)
-                                .foregroundStyle(batteryTextTint)
-                            Text("%")
-                                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
+            GlassGroup(spacing: 10) {
+                VStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                Text(model.batteryPct.map(String.init) ?? "—")
+                                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .animation(.snappy(duration: 0.3), value: model.batteryPct)
+                                    .foregroundStyle(batteryTextTint)
+                                Text("%")
+                                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
+                            }
+
+                            HStack(spacing: 4) {
+                                Image(systemName: batteryIcon)
+                                    .symbolReplaceTransition()
+                                    .animation(
+                                        reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.72),
+                                        value: batteryIcon
+                                    )
+                                Text(model.isCharging ? "Charging" : "On battery")
+                                    .contentTransition(.interpolate)
+                                    .animation(
+                                        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78),
+                                        value: model.isCharging
+                                    )
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(batteryStatusTint)
                         }
 
-                        Label(
-                            model.isCharging ? "Charging" : "On battery",
-                            systemImage: batteryIcon
-                        )
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(batteryStatusTint)
+                        Spacer(minLength: 0)
+
+                        SoundProfileBadge(ringerMode: model.ringerMode)
                     }
 
-                    Spacer(minLength: 0)
-
-                    soundProfileSymbol
+                    notificationRow
                 }
-
-                notificationRow
+                .padding(12)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .padding(12)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
             linkStateCard
         }
@@ -63,19 +75,15 @@ extension MenuBarView {
     private var linkStateCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(linkTint.opacity(0.14))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: linkIcon)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(linkTint)
-                        .symbolEffect(
-                            .pulse,
-                            options: .repeating,
-                            isActive: linkIsTrying && !reduceMotion
-                        )
-                }
+                LiquidGlassCircleSymbolBadge(
+                    systemImage: linkIcon,
+                    tint: linkTint,
+                    size: 36,
+                    symbolSize: 15,
+                    tintOpacity: 0.26,
+                    isPulsing: linkIsTrying,
+                    trigger: linkIcon
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(linkTitle)
@@ -279,69 +287,10 @@ extension MenuBarView {
     }
 
 
-    /// SF Symbol for the phone's current sound profile.
-    var soundProfileSymbol: some View {
-        VStack(spacing: 3) {
-            Image(systemName: soundProfileIcon)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(soundProfileTint)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 34, height: 34)
-                .background(soundProfileTint.opacity(0.12), in: Circle())
-                .help(soundProfileLabel)
-
-            Text(soundProfileLabel)
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
-
-    var soundProfileIcon: String {
-        switch model.ringerMode {
-        case .normal:  return "speaker.wave.2.fill"
-        case .vibrate: return "iphone.radiowaves.left.and.right"
-        case .silent:  return "speaker.slash.fill"
-        case .none:    return "speaker.wave.2"
-        }
-    }
-
-
-    var soundProfileLabel: String {
-        switch model.ringerMode {
-        case .normal:  return "Ring"
-        case .vibrate: return "Vibrate"
-        case .silent:  return "Silent"
-        case .none:    return "Sound"
-        }
-    }
-
-
-    var soundProfileTint: Color {
-        switch model.ringerMode {
-        case .normal:  return .green
-        case .vibrate: return .indigo
-        case .silent:  return .orange
-        case .none:    return .secondary
-        }
-    }
-
-
-    @ViewBuilder
     private var notificationRow: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    notificationCountBox
-                    clearNotificationsButton
-                }
-            }
-        } else {
-            HStack(spacing: 8) {
-                notificationCountBox
-                clearNotificationsButton
-            }
+        HStack(spacing: 8) {
+            notificationCountBox
+            clearNotificationsButton
         }
     }
 
@@ -355,6 +304,11 @@ extension MenuBarView {
             Image(systemName: model.notificationCount > 0 ? "bell.badge.fill" : "bell")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(model.notificationCount > 0 ? Color.orange : Color.secondary)
+                .symbolReplaceTransition()
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.70),
+                    value: model.notificationCount > 0
+                )
 
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
                 .font(.system(size: 15, weight: .bold, design: .rounded))
@@ -457,8 +411,12 @@ extension MenuBarView {
             if #available(macOS 26.0, *) {
                 icon
                     .glassEffect(
-                        .regular.tint(Color.orange.opacity(0.22)).interactive(),
+                        .regular.tint(Color.orange.opacity(0.36)).interactive(),
                         in: notificationPillShape
+                    )
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.76),
+                        value: model.isClearingNotifications
                     )
             } else {
                 icon
@@ -482,6 +440,63 @@ extension MenuBarView {
         .opacity(model.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
         .accessibilityLabel("Clear all notifications on the phone")
+    }
+}
+
+/// Liquid Glass orb and label for the phone's current sound profile.
+private struct SoundProfileBadge: View {
+    let ringerMode: RingerMode?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var icon: String {
+        switch ringerMode {
+        case .normal:  return "speaker.wave.2.fill"
+        case .vibrate: return "iphone.radiowaves.left.and.right"
+        case .silent:  return "speaker.slash.fill"
+        case .none:    return "speaker.wave.2"
+        }
+    }
+
+    private var label: String {
+        switch ringerMode {
+        case .normal:  return "Ring"
+        case .vibrate: return "Vibrate"
+        case .silent:  return "Silent"
+        case .none:    return "Sound"
+        }
+    }
+
+    private var tint: Color {
+        switch ringerMode {
+        case .normal:  return .green
+        case .vibrate: return .indigo
+        case .silent:  return .orange
+        case .none:    return .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 3) {
+            LiquidGlassCircleSymbolBadge(
+                systemImage: icon,
+                tint: tint,
+                size: 38,
+                symbolSize: 18.5,
+                tintOpacity: 0.46,
+                trigger: ringerMode
+            )
+            .help(label)
+
+            Text(label)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentTransition(.interpolate)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.65),
+                    value: ringerMode
+                )
+        }
     }
 }
 

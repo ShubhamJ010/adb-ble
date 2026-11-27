@@ -107,18 +107,16 @@ struct AlertsTabView: View {
                 Text("TOP \(model.topAppLimit) APPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
-                if model.isPhoneScreenOn && model.isScreenGateEnabled {
-                    Image(systemName: "iphone.gen3")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .padding(4)
-                        .background(Color.orange.opacity(0.12), in: Circle())
-                        .help("Notifications paused while the phone screen is on")
-                } else if model.isInQuietHours {
-                    Image(systemName: "moon.zzz.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.indigo)
-                        .help("Quiet hours")
+                if let badge = alertsGateBadge {
+                    LiquidGlassCircleSymbolBadge(
+                        systemImage: badge.icon,
+                        tint: badge.tint,
+                        size: 20,
+                        symbolSize: 9,
+                        tintOpacity: 0.36,
+                        trigger: badge.icon
+                    )
+                    .help(badge.help)
                 }
                 Spacer()
                 Image(systemName: "arrow.down.circle")
@@ -166,6 +164,16 @@ struct AlertsTabView: View {
                 }
             }
         }
+    }
+
+    private var alertsGateBadge: (icon: String, tint: Color, help: String)? {
+        if model.isPhoneScreenOn && model.isScreenGateEnabled {
+            return ("iphone.gen3", .orange, "Notifications paused while the phone screen is on")
+        }
+        if model.isInQuietHours {
+            return ("moon.zzz.fill", .indigo, "Quiet hours")
+        }
+        return nil
     }
 
     // MARK: - History

@@ -7,44 +7,47 @@ struct HeaderStatusControls: View {
     @Bindable var model: AppModel
     @State private var showGattInfo = false
     @State private var showQuitConfirmation = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 7) {
-            AdbButton(model: model)
-            gattControl
-            quitControl
+        GlassGroup(spacing: 7) {
+            HStack(spacing: 7) {
+                AdbButton(model: model)
+                gattControl
+                quitControl
+            }
         }
+    }
+
+    private var gattIcon: String {
+        if model.isGattConnected { return "checkmark.circle.fill" }
+        if !model.bluetoothOK { return "bluetooth.slash" }
+        if model.isSmartAutoSync { return "antenna.radiowaves.left.and.right.slash" }
+        return "antenna.radiowaves.left.and.right"
+    }
+
+    private var gattIconOpacity: Double {
+        (!model.isGattConnected && model.bluetoothOK && !model.isSmartAutoSync) ? 0.55 : 1.0
     }
 
     @ViewBuilder
     private var gattControl: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button {
             showGattInfo.toggle()
         } label: {
-            ZStack {
-                if model.isGattConnected {
-                    Image(systemName: "checkmark.circle.fill")
-                } else if !model.bluetoothOK {
-                    Image(systemName: "bluetooth.slash")
-                } else if model.isSmartAutoSync {
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                } else {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                        .opacity(0.55)
-                }
-            }
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(gattIconColor)
-            .frame(width: 26, height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(gattIconColor.opacity(0.10))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(gattIconColor.opacity(0.24))
-            )
-            .contentShape(Rectangle())
+            Image(systemName: gattIcon)
+                .opacity(gattIconOpacity)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(gattIconColor)
+                .symbolReplaceTransition()
+                .frame(width: 26, height: 26)
+                .contentShape(shape)
+                .liquidGlass(tint: gattIconColor, tintOpacity: 0.32, interactive: true, in: shape)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.70),
+                    value: gattIcon
+                )
         }
         .buttonStyle(.plain)
         .help(gattHelpText)
@@ -69,16 +72,17 @@ struct HeaderStatusControls: View {
     private var gattPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                ZStack {
-                    Circle()
-                        .fill(gattIconColor.opacity(model.isGattConnected ? 0.16 : 0.10))
-                    Image(systemName: model.isGattConnected
-                          ? "antenna.radiowaves.left.and.right"
-                          : "antenna.radiowaves.left.and.right.slash")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(gattIconColor)
-                }
-                .frame(width: 34, height: 34)
+                let popoverIcon = model.isGattConnected
+                    ? "antenna.radiowaves.left.and.right"
+                    : "antenna.radiowaves.left.and.right.slash"
+                LiquidGlassCircleSymbolBadge(
+                    systemImage: popoverIcon,
+                    tint: gattIconColor,
+                    size: 34,
+                    symbolSize: 14,
+                    tintOpacity: model.isGattConnected ? 0.28 : 0.18,
+                    trigger: popoverIcon
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Phone Bluetooth")
@@ -161,22 +165,16 @@ struct HeaderStatusControls: View {
     }
 
     private var quitControl: some View {
-        Button {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button {
             showQuitConfirmation.toggle()
         } label: {
             Image(systemName: "power")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.red)
                 .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.red.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.red.opacity(0.24))
-                )
-                .contentShape(Rectangle())
+                .contentShape(shape)
+                .liquidGlass(tint: .red, tintOpacity: 0.32, interactive: true, in: shape)
         }
         .buttonStyle(.plain)
         .keyboardShortcut("q", modifiers: .command)
@@ -189,14 +187,15 @@ struct HeaderStatusControls: View {
     private var quitPopover: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
-                ZStack {
-                    Circle()
-                        .fill(Color.red.opacity(0.12))
-                    Image(systemName: "power")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.red)
-                }
-                .frame(width: 34, height: 34)
+                LiquidGlassCircleSymbolBadge(
+                    systemImage: "power",
+                    tint: .red,
+                    size: 34,
+                    symbolSize: 14,
+                    symbolWeight: .bold,
+                    tintOpacity: 0.24,
+                    trigger: true
+                )
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Quit ADB BLE?")
