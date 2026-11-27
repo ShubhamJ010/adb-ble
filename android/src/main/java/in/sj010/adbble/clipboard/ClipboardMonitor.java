@@ -31,7 +31,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -61,14 +63,22 @@ public class ClipboardMonitor {
     private final ClipboardHistory history;
     private final ClipboardManager clipboardManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService ioExecutor = newIdleTimeoutExecutor();
     private final Runnable screenshotCheckRunnable = () -> ioExecutor.execute(this::checkRecentScreenshots);
     private final Set<Long> seenScreenshotIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private ContentObserver screenshotObserver;
     private volatile long monitorStartTimeSec = 0;
     private volatile String lastScreenshotSha256 = null;
+    private volatile boolean macConnected = false;
     private volatile boolean autoSyncScreenshotsEnabled;
     private volatile boolean syncClipboardImagesEnabled;
+
+    private static ExecutorService newIdleTimeoutExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     private OnClipboardChangeListener listener;
     private OnImageChangeListener imageListener;
     private volatile long lastClipTime = 0;
@@ -174,9 +184,7 @@ public class ClipboardMonitor {
             }
         }).start();
 
-        if (isAutoSyncScreenshotsEnabled()) {
-            registerScreenshotObserver();
-        }
+        syncScreenshotObserver();
         Log.i(TAG, "Clipboard monitor started (autoSyncScreenshots=" + isAutoSyncScreenshotsEnabled() + ")");
     }
 
@@ -185,6 +193,22 @@ public class ClipboardMonitor {
         isStarted = false;
         unregisterScreenshotObserver();
         Log.i(TAG, "Clipboard monitor stopped");
+    }
+
+    /** Gates screenshot observer and clipboard image staging on Mac connection state. */
+    public synchronized void setMacConnected(boolean connected) {
+        if (this.macConnected == connected) return;
+        this.macConnected = connected;
+        if (!isStarted) return;
+        syncScreenshotObserver();
+    }
+
+    private void syncScreenshotObserver() {
+        if (macConnected && autoSyncScreenshotsEnabled) {
+            registerScreenshotObserver();
+        } else {
+            unregisterScreenshotObserver();
+        }
     }
 
     private void scheduleClipboardCheck() {
@@ -212,11 +236,7 @@ public class ClipboardMonitor {
         prefs.edit().putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, enabled).apply();
         Log.i(TAG, "Auto-sync screenshots set to " + enabled);
         if (!isStarted) return;
-        if (enabled) {
-            registerScreenshotObserver();
-        } else {
-            unregisterScreenshotObserver();
-        }
+        syncScreenshotObserver();
     }
 
     private void registerScreenshotObserver() {
@@ -311,7 +331,7 @@ public class ClipboardMonitor {
     }
 
     private void checkRecentScreenshots() {
-        if (!autoSyncScreenshotsEnabled) return;
+        if (!macConnected || !autoSyncScreenshotsEnabled) return;
         long sinceSec = Math.max(0L, monitorStartTimeSec - 2L);
 
         List<String> proj = new ArrayList<>(Arrays.asList(
@@ -527,6 +547,10 @@ public class ClipboardMonitor {
                 }
 
                 if (isImage && uri != null) {
+                    if (!macConnected) {
+                        Log.d(TAG, "Clipboard image ignored (Mac disconnected)");
+                        return;
+                    }
                     if (!syncClipboardImagesEnabled) {
                         Log.i(TAG, "Clipboard image ignored (sync_clipboard_images is off)");
                         return;
@@ -695,33 +719,47 @@ public class ClipboardMonitor {
 
     public void setClipboardImage(java.io.File imageFile, String mimeType) {
         if (imageFile == null || !imageFile.exists()) return;
+        final String effectiveMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "image/png";
         ioExecutor.execute(() -> {
-            if (shizukuClipboardService == null) {
-                Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
-                return;
-            }
-            try {
-                if (cachedSetPrimaryClipMethod == null) {
-                    Class<?> iface = clipboardInterface();
-                    cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
+            android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
+            android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
+            ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
+
+            // This app must own the clip: the clipboard service then hands the
+            // ClipFileProvider URI grant to the pasting app. A shell-owned clip
+            // leaves readers without a grant, so the image cannot be pasted.
+            if (clipboardManager != null) {
+                try {
+                    clipboardManager.setPrimaryClip(clip);
+                    Log.i(TAG, "Phone clipboard set with image (" + contentUri + ")");
+                    return;
+                } catch (Throwable t) {
+                    Log.w(TAG, "ClipboardManager image set failed, trying Shizuku", t);
                 }
-                if (cachedSetPrimaryClipMethod == null) return;
+            }
 
-                android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
-                android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{mimeType});
-                ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
-
-                Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
-                Object[] invokeArgs = new Object[pTypes.length];
-                invokeArgs[0] = clip;
-                if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                if (pTypes.length > 2) invokeArgs[2] = null;
-                if (pTypes.length > 3) invokeArgs[3] = 0;
-                if (pTypes.length > 4) invokeArgs[4] = 0;
-                cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
-                Log.i(TAG, "Phone clipboard successfully set with image via Shizuku shell! (" + contentUri + ")");
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed setting image clipboard via Shizuku", t);
+            if (shizukuClipboardService != null) {
+                try {
+                    context.grantUriPermission("com.android.shell", contentUri,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (cachedSetPrimaryClipMethod == null) {
+                        Class<?> iface = clipboardInterface();
+                        cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
+                    }
+                    if (cachedSetPrimaryClipMethod != null) {
+                        Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
+                        Object[] invokeArgs = new Object[pTypes.length];
+                        invokeArgs[0] = clip;
+                        if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
+                        if (pTypes.length > 2) invokeArgs[2] = null;
+                        if (pTypes.length > 3) invokeArgs[3] = 0;
+                        if (pTypes.length > 4) invokeArgs[4] = 0;
+                        cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
+                        Log.i(TAG, "Phone clipboard set with image via Shizuku (" + contentUri + ")");
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "Failed setting image clipboard via Shizuku", t);
+                }
             }
         });
     }
@@ -769,12 +807,13 @@ public class ClipboardMonitor {
                 IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
                 if (service == null) return;
 
+                String pkg = context.getPackageName();
                 IRemoteProcess proc = service.newProcess(
-                        new String[]{"sh", "-c", "cmd appops set " + context.getPackageName() + " READ_CLIPBOARD allow"},
+                        new String[]{"sh", "-c", "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow"},
                         null, null
                 );
                 proc.waitFor();
-                Log.i(TAG, "Granted READ_CLIPBOARD appop to " + context.getPackageName());
+                Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to run appops command via Shizuku", t);
             }

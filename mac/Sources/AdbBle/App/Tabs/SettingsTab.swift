@@ -7,50 +7,40 @@ extension MenuBarView {
     // MARK: - Tab 3: Settings
 
     var settingsTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+        AdaptiveScrollView(maxHeight: settingsMaxHeight) {
+            VStack(alignment: .leading, spacing: 16) {
                 connectionCategory
                 alertsCategory
+                notificationAppsCategory
                 clipboardCategory
                 systemCategory
-                statusCategory
             }
-            .toggleStyle(.switch)
+            .toggleStyle(SettingsSwitchStyle())
         }
-        .frame(maxHeight: 1600)
-        .scrollIndicators(.never)
+    }
+
+    /// Leave room for the menu bar, header and tab bar so the popover never
+    /// runs past the bottom of the display.
+    private var settingsMaxHeight: CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        return max(360, visible - 240)
     }
 
 
     // MARK: - Settings Categories
 
     var connectionCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "ADB", icon: "antenna.radiowaves.left.and.right")
             SettingCard {
                 SettingRow(
                     title: "Auto-connect ADB",
+                    subtitle: "Connect automatically when your phone is ready",
                     tooltip: "Automatically run adb connect when your phone's ADB endpoint is ready."
                 ) {
                     Toggle("", isOn: $model.autoConnect)
                         .labelsHidden()
                         .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Probe Timeout",
-                    tooltip: "Duration in seconds the Mac broadcasts and listens for the phone's beacon before timing out."
-                ) {
-                    Stepper(value: $model.timeout, in: 2...15, step: 1) {
-                        Text("\(Int(model.timeout))s")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    .controlSize(.small)
-                    .fixedSize()
                 }
             }
         }
@@ -58,11 +48,12 @@ extension MenuBarView {
 
 
     var alertsCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "NOTIFICATION FORWARDING", icon: "bell.badge")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Notification Forwarding", icon: "bell.badge")
             SettingCard {
                 SettingRow(
                     title: "Notification Forwarding",
+                    subtitle: "Send notifications from selected Android apps",
                     tooltip: "Forward notifications from your top \(model.topAppLimit) most-interacted Android apps over BLE CB06 with cached app icons."
                 ) {
                     Toggle(
@@ -77,26 +68,6 @@ extension MenuBarView {
                 }
 
                 if model.isNotifForwardEnabled {
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Forwarded Apps",
-                        tooltip: "Number of top-interacted Android apps to forward (default 5)."
-                    ) {
-                        Stepper(
-                            value: Binding(
-                                get: { model.topAppLimit },
-                                set: { model.setTopAppLimit($0) }
-                            ),
-                            in: 1...12
-                        ) {
-                            Text("\(model.topAppLimit)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .monospacedDigit()
-                        }
-                        .controlSize(.mini)
-                    }
-
                     SettingDivider()
 
                     SettingRow(
@@ -149,98 +120,112 @@ extension MenuBarView {
                     }
 
                     if model.isQuietHoursEnabled {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 12) {
                             Stepper(value: $model.quietStartHour, in: 0...23) {
                                 Text("From \(model.quietStartHour):00")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 12))
                                     .monospacedDigit()
                             }
-                            .controlSize(.mini)
+                            .controlSize(.small)
                             Stepper(value: $model.quietEndHour, in: 0...23) {
                                 Text("To \(model.quietEndHour):00")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 12))
                                     .monospacedDigit()
                             }
-                            .controlSize(.mini)
+                            .controlSize(.small)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 2)
                     }
 
-                    if !model.topApps.isEmpty {
-                        SettingDivider()
+                }
+            }
+        }
+    }
 
+    var notificationAppsCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Notification Apps & Sounds", icon: "app.badge")
+            Text("Choose which Android apps can send notifications and set each app’s sound.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
+
+            SettingCard {
+                if model.isNotifForwardEnabled {
+                    SettingRow(
+                        title: "Apps to forward",
+                        subtitle: "Ranked by phone activity",
+                        tooltip: "Choose how many of your most-used Android apps are included."
+                    ) {
+                        Stepper(
+                            value: Binding(
+                                get: { model.topAppLimit },
+                                set: { model.setTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.topAppLimit)")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.regular)
+                    }
+
+                    SettingDivider()
+
+                    if !model.topApps.isEmpty {
                         HStack {
-                            Text("Top \(model.topAppLimit) Apps & Sounds")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Top \(model.topAppLimit) apps")
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("Refresh") { model.refreshTopApps() }
-                                .font(.system(size: 10))
+                                .font(.system(size: 12))
                                 .buttonStyle(.plain)
                                 .foregroundStyle(.blue)
                         }
-                        .padding(.top, 2)
+                        .padding(.top, 4)
 
-                        ForEach(model.topApps) { app in
-                            HStack(spacing: 6) {
-                                AppIconBadge(appHash: app.hash, epoch: model.iconCacheEpoch, size: 18)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(app.label)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .lineLimit(1)
-                                    if let sub = topAppSubtitle(app) {
-                                        Text(sub)
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                Picker("", selection: Binding(
-                                    get: { model.sound(forPkg: app.pkg) },
-                                    set: { model.setSound($0, forPkg: app.pkg) }
-                                )) {
-                                    ForEach(NotifSound.allCases) { s in
-                                        Text(s.rawValue).tag(s)
-                                    }
-                                }
-                                .labelsHidden()
-                                .controlSize(.mini)
-                                .frame(width: 78)
-
-                                Toggle("", isOn: Binding(
-                                    get: { app.enabled },
-                                    set: { _ in model.toggleTopApp(app) }
-                                ))
-                                .labelsHidden()
-                                .controlSize(.mini)
-                            }
-                            .padding(.vertical, 2)
-                        }
+                        ForwardedAppsList(model: model)
+                    } else {
+                        Text(model.isGattConnected
+                             ? "No Android apps available yet."
+                             : "Connect your phone to load its apps.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12)
                     }
+
+                    if model.isGattConnected, !model.disabledTopApps.isEmpty {
+                        SettingDivider()
+                        HiddenAppsSection(
+                            apps: model.disabledTopApps,
+                            epoch: model.iconCacheEpoch,
+                            onToggle: { model.toggleTopApp($0) }
+                        )
+                    }
+                } else {
+                    Text("Turn on Notification Forwarding above to manage app alerts.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 12)
                 }
             }
         }
     }
 
 
-    func topAppSubtitle(_ app: TopAppInfo) -> String? {
-        let ix = app.interactions > 0 ? "\(app.interactions) interaction\(app.interactions == 1 ? "" : "s")" : nil
-        let mins = app.foregroundMinutes > 0 ? "\(app.foregroundMinutes)m" : nil
-        switch (ix, mins) {
-        case (let i?, let m?): return "\(i) · \(m)"
-        case (let i?, nil): return i
-        case (nil, let m?): return "\(m) / wk"
-        case (nil, nil): return nil
-        }
-    }
-
-
     var clipboardCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "CLIPBOARD SYNC", icon: "doc.on.clipboard")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Clipboard Sync", icon: "doc.on.clipboard")
             SettingCard {
                 SettingRow(
                     title: "Smart Auto Sync",
+                    subtitle: "Keep Mac and phone clipboards in sync",
                     tooltip: "Instant two-way clipboard sync with automatic handover on sleep and wake."
                 ) {
                     Toggle(
@@ -248,6 +233,23 @@ extension MenuBarView {
                         isOn: Binding(
                             get: { model.isSmartAutoSync },
                             set: { model.setSmartAutoSync($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Copy Only When Screen On",
+                    tooltip: "Do not send this Mac's clipboard to the phone while its screen is off. The newest clip is sent when the screen wakes, keeping the phone clipboard clean. Off by default."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isClipScreenGateEnabled },
+                            set: { model.setClipScreenGate($0) }
                         )
                     )
                     .labelsHidden()
@@ -327,8 +329,8 @@ extension MenuBarView {
 
 
     var systemCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "SYSTEM", icon: "gearshape")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "System", icon: "gearshape")
             SettingCard {
                 SettingRow(
                     title: "Launch at Login",
@@ -348,67 +350,4 @@ extension MenuBarView {
         }
     }
 
-
-    var statusCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "STATUS", icon: "waveform.path.ecg")
-            SettingCard {
-                HStack(spacing: 5) {
-                    Text("Bluetooth Radio")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "State of your Mac's Bluetooth adapter.")
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.bluetoothOK ? Color.green : Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(model.bluetoothText)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-
-                SettingDivider()
-
-                HStack(spacing: 5) {
-                    Text("Bluetooth Link")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "Direct Bluetooth Low Energy connection state with the phone.")
-                    Spacer()
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(model.isGattConnected ? Color.green : Color.secondary)
-                            .frame(width: 6, height: 6)
-                        Text(model.isGattConnected ? "Connected" : "Disconnected")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-
-                SettingDivider()
-
-                HStack(spacing: 5) {
-                    Text("Last Sync")
-                        .font(.system(size: 11.5, weight: .medium))
-                    HelpTooltip(tooltip: "Timestamp of the last successful Bluetooth handshake or sync.")
-                    Spacer()
-                    if let lastSync = model.lastSync {
-                        Text(lastSync, format: .dateTime.hour().minute().second())
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Never")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(minHeight: 24)
-                .padding(.vertical, 2)
-            }
-        }
-    }
 }

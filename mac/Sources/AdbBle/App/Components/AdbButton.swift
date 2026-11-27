@@ -7,7 +7,6 @@ struct AdbButton: View {
 
     private var iconColor: Color {
         if model.isAdbConnected { return .green }
-        if model.adbState.isSupported { return .green }
         return .secondary.opacity(0.65)
     }
 
@@ -19,6 +18,7 @@ struct AdbButton: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button {
             showInfo.toggle()
         } label: {
@@ -34,15 +34,14 @@ struct AdbButton: View {
                 }
             }
             .frame(width: 26, height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(iconColor.opacity(0.10))
+            .contentShape(shape)
+            .liquidGlass(
+                tint: iconColor,
+                tintOpacity: model.isAdbConnected ? 0.34 : 0.16,
+                interactive: true,
+                in: shape
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(iconColor.opacity(0.24))
-            )
-            .contentShape(Rectangle())
+            .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
         }
         .buttonStyle(.plain)
         .help(helpText)
@@ -60,6 +59,25 @@ struct AdbButton: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let presentation = model.errorPresentation {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.system(size: 11, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(presentation.title)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(presentation.detail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
             }
 
             VStack(alignment: .leading, spacing: 7) {
@@ -91,6 +109,7 @@ struct AdbButton: View {
     private var stateText: String {
         if model.isAdbConnected { return "Device connected" }
         if model.isAdbConnecting { return "Connecting…" }
+        if model.isAdbHeldForScreenOn { return "Waiting for phone screen" }
         if case .active = model.adbState { return "Listening" }
         if case .ready = model.adbState { return "Ready" }
         return "Disconnected"

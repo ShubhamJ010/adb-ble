@@ -45,46 +45,49 @@ struct MediaWidgetView: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 5) {
-                Button {
-                    prevClickTrigger += 1
-                    model.sendMediaCommand("prev")
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .symbolEffect(.bounce, value: prevClickTrigger)
-                }
-                .buttonStyle(MediaControlButtonPressStyle())
+            GlassGroup(spacing: 5) {
+                HStack(spacing: 5) {
+                    Button {
+                        prevClickTrigger += 1
+                        model.sendMediaCommand("prev")
+                    } label: {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .symbolEffect(.bounce, value: prevClickTrigger)
+                    }
+                    .buttonStyle(MediaControlButtonPressStyle())
 
-                Button {
-                    model.sendMediaCommand(media.playing ? "pause" : "play")
-                } label: {
-                    Image(systemName: media.playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12.5, weight: .bold))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(MediaControlButtonPressStyle(isPlayPause: true))
+                    Button {
+                        model.sendMediaCommand(media.playing ? "pause" : "play")
+                    } label: {
+                        Image(systemName: media.playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .symbolReplaceTransition()
+                            .animation(.spring(response: 0.36, dampingFraction: 0.72), value: media.playing)
+                    }
+                    .buttonStyle(MediaControlButtonPressStyle(isPlayPause: true))
 
-                Button {
-                    nextClickTrigger += 1
-                    model.sendMediaCommand("next")
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .symbolEffect(.bounce, value: nextClickTrigger)
+                    Button {
+                        nextClickTrigger += 1
+                        model.sendMediaCommand("next")
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .symbolEffect(.bounce, value: nextClickTrigger)
+                    }
+                    .buttonStyle(MediaControlButtonPressStyle())
                 }
-                .buttonStyle(MediaControlButtonPressStyle())
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
         .background(
-            Color.primary.opacity(0.045),
-            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
         )
     }
 
@@ -159,21 +162,36 @@ struct MediaControlButtonPressStyle: ButtonStyle {
         @State private var isHovered = false
 
         var body: some View {
-            configuration.label
+            let label = configuration.label
                 .foregroundStyle(isPlayPause ? .primary : (isHovered ? .primary : .secondary))
-                .scaleEffect(configuration.isPressed ? 0.82 : (isHovered ? 1.06 : 1.0))
+                .scaleEffect(configuration.isPressed ? 0.84 : (isHovered ? 1.06 : 1.0))
                 .frame(width: isPlayPause ? 32 : 26, height: isPlayPause ? 32 : 26)
-                .background(
-                    Circle()
-                        .fill(
-                            isPlayPause
-                                ? Color.primary.opacity(configuration.isPressed ? 0.16 : (isHovered ? 0.12 : 0.08))
-                                : Color.primary.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.07 : 0.0))
+                .contentShape(Circle())
+
+            Group {
+                if #available(macOS 26.0, *) {
+                    label
+                        .glassEffect(
+                            (isPlayPause || isHovered || configuration.isPressed)
+                                ? .regular.interactive()
+                                : .clear.interactive(),
+                            in: Circle()
                         )
-                )
-                .animation(.spring(response: 0.22, dampingFraction: 0.58), value: configuration.isPressed)
-                .animation(.easeInOut(duration: 0.12), value: isHovered)
-                .onHover { isHovered = $0 }
+                } else {
+                    label
+                        .background(
+                            Circle()
+                                .fill(
+                                    isPlayPause
+                                        ? Color.primary.opacity(configuration.isPressed ? 0.16 : (isHovered ? 0.12 : 0.08))
+                                        : Color.primary.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.07 : 0.0))
+                                )
+                        )
+                }
+            }
+            .animation(.spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+            .animation(.easeInOut(duration: 0.14), value: isHovered)
+            .onHover { isHovered = $0 }
         }
     }
 }

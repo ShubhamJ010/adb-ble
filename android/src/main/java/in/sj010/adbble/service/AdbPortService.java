@@ -49,7 +49,9 @@ import android.util.Log;
 
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -65,9 +67,11 @@ import rikka.shizuku.Shizuku;
  */
 public class AdbPortService extends Service {
     private static final String TAG = "AdbPortService";
-    private static final String CHANNEL_ID = "adb_silent_channel_v2";
+    private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
+    /** CB06 opcode: Mac sends its computer name once per GATT connection. */
+    private static final byte NOTIF_OP_MAC_NAME = 0x17;
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
@@ -82,9 +86,16 @@ public class AdbPortService extends Service {
     private HandoverNotifications handoverNotifications;
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Handover work runs off the BLE binder thread: a Shizuku grant can block. */
-    private final ExecutorService handoverExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService handoverExecutor = newIdleTimeoutExecutor(1);
     /** Bounded pool for blocking Shizuku/socket work (never one thread per event). */
-    private final ExecutorService ioExecutor = Executors.newFixedThreadPool(3);
+    private final ExecutorService ioExecutor = newIdleTimeoutExecutor(3);
+
+    private static ExecutorService newIdleTimeoutExecutor(int threads) {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                threads, threads, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     /** Shared by the HTTP + L2CAP asset transports; created in onCreate. */
     private AssetStore assetStore;
     private ContentObserver settingsObserver;
@@ -98,13 +109,13 @@ public class AdbPortService extends Service {
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
-            if (l2capAssetServer != null && notifForwardingRequested) {
-                l2capAssetServer.start();
-            }
+            syncL2capServerState();
             if (bleServer != null && !isMacConnected) {
-                bleServer.startListeningForProbes();
+                bleServer.startPassiveBeacon();
             }
-            refreshEndpointAsync(false);
+            if (isMacConnected) {
+                refreshEndpointAsync(false);
+            }
         }
     };
 
@@ -118,10 +129,12 @@ public class AdbPortService extends Service {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private final Shizuku.OnBinderReceivedListener shizukuBinderListener = () -> {
+        if (!this.isMacConnected) return;
         Log.i(TAG, "Shizuku binder received -> refreshing ADB state");
         refreshEndpointAsync(false);
     };
     private final Shizuku.OnBinderDeadListener shizukuDeadListener = () -> {
+        if (!this.isMacConnected) return;
         Log.i(TAG, "Shizuku binder dead -> refreshing ADB state");
         refreshEndpointAsync(false);
     };
@@ -132,7 +145,7 @@ public class AdbPortService extends Service {
             if (adbPortNotifications != null) {
                 adbPortNotifications.clearPrompt();
             }
-            refreshEndpointAsync(false);
+            refreshEndpointAsync(false, true);
         } else if (adbPortNotifications != null) {
             adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM);
         }
@@ -145,24 +158,18 @@ public class AdbPortService extends Service {
     private volatile boolean isMacAdbConnected = false;
     /** Computer name the Mac advertises in its BLE probe; null until first seen. */
     private volatile String macDeviceName = null;
-    private volatile boolean hasMacConnectedOnce = false;
-    private volatile long lastMacDisconnectTime = 0;
 
     private volatile int currentPort = 0;
     private volatile String currentIp = "0.0.0.0";
     private volatile boolean isAdbWifiActive = false;
-    private final java.util.concurrent.atomic.AtomicBoolean isHandlingProbe = new java.util.concurrent.atomic.AtomicBoolean(false);
     /** Collapses overlapping refresh triggers (boot, Wi-Fi callback, Shizuku binder) into one run. */
     private final java.util.concurrent.atomic.AtomicBoolean refreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
-    /** Last resolved snapshot, reused by probe bursts to avoid spawning Shizuku shells. */
-    private volatile AdbWifi.Snapshot cachedSnapshot;
-    private volatile long cachedSnapshotAt = 0L;
-    private static final long PROBE_SNAPSHOT_TTL_MS = 2000L;
     private static final String SERVICE_PREFS = "adbble_prefs";
     private static final String KEY_LEGACY_BOND_CLEANUP = "legacy_bond_cleanup_v1";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
+    private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
 
     private volatile byte lastPublishedStatus = -1;
     private volatile String lastPublishedIp = null;
@@ -217,21 +224,11 @@ public class AdbPortService extends Service {
         AdbTileService.requestListeningState(this);
 
         bleServer = new BleAdbServer(this);
-        bleServer.setProbeListener(name -> {
-            if (name != null && !name.trim().isEmpty() && !name.trim().equals(macDeviceName)) {
-                macDeviceName = name.trim();
-                Log.i(TAG, "Mac identified as " + macDeviceName);
-            }
-            Log.i(TAG, "Mac probe received. Handling wake & endpoint verification...");
-            handleMacProbe();
-        });
-
-        bleServer.startListeningForProbes();
+        bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
         registerWifiMonitor();
         registerShizukuListeners();
-        refreshEndpointAsync(false);
 
         // Start BLE Clipboard GATT Server and Monitor
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
@@ -256,12 +253,27 @@ public class AdbPortService extends Service {
             @Override
             public void onConnected(BluetoothDevice device) {
                 isMacConnected = true;
-                hasMacConnectedOnce = true;
+                String deviceName = null;
+                try {
+                    deviceName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                            ? device.getAlias() : device.getName();
+                } catch (SecurityException ignored) {}
+                if (deviceName != null && !deviceName.trim().isEmpty()) {
+                    setMacDeviceName(deviceName);
+                }
                 stagedMacHandoverClip = null;
                 if (bleServer != null) {
-                    // GATT link is active: pause 0xADB2 probe scanning to save BLE radio power.
-                    bleServer.stopListeningForProbes();
+                    // GATT link is active: stop 0xADB0 beacon advertising to save BLE radio power.
+                    bleServer.stopAdvertising();
                 }
+                if (telemetryMonitor != null) {
+                    telemetryMonitor.start();
+                }
+                if (clipboardMonitor != null) {
+                    clipboardMonitor.setMacConnected(true);
+                }
+                syncImageServerState();
+                refreshEndpointAsync(false, true);
                 // Mac awake & connected: clear any pending handover banners.
                 if (handoverNotifications != null) {
                     handoverNotifications.cancel();
@@ -275,11 +287,21 @@ public class AdbPortService extends Service {
             public void onDisconnected(BluetoothDevice device) {
                 isMacConnected = false;
                 isMacAdbConnected = false;
-                lastMacDisconnectTime = System.currentTimeMillis();
+                notifForwardingRequested = false;
+                if (telemetryMonitor != null) {
+                    telemetryMonitor.stop();
+                }
+                if (clipboardMonitor != null) {
+                    clipboardMonitor.setMacConnected(false);
+                }
+                if (l2capAssetServer != null) {
+                    l2capAssetServer.stop();
+                }
+                syncImageServerState();
                 if (bleServer != null) {
                     BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
                     if (bt != null && bt.isEnabled()) {
-                        bleServer.startListeningForProbes();
+                        bleServer.startPassiveBeacon();
                     }
                 }
                 // Mac sleep / disconnected: hand the staged clip over if it is fresh (< 15 min).
@@ -295,12 +317,8 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
-        bleClipboardServer.setImagePushRequestedListener(device -> {
-            if (bleClipboardServer != null && clipImageServer != null) {
-                int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
-                bleClipboardServer.notifyImageServerReady(device, port);
-            }
-        });
+        bleClipboardServer.setImageSubscriptionListener(this::sendImageServerReady);
+        bleClipboardServer.setImagePushRequestedListener(this::sendImageServerReady);
         bleClipboardServer.setScreenshotSyncToggleListener(enabled -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
@@ -314,14 +332,14 @@ public class AdbPortService extends Service {
             }
         });
         usageTracker = new UsageTracker(this);
-        l2capAssetServer = new L2capAssetServer(this, assetStore);
+        clipImageServer = new ClipImageServer(this, assetStore);
+        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
         telemetryMonitor.setListener(payload -> {
             if (bleClipboardServer != null) {
                 bleClipboardServer.notifyTelemetry(payload);
             }
         });
-        telemetryMonitor.start();
 
         bleClipboardServer.setTelemetryProvider(() -> telemetryMonitor.toCborBytes());
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
@@ -329,20 +347,16 @@ public class AdbPortService extends Service {
             notifForwardingRequested = hasSubs;
             NotificationForwarder nf = NotificationForwarder.getInstance();
             if (nf != null) {
-                nf.setForwardingEnabled(hasSubs);
+                nf.setForwardingEnabled(hasSubs && isMacConnected);
             }
             syncImageServerState();
-            if (hasSubs) {
+            if (hasSubs && isMacConnected) {
                 usageTracker.refreshIfStale();
-                if (l2capAssetServer != null) l2capAssetServer.start();
-            } else if (l2capAssetServer != null) {
-                l2capAssetServer.stop();
             }
         });
         bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
 
-        clipImageServer = new ClipImageServer(this, assetStore);
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
@@ -358,13 +372,17 @@ public class AdbPortService extends Service {
             }
         });
         clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) -> {
-            if (clipImageServer != null && bleClipboardServer != null) {
+            if (isMacConnected && clipImageServer != null && bleClipboardServer != null) {
                 int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+                int psm = l2capAssetServer != null
+                        ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
+                        : 0;
                 clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
                 byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
-                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes);
+                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
             }
         });
+        clipboardMonitor.setMacConnected(isMacConnected);
         clipboardMonitor.start();
         syncImageServerState();
 
@@ -416,13 +434,18 @@ public class AdbPortService extends Service {
                 notificationManager.deleteNotificationChannel("adb_silent_channel");
                 prefs.edit().putBoolean(KEY_LEGACY_CHANNEL_CLEANUP, true).apply();
             }
+            if (!prefs.getBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, false)) {
+                // Old lowest-importance link channel is replaced by the low-importance one below.
+                notificationManager.deleteNotificationChannel("adb_silent_channel_v2");
+                prefs.edit().putBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, true).apply();
+            }
 
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "Mac",
-                    NotificationManager.IMPORTANCE_MIN
+                    "Mac connection",
+                    NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Background Mac link & clipboard bridge");
+            channel.setDescription("Mac connection status while the bridge is running");
             channel.setShowBadge(false);
             channel.enableLights(false);
             channel.enableVibration(false);
@@ -465,6 +488,10 @@ public class AdbPortService extends Service {
         }
     }
 
+    /**
+     * Ongoing link card: one line of status, no port, no wake action.
+     * UI surfaces deliberately do not drive the BLE backend.
+     */
     private Notification buildSilentNotification() {
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -477,7 +504,7 @@ public class AdbPortService extends Service {
         boolean btEnabled = bt != null && bt.isEnabled();
 
         String macName = macDeviceName != null ? macDeviceName : "Mac";
-        String title;
+        String title = macName;
         String statusText;
         int priority = Notification.PRIORITY_MIN;
 
@@ -485,30 +512,33 @@ public class AdbPortService extends Service {
         int smallIcon = adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only;
 
         if (!btEnabled) {
-            title = "Bluetooth off";
-            statusText = "Turn it on to link";
+            statusText = "Bluetooth off";
             priority = Notification.PRIORITY_LOW;
         } else if (adbConnected) {
-            title = macName;
-            statusText = isMacConnected
-                    ? "Connected (BLE · ADB :" + currentPort + ")"
-                    : "ADB connected · :" + currentPort;
+            statusText = "Connected · ADB";
         } else if (isMacConnected) {
-            title = macName;
-            statusText = "Connected (BLE)";
+            statusText = "Connected";
         } else {
-            title = macName;
-            statusText = isGattAlive() ? "Ready · Waiting for Mac" : "Starting…";
+            statusText = "Not connected";
         }
+
+        Intent infoIntent = new Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()));
+        infoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent infoPi = PendingIntent.getActivity(
+                this, 104, infoIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
 
         builder.setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(statusText)
+                .setContentIntent(infoPi)
                 .setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
                 .setPriority(priority);
 
-        // Action 1: If BT is OFF, provide one-tap shortcut to open Bluetooth settings
+        // Only recovery action left: Bluetooth is off, so offer the system toggle.
         if (!btEnabled) {
             Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
             btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -517,25 +547,7 @@ public class AdbPortService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
             );
             builder.addAction(new Notification.Action.Builder(null, "Bluetooth", btPi).build());
-        } else if (!isMacConnected) {
-            // Action 1: If BT is ON but Mac is disconnected, provide "Wake Mac" burst beacon
-            Intent burstIntent = new Intent(this, AdbPortService.class);
-            burstIntent.setAction("BURST");
-            PendingIntent burstPi = PendingIntent.getService(
-                    this, 102, burstIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-            );
-            builder.addAction(new Notification.Action.Builder(null, "Wake Mac", burstPi).build());
         }
-
-        // Action 2: Always have Restart action
-        Intent restartIntent = new Intent(this, AdbPortService.class);
-        restartIntent.setAction(ACTION_FORCE_STOP_RESTART);
-        PendingIntent restartPi = PendingIntent.getService(
-                this, 101, restartIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-        );
-        builder.addAction(new Notification.Action.Builder(null, "Restart", restartPi).build());
 
         return builder.build();
     }
@@ -546,6 +558,7 @@ public class AdbPortService extends Service {
             @Override
             public void onChange(boolean selfChange, Uri uri) {
                 super.onChange(selfChange, uri);
+                if (!isMacConnected) return;
                 Log.i(TAG, "adb_wifi_enabled changed! Triggering check...");
                 refreshEndpointAsync(false);
             }
@@ -563,12 +576,12 @@ public class AdbPortService extends Service {
             wifiCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    refreshEndpointAsync(false);
+                    if (isMacConnected) refreshEndpointAsync(false);
                 }
 
                 @Override
                 public void onLost(Network network) {
-                    refreshEndpointAsync(false);
+                    if (isMacConnected) refreshEndpointAsync(false);
                 }
             };
             NetworkRequest req = new NetworkRequest.Builder()
@@ -590,31 +603,17 @@ public class AdbPortService extends Service {
         }
     }
 
-    private void handleMacProbe() {
-        if (!isHandlingProbe.compareAndSet(false, true)) {
-            // Drop redundant probe packets while already resolving endpoint
-            return;
-        }
-
-        ioExecutor.execute(() -> {
-            try {
-                // In Basic mode, reply immediately without forcing wireless ADB on.
-                AdbWifi.Snapshot snap = probeSnapshot();
-                Log.i(TAG, "Mac probe reply: " + snap.ip + ":" + snap.port + " (status=" + snap.status + ")");
-                publishSnapshot(snap, true);
-            } finally {
-                // Cooldown: throttle probe bursts to at most once per 2 seconds
-                handler.postDelayed(() -> isHandlingProbe.set(false), 2000);
-            }
-        });
-    }
-
     /**
      * Triggered when the Mac writes an ADB command to GATT CB04:
      * 0x01 = enable/connect, 0x02 = refresh capability/port, 0x03 = disable,
      * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback.
      */
     public void handleAdbCommandFromMac(byte opcode) {
+        if (opcode == 0x06) {
+            // Keepalive ping: the GATT server already acked it. No work, no thread hop.
+            Log.d(TAG, "BLE keepalive ping from Mac");
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
@@ -671,7 +670,7 @@ public class AdbPortService extends Service {
             }
             try {
                 if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                    refreshEndpointAsync(false);
+                    refreshEndpointAsync(false, true);
                     return;
                 }
                 if (adbPortNotifications != null) {
@@ -701,24 +700,19 @@ public class AdbPortService extends Service {
         });
     }
 
-    /**
-     * Returns a short-lived cached snapshot for BLE probe replies to avoid
-     * spawning Shizuku shells on every probe packet.
-     */
-    private AdbWifi.Snapshot probeSnapshot() {
-        long now = android.os.SystemClock.elapsedRealtime();
-        AdbWifi.Snapshot cached = cachedSnapshot;
-        if (cached != null && (now - cachedSnapshotAt) < PROBE_SNAPSHOT_TTL_MS) {
-            return cached;
-        }
-        return adbWifi.resolveSnapshot(true);
+    public void refreshEndpointAsync(boolean triggerBurst) {
+        refreshEndpointAsync(triggerBurst, false);
     }
 
     /**
      * Single-flight refresh of ADB capability, Wi-Fi IP, and port without
-     * blocking on multi-second polling loops.
+     * blocking on multi-second polling loops. Skips background probing while
+     * the Mac is disconnected unless forced (e.g. burst or tile tap).
      */
-    public void refreshEndpointAsync(boolean triggerBurst) {
+    public void refreshEndpointAsync(boolean triggerBurst, boolean force) {
+        if (!force && !triggerBurst && !isMacConnected) {
+            return;
+        }
         if (triggerBurst) {
             refreshQueuedBurst.set(true);
         }
@@ -737,7 +731,7 @@ public class AdbPortService extends Service {
             } finally {
                 refreshInFlight.set(false);
                 if (refreshQueued.getAndSet(false)) {
-                    refreshEndpointAsync(refreshQueuedBurst.getAndSet(false));
+                    refreshEndpointAsync(refreshQueuedBurst.getAndSet(false), true);
                 }
             }
         });
@@ -752,8 +746,6 @@ public class AdbPortService extends Service {
     }
 
     private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst, boolean showStatusPrompt) {
-        cachedSnapshot = snap;
-        cachedSnapshotAt = android.os.SystemClock.elapsedRealtime();
 
         boolean endpointChanged = snap.status != lastPublishedStatus
                 || snap.port != lastPublishedPort
@@ -784,15 +776,15 @@ public class AdbPortService extends Service {
             if (endpointChanged && stateListener != null) {
                 stateListener.onEndpointChanged(currentIp, currentPort);
             }
+            // Port display was removed from the UI: only the rare Shizuku prompt remains.
             if (adbPortNotifications != null) {
-                adbPortNotifications.onEndpointUpdated(currentIp, isAdbWifiActive ? currentPort : 0, showStatusPrompt);
                 if (showStatusPrompt) {
                     adbPortNotifications.onStatusPrompt(snap.status);
                 } else if (snap.status == AdbWifi.STATUS_READY || snap.status == AdbWifi.STATUS_ACTIVE) {
                     adbPortNotifications.clearPrompt();
                 }
             }
-            if (endpointChanged || wasAdbConnected != isMacAdbConnected) {
+            if (wasAdbConnected != isMacAdbConnected) {
                 refreshSilentNotification();
             }
             requestTileUpdateIfChanged();
@@ -800,31 +792,18 @@ public class AdbPortService extends Service {
     }
 
     private void requestTileUpdateIfChanged() {
-        String key = snapKey(isMacConnected, isMacAdbConnected, isAdbWifiActive, currentPort);
+        String name = macDeviceName != null ? macDeviceName : "";
+        String key = isMacConnected + "|" + isAdbConnected() + "|" + name;
         if (!key.equals(lastTileStateKey)) {
             lastTileStateKey = key;
             AdbTileService.requestListeningState(this);
         }
     }
 
-    private static String snapKey(boolean macConn, boolean adbConn, boolean adbWifi, int port) {
-        return macConn + "|" + adbConn + "|" + adbWifi + "|" + port;
-    }
-
     /** Reposts the ongoing status notification; the one place that refreshes it. */
     private void refreshSilentNotification() {
         if (notificationManager != null) {
             notificationManager.notify(NOTIF_ID, buildSilentNotification());
-        }
-    }
-
-    /**
-     * Broadcasts an immediate 5-second BLE response beacon with the current endpoint.
-     */
-    public void burstBeaconNow() {
-        if (bleServer != null) {
-            bleServer.setEndpoint(currentIp, currentPort);
-            bleServer.burstAdvertise(5000);
         }
     }
 
@@ -835,52 +814,30 @@ public class AdbPortService extends Service {
         }
     }
 
-    public int getCurrentPort() {
-        return currentPort;
-    }
-
-    public String getCurrentIp() {
-        return currentIp;
-    }
-
-    public boolean isAdbWifiActive() {
-        return isAdbWifiActive;
-    }
-
     public boolean isMacConnected() {
         return isMacConnected;
     }
 
-    public boolean isMacAdbConnected() {
-        return isMacAdbConnected;
+    /** Mac computer name, learned from the GATT name handshake or cached device alias. */
+    public String getMacDeviceName() {
+        return macDeviceName;
+    }
+
+    private void setMacDeviceName(String name) {
+        if (name == null) return;
+        String trimmed = name.trim();
+        if (trimmed.isEmpty()) return;
+        if (trimmed.length() > 32) trimmed = trimmed.substring(0, 32);
+        if (trimmed.equals(macDeviceName)) return;
+        macDeviceName = trimmed;
+        Log.i(TAG, "Mac identified as " + macDeviceName);
+        refreshSilentNotification();
+        requestTileUpdateIfChanged();
     }
 
     /** True when wireless ADB is active with a valid port and Mac is connected to it. */
     public boolean isAdbConnected() {
         return isMacAdbConnected && isAdbWifiActive && currentPort > 0;
-    }
-
-    /** Mac's advertised computer name, or null before the first probe. */
-    public String getMacDeviceName() {
-        return macDeviceName;
-    }
-
-    public boolean hasMacConnectedOnce() {
-        return hasMacConnectedOnce;
-    }
-
-    public long getLastMacDisconnectTime() {
-        return lastMacDisconnectTime;
-    }
-
-    public boolean isBeaconBursting() {
-        return bleServer != null && bleServer.isAdvertising();
-    }
-
-    public boolean hasStagedHandoverClip() {
-        // Once the banner has fired the clip is no longer pending, even though
-        // it stays staged until the Mac reconnects or sends another clip.
-        return stagedMacHandoverClip != null && !stagedMacClipNotified;
     }
 
     public ClipboardHistory getClipboardHistory() {
@@ -896,7 +853,7 @@ public class AdbPortService extends Service {
     }
 
     public void onDeviceNotificationsChanged() {
-        if (telemetryMonitor != null) {
+        if (isMacConnected && telemetryMonitor != null) {
             telemetryMonitor.notifyNotificationsChanged();
         }
     }
@@ -910,7 +867,7 @@ public class AdbPortService extends Service {
     public void onNotifListenerStateChanged(boolean connected) {
         NotificationForwarder nf = NotificationForwarder.getInstance();
         if (nf != null) {
-            nf.setForwardingEnabled(notifForwardingRequested && connected);
+            nf.setForwardingEnabled(isMacConnected && notifForwardingRequested && connected);
         }
         broadcastNotifConfigIfSubscribed();
     }
@@ -949,7 +906,7 @@ public class AdbPortService extends Service {
             clipImageServer.stop();
             httpPort = clipImageServer.start();
         }
-        if (httpPort == 0 && clipImageServer != null && notifForwardingRequested) {
+        if (httpPort == 0 && clipImageServer != null && isMacConnected && notifForwardingRequested) {
             httpPort = clipImageServer.start();
         }
         root.put("httpPort", httpPort);
@@ -1007,6 +964,10 @@ public class AdbPortService extends Service {
             if (nf != null) {
                 nf.emitCurrentScreenState();
             }
+            return;
+        } else if (opcode == NOTIF_OP_MAC_NAME && map != null) {
+            Object name = map.get("name");
+            if (name != null) setMacDeviceName(String.valueOf(name));
             return;
         }
 
@@ -1081,8 +1042,6 @@ public class AdbPortService extends Service {
             return START_NOT_STICKY;
         } else if (intent != null && ACTION_REQUEST_SHIZUKU_PERM.equals(intent.getAction())) {
             requestShizukuPermissionFlow();
-        } else if (intent != null && "BURST".equals(intent.getAction())) {
-            refreshEndpointAsync(true);
         } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
             String text = intent.getStringExtra("text");
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -1107,17 +1066,26 @@ public class AdbPortService extends Service {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
                 syncImageServerState();
             }
-        } else {
+        } else if (isMacConnected) {
             refreshEndpointAsync(false);
         }
         return START_STICKY;
     }
 
+    private void sendImageServerReady(BluetoothDevice device) {
+        if (bleClipboardServer == null || clipImageServer == null) return;
+        int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+        int psm = l2capAssetServer != null
+                ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
+                : 0;
+        bleClipboardServer.notifyImageServerReady(device, port, psm);
+    }
+
     private void syncImageServerState() {
         if (clipImageServer == null || clipboardMonitor == null) return;
-        boolean needImageServer = clipboardMonitor.isSyncClipboardImagesEnabled()
+        boolean needImageServer = isMacConnected && (clipboardMonitor.isSyncClipboardImagesEnabled()
                 || clipboardMonitor.isAutoSyncScreenshotsEnabled()
-                || notifForwardingRequested;
+                || notifForwardingRequested);
         int portBefore = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
         if (needImageServer && !clipImageServer.isRunning()) {
             clipImageServer.start();
@@ -1125,10 +1093,25 @@ public class AdbPortService extends Service {
             clipImageServer.stop();
         }
         int portAfter = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
-        // The listener binds an ephemeral port; tell the Mac when it changes.
-        if (portAfter != portBefore) {
+        boolean l2capChanged = syncL2capServerState();
+        // The listener binds an ephemeral port/PSM; tell the Mac when either changes.
+        if (portAfter != portBefore || l2capChanged) {
             broadcastNotifConfigIfSubscribed();
         }
+    }
+
+    private boolean syncL2capServerState() {
+        if (l2capAssetServer == null || clipboardMonitor == null) return false;
+        boolean needL2cap = isMacConnected && (notifForwardingRequested
+                || clipboardMonitor.isSyncClipboardImagesEnabled()
+                || clipboardMonitor.isAutoSyncScreenshotsEnabled());
+        int psmBefore = l2capAssetServer.getPsm();
+        if (needL2cap && psmBefore == 0) {
+            l2capAssetServer.start();
+        } else if (!needL2cap && psmBefore != 0) {
+            l2capAssetServer.stop();
+        }
+        return l2capAssetServer.getPsm() != psmBefore;
     }
 
     private void registerBluetoothReceiver() {
@@ -1168,6 +1151,22 @@ public class AdbPortService extends Service {
             case BluetoothAdapter.STATE_OFF:
                 Log.i(TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
                 isMacConnected = false;
+                isMacAdbConnected = false;
+                notifForwardingRequested = false;
+                NotificationForwarder nf = NotificationForwarder.getInstance();
+                if (nf != null) {
+                    nf.setForwardingEnabled(false);
+                }
+                if (telemetryMonitor != null) {
+                    telemetryMonitor.stop();
+                }
+                if (clipboardMonitor != null) {
+                    clipboardMonitor.setMacConnected(false);
+                }
+                if (l2capAssetServer != null) {
+                    l2capAssetServer.stop();
+                }
+                syncImageServerState();
                 handler.removeCallbacks(reinitBleRunnable);
                 if (bleServer != null) {
                     bleServer.stopAll();
@@ -1185,15 +1184,6 @@ public class AdbPortService extends Service {
                 handler.postDelayed(reinitBleRunnable, 800);
                 break;
         }
-    }
-
-    public void reinitBleStack() {
-        handler.removeCallbacks(reinitBleRunnable);
-        reinitBleRunnable.run();
-    }
-
-    public boolean isGattAlive() {
-        return bleClipboardServer != null && bleClipboardServer.isAlive();
     }
 
     public static void forceStopAndRestart(Context context) {

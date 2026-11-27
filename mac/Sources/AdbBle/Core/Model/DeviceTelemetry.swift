@@ -14,19 +14,23 @@ struct DeviceTelemetry: Equatable, Sendable {
     let ringerMode: RingerMode?
     let notificationCount: Int
     let deviceName: String?
+    /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
+    let isScreenOn: Bool?
 
     init(
         batteryPct: Int?,
         isCharging: Bool,
         ringerMode: RingerMode?,
         notificationCount: Int,
-        deviceName: String? = nil
+        deviceName: String? = nil,
+        isScreenOn: Bool? = nil
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
         self.ringerMode = ringerMode
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
+        self.isScreenOn = isScreenOn
     }
 
     init?(cborData: Data) {
@@ -37,6 +41,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let nc = (dict["nc"] as? Int64).map(Int.init) ?? 0
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
+        let screen = dict["scr"] as? Bool
 
         let ringer: RingerMode?
         switch rngVal {
@@ -51,7 +56,8 @@ struct DeviceTelemetry: Equatable, Sendable {
             isCharging: chg,
             ringerMode: ringer,
             notificationCount: nc,
-            deviceName: name
+            deviceName: name,
+            isScreenOn: screen
         )
     }
 }

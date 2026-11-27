@@ -6,7 +6,6 @@ protocol AdbRunning {
     func disconnect(_ endpoint: Endpoint) async throws -> String
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
-    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -90,9 +89,7 @@ struct AdbRunner: AdbRunning {
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
 
-                var env = ProcessInfo.processInfo.environment
-                env["ADB_MDNS_OPENSCREEN"] = "0"
-                process.environment = env
+                process.environment = Self.adbEnvironment()
 
                 do {
                     try process.run()
@@ -127,10 +124,6 @@ struct AdbRunner: AdbRunning {
                 }
             }
         }
-    }
-
-    func forward(localPort: Int, remotePort: Int, endpoint: Endpoint) async throws -> String {
-        try await run(["-s", endpoint.address, "forward", "tcp:\(localPort)", "tcp:\(remotePort)"])
     }
 
     private static func isConnectionFailure(_ output: String) -> Bool {
@@ -189,9 +182,7 @@ struct AdbRunner: AdbRunning {
             process.standardOutput = pipe
             process.standardError = pipe
 
-            var environment = ProcessInfo.processInfo.environment
-            environment["ADB_MDNS_OPENSCREEN"] = "0"
-            process.environment = environment
+            process.environment = Self.adbEnvironment()
 
             process.terminationHandler = { process in
                 guard latch.finish() else { return }
@@ -201,7 +192,7 @@ struct AdbRunner: AdbRunning {
                 if process.terminationStatus == 0 {
                     continuation.resume(returning: output)
                 } else {
-                    continuation.resume(throwing: AdbError.failed(output))
+                    continuation.resume(throwing: AdbError.failed(Self.humanReadableOutput(output)))
                 }
             }
 
@@ -220,6 +211,35 @@ struct AdbRunner: AdbRunning {
                 continuation.resume(throwing: AdbError.timedOut)
             }
         }
+    }
+
+    private static func adbEnvironment() -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["ADB_MDNS_OPENSCREEN"] = "0"
+        environment["TMPDIR"] = "/tmp"
+        environment["TMP"] = "/tmp"
+        environment["TEMP"] = "/tmp"
+        return environment
+    }
+
+    private static func humanReadableOutput(_ output: String) -> String {
+        let lower = output.lowercased()
+        if lower.contains("daemon not running")
+            || lower.contains("failed to start daemon")
+            || lower.contains("cannot connect to daemon")
+            || lower.contains("adb.501.log") {
+            return "ADB server could not start on this Mac"
+        }
+        if lower.contains("no route to host") {
+            return "Cannot reach the phone — make sure phone and Mac are on the same Wi-Fi"
+        }
+        if lower.contains("connection refused") {
+            return "Wireless ADB refused the connection"
+        }
+        if lower.contains("timed out") {
+            return "The phone did not answer in time"
+        }
+        return output.isEmpty ? "ADB failed" : output
     }
 
     private static func resolveAdb() -> String? {

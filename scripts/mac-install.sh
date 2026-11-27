@@ -13,5 +13,7 @@ killall AdbBle >/dev/null 2>&1 || true
 sleep 0.5
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
+touch "$DEST"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
 open "$DEST"
 echo "✅ installed: $DEST"

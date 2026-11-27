@@ -25,6 +25,7 @@ extension AppModel {
             endpoint = active
             isAdbConnected = true
             isAdbConnecting = false
+            isAdbHeldForScreenOn = false
             if changed {
                 ble.reportAdbConnectionState(true)
                 appendLog("adb active on \(active.address)")
@@ -127,6 +128,7 @@ extension AppModel {
     }
 
     func adbDisconnect() {
+        isAdbHeldForScreenOn = false
         guard let endpoint else { return }
         appendLog("adb disconnect \(endpoint.address)")
         Task { @MainActor in
@@ -159,6 +161,15 @@ extension AppModel {
         ble.refreshAdbState()
     }
 
+    /// Retries a screen-off-held ADB connect request once the phone screen wakes.
+    func flushHeldAdbConnect() {
+        guard isAdbHeldForScreenOn else { return }
+        isAdbHeldForScreenOn = false
+        guard isGattConnected, !isAdbConnected, !isAdbConnecting else { return }
+        appendLog("phone screen on · retrying ADB connect")
+        enableAdb()
+    }
+
     func copyAddress() {
         copy(endpoint?.address, label: "address")
     }
@@ -180,6 +191,11 @@ extension AppModel {
         notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
             deviceName = name
+        }
+        // CB07 is always subscribed, so the gate's hold state is known even
+        // when notification forwarding (the other screen-state source) is off.
+        if let screenOn = telemetry.isScreenOn {
+            updatePhoneScreenState(screenOn)
         }
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false

@@ -30,18 +30,13 @@ struct ClipGlassButton: View {
 struct GlassSurface: ViewModifier {
     let tint: Color
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.regular.tint(tint.opacity(0.16)).interactive(), in: shape)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(tint.opacity(0.22), lineWidth: 1))
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
-        }
+        content.liquidGlass(
+            tint: tint,
+            tintOpacity: 0.16,
+            interactive: true,
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
     }
 }
 
@@ -49,37 +44,37 @@ struct SyncFlowLane: View {
     let tint: Color
     let isLive: Bool
     let isFlashing: Bool
+    let isHolding: Bool
 
-    @State private var travel = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            Capsule()
-                .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
-                .frame(height: 2)
+        let live = isLive && !isHolding
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !live || reduceMotion)) { timeline in
+            let elapsed = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                Capsule()
+                    .fill(tint.opacity(isFlashing || isHolding ? 0.6 : 0.18))
+                    .frame(height: 2)
 
-            HStack(spacing: 6) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 3, height: 3)
-                        .opacity(isLive ? 1 : 0.35)
-                        .offset(y: isLive && travel ? -2 : 2)
-                        .animation(
-                            isLive
-                                ? .easeInOut(duration: 0.9)
-                                    .repeatForever(autoreverses: true)
-                                    .delay(Double(index) * 0.15)
-                                : .default,
-                            value: travel
-                        )
+                HStack(spacing: 6) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let phase = isHolding
+                            ? (elapsed - Double(index) * 0.45) * (.pi / 0.9)
+                            : (elapsed - Double(index) * 0.15) * (.pi / 0.9)
+                        let yOffset: CGFloat = (live && !reduceMotion) ? CGFloat(sin(phase)) * 2.0 : 0
+                        Circle()
+                            .fill(tint)
+                            .frame(width: isHolding ? 3.2 : 3, height: isHolding ? 3.2 : 3)
+                            .opacity(live ? 1 : isHolding ? 0.5 : 0.35)
+                            .offset(y: yOffset)
+                    }
                 }
             }
+            .frame(width: 54, height: 10)
+            .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
+            .animation(.easeOut(duration: 0.3), value: isFlashing || isHolding)
         }
-        .frame(width: 54, height: 10)
-        .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
-        .animation(.easeOut(duration: 0.3), value: isFlashing)
-        .onAppear { travel = true }
     }
 }
 
@@ -89,9 +84,10 @@ struct ImageClipCard: View {
     @State private var copied = false
     @State private var saved = false
     @State private var isThumbHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
         HStack(alignment: .center, spacing: 9) {
             if let thumb = model.phoneClipboardImageThumbnail {
@@ -115,7 +111,7 @@ struct ImageClipCard: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { isThumbHovered = $0 }
-                .animation(.easeOut(duration: 0.14), value: isThumbHovered)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isThumbHovered)
                 .help("Open image in Preview")
             }
 
@@ -139,20 +135,22 @@ struct ImageClipCard: View {
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 6) {
-                ClipCardIconButton(
-                    systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                    tint: saved ? .green : .blue,
-                    help: "Save image to Downloads",
-                    action: saveTapped
-                )
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    ClipCardIconButton(
+                        systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                        tint: saved ? .green : .blue,
+                        help: "Save image to Downloads",
+                        action: saveTapped
+                    )
 
-                ClipCardIconButton(
-                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                    tint: copied ? .green : Color.primary.opacity(0.8),
-                    help: "Copy image to clipboard",
-                    action: copyTapped
-                )
+                    ClipCardIconButton(
+                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                        tint: copied ? .green : Color.primary.opacity(0.8),
+                        help: "Copy image to clipboard",
+                        action: copyTapped
+                    )
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -186,26 +184,30 @@ struct ClipCardIconButton: View {
     let action: () -> Void
 
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(tint)
-                .contentTransition(.symbolEffect(.replace))
+                .symbolReplaceTransition()
                 .frame(width: 26, height: 26)
-                .background(
-                    tint.opacity(isHovered ? 0.2 : 0.12),
+                .contentShape(shape)
+                .liquidGlass(
+                    tint: tint,
+                    tintOpacity: isHovered ? 0.26 : 0.16,
+                    interactive: true,
                     in: shape
                 )
-                .overlay(shape.strokeBorder(tint.opacity(isHovered ? 0.4 : 0.22), lineWidth: 1))
-                .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1)
         .onHover { isHovered = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isHovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: systemImage)
         .help(help)
     }
 }
@@ -216,6 +218,15 @@ struct ClipEntryCard: View {
     let onCopy: () -> Void
 
     @State private var copied = false
+    /// Only the newest card previews on hover: it releases its clamp so the whole
+    /// clip is readable. History rows keep their compact two-line shape.
+    @State private var isPreviewing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// One spring drives the grow, the fill and the border so they stay in step.
+    private var previewAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)
+    }
 
     @ViewBuilder
     var body: some View {
@@ -243,23 +254,25 @@ struct ClipEntryCard: View {
                     Text(linkTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(isPreviewing ? 2 : 1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(entry.text)
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(isPreviewing ? nil : 1)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Text(entry.text)
                     .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(2)
+                    .lineLimit(isPreviewing ? nil : 2)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, isTop ? 1 : 0)
             }
 
@@ -267,23 +280,25 @@ struct ClipEntryCard: View {
 
             // Every card carries the same 26pt action slots: Safari for links,
             // copy for everything.
-            HStack(spacing: 6) {
-                if let url = linkURL {
-                    ClipCardIconButton(
-                        systemImage: "safari",
-                        tint: .blue,
-                        help: "Open link in Safari"
-                    ) {
-                        NSWorkspace.shared.open(url)
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    if let url = linkURL {
+                        ClipCardIconButton(
+                            systemImage: "safari",
+                            tint: .blue,
+                            help: "Open link in Safari"
+                        ) {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
-                }
 
-                ClipCardIconButton(
-                    systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                    tint: copied ? .green : Color.primary.opacity(0.8),
-                    help: "Copy to clipboard",
-                    action: copyTapped
-                )
+                    ClipCardIconButton(
+                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                        tint: copied ? .green : Color.primary.opacity(0.8),
+                        help: "Copy to clipboard",
+                        action: copyTapped
+                    )
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -296,6 +311,8 @@ struct ClipEntryCard: View {
             radius: isTop ? 12 : 0,
             y: isTop ? 3 : 0
         )
+        .onHover { isPreviewing = isTop && $0 }
+        .animation(previewAnimation, value: isPreviewing)
     }
 
     // MARK: Link cards
@@ -340,8 +357,8 @@ struct ClipEntryCard: View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(
                 isTop
-                    ? AnyShapeStyle(Color.white.opacity(0.10))
-                    : AnyShapeStyle(Color.primary.opacity(0.045))
+                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.15 : 0.10))
+                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.08 : 0.045))
             )
     }
 
@@ -349,8 +366,8 @@ struct ClipEntryCard: View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(
                 isTop
-                    ? AnyShapeStyle(Color.white.opacity(0.5))
-                    : AnyShapeStyle(Color.primary.opacity(0.05)),
+                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.72 : 0.5))
+                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.22 : 0.05)),
                 lineWidth: isTop ? 1.2 : 0.8
             )
     }

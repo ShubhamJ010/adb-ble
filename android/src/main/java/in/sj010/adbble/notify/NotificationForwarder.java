@@ -53,7 +53,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Headless NotificationListenerService bridging top-5 app notifications,
@@ -75,13 +77,21 @@ public class NotificationForwarder extends NotificationListenerService {
     private static final long BATCH_WINDOW_MS = 500L;
     private static final long DEDUP_WINDOW_MS = 30_000L;
     private static final int DEDUP_RING_MAX = 20;
-    private static final int ACTIVE_NOTIF_MAX = 64;
+    private static final int ACTIVE_NOTIF_MAX = 20;
 
     private static volatile NotificationForwarder sInstance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final NotifAssets assets = new NotifAssets(this, this::getActiveNotifications);
+    private final ExecutorService worker = newIdleTimeoutExecutor();
+    private final NotifAssets assets = new NotifAssets(
+            this, this::getActiveNotifications, () -> this.activeMediaController);
+
+    private static ExecutorService newIdleTimeoutExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 1, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
 
     /** Active notifications kept for RemoteInput reply, mark-read, dismiss, and delta diff. */
     private final Map<String, ActiveNotifRecord> activeNotifs = new ConcurrentHashMap<>();
@@ -139,6 +149,7 @@ public class NotificationForwarder extends NotificationListenerService {
     private volatile int lastLowBatteryThreshold = 100;
     private volatile String lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
     private volatile boolean listenerConnected = false;
+    private boolean mediaListenerRegistered = false;
     private volatile String lastMediaArtKey = "";
     private volatile String lastMediaArtHash = null;
     private volatile String lastEmittedMediaSig = "";
@@ -147,11 +158,22 @@ public class NotificationForwarder extends NotificationListenerService {
         return sInstance;
     }
 
+    public void materializeNotifImage(String key) {
+        assets.materializeNotifImage(key);
+    }
+
+    public void materializeContactPhoto(String hash) {
+        assets.materializeContactPhoto(hash);
+    }
+
+    public void materializeAlbumArt(String hash) {
+        assets.materializeAlbumArt(hash);
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         sInstance = this;
-        registerSystemReceivers();
         Log.i(TAG, "NotificationForwarder created");
     }
 
@@ -160,12 +182,12 @@ public class NotificationForwarder extends NotificationListenerService {
         super.onListenerConnected();
         listenerConnected = true;
         Log.i(TAG, "NotificationListenerService connected");
-        setupMediaSessionListener();
-        emitScreenState();
         AdbPortService svc = AdbPortService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(true);
-            svc.onDeviceNotificationsChanged();
+            if (svc.isMacConnected()) {
+                svc.onDeviceNotificationsChanged();
+            }
         }
     }
 
@@ -173,11 +195,14 @@ public class NotificationForwarder extends NotificationListenerService {
     public void onListenerDisconnected() {
         listenerConnected = false;
         teardownMediaSessionListener();
+        unregisterSystemReceivers();
         Log.i(TAG, "NotificationListenerService disconnected");
         AdbPortService svc = AdbPortService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(false);
-            svc.onDeviceNotificationsChanged();
+            if (svc.isMacConnected()) {
+                svc.onDeviceNotificationsChanged();
+            }
         }
         super.onListenerDisconnected();
     }
@@ -188,10 +213,7 @@ public class NotificationForwarder extends NotificationListenerService {
         listenerConnected = false;
         handler.removeCallbacksAndMessages(null);
         teardownMediaSessionListener();
-        if (systemReceiver != null) {
-            try { unregisterReceiver(systemReceiver); } catch (Exception ignored) {}
-            systemReceiver = null;
-        }
+        unregisterSystemReceivers();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -250,10 +272,21 @@ public class NotificationForwarder extends NotificationListenerService {
 
     public void setForwardingEnabled(boolean enabled) {
         this.forwardingEnabled = enabled;
-        if (enabled) {
-            emitScreenState();
-            emitCurrentMediaState();
-        }
+        handler.post(() -> {
+            if (forwardingEnabled && listenerConnected) {
+                registerSystemReceivers();
+                setupMediaSessionListener();
+                emitScreenState();
+                emitCurrentMediaState();
+            } else {
+                teardownMediaSessionListener();
+                unregisterSystemReceivers();
+                if (!forwardingEnabled) {
+                    batchQueue.clear();
+                    handler.removeCallbacks(flushBatchRunnable);
+                }
+            }
+        });
     }
 
     public void setScreenGateEnabled(boolean enabled) {
@@ -332,7 +365,7 @@ public class NotificationForwarder extends NotificationListenerService {
                     || NotificationMeta.findReplyAction(n) != null;
             tracker.recordNotifPosted(pkg, interactiveType, isNewPost);
         }
-        if (svc != null) {
+        if (svc != null && svc.isMacConnected()) {
             svc.onDeviceNotificationsChanged();
         }
 
@@ -424,8 +457,8 @@ public class NotificationForwarder extends NotificationListenerService {
         String body = NotificationMeta.clamp(NotificationMeta.safeStr(rawText), 600);
 
         String senderName = NotificationMeta.extractSenderName(extras, title);
-        String contactHash = assets.contactPhoto(extras, senderName);
-        String imgKey = assets.notifImage(extras, sbn.getKey());
+        String contactHash = assets.prepareContactPhotoHash(extras, sbn.getKey(), senderName);
+        String imgKey = assets.prepareNotifImageKey(extras, sbn.getKey(), sbn.getPostTime());
 
         boolean hasRemoteInput = NotificationMeta.findReplyAction(n) != null;
         boolean hasMarkRead = NotificationMeta.findMarkReadAction(n) != null;
@@ -492,7 +525,7 @@ public class NotificationForwarder extends NotificationListenerService {
 
         if (pkg != null) {
             AdbPortService svc = AdbPortService.getInstance();
-            if (svc != null) {
+            if (svc != null && svc.isMacConnected()) {
                 svc.onDeviceNotificationsChanged();
             }
             if (reason == REASON_CLICK) {
@@ -505,7 +538,7 @@ public class NotificationForwarder extends NotificationListenerService {
             }
         } else {
             AdbPortService svc = AdbPortService.getInstance();
-            if (svc != null) {
+            if (svc != null && svc.isMacConnected()) {
                 svc.onDeviceNotificationsChanged();
             }
         }
@@ -668,6 +701,7 @@ public class NotificationForwarder extends NotificationListenerService {
     // MARK: - System Receivers (Screen, Battery, Calls)
 
     private void registerSystemReceivers() {
+        if (systemReceiver != null) return;
         systemReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -694,6 +728,15 @@ public class NotificationForwarder extends NotificationListenerService {
         } else {
             registerReceiver(systemReceiver, filter);
         }
+    }
+
+    private void unregisterSystemReceivers() {
+        if (systemReceiver != null) {
+            try { unregisterReceiver(systemReceiver); } catch (Exception ignored) {}
+            systemReceiver = null;
+        }
+        lastLowBatteryThreshold = 100;
+        lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
     }
 
     private boolean isScreenOn() {
@@ -759,19 +802,22 @@ public class NotificationForwarder extends NotificationListenerService {
         else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) mapped = "active";
         else mapped = "ended";
 
-        String number = NotificationMeta.safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
-        String callerName = number.isEmpty() ? "Incoming Call" : assets.contactName(number);
-        String contactHash = !number.isEmpty() ? assets.contactPhotoByLookup(callerName, number) : null;
+        final String number = NotificationMeta.safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
+        worker.execute(() -> {
+            if (!forwardingEnabled) return;
+            String callerName = number.isEmpty() ? "Incoming Call" : assets.contactName(number);
+            String contactHash = !number.isEmpty() ? assets.prepareContactPhotoByLookup(callerName, number) : null;
 
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("state", mapped);
-        m.put("name", callerName);
-        if (!number.isEmpty()) m.put("number", number);
-        if (contactHash != null) {
-            m.put("cp", true);
-            m.put("ch", contactHash);
-        }
-        emitFrame(MSG_CALL, m);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("state", mapped);
+            m.put("name", callerName);
+            if (!number.isEmpty()) m.put("number", number);
+            if (contactHash != null) {
+                m.put("cp", true);
+                m.put("ch", contactHash);
+            }
+            emitFrame(MSG_CALL, m);
+        });
     }
 
     private void handleCallNotification(StatusBarNotification sbn) {
@@ -780,7 +826,7 @@ public class NotificationForwarder extends NotificationListenerService {
         if (caller.isEmpty()) return;
         final StatusBarNotification ref = sbn;
         worker.execute(() -> {
-            String contactHash = assets.contactPhoto(extras, caller);
+            String contactHash = assets.prepareContactPhotoHash(extras, ref.getKey(), caller);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("state", TelephonyManager.EXTRA_STATE_RINGING.equals(lastCallState) ? "ringing" : "active");
             m.put("name", NotificationMeta.clamp(caller, 80));
@@ -796,11 +842,13 @@ public class NotificationForwarder extends NotificationListenerService {
     // MARK: - Media Session Controls
 
     private void setupMediaSessionListener() {
+        if (mediaListenerRegistered) return;
         try {
             mediaSessionManager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (mediaSessionManager == null) return;
             ComponentName cn = new ComponentName(this, NotificationForwarder.class);
             mediaSessionManager.addOnActiveSessionsChangedListener(sessionsListener, cn, handler);
+            mediaListenerRegistered = true;
             bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
         } catch (Throwable t) {
             Log.w(TAG, "MediaSession setup skipped", t);
@@ -808,6 +856,7 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     private void teardownMediaSessionListener() {
+        mediaListenerRegistered = false;
         if (activeMediaController != null) {
             try { activeMediaController.unregisterCallback(mediaCallback); } catch (Exception ignored) {}
             activeMediaController = null;
@@ -899,8 +948,8 @@ public class NotificationForwarder extends NotificationListenerService {
                 }
 
                 String artHash = lastMediaArtHash;
-                if (artHash == null || !assets.albumArtFile(artHash).exists()) {
-                    artHash = assets.albumArt(meta, pkg, track, artist);
+                if (artHash == null) {
+                    artHash = assets.prepareAlbumArtHash(meta, pkg, track, artist);
                     lastMediaArtHash = artHash;
                 }
 

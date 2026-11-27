@@ -13,13 +13,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 
-import java.util.Objects;
-
 /**
- * Single notification channel (`adb_port_channel`) for wireless ADB:
- * - Surfaces port updates (`ip:port`) when wireless ADB starts or changes port.
- * - On Mac refresh/request, surfaces "No Shizuku" or a tappable "Allow" prompt
- *   that launches Shizuku's permission flow headlessly.
+ * Single notification channel (`adb_port_channel`) for wireless ADB.
+ *
+ * Only the "No Shizuku" / tappable "Allow" prompt remains. The normal
+ * `ip:port` card was removed from the UI, so this class never shows a port.
  */
 public final class AdbPortNotifications {
     public static final String CHANNEL_ID = "adb_port_channel";
@@ -29,8 +27,6 @@ public final class AdbPortNotifications {
     private final Context context;
     private final NotificationManager manager;
 
-    private String lastIp = null;
-    private int lastPort = 0;
     private boolean showingPrompt = false;
 
     public AdbPortNotifications(Context context, NotificationManager manager) {
@@ -44,39 +40,15 @@ public final class AdbPortNotifications {
 
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                "ADB Port",
+                "ADB",
                 NotificationManager.IMPORTANCE_DEFAULT
         );
-        channel.setDescription("Wireless ADB port updates and Shizuku permission prompts");
+        channel.setDescription("Shizuku permission prompts for wireless ADB");
         channel.setShowBadge(false);
         channel.enableLights(false);
         channel.enableVibration(false);
         channel.setSound(null, null);
         manager.createNotificationChannel(channel);
-    }
-
-    public synchronized void onEndpointUpdated(String ip, int port, boolean forceNotify) {
-        if (manager == null) return;
-        if (port <= 0 || ip == null || ip.isEmpty() || "0.0.0.0".equals(ip)) {
-            if (lastPort != 0) {
-                lastPort = 0;
-                lastIp = null;
-                if (!showingPrompt) {
-                    manager.cancel(NOTIF_ID);
-                }
-            }
-            return;
-        }
-        if (!forceNotify && !showingPrompt && port == lastPort && Objects.equals(ip, lastIp)) {
-            return;
-        }
-        lastIp = ip;
-        lastPort = port;
-        showingPrompt = false;
-
-        if (!canPost()) return;
-        Notification.Builder builder = baseBuilder("ADB · :" + port, ip + ":" + port);
-        manager.notify(NOTIF_ID, builder.build());
     }
 
     public synchronized void onStatusPrompt(byte status) {
@@ -117,9 +89,7 @@ public final class AdbPortNotifications {
     public synchronized void clearPrompt() {
         if (manager == null) return;
         showingPrompt = false;
-        if (lastPort <= 0) {
-            manager.cancel(NOTIF_ID);
-        }
+        manager.cancel(NOTIF_ID);
     }
 
     public synchronized void dismiss() {

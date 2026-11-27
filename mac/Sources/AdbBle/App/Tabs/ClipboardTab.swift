@@ -10,10 +10,10 @@ extension MenuBarView {
         VStack(alignment: .leading, spacing: 9) {
             if model.isSmartAutoSync {
                 autoSyncDeck
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             } else {
                 clipActionDeck
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
 
             if model.phoneClipboardImageURL != nil && model.phoneClipboardImageThumbnail != nil {
@@ -23,8 +23,15 @@ extension MenuBarView {
 
             clipEntryList
         }
-        .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
-        .animation(.easeInOut(duration: 0.22), value: model.phoneClipboardImageURL != nil)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: model.phoneClipboardImageURL != nil)
+    }
+
+
+    /// Gate on with the phone screen off: the newest clip stays on the Mac and
+    /// nothing is sent until the screen wakes.
+    var isClipHolding: Bool {
+        model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
     }
 
 
@@ -35,24 +42,26 @@ extension MenuBarView {
 
     /// Top section: two minimal glass buttons — Pull (phone → Mac) and Push (Mac → phone).
     var clipActionDeck: some View {
-        HStack(spacing: 10) {
-            ClipGlassButton(
-                systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
-                subtext: "Pull",
-                tint: .cyan
-            ) {
-                model.pullClipboard()
-            }
-            .help("Pull the newest phone clipboard to this Mac")
+        GlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
+                ClipGlassButton(
+                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
+                    subtext: "Pull",
+                    tint: .cyan
+                ) {
+                    model.pullClipboard()
+                }
+                .help("Pull the newest phone clipboard to this Mac")
 
-            ClipGlassButton(
-                systemImage: "arrow.up.page.on.clipboard",
-                subtext: "Push",
-                tint: .indigo
-            ) {
-                model.pushClipboard()
+                ClipGlassButton(
+                    systemImage: "arrow.up.page.on.clipboard",
+                    subtext: "Push",
+                    tint: .indigo
+                ) {
+                    model.pushClipboard()
+                }
+                .help("Push this Mac's clipboard to the phone")
             }
-            .help("Push this Mac's clipboard to the phone")
         }
         .disabled(!model.bluetoothOK || model.isClipOperating)
         .opacity(model.bluetoothOK ? 1 : 0.5)
@@ -66,15 +75,23 @@ extension MenuBarView {
     var autoSyncDeck: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Auto Sync")
+                Text("Clipboard")
                     .font(.system(size: 12.5, weight: .semibold))
-                Text(model.smartLinkText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .contentTransition(.opacity)
-                    .animation(.easeInOut(duration: 0.2), value: model.smartLinkText)
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 4) {
+                    Text(isClipHolding ? "Holding" : "Syncing")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isClipHolding ? Color.orange : Color.green)
+                        .lineLimit(1)
+                    if isClipHolding {
+                        HelpTooltip(
+                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+                        )
+                    }
+                }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isClipHolding)
 
             Spacer(minLength: 8)
 
@@ -85,14 +102,15 @@ extension MenuBarView {
                     .help("This Mac")
 
                 SyncFlowLane(
-                    tint: autoSyncTint,
-                    isLive: model.isGattConnected,
-                    isFlashing: syncFlash
+                    tint: isClipHolding ? Color.orange : .green,
+                    isLive: isClipHolding ? false : model.isGattConnected,
+                    isFlashing: syncFlash,
+                    isHolding: isClipHolding
                 )
 
                 Image(systemName: "iphone.gen3")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(autoSyncTint)
+                    .foregroundStyle(isClipHolding ? Color.orange : autoSyncTint)
                     .help(model.deviceName ?? "Phone")
             }
         }
@@ -101,10 +119,10 @@ extension MenuBarView {
         .frame(height: 52)
         .background(
             Color.primary.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
         )
         .onChange(of: model.clipSyncCount) { _, _ in
@@ -114,7 +132,6 @@ extension MenuBarView {
                 withAnimation(.easeOut(duration: 0.35)) { syncFlash = false }
             }
         }
-        .help("Auto Sync is on — links and clips move both ways automatically")
     }
 
 
@@ -130,8 +147,8 @@ extension MenuBarView {
     var clipEntryList: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("Clipboard Entries")
-                    .font(.caption)
+                Text("CLIPBOARD ENTRIES")
+                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                 if !model.clipboardEntries.isEmpty {
                     Text("×\(model.clipboardEntries.count)")
@@ -139,10 +156,6 @@ extension MenuBarView {
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Label("pull to refresh", systemImage: "arrow.down")
-                    .labelStyle(.titleAndIcon)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
             }
 
             if model.clipboardEntries.isEmpty {
@@ -153,13 +166,13 @@ extension MenuBarView {
                     Text("No clipboard entries yet")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text("Pull from the phone or pull to refresh")
+                    Text("Pull down to refresh")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 18)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
                 let entries = model.clipboardEntries
                 let history = Array(entries.dropFirst())
@@ -215,84 +228,37 @@ extension MenuBarView {
         }
         .overlay(alignment: .bottom) {
             if let error = model.errorText {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-                    .offset(y: 14)
-            }
-        }
-    }
-
-
-    /// Classic macOS-style pull indicator: the arrow rotates with the pull, then
-    /// becomes a spinner while the list reloads and collapses when done.
-    var isPullIndicatorVisible: Bool {
-        swipe.pullProgress > 0 || model.isRefreshing
-    }
-
-
-    /// Stage wording while the gesture travels: the ring fills, the arrow turns,
-    /// and the instruction changes once the pull is far enough to release.
-    var pullStageText: String {
-        if swipe.pullProgress >= 1 { return "Release to refresh" }
-        if swipe.pullProgress >= 0.55 { return "Keep pulling…" }
-        return "Pull to refresh"
-    }
-
-
-    /// While the pull runs, show what the link is actually doing. A live log
-    /// sentence stands in for "Refreshing…" until the GATT link is up.
-    var busyStatusText: String {
-        if model.isGattConnected { return "Refreshing…" }
-        return model.logs.last?.text ?? "Connecting to phone…"
-    }
-
-
-    var refreshBanner: some View {
-        HStack(spacing: 6) {
-            if model.isRefreshing {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(busyStatusText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 240, alignment: .leading)
-                    .contentTransition(.opacity)
-            } else {
-                ZStack {
-                    Circle()
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
-                    Circle()
-                        .trim(from: 0, to: swipe.pullProgress)
-                        .stroke(
-                            Color.primary.opacity(0.55),
-                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 7, weight: .bold))
-                        .rotationEffect(.degrees(Double(swipe.pullProgress) * 180))
+                let presentation = model.errorPresentation
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(presentation?.title ?? "Something went wrong")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(presentation?.detail ?? error)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .frame(width: 14, height: 14)
-                Text(pullStageText)
-                    .contentTransition(.opacity)
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(Color.orange.opacity(0.35))
+                )
+                .offset(y: 32)
             }
         }
-        .font(.system(size: 9, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        .opacity(isPullIndicatorVisible ? 1 : 0)
-        .scaleEffect(isPullIndicatorVisible ? 1 : 0.9, anchor: .top)
-        .offset(y: 4 + swipe.pullProgress * 10)
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.12), value: swipe.pullProgress)
-        .animation(.spring(response: 0.26, dampingFraction: 0.9), value: isPullIndicatorVisible)
-        .animation(.easeInOut(duration: 0.2), value: model.isRefreshing)
-        .animation(.easeInOut(duration: 0.2), value: busyStatusText)
+    }
+
+
+    /// Same pull pill as the Alerts tab: one shared indicator, no bespoke stages.
+    var refreshBanner: some View {
+        PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: model.isRefreshing)
     }
 
 

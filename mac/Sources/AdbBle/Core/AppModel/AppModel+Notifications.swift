@@ -32,6 +32,7 @@ extension AppModel {
             ClipboardNotifier.shared.requestAuthorization()
             syncPhoneNotifSettings()
         } else {
+            activeCall = nil
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
         }
@@ -79,11 +80,51 @@ extension AppModel {
     }
 
     func toggleTopApp(_ app: TopAppInfo) {
+        guard isGattConnected else { return }
         let next = !app.enabled
         if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
             topApps[idx].enabled = next
+        } else if next {
+            var enabled = app
+            enabled.enabled = true
+            topApps.append(enabled)
         }
+
+        if next {
+            hiddenTopApps.removeAll { $0.hash == app.hash }
+        } else {
+            if notifFilterAppHash == app.hash {
+                notifFilterAppHash = nil
+            }
+            if !hiddenTopApps.contains(where: { $0.hash == app.hash }) {
+                var hidden = app
+                hidden.enabled = false
+                hiddenTopApps.append(hidden)
+            }
+        }
+        persistHiddenTopApps()
+
         ble.writeNotifCommand(opcode: 0x04, body: ["h": Int(app.hash), "on": next])
+    }
+
+    /// Apps available in the Hidden Apps tray. Disabled entries from the live
+    /// config and locally remembered ones are merged by hash.
+    var disabledTopApps: [TopAppInfo] {
+        var seen = Set<UInt16>()
+        var result: [TopAppInfo] = []
+        for app in topApps where !app.enabled {
+            if seen.insert(app.hash).inserted { result.append(app) }
+        }
+        for app in hiddenTopApps where seen.insert(app.hash).inserted {
+            result.append(app)
+        }
+        return result
+    }
+
+    private func persistHiddenTopApps() {
+        if let data = try? JSONEncoder().encode(hiddenTopApps) {
+            defaults.set(data, forKey: Keys.hiddenTopApps)
+        }
     }
 
     func togglePinApp(_ app: TopAppInfo) {
@@ -170,10 +211,16 @@ extension AppModel {
     }
 
     func respondToCall(_ action: String) {
+        guard activeCall != nil else { return }
         ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
-        if action == "reject" {
+        switch action {
+        case "accept":
+            // Switch the pill immediately; the phone confirms with "active".
+            activeCall?.state = "active"
+        case "reject":
             activeCall = nil
-            showCallAlert(PhoneCallState(state: "ended", name: "", number: nil, contactHash: nil, notifKey: nil))
+        default:
+            break
         }
     }
 
@@ -235,13 +282,19 @@ extension AppModel {
                 let pin = (m["pin"] as? Bool) ?? false
                 return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
             }
-            topApps = parsed
+            // Keep locally hidden apps reachable when the phone omits them.
+            let parsedHashes = Set(parsed.map(\.hash))
+            topApps = parsed + hiddenTopApps.filter { !parsedHashes.contains($0.hash) }
+            hiddenTopApps.removeAll { hidden in
+                parsed.first(where: { $0.hash == hidden.hash })?.enabled == true
+            }
+            persistHiddenTopApps()
 
-            let activeHashes = Set(parsed.map(\.hash))
+            let activeHashes = Set(topApps.map(\.hash))
             IconCache.shared.pruneStale(activeHashes: activeHashes)
 
             // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
-            let batchInput = parsed.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
+            let batchInput = topApps.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
             IconCache.shared.prefetchBatch(
                 apps: batchInput,
                 endpoint: endpoint,
@@ -332,19 +385,30 @@ extension AppModel {
 
     func handlePhoneCallState(_ dict: [String: Any]) {
         guard isNotifForwardEnabled, let state = dict["state"] as? String else { return }
+        guard state != "ended" else {
+            activeCall = nil
+            return
+        }
         let name = (dict["name"] as? String) ?? "Incoming Call"
         let number = dict["number"] as? String
         let contactHash = dict["ch"] as? String
         let nk = dict["nk"] as? String
         let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
-        activeCall = state == "ended" ? nil : call
-        showCallAlert(call)
+        if activeCall != call {
+            activeCall = call
+        }
     }
 
-    func showCallAlert(_ call: PhoneCallState) {
-        NotificationForwarder.shared.showCallAlert(
-            call, endpoint: endpoint, httpPort: phoneHttpPort, l2capFetcher: makeL2capFetcher()
-        )
+    /// Contact photo for the call pill, fetched on demand when the cache misses.
+    func loadCallAvatar(hash: String) async -> NSImage? {
+        if let cached = IconCache.shared.cachedContactImage(for: hash) { return cached }
+        guard let url = await IconCache.shared.ensureContactPhoto(
+            hash: hash,
+            endpoint: endpoint,
+            httpPort: phoneHttpPort,
+            l2capFetcher: makeL2capFetcher()
+        ) else { return nil }
+        return NSImage(contentsOf: url)
     }
 
     func handlePhoneMediaState(_ dict: [String: Any]) {

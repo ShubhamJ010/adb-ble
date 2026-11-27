@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Alerts tab inside the menu bar popover: active call banner, media widget,
-/// Top-5 app filter chips with cached Android icons, inline reply, and alert history.
+/// Alerts tab inside the menu bar popover: media widget, Top-5 app filter chips
+/// with cached Android icons, inline reply, and alert history.
 struct AlertsTabView: View {
     @Bindable var model: AppModel
     @Bindable var swipe: SwipeRefreshGate
@@ -13,10 +13,6 @@ struct AlertsTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let call = model.activeCall, call.state != "ended" {
-                callBanner(call)
-            }
-
             if let media = model.mediaState {
                 mediaBar(media)
             }
@@ -89,59 +85,14 @@ struct AlertsTabView: View {
             .controlSize(.mini)
         }
         .padding(8)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
+        )
     }
 
-    // MARK: - Call & Media Widgets
-
-    private func callBanner(_ call: PhoneCallState) -> some View {
-        HStack(spacing: 8) {
-            if let ch = call.contactHash, let img = IconCache.shared.cachedContactImage(for: ch) {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "phone.fill.arrow.down.left")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.green)
-                    .frame(width: 28, height: 28)
-                    .background(Color.green.opacity(0.16), in: Circle())
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(call.name)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                Text(call.state == "ringing" ? "Incoming call" : "Active call")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if call.state == "ringing" {
-                Button {
-                    model.respondToCall("accept")
-                } label: {
-                    Image(systemName: "phone.fill")
-                }
-                .tint(.green)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
-            }
-            Button {
-                model.respondToCall("reject")
-            } label: {
-                Image(systemName: "phone.down.fill")
-            }
-            .tint(.red)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
-        }
-        .padding(8)
-        .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.green.opacity(0.28), lineWidth: 1))
-    }
+    // MARK: - Media Widget
 
     private func mediaBar(_ media: PhoneMediaState) -> some View {
         MediaWidgetView(media: media, model: model)
@@ -150,23 +101,22 @@ struct AlertsTabView: View {
     // MARK: - Top 5 Filter Strip
 
     private var topAppsStrip: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let enabledApps = model.topApps.filter(\.enabled)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text("TOP \(model.topAppLimit) APPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
-                if model.isPhoneScreenOn && model.isScreenGateEnabled {
-                    Image(systemName: "iphone.gen3")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .padding(4)
-                        .background(Color.orange.opacity(0.12), in: Circle())
-                        .help("Notifications paused while the phone screen is on")
-                } else if model.isInQuietHours {
-                    Image(systemName: "moon.zzz.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.indigo)
-                        .help("Quiet hours")
+                if let badge = alertsGateBadge {
+                    LiquidGlassCircleSymbolBadge(
+                        systemImage: badge.icon,
+                        tint: badge.tint,
+                        size: 20,
+                        symbolSize: 9,
+                        tintOpacity: 0.36,
+                        trigger: badge.icon
+                    )
+                    .help(badge.help)
                 }
                 Spacer()
                 Image(systemName: "arrow.down.circle")
@@ -176,7 +126,7 @@ struct AlertsTabView: View {
                     .accessibilityLabel("Pull to refresh forwarded apps")
             }
 
-            if model.topApps.filter(\.enabled).isEmpty {
+            if enabledApps.isEmpty {
                 Text("Waiting for forwarded phone apps…")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -184,7 +134,7 @@ struct AlertsTabView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(model.topApps.filter(\.enabled)) { app in
+                        ForEach(enabledApps) { app in
                             let selected = model.notifFilterAppHash == app.hash
                             Button {
                                 model.notifFilterAppHash = selected ? nil : app.hash
@@ -207,7 +157,6 @@ struct AlertsTabView: View {
                                         lineWidth: 0.8
                                     )
                                 )
-                                .opacity(app.enabled ? 1.0 : 0.45)
                             }
                             .buttonStyle(.plain)
                         }
@@ -217,12 +166,22 @@ struct AlertsTabView: View {
         }
     }
 
+    private var alertsGateBadge: (icon: String, tint: Color, help: String)? {
+        if model.isPhoneScreenOn && model.isScreenGateEnabled {
+            return ("iphone.gen3", .orange, "Notifications paused while the phone screen is on")
+        }
+        if model.isInQuietHours {
+            return ("moon.zzz.fill", .indigo, "Quiet hours")
+        }
+        return nil
+    }
+
     // MARK: - History
 
     private var historyHeader: some View {
         HStack(spacing: 6) {
             Text("NOTIFICATIONS")
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
             if !model.notifHistory.isEmpty {
@@ -289,33 +248,6 @@ struct AlertsTabView: View {
     }
 
     private var pullRefreshBanner: some View {
-        let visible = swipe.pullProgress > 0
-        return HStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
-                Circle()
-                    .trim(from: 0, to: swipe.pullProgress)
-                    .stroke(Color.primary.opacity(0.55), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .rotationEffect(.degrees(Double(swipe.pullProgress) * 180))
-            }
-            .frame(width: 14, height: 14)
-            Text(swipe.pullProgress >= 1 ? "Release to refresh" : "Pull to refresh")
-                .contentTransition(.opacity)
-        }
-        .font(.system(size: 9, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        .opacity(visible ? 1 : 0)
-        .scaleEffect(visible ? 1 : 0.9, anchor: .top)
-        .offset(y: 4 + swipe.pullProgress * 10)
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.12), value: swipe.pullProgress)
+        PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: false)
     }
 }

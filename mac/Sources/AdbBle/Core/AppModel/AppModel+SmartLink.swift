@@ -21,6 +21,7 @@ extension AppModel {
     /// Two-way sync additionally starts the pasteboard bridge; clip notifications
     /// only need the link and the `CB01` subscription.
     func applySmartSyncState() {
+        updateActivityAssertion()
         ble.setClipNotifications(isClipboardNotifyEnabled)
         guard wantsLiveLink else {
             ble.stopLiveSync()
@@ -49,8 +50,11 @@ extension AppModel {
         backoffStep = 0
         smartLinkPhase = .reconnecting
         nextReconnectAt = Date()
+        guard bluetoothState == .poweredOn else {
+            return
+        }
         appendLog("smart link: probing (\(reason))")
-        probeSmartLink(timeout: max(4, timeout), successLog: "connected")
+        probeSmartLink(timeout: max(10, timeout), successLog: "connected")
     }
 
     /// One probe shared by the initial session and every back-off retry, so the
@@ -82,10 +86,12 @@ extension AppModel {
         guard reconnectWork == nil else { return }
 
         guard backoffStep < backoffDelays.count else {
+            let wasSleeping = smartLinkPhase == .sleeping
             smartLinkPhase = .sleeping
-            nextReconnectAt = nil
-            reconnectWork = nil
-            appendLog("smart link: sleeping · waiting for wake/unlock")
+            if !wasSleeping {
+                appendLog("smart link: sleeping · slow probe every \(Int(Self.sleepProbeInterval))s")
+            }
+            scheduleSlowProbe()
             return
         }
 
@@ -100,14 +106,70 @@ extension AppModel {
         let work = DispatchWorkItem { [weak self] in
             guard let self, gen == self.linkGeneration else { return }
             self.reconnectWork = nil
-            self.probeSmartLink(timeout: 4, successLog: "reconnected")
+            self.nextReconnectAt = Date()
+            self.probeSmartLink(timeout: max(10, self.timeout), successLog: "reconnected")
         }
         reconnectWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    /// Standby never goes fully silent: a slow probe keeps the link reachable
+    /// without the 1s→60s back-off churn while the phone is away.
+    private func scheduleSlowProbe() {
+        guard wantsLiveLink, reconnectWork == nil else { return }
+        let delay = Self.sleepProbeInterval
+        nextReconnectAt = Date().addingTimeInterval(delay)
+
+        let gen = linkGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.linkGeneration else { return }
+            self.reconnectWork = nil
+            self.nextReconnectAt = Date()
+            self.probeSmartLink(timeout: max(10, self.timeout), successLog: "reconnected")
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Holds a user-initiated activity (App Nap off, system sleep still allowed)
+    /// while a live link is wanted, so reconnect timers are not throttled.
+    func updateActivityAssertion() {
+        if wantsLiveLink {
+            guard activityToken == nil else { return }
+            activityToken = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "AdbBle live link"
+            )
+        } else if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
+    }
+
+    // MARK: - Pending Operation Retry
+
+    /// Parks one operation to replay after the link comes back. Second failure
+    /// surfaces the error; nothing is queued silently.
+    func retryAfterReconnect(_ action: @escaping () -> Void) {
+        guard pendingReconnectRetry == nil else { return }
+        pendingReconnectRetry = action
+        // Cold-start failures have no drop transition to arm the budget.
+        if reconnectRetryBudget == 0 { reconnectRetryBudget = 1 }
+    }
+
+    func runPendingReconnectRetry() {
+        guard reconnectRetryBudget > 0, let action = pendingReconnectRetry else { return }
+        pendingReconnectRetry = nil
+        reconnectRetryBudget -= 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { action() }
+    }
+
     func cancelReconnect() {
         linkGeneration += 1
+        clearReconnectTimer()
+    }
+
+    private func clearReconnectTimer() {
         reconnectWork?.cancel()
         reconnectWork = nil
         nextReconnectAt = nil
@@ -115,6 +177,9 @@ extension AppModel {
 
     func forceReconnectSmartLink() {
         cancelReconnect()
+        errorText = nil
+        stopProbing()
+        ble.stop()
         smartLinkPhase = .reconnecting
         appendLog("smart link: manual reconnect")
         beginLinkSession(reason: "manual")
@@ -123,7 +188,7 @@ extension AppModel {
     /// Restarts the always-on link when the Mac's radio comes back, and kicks the
     /// first probe once CoreBluetooth is actually ready. Without this a probe at
     /// launch (or after a radio toggle) fails against a half-initialized stack
-    /// and leaves the phone unreachable until the 5s back-off fires.
+    /// and leaves the phone unreachable until the 1s back-off fires.
     func handleBluetoothStateChange(_ state: CBManagerState) {
         let wasOn = bluetoothState == .poweredOn
         bluetoothState = state
@@ -145,6 +210,10 @@ extension AppModel {
             adbRefreshTimeoutWork?.cancel()
             adbRefreshTimeoutWork = nil
             isAdbRefreshing = false
+            if wasConnected {
+                // One replay per drop, so a parked op cannot loop forever.
+                reconnectRetryBudget = 1
+            }
         }
         // Log the transition only once, not on every repeated status callback.
         if connected, !wasConnected, isRefreshing {
@@ -164,6 +233,7 @@ extension AppModel {
             }
         } else {
             isPhoneScreenOn = false
+            activeCall = nil
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
             resetTelemetry()
@@ -174,10 +244,12 @@ extension AppModel {
             return
         }
         if connected {
-            cancelReconnect()
+            clearReconnectTimer()
             backoffStep = 0
             smartLinkPhase = .connected
-            nextReconnectAt = nil
+            if !wasConnected {
+                runPendingReconnectRetry()
+            }
         } else if wasConnected, smartLinkPhase == .connected {
             // The link dropped: start the back-off chain here, because a failed
             // reconnect does not always produce a link-lost callback.

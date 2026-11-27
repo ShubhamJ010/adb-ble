@@ -6,75 +6,95 @@ import SwiftUI
 extension AppModel {
     // MARK: - Image Synchronization & Management
 
-    func handlePhoneImageAvailable(port: Int, size: Int, sha256: String) {
+    func handlePhoneImageAvailable(port: Int, size: Int, sha256: String, psm: Int = 0) {
         guard isSyncClipboardImagesEnabled || isAutoSyncScreenshotsEnabled else { return }
         guard size > 0, size <= Self.maxImageBytes else {
             appendLog("skipped oversized image (\(size / 1024) KB)")
             return
         }
         guard sha256 != lastSyncedImageSha256 else { return }
-        guard let endpoint = self.endpoint, endpoint.isDiscovered else { return }
-        appendLog("downloading image from phone (\(size / 1024) KB)…")
+        if port > 0 { phoneHttpPort = port }
+        if psm > 0 { phoneL2capPsm = psm }
+        let effectivePsm = psm > 0 ? psm : phoneL2capPsm
 
-        let urlStr = "http://\(endpoint.ip):\(port)/clip/image"
-        guard let url = URL(string: urlStr) else { return }
+        if let endpoint = self.endpoint, endpoint.isDiscovered, port > 0,
+           let url = URL(string: "http://\(endpoint.ip):\(port)/clip/image") {
+            appendLog("downloading image from phone (\(size / 1024) KB)…")
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 5
+            PhoneHttp.authorize(&request)
 
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 8
-        PhoneHttp.authorize(&request)
-
-        URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, _, error in
-            guard let self else { return }
-            if let downloadedURL {
-                let mime = Self.detectImageMime(at: downloadedURL)
-                let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
-                DispatchQueue.main.async {
-                    if let stagedURL {
-                        self.lastSyncedImageSha256 = sha256
-                        self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
-                    } else {
-                        self.appendLog("image download failed: empty payload")
+            URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, response, error in
+                guard let self else { return }
+                let statusOk = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
+                if let downloadedURL, statusOk {
+                    let mime = Self.detectImageMime(at: downloadedURL)
+                    let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
+                    DispatchQueue.main.async {
+                        if let stagedURL {
+                            self.lastSyncedImageSha256 = sha256
+                            self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
+                        } else {
+                            self.appendLog("image download failed: empty payload")
+                        }
+                    }
+                } else {
+                    let reason = error?.localizedDescription ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+                    DispatchQueue.main.async {
+                        if effectivePsm > 0 {
+                            self.appendLog("Wi-Fi failed (\(reason)), falling back to BLE L2CAP…")
+                            self.downloadImageViaL2cap(psm: effectivePsm, size: size, sha256: sha256)
+                        } else {
+                            self.appendLog("image download failed: \(reason)")
+                        }
                     }
                 }
-            } else if let error = error {
-                DispatchQueue.main.async {
-                    if self.isAdbConnected {
-                        self.appendLog("direct Wi-Fi failed, trying ADB forward fallback…")
-                        self.downloadImageViaAdbForward(phonePort: port, sha256: sha256)
-                    } else {
-                        self.appendLog("image download failed: \(error.localizedDescription)")
-                    }
-                }
-            }
-        }.resume()
+            }.resume()
+        } else if effectivePsm > 0 {
+            appendLog("downloading image via BLE L2CAP (\(size / 1024) KB)…")
+            downloadImageViaL2cap(psm: effectivePsm, size: size, sha256: sha256)
+        }
     }
 
-    func downloadImageViaAdbForward(phonePort: Int, sha256: String) {
+    func downloadImageViaL2cap(psm: Int, size: Int, sha256: String) {
+        guard psm > 0 else { return }
+        let started = Date()
         Task {
-            guard let endpoint else { return }
+            guard let data = await ble.fetchViaL2cap(
+                psm: UInt16(psm),
+                path: "/clip/image",
+                maxBytes: Self.maxImageBytes
+            ), !data.isEmpty else {
+                await MainActor.run {
+                    self.appendLog("BLE L2CAP image download failed")
+                }
+                return
+            }
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("l2cap_dl_\(UUID().uuidString).bin")
             do {
-                _ = try await adb.forward(localPort: 41931, remotePort: phonePort, endpoint: endpoint)
-                let localUrl = URL(string: "http://127.0.0.1:41931/clip/image")!
-                var request = URLRequest(url: localUrl)
-                PhoneHttp.authorize(&request)
-                let (downloadedURL, _) = try await URLSession.shared.download(for: request)
-                let mime = Self.detectImageMime(at: downloadedURL)
-                let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
+                try data.write(to: tmp, options: .atomic)
+                let mime = Self.detectImageMime(at: tmp)
+                let stagedURL = Self.persistTempImageFile(from: tmp, mimeType: mime)
+                let elapsed = Date().timeIntervalSince(started)
                 await MainActor.run {
                     if let stagedURL {
                         self.lastSyncedImageSha256 = sha256
-                        self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
+                        self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime, via: "BLE L2CAP (\(String(format: "%.1fs", elapsed)))")
+                    } else {
+                        self.appendLog("BLE L2CAP image download failed: empty payload")
                     }
                 }
             } catch {
+                try? FileManager.default.removeItem(at: tmp)
                 await MainActor.run {
-                    self.appendLog("ADB image forward failed: \(error.localizedDescription)")
+                    self.appendLog("BLE L2CAP image write failed: \(error.localizedDescription)")
                 }
             }
         }
     }
 
-    func applyDownloadedImageFile(_ fileURL: URL, wireSha256: String, mimeType: String) {
+    func applyDownloadedImageFile(_ fileURL: URL, wireSha256: String, mimeType: String, via: String? = nil) {
         if let oldURL = phoneClipboardImageURL, oldURL != fileURL {
             try? FileManager.default.removeItem(at: oldURL)
         }
@@ -122,7 +142,8 @@ extension AppModel {
                 // Keep exact wire hash so identical phone notifications remain deduplicated.
                 self.lastSyncedImageSha256 = wireSha256
                 self.lastSync = Date()
-                self.appendLog("copied image from phone (\(fileSize / 1024) KB) ✅")
+                let suffix = via.map { " via \($0)" } ?? ""
+                self.appendLog("copied image from phone (\(fileSize / 1024) KB)\(suffix) ✅")
 
                 ClipboardNotifier.shared.notifyImage(tempFileURL: fileURL, source: self.deviceName ?? "Phone", sizeBytes: fileSize)
             }
@@ -166,7 +187,7 @@ extension AppModel {
 
     func handleMacImageDetected(_ rawData: Data, mimeType: String) {
         guard isSyncClipboardImagesEnabled else { return }
-        prepareAndPushMacImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
+        pushMacClipImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
     }
 
     func prepareAndPushMacImage(_ rawData: Data, mimeType: String, ignoreShaMatch: Bool) {
@@ -197,27 +218,50 @@ extension AppModel {
         }
     }
 
-    func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String) {
+    func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String, isRetry: Bool = false) {
         ble.requestImagePushPort { [weak self] result in
             guard let self else { return }
             switch result {
-            case .success(let port):
-                guard let endpoint = self.endpoint, endpoint.isDiscovered else { return }
-                self.uploadImageToPhone(imageData, mimeType: mimeType, ip: endpoint.ip, port: port, sha256: sha256)
+            case .success(let info):
+                if info.port > 0 { self.phoneHttpPort = info.port }
+                if info.psm > 0 { self.phoneL2capPsm = info.psm }
+                let effectivePsm = info.psm > 0 ? info.psm : self.phoneL2capPsm
+                if let endpoint = self.endpoint, endpoint.isDiscovered, info.port > 0 {
+                    self.uploadImageToPhone(
+                        imageData,
+                        mimeType: mimeType,
+                        ip: endpoint.ip,
+                        port: info.port,
+                        psm: effectivePsm,
+                        sha256: sha256,
+                        isRetry: isRetry
+                    )
+                } else if effectivePsm > 0 {
+                    self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: effectivePsm, sha256: sha256, isRetry: isRetry)
+                } else {
+                    self.appendLog("failed uploading image: neither Wi-Fi HTTP nor L2CAP available")
+                }
             case .failure(let err):
                 self.appendLog("failed getting image push port: \(err.localizedDescription)")
+                if !isRetry {
+                    self.retryAfterReconnect { [weak self] in
+                        self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                    }
+                } else {
+                    self.errorText = err.localizedDescription
+                }
             }
         }
     }
 
-    func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, sha256: String) {
+    func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, psm: Int, sha256: String, isRetry: Bool = false) {
         let urlStr = "http://\(ip):\(port)/clip/image"
         guard let url = URL(string: urlStr) else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         request.setValue(sha256, forHTTPHeaderField: "X-SHA256")
-        request.timeoutInterval = 8
+        request.timeoutInterval = 5
         PhoneHttp.authorize(&request)
 
         URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
@@ -227,18 +271,55 @@ extension AppModel {
                     self.lastSyncedImageSha256 = sha256
                     self.lastSync = Date()
                     self.appendLog("pushed image to phone (\(imageData.count / 1024) KB) ✅")
-                } else if let error = error {
-                    let nsErr = error as NSError
-                    if nsErr.domain == NSURLErrorDomain,
-                       nsErr.code == NSURLErrorTimedOut || nsErr.code == NSURLErrorCannotConnectToHost
-                    {
-                        self.appendLog("failed uploading image: phone (\(ip)) unreachable on Wi-Fi")
+                } else {
+                    let reason = error?.localizedDescription ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+                    if psm > 0 {
+                        self.appendLog("Wi-Fi upload failed (\(reason)), trying BLE L2CAP…")
+                        self.uploadImageViaL2cap(imageData, mimeType: mimeType, psm: psm, sha256: sha256, isRetry: isRetry)
                     } else {
-                        self.appendLog("failed uploading image: \(error.localizedDescription)")
+                        self.appendLog("failed uploading image: \(reason)")
+                        if !isRetry {
+                            self.retryAfterReconnect { [weak self] in
+                                self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                            }
+                        } else {
+                            self.errorText = reason
+                        }
                     }
                 }
             }
         }.resume()
+    }
+
+    func uploadImageViaL2cap(_ imageData: Data, mimeType: String, psm: Int, sha256: String, isRetry: Bool = false) {
+        guard psm > 0 else { return }
+        let started = Date()
+        Task {
+            guard let _ = await ble.uploadViaL2cap(
+                psm: UInt16(psm),
+                path: "/clip/image",
+                mimeType: mimeType,
+                body: imageData
+            ) else {
+                await MainActor.run {
+                    self.appendLog("failed uploading image via BLE L2CAP")
+                    if !isRetry {
+                        self.retryAfterReconnect { [weak self] in
+                            self?.pushImageToPhone(imageData, mimeType: mimeType, sha256: sha256, isRetry: true)
+                        }
+                    } else {
+                        self.errorText = "BLE L2CAP image upload failed"
+                    }
+                }
+                return
+            }
+            let elapsed = Date().timeIntervalSince(started)
+            await MainActor.run {
+                self.lastSyncedImageSha256 = sha256
+                self.lastSync = Date()
+                self.appendLog("pushed image to phone (\(imageData.count / 1024) KB) via BLE L2CAP (\(String(format: "%.1fs", elapsed))) ✅")
+            }
+        }
     }
 
     static func persistTempImageFile(from downloadedURL: URL, mimeType: String) -> URL? {

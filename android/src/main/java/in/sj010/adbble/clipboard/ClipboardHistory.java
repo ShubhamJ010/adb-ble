@@ -11,8 +11,10 @@ import java.util.List;
  */
 public class ClipboardHistory {
     public static final int MAX_ITEMS = 10;
-    public static final int MAX_ITEM_BYTES = 500;
+    public static final int MAX_ITEM_BYTES = 2000;
     public static final int MAX_ITEM_LENGTH = MAX_ITEM_BYTES;
+    /** ASCII Record Separator — unambiguous delimiter that never appears in clipboard text. */
+    public static final String ENTRY_DELIMITER = "\u001E";
 
     private final LinkedList<String> items = new LinkedList<>();
 
@@ -96,9 +98,12 @@ public class ClipboardHistory {
             return "[Empty]";
         }
         StringBuilder sb = new StringBuilder();
+        boolean first = true;
         for (String item : items) {
-            sb.append(item).append("\n");
+            if (!first) sb.append(ENTRY_DELIMITER);
+            first = false;
+            sb.append(item);
         }
-        return sb.toString().trim();
+        return sb.toString();
     }
 }

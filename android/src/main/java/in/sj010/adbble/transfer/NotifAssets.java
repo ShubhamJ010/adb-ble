@@ -15,13 +15,13 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
+import android.media.session.MediaController;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
 import android.provider.ContactsContract;
 import android.service.notification.StatusBarNotification;
-import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -29,46 +29,112 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Caches the binary artwork that rides alongside forwarded notifications:
- * BigPicture images, sender photos, and album art. Kept separate from
- * {@link NotificationForwarder} so capture logic stays readable and the cache
- * policy (max size, pruning) lives in one place.
+ * Resolves and caches binary artwork that rides alongside forwarded notifications:
+ * BigPicture images, sender photos, and album art. Keys/hashes are computed lazily
+ * when notifications/media change; bitmaps are scaled, compressed, and written to
+ * disk only when the Mac actually fetches the asset over HTTP or L2CAP.
  */
 public final class NotifAssets {
-    private static final String TAG = "NotifAssets";
-
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private static final String DIR_NOTIF_IMAGES = "notif_images";
     private static final String DIR_CONTACT_PHOTOS = "contact_photos";
     private static final String DIR_ALBUM_ART = "album_art";
 
-    private static final int NOTIF_IMAGE_MAX_PX = 640;
+    private static final int NOTIF_IMAGE_MAX_PX = 480;
     private static final int CONTACT_PHOTO_MAX_PX = 128;
     private static final int ALBUM_ART_MAX_PX = 160;
     private static final int NOTIF_IMAGE_KEEP = 20;
     private static final int CONTACT_PHOTO_KEEP = 50;
     private static final int ALBUM_ART_KEEP = 30;
+    private static final int IMAGE_QUALITY = 80;
+
+    private static final int PENDING_NOTIF_MAX = 32;
+    private static final int PENDING_CONTACT_MAX = 32;
+    private static final int PENDING_ALBUM_MAX = 16;
+
+    private static final class BitmapResult {
+        final Bitmap bitmap;
+        final boolean owned;
+
+        BitmapResult(Bitmap bitmap, boolean owned) {
+            this.bitmap = bitmap;
+            this.owned = owned;
+        }
+    }
+
+    private static final class ContactSource {
+        final String notifKey;
+        final String number;
+
+        private ContactSource(String notifKey, String number) {
+            this.notifKey = notifKey;
+            this.number = number;
+        }
+
+        static ContactSource forNotif(String notifKey) {
+            return new ContactSource(notifKey, null);
+        }
+
+        static ContactSource forNumber(String number) {
+            return new ContactSource(null, number);
+        }
+    }
+
+    private static final class AlbumArtSource {
+        final String pkg;
+        final String track;
+        final String artist;
+
+        AlbumArtSource(String pkg, String track, String artist) {
+            this.pkg = pkg;
+            this.track = track;
+            this.artist = artist;
+        }
+    }
 
     private final Context context;
     private final Supplier<StatusBarNotification[]> activeNotifications;
+    private final Supplier<MediaController> activeMediaController;
+
+    private final Map<String, String> pendingNotifImages = boundedMap(PENDING_NOTIF_MAX);
+    private final Map<String, ContactSource> pendingContactPhotos = boundedMap(PENDING_CONTACT_MAX);
+    private final Map<String, AlbumArtSource> pendingAlbumArt = boundedMap(PENDING_ALBUM_MAX);
 
     public NotifAssets(Context context, Supplier<StatusBarNotification[]> activeNotifications) {
+        this(context, activeNotifications, null);
+    }
+
+    public NotifAssets(Context context,
+                       Supplier<StatusBarNotification[]> activeNotifications,
+                       Supplier<MediaController> activeMediaController) {
         this.context = context;
         this.activeNotifications = activeNotifications;
+        this.activeMediaController = activeMediaController;
+    }
+
+    private static <V> Map<String, V> boundedMap(int maxEntries) {
+        return new LinkedHashMap<String, V>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > maxEntries;
+            }
+        };
     }
 
     // MARK: - Cache lookups
 
     public File notifImageFile(String key) {
-        return cacheFile(DIR_NOTIF_IMAGES, key, ".png");
+        return cacheFile(DIR_NOTIF_IMAGES, key, ".jpg");
     }
 
     public File contactPhotoFile(String hash) {
-        return cacheFile(DIR_CONTACT_PHOTOS, hash, ".png");
+        return cacheFile(DIR_CONTACT_PHOTOS, hash, ".webp");
     }
 
     public File albumArtFile(String hash) {
@@ -79,31 +145,30 @@ public final class NotifAssets {
         return new File(new File(context.getCacheDir(), dirName), key + ext);
     }
 
-    // MARK: - Notification images
+    // MARK: - Lazy key/hash preparation (zero bitmap encode / disk I/O)
 
-    /** Caches `EXTRA_PICTURE` / large icon for a notification; returns the cache key. */
-    public String notifImage(Bundle extras, String notifKey) {
+    /** Checks notification image presence and records its key for on-demand encoding. */
+    public String prepareNotifImageKey(Bundle extras, String notifKey, long postTime) {
+        if (extras == null || notifKey == null) return null;
         try {
-            Bitmap bmp = null;
+            String key = null;
             Object pic = extras.get(Notification.EXTRA_PICTURE);
             if (pic instanceof Bitmap) {
-                bmp = (Bitmap) pic;
+                Bitmap b = (Bitmap) pic;
+                key = sha1Short(notifKey + ":" + b.getWidth() + "x" + b.getHeight());
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-                if (iconObj instanceof Icon) bmp = iconToBitmap(context, (Icon) iconObj);
-                else if (iconObj instanceof Bitmap) bmp = (Bitmap) iconObj;
-            }
-            if (bmp == null) return null;
-            String key = sha1Short(notifKey + ":" + bmp.getWidth() + "x" + bmp.getHeight());
-            File out = notifImageFile(key);
-            if (!out.exists()) {
-                File dir = out.getParentFile();
-                if (dir != null && !dir.exists()) dir.mkdirs();
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    scaleBitmapMax(bmp, NOTIF_IMAGE_MAX_PX)
-                            .compress(Bitmap.CompressFormat.PNG, 88, fos);
+                if (iconObj instanceof Bitmap) {
+                    Bitmap b = (Bitmap) iconObj;
+                    key = sha1Short(notifKey + ":" + b.getWidth() + "x" + b.getHeight());
+                } else if (iconObj instanceof Icon) {
+                    key = sha1Short(notifKey + ":icon:" + postTime);
                 }
-                pruneDir(dir, NOTIF_IMAGE_KEEP);
+            }
+            if (key != null && !notifImageFile(key).exists()) {
+                synchronized (pendingNotifImages) {
+                    pendingNotifImages.put(key, notifKey);
+                }
             }
             return key;
         } catch (Throwable t) {
@@ -111,75 +176,148 @@ public final class NotifAssets {
         }
     }
 
-    // MARK: - Contact photos
-
-    /** Caches the sender photo carried in a messaging notification; returns its hash. */
-    public String contactPhoto(Bundle extras, String senderName) {
-        if (senderName == null || senderName.isEmpty()) return null;
+    /** Checks sender photo presence in a notification and records it for on-demand encoding. */
+    public String prepareContactPhotoHash(Bundle extras, String notifKey, String senderName) {
+        if (extras == null || senderName == null || senderName.isEmpty()) return null;
         String hash = sha1Short(senderName);
-        File out = contactPhotoFile(hash);
-        if (out.exists()) return hash;
-
-        try {
-            Bitmap bmp = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                Person sender = lastSenderPerson(extras);
-                if (sender != null && sender.getIcon() != null) {
-                    bmp = iconToBitmap(context, sender.getIcon());
-                }
+        if (contactPhotoFile(hash).exists()) return hash;
+        if (!hasNotificationContactPhoto(extras)) return null;
+        if (notifKey != null) {
+            synchronized (pendingContactPhotos) {
+                pendingContactPhotos.put(hash, ContactSource.forNotif(notifKey));
             }
-            if (bmp == null) {
-                Object large = extras.get(Notification.EXTRA_LARGE_ICON);
-                if (large instanceof Bitmap) bmp = (Bitmap) large;
-                else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon) {
-                    bmp = iconToBitmap(context, (Icon) large);
-                }
-            }
-            if (bmp != null) {
-                writeContactPhoto(out, bmp);
-                return hash;
-            }
-        } catch (Throwable ignored) {
         }
-        return null;
+        return hash;
     }
 
-    /** Resolves a caller photo from Contacts by phone number; returns its hash. */
-    public String contactPhotoByLookup(String name, String number) {
-        if (!canReadContacts()) return null;
+    /** Checks if a caller has a contact photo URI and records it for on-demand encoding. */
+    public String prepareContactPhotoByLookup(String name, String number) {
+        if (!canReadContacts() || name == null || name.isEmpty() || number == null || number.isEmpty()) {
+            return null;
+        }
         String hash = sha1Short(name);
-        File out = contactPhotoFile(hash);
-        if (out.exists()) return hash;
+        if (contactPhotoFile(hash).exists()) return hash;
         try {
-            Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                    Uri.encode(number));
-            try (Cursor c = resolver().query(uri,
-                    new String[]{ContactsContract.PhoneLookup.PHOTO_URI}, null, null, null)) {
-                if (c == null || !c.moveToFirst()) return null;
-                String photoUri = c.getString(0);
-                if (photoUri == null) return null;
-                try (InputStream is = resolver().openInputStream(Uri.parse(photoUri))) {
-                    if (is == null) return null;
-                    Bitmap bmp = BitmapFactory.decodeStream(is);
-                    if (bmp == null) return null;
-                    writeContactPhoto(out, bmp);
-                    return hash;
-                }
+            if (queryContactPhotoUri(number) == null) return null;
+            synchronized (pendingContactPhotos) {
+                pendingContactPhotos.put(hash, ContactSource.forNumber(number));
             }
+            return hash;
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private void writeContactPhoto(File out, Bitmap bmp) throws Exception {
-        File dir = out.getParentFile();
-        if (dir != null && !dir.exists()) dir.mkdirs();
-        try (FileOutputStream fos = new FileOutputStream(out)) {
-            scaleBitmapMax(bmp, CONTACT_PHOTO_MAX_PX)
-                    .compress(Bitmap.CompressFormat.PNG, 90, fos);
+    /** Checks if album art exists for the current track and records it for on-demand encoding. */
+    public String prepareAlbumArtHash(MediaMetadata meta, String pkg, String track, String artist) {
+        if (pkg == null) return null;
+        try {
+            String hash = sha1Short(pkg + ":" + track + ":" + artist);
+            if (albumArtFile(hash).exists()) return hash;
+            if (!hasAlbumArtSource(meta, pkg)) return null;
+            synchronized (pendingAlbumArt) {
+                pendingAlbumArt.put(hash, new AlbumArtSource(pkg, track, artist));
+            }
+            return hash;
+        } catch (Throwable t) {
+            return null;
         }
-        pruneDir(dir, CONTACT_PHOTO_KEEP);
     }
+
+    // MARK: - On-demand materialization (called by AssetStore on Mac fetch)
+
+    public void materializeNotifImage(String key) {
+        if (key == null) return;
+        File out = notifImageFile(key);
+        if (out.exists()) return;
+
+        final String notifKey;
+        synchronized (pendingNotifImages) {
+            notifKey = pendingNotifImages.get(key);
+        }
+        if (notifKey == null) return;
+
+        StatusBarNotification sbn = findActiveNotification(notifKey);
+        if (sbn == null || sbn.getNotification() == null || sbn.getNotification().extras == null) {
+            return;
+        }
+        BitmapResult res = extractNotifImageBitmap(sbn.getNotification().extras);
+        if (res == null || res.bitmap == null) return;
+        try {
+            writeScaledImage(out, res.bitmap, res.owned, NOTIF_IMAGE_MAX_PX,
+                    Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, NOTIF_IMAGE_KEEP);
+        } catch (Throwable ignored) {
+            if (res.owned) res.bitmap.recycle();
+        }
+    }
+
+    public void materializeContactPhoto(String hash) {
+        if (hash == null) return;
+        File out = contactPhotoFile(hash);
+        if (out.exists()) return;
+
+        final ContactSource source;
+        synchronized (pendingContactPhotos) {
+            source = pendingContactPhotos.get(hash);
+        }
+        if (source == null) return;
+
+        BitmapResult res = null;
+        try {
+            if (source.notifKey != null) {
+                StatusBarNotification sbn = findActiveNotification(source.notifKey);
+                if (sbn != null && sbn.getNotification() != null && sbn.getNotification().extras != null) {
+                    res = extractContactPhotoBitmap(sbn.getNotification().extras);
+                }
+            } else if (source.number != null && canReadContacts()) {
+                String photoUri = queryContactPhotoUri(source.number);
+                if (photoUri != null) {
+                    try (InputStream is = resolver().openInputStream(Uri.parse(photoUri))) {
+                        if (is != null) {
+                            Bitmap bmp = BitmapFactory.decodeStream(is);
+                            if (bmp != null) res = new BitmapResult(bmp, true);
+                        }
+                    }
+                }
+            }
+            if (res == null || res.bitmap == null) return;
+            writeScaledImage(out, res.bitmap, res.owned, CONTACT_PHOTO_MAX_PX,
+                    webpFormat(), IMAGE_QUALITY, CONTACT_PHOTO_KEEP);
+        } catch (Throwable ignored) {
+            if (res != null && res.owned && res.bitmap != null) {
+                res.bitmap.recycle();
+            }
+        }
+    }
+
+    public void materializeAlbumArt(String hash) {
+        if (hash == null) return;
+        File out = albumArtFile(hash);
+        if (out.exists()) return;
+
+        final AlbumArtSource source;
+        synchronized (pendingAlbumArt) {
+            source = pendingAlbumArt.get(hash);
+        }
+        if (source == null) return;
+
+        MediaMetadata meta = null;
+        MediaController mc = activeMediaController != null ? activeMediaController.get() : null;
+        if (mc != null && source.pkg.equals(mc.getPackageName())) {
+            meta = mc.getMetadata();
+        }
+
+        BitmapResult res = albumArtBitmap(meta, source.pkg);
+        if (res == null || res.bitmap == null) return;
+        try {
+            writeScaledImage(out, res.bitmap, res.owned, ALBUM_ART_MAX_PX,
+                    Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, ALBUM_ART_KEEP);
+        } catch (Throwable ignored) {
+            if (res.owned) res.bitmap.recycle();
+        }
+    }
+
+    // MARK: - Contacts helpers
 
     /** Contact display name for a number, falling back to the number itself. */
     public String contactName(String number) {
@@ -199,14 +337,17 @@ public final class NotifAssets {
         return number;
     }
 
-    private static Person lastSenderPerson(Bundle extras) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
-        Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
-        if (messages == null || messages.length == 0) return null;
-        Object last = messages[messages.length - 1];
-        if (!(last instanceof Bundle)) return null;
-        Object person = ((Bundle) last).getParcelable("sender_person");
-        return person instanceof Person ? (Person) person : null;
+    private String queryContactPhotoUri(String number) {
+        Uri uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(number));
+        try (Cursor c = resolver().query(uri,
+                new String[]{ContactsContract.PhoneLookup.PHOTO_URI}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private boolean canReadContacts() {
@@ -218,37 +359,127 @@ public final class NotifAssets {
         return context.getContentResolver();
     }
 
-    // MARK: - Album art
+    // MARK: - Bitmap & presence inspection helpers
 
-    /** Caches album art from metadata (bitmap, URI, or transport notification). */
-    public String albumArt(MediaMetadata meta, String pkg, String track, String artist) {
+    private StatusBarNotification findActiveNotification(String notifKey) {
+        if (notifKey == null || activeNotifications == null) return null;
         try {
-            String hash = sha1Short(pkg + ":" + track + ":" + artist);
-            File out = albumArtFile(hash);
-            if (out.exists()) return hash;
-
-            Bitmap bmp = albumArtBitmap(meta, pkg);
-            if (bmp == null) return null;
-
-            File dir = out.getParentFile();
-            if (dir != null && !dir.exists()) dir.mkdirs();
-            try (FileOutputStream fos = new FileOutputStream(out)) {
-                scaleBitmapMax(bmp, ALBUM_ART_MAX_PX)
-                        .compress(Bitmap.CompressFormat.JPEG, 85, fos);
+            StatusBarNotification[] notifs = activeNotifications.get();
+            if (notifs == null) return null;
+            for (StatusBarNotification sbn : notifs) {
+                if (sbn != null && notifKey.equals(sbn.getKey())) {
+                    return sbn;
+                }
             }
-            pruneDir(dir, ALBUM_ART_KEEP);
-            return hash;
-        } catch (Throwable t) {
-            return null;
+        } catch (Throwable ignored) {
         }
+        return null;
     }
 
-    private Bitmap albumArtBitmap(MediaMetadata meta, String pkg) {
+    private BitmapResult extractNotifImageBitmap(Bundle extras) {
+        Object pic = extras.get(Notification.EXTRA_PICTURE);
+        if (pic instanceof Bitmap) {
+            return new BitmapResult((Bitmap) pic, false);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+            if (iconObj instanceof Icon) return iconToBitmapResult(context, (Icon) iconObj);
+            if (iconObj instanceof Bitmap) return new BitmapResult((Bitmap) iconObj, false);
+        }
+        return null;
+    }
+
+    private boolean hasNotificationContactPhoto(Bundle extras) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Person sender = lastSenderPerson(extras);
+            if (sender != null && sender.getIcon() != null) {
+                return true;
+            }
+        }
+        Object large = extras.get(Notification.EXTRA_LARGE_ICON);
+        if (large instanceof Bitmap) return true;
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon;
+    }
+
+    private BitmapResult extractContactPhotoBitmap(Bundle extras) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Person sender = lastSenderPerson(extras);
+            if (sender != null && sender.getIcon() != null) {
+                BitmapResult res = iconToBitmapResult(context, sender.getIcon());
+                if (res != null) return res;
+            }
+        }
+        Object large = extras.get(Notification.EXTRA_LARGE_ICON);
+        if (large instanceof Bitmap) return new BitmapResult((Bitmap) large, false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon) {
+            return iconToBitmapResult(context, (Icon) large);
+        }
+        return null;
+    }
+
+    private static Person lastSenderPerson(Bundle extras) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null;
+        Parcelable[] messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
+        if (messages == null || messages.length == 0) return null;
+        Object last = messages[messages.length - 1];
+        if (!(last instanceof Bundle)) return null;
+        Object person = ((Bundle) last).getParcelable("sender_person");
+        return person instanceof Person ? (Person) person : null;
+    }
+
+    private boolean hasAlbumArtSource(MediaMetadata meta, String pkg) {
+        if (meta != null) {
+            try {
+                if (meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null
+                        || meta.getBitmap(MediaMetadata.METADATA_KEY_ART) != null) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+            String uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
+            if (uriStr == null || uriStr.isEmpty()) {
+                uriStr = meta.getString(MediaMetadata.METADATA_KEY_ART_URI);
+            }
+            if (uriStr != null && !uriStr.isEmpty()) {
+                return true;
+            }
+        }
+        return hasTransportNotificationArtwork(pkg);
+    }
+
+    private boolean hasTransportNotificationArtwork(String pkg) {
+        if (pkg == null || pkg.isEmpty() || activeNotifications == null) return false;
+        try {
+            StatusBarNotification[] notifs = activeNotifications.get();
+            if (notifs == null) return false;
+            for (StatusBarNotification sbn : notifs) {
+                if (sbn == null || !pkg.equals(sbn.getPackageName())) continue;
+                Notification n = sbn.getNotification();
+                if (n == null || n.extras == null) continue;
+                Bundle extras = n.extras;
+                if (extras.get(Notification.EXTRA_PICTURE) instanceof Bitmap) return true;
+                if (hasLargeIcon(extras)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static boolean hasLargeIcon(Bundle extras) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+            if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
+            return icon instanceof Icon || icon instanceof Bitmap;
+        }
+        return extras.get(Notification.EXTRA_LARGE_ICON) instanceof Bitmap;
+    }
+
+    private BitmapResult albumArtBitmap(MediaMetadata meta, String pkg) {
         if (meta != null) {
             try {
                 Bitmap bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
                 if (bmp == null) bmp = meta.getBitmap(MediaMetadata.METADATA_KEY_ART);
-                if (bmp != null) return bmp;
+                if (bmp != null) return new BitmapResult(bmp, false);
             } catch (Throwable ignored) {
             }
             String uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI);
@@ -257,14 +488,14 @@ public final class NotifAssets {
             }
             if (uriStr != null && !uriStr.isEmpty()) {
                 Bitmap bmp = decodeSampledUriBitmap(Uri.parse(uriStr), ALBUM_ART_MAX_PX);
-                if (bmp != null) return bmp;
+                if (bmp != null) return new BitmapResult(bmp, true);
             }
         }
         return transportNotificationBitmap(pkg);
     }
 
     /** Fallback for apps that only surface artwork on their media notification. */
-    private Bitmap transportNotificationBitmap(String pkg) {
+    private BitmapResult transportNotificationBitmap(String pkg) {
         if (pkg == null || pkg.isEmpty()) return null;
         try {
             StatusBarNotification[] notifs = activeNotifications != null
@@ -276,25 +507,25 @@ public final class NotifAssets {
                 if (n == null || n.extras == null) continue;
                 Bundle extras = n.extras;
                 Object pic = extras.get(Notification.EXTRA_PICTURE);
-                if (pic instanceof Bitmap) return (Bitmap) pic;
-                Bitmap bmp = largeIconBitmap(extras);
-                if (bmp != null) return bmp;
+                if (pic instanceof Bitmap) return new BitmapResult((Bitmap) pic, false);
+                BitmapResult res = largeIconBitmap(extras);
+                if (res != null) return res;
             }
         } catch (Throwable ignored) {
         }
         return null;
     }
 
-    private Bitmap largeIconBitmap(Bundle extras) {
+    private BitmapResult largeIconBitmap(Bundle extras) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
             if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
-            if (icon instanceof Icon) return iconToBitmap(context, (Icon) icon);
-            if (icon instanceof Bitmap) return (Bitmap) icon;
+            if (icon instanceof Icon) return iconToBitmapResult(context, (Icon) icon);
+            if (icon instanceof Bitmap) return new BitmapResult((Bitmap) icon, false);
             return null;
         }
         Object icon = extras.get(Notification.EXTRA_LARGE_ICON);
-        return icon instanceof Bitmap ? (Bitmap) icon : null;
+        return icon instanceof Bitmap ? new BitmapResult((Bitmap) icon, false) : null;
     }
 
     /** Decodes a URI bitmap subsampled to roughly `targetDim`, avoiding multi-MB decodes. */
@@ -321,15 +552,39 @@ public final class NotifAssets {
         }
     }
 
-    // MARK: - Shared helpers
+    // MARK: - Shared encode / prune helpers
 
-    /** Renders an icon to a bitmap, flattening vector/adaptive drawables. */
-    public static Bitmap iconToBitmap(Context context, Icon icon) {
+    private static Bitmap.CompressFormat webpFormat() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? Bitmap.CompressFormat.WEBP_LOSSY
+                : Bitmap.CompressFormat.WEBP;
+    }
+
+    private static void writeScaledImage(File out, Bitmap src, boolean ownsSrc, int maxDim,
+                                         Bitmap.CompressFormat format, int quality, int keepCount)
+            throws Exception {
+        File dir = out.getParentFile();
+        if (dir != null && !dir.exists()) dir.mkdirs();
+        Bitmap scaled = scaleBitmapMax(src, maxDim);
+        try (FileOutputStream fos = new FileOutputStream(out)) {
+            scaled.compress(format, quality, fos);
+        } finally {
+            if (scaled != src) {
+                scaled.recycle();
+            }
+            if (ownsSrc) {
+                src.recycle();
+            }
+        }
+        pruneDir(dir, keepCount);
+    }
+
+    private static BitmapResult iconToBitmapResult(Context context, Icon icon) {
         if (icon == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
         Drawable d = icon.loadDrawable(context);
         if (d == null) return null;
         if (d instanceof BitmapDrawable && ((BitmapDrawable) d).getBitmap() != null) {
-            return ((BitmapDrawable) d).getBitmap();
+            return new BitmapResult(((BitmapDrawable) d).getBitmap(), false);
         }
         int w = Math.max(1, d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : 128);
         int h = Math.max(1, d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : 128);
@@ -337,7 +592,7 @@ public final class NotifAssets {
         Canvas canvas = new Canvas(bmp);
         d.setBounds(0, 0, w, h);
         d.draw(canvas);
-        return bmp;
+        return new BitmapResult(bmp, true);
     }
 
     public static Bitmap scaleBitmapMax(Bitmap src, int maxDim) {

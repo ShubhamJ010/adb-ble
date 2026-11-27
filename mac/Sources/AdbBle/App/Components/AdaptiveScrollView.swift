@@ -1,0 +1,51 @@
+import SwiftUI
+
+/// Sizes itself to its content so the popover grows with each tab, then
+/// scrolls once the content would run past the usable screen height.
+struct AdaptiveScrollView<Content: View>: View {
+    let maxHeight: CGFloat
+    let content: Content
+
+    @State private var contentHeight: CGFloat = 320
+
+    init(maxHeight: CGFloat, @ViewBuilder content: () -> Content) {
+        self.maxHeight = maxHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.vertical) {
+            content
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: ContentHeightKey.self,
+                            value: proxy.size.height
+                        )
+                    }
+                )
+        }
+        .frame(height: clampedHeight)
+        .scrollIndicators(needsScrolling ? .automatic : .never)
+        .onPreferenceChange(ContentHeightKey.self) { height in
+            guard height > 0 else { return }
+            contentHeight = height
+        }
+    }
+
+    private var clampedHeight: CGFloat {
+        min(max(contentHeight, 160), maxHeight)
+    }
+
+    private var needsScrolling: Bool {
+        contentHeight > maxHeight + 0.5
+    }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}

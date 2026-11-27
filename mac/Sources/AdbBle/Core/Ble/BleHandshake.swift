@@ -36,7 +36,7 @@ enum BleError: LocalizedError {
 }
 
 /// Manages all BLE operations:
-/// 1. Broadcasts Mac `ADB2` probe and scans for Phone `ADB0` response beacon (ADB IP:port).
+/// 1. Scans for Phone `ADB0` beacon (central-only; phone advertises low-power TX when disconnected).
 /// 2. Connects to Phone GATT Server for Clipboard service `CB00`.
 /// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
 /// 4. Subscribes to live clipboard notifications from phone (`CB01` notify).
@@ -47,11 +47,16 @@ final class BleHandshake: NSObject {
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
     var onPhoneClipReceived: ((String) -> Void)?
-    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String) -> Void)?
-    var onImagePushPortReady: ((_ port: Int) -> Void)?
+    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String, _ psm: Int) -> Void)?
+    var onImagePushPortReady: ((_ port: Int, _ psm: Int) -> Void)?
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
+    /// True while the owner wants Mac→phone clips held locally instead of sent.
+    var shouldHoldClipForPhone: (() -> Bool)?
+    /// Hands a detected clip back to the owner so it can be held.
+    var onClipHeld: ((String) -> Void)?
+    var onAutoWriteFailed: ((String, Error) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
@@ -73,7 +78,6 @@ final class BleHandshake: NSObject {
     // MARK: - CoreBluetooth Objects
 
     private var central: CBCentralManager?
-    private var peripheralManager: CBPeripheralManager?
     private(set) var activePeripheral: CBPeripheral?
 
     // MARK: - GATT Characteristics
@@ -108,6 +112,8 @@ final class BleHandshake: NSObject {
     private(set) var isNotifForwardSubscribed = false
     /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
     private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
+    /// Name handshake is per connection, not per characteristic discovery.
+    private var didSendMacName = false
     /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
     private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
     /// Automatically connects to phone GATT server when discovered
@@ -128,12 +134,24 @@ final class BleHandshake: NSObject {
     private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
     private var pendingWriteQueue: [PendingOp<Void>] = []
     private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
-    private var pendingImagePortQueue: [PendingOp<Int>] = []
+    private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
     /// Deadline for service/characteristic discovery (`didConnect` → characteristics).
     private var discoveryTimeoutWork: DispatchWorkItem?
+
+    /// Liveness probe: a CB04 write is the only reliable way to learn that a
+    /// half-open link is dead, because CoreBluetooth keeps reporting the
+    /// peripheral as connected until the next write fails.
+    private var keepaliveTimer: Timer?
+    private var keepaliveTimeoutWork: DispatchWorkItem?
+    private var keepaliveInFlight = false
+    private var keepaliveMisses = 0
+    private static let keepaliveInterval: TimeInterval = 12
+    private static let keepaliveTimeout: TimeInterval = 4
+    private static let keepaliveOpcode: UInt8 = 0x06
+    private static let keepaliveMaxMisses = 2
 
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
@@ -145,12 +163,9 @@ final class BleHandshake: NSObject {
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main)
         }
-        if peripheralManager == nil {
-            peripheralManager = CBPeripheralManager(delegate: self, queue: .main)
-        }
     }
 
-    // MARK: - ADB Probe Handshake
+    // MARK: - ADB Beacon Scan
 
     func start(timeout: TimeInterval) {
         prepare()
@@ -159,27 +174,19 @@ final class BleHandshake: NSObject {
         probeStarted = false
         pendingTimeout = timeout
 
-        guard let central, let peripheralManager else {
+        guard let central else {
             isProbing = false
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
             return
         }
-        // Radios come up asynchronously after `prepare()` (state `.unknown`
-        // first). A probe needs both the central and the advertiser, so hold it
-        // pending until the state delegates report both as powered on instead
-        // of failing it and forcing a back-off retry.
-        switch (central.state, peripheralManager.state) {
-        case (.poweredOn, .poweredOn):
+        switch central.state {
+        case .poweredOn:
             beginProbe()
-        case (.poweredOff, _), (_, .poweredOff),
-             (.unauthorized, _), (_, .unauthorized),
-             (.unsupported, _), (_, .unsupported):
+        case .poweredOff, .unauthorized, .unsupported:
             isProbing = false
             failAllPendingQueues(with: BleError.bluetoothUnavailable)
         default:
-            // Hold the probe until both radios report powered on; the state
-            // delegates call `beginProbe()`. Keep a deadline so a radio that
-            // never comes up fails the callers instead of hanging them.
+            // Hold scan until central reports powered on.
             armProbeTimeout(with: BleError.bluetoothUnavailable)
         }
     }
@@ -190,21 +197,14 @@ final class BleHandshake: NSObject {
         probeTimeoutWork?.cancel()
         probeTimeoutWork = nil
         central?.stopScan()
-        peripheralManager?.stopAdvertising()
     }
 
     private func beginProbe() {
-        guard isProbing, !probeStarted, let central, let peripheralManager,
-              central.state == .poweredOn, peripheralManager.state == .poweredOn
-        else { return }
+        guard isProbing, !probeStarted, let central, central.state == .poweredOn else { return }
         probeStarted = true
 
-        peripheralManager.startAdvertising([
-            CBAdvertisementDataServiceUUIDsKey: [BleProtocol.probe],
-            CBAdvertisementDataLocalNameKey: BleProtocol.probeName,
-        ])
         central.scanForPeripherals(
-            withServices: nil,
+            withServices: [BleProtocol.response],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
 
@@ -217,9 +217,10 @@ final class BleHandshake: NSObject {
         probeTimeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isProbing else { return }
+            let wasLinkProbe = self.isLinkProbe
             self.stop()
             self.failAllPendingQueues(with: error)
-            if !self.isLinkProbe {
+            if !wasLinkProbe {
                 self.onTimeout?()
             }
         }
@@ -278,6 +279,7 @@ final class BleHandshake: NSObject {
         charImage = nil
         charNotif = nil
         charTelemetry = nil
+        didSendMacName = false
         notifChunkBuffers.removeAll()
     }
 
@@ -287,6 +289,7 @@ final class BleHandshake: NSObject {
         if let reason {
             PersistentLogStore.shared.log("ble link reset · \(reason)")
         }
+        stopKeepalive()
         cancelConnectionTimeouts()
         if let p = activePeripheral {
             central?.cancelPeripheralConnection(p)
@@ -429,6 +432,69 @@ final class BleHandshake: NSObject {
         discoveryTimeoutWork = nil
     }
 
+    // MARK: - GATT Keepalive
+
+    /// Pings CB04 with the no-op opcode the phone already ignores. Any ack
+    /// proves the ATT link is alive; two silent pings mean it is half-open.
+    private func startKeepalive() {
+        stopKeepalive()
+        let timer = Timer(timeInterval: Self.keepaliveInterval, repeats: true) { [weak self] _ in
+            self?.sendKeepalive()
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        keepaliveTimer = timer
+    }
+
+    private func stopKeepalive() {
+        keepaliveTimer?.invalidate()
+        keepaliveTimer = nil
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+        keepaliveInFlight = false
+        keepaliveMisses = 0
+    }
+
+    private func sendKeepalive() {
+        guard !keepaliveInFlight,
+              let char = charControl,
+              let p = activePeripheral,
+              p.state == .connected
+        else { return }
+
+        keepaliveInFlight = true
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.keepaliveInFlight else { return }
+            self.keepaliveInFlight = false
+            self.registerKeepaliveMiss()
+        }
+        keepaliveTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.keepaliveTimeout, execute: work)
+        p.writeValue(Data([Self.keepaliveOpcode]), for: char, type: .withResponse)
+    }
+
+    private func noteKeepaliveSuccess() {
+        keepaliveMisses = 0
+        guard keepaliveInFlight else { return }
+        keepaliveInFlight = false
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+    }
+
+    private func noteKeepaliveFailure() {
+        guard keepaliveInFlight else { return }
+        keepaliveInFlight = false
+        keepaliveTimeoutWork?.cancel()
+        keepaliveTimeoutWork = nil
+        registerKeepaliveMiss()
+    }
+
+    private func registerKeepaliveMiss() {
+        keepaliveMisses += 1
+        guard keepaliveMisses >= Self.keepaliveMaxMisses else { return }
+        invalidateDeadLink(reason: "keepalive timeout")
+    }
+
     // MARK: - Clipboard Operations
 
     func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
@@ -564,7 +630,6 @@ final class BleHandshake: NSObject {
                     guard let self else { return }
                     if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
                         let op = self.pendingAdbPortQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout requesting ADB port")
                         op.completion(.failure(BleError.timeout("requesting ADB port from phone")))
                     }
                 }
@@ -576,7 +641,7 @@ final class BleHandshake: NSObject {
         }
     }
 
-    func requestImagePushPort(completion: @escaping (Result<Int, Error>) -> Void) {
+    func requestImagePushPort(completion: @escaping (Result<(port: Int, psm: Int), Error>) -> Void) {
         ensureGattConnected { [weak self] result in
             guard let self else { return }
             switch result {
@@ -625,14 +690,10 @@ final class BleHandshake: NSObject {
     func startLiveSync() {
         guard !isLiveSyncing else { return }
         isLiveSyncing = true
-        isLinkProbe = false
         syncPasteboardWatcher()
 
-        ensureGattConnected { [weak self] result in
-            guard let self, self.isLiveSyncing else { return }
-            if case .success = result, let char = self.charLatest, let p = self.activePeripheral {
-                p.setNotifyValue(true, for: char)
-            }
+        if isGattConnected, let char = charLatest, let p = activePeripheral {
+            p.setNotifyValue(true, for: char)
         }
     }
 
@@ -685,65 +746,47 @@ final class BleHandshake: NSObject {
         activePeripheral?.maximumWriteValueLength(for: .withResponse) ?? 180
     }
 
-    /// Fetches `/app/...` asset over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
+    /// Fetches `/app/...` or `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
     @MainActor
-    func fetchViaL2cap(psm: UInt16, path: String) async -> Data? {
+    func fetchViaL2cap(psm: UInt16, path: String, maxBytes: Int = 2 * 1024 * 1024) async -> Data? {
+        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let res = await L2capSession.exchange(
+            channel: channel,
+            method: "GET",
+            path: path,
+            token: PhoneHttp.authToken,
+            maxResponseBytes: maxBytes
+        ), res.status == 200, !res.body.isEmpty else {
+            return nil
+        }
+        return res.body
+    }
+
+    /// Uploads `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
+    @MainActor
+    func uploadViaL2cap(psm: UInt16, path: String, mimeType: String, body: Data) async -> Data? {
+        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let res = await L2capSession.exchange(
+            channel: channel,
+            method: "POST",
+            path: path,
+            token: PhoneHttp.authToken,
+            mime: mimeType,
+            body: body,
+            maxResponseBytes: 4096
+        ), res.status == 200 else {
+            return nil
+        }
+        return res.body
+    }
+
+    @MainActor
+    private func openL2capChannel(psm: UInt16) async -> CBL2CAPChannel? {
         guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
-        let channel: CBL2CAPChannel? = await withCheckedContinuation { cont in
+        return await withCheckedContinuation { cont in
             self.pendingL2capContinuations.append(cont)
             p.openL2CAPChannel(CBL2CAPPSM(psm))
         }
-        guard let channel else { return nil }
-        return await Task.detached(priority: .utility) {
-            Self.performL2capExchange(channel: channel, path: path)
-        }.value
-    }
-
-    private static func performL2capExchange(channel: CBL2CAPChannel, path: String) -> Data? {
-        guard let out = channel.outputStream, let inp = channel.inputStream else { return nil }
-        out.open()
-        inp.open()
-        defer {
-            out.close()
-            inp.close()
-        }
-        let pathData = Data(path.utf8)
-        var reqLen = UInt32(pathData.count).bigEndian
-        var req = Data(bytes: &reqLen, count: 4)
-        req.append(pathData)
-        guard writeAll(req, to: out) else { return nil }
-
-        guard let header = readExact(6, from: inp) else { return nil }
-        let status = Int(header[0]) << 8 | Int(header[1])
-        let bodyLen = Int(UInt32(header[2]) << 24 | UInt32(header[3]) << 16 | UInt32(header[4]) << 8 | UInt32(header[5]))
-        guard status == 200, bodyLen > 0, bodyLen <= 2 * 1024 * 1024 else { return nil }
-        return readExact(bodyLen, from: inp)
-    }
-
-    private static func writeAll(_ data: Data, to stream: OutputStream) -> Bool {
-        data.withUnsafeBytes { raw in
-            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
-            var offset = 0
-            while offset < data.count {
-                let n = stream.write(base.advanced(by: offset), maxLength: data.count - offset)
-                if n <= 0 { return false }
-                offset += n
-            }
-            return true
-        }
-    }
-
-    private static func readExact(_ count: Int, from stream: InputStream) -> Data? {
-        var out = Data()
-        out.reserveCapacity(count)
-        var buf = [UInt8](repeating: 0, count: min(count, 4096))
-        while out.count < count {
-            let need = min(buf.count, count - out.count)
-            let n = stream.read(&buf, maxLength: need)
-            if n <= 0 { return nil }
-            out.append(buf, count: n)
-        }
-        return out
     }
 
     private var wantsPasteboardWatcher: Bool {
@@ -792,7 +835,18 @@ final class BleHandshake: NSObject {
 
         guard isLiveSyncing, text != lastKnownClipText else { return }
         lastKnownClipText = text
-        writeClip(text) { _ in }
+
+        // Phone screen off: keep the payload on the Mac until it can be pasted.
+        if shouldHoldClipForPhone?() == true {
+            onClipHeld?(text)
+            return
+        }
+
+        writeClip(text) { [weak self] result in
+            if case .failure(let err) = result {
+                self?.onAutoWriteFailed?(text, err)
+            }
+        }
     }
 
     /// Reads the lightest available image representation from NSPasteboard without forced transcoding.
@@ -825,6 +879,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             }
         } else {
             stop()
+            stopKeepalive()
             cancelConnectionTimeouts()
             activePeripheral = nil
             clearDiscoveredCharacteristics()
@@ -839,42 +894,42 @@ extension BleHandshake: CBCentralManagerDelegate {
         advertisementData: [String: Any],
         rssi RSSI: NSNumber
     ) {
-        guard let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] else {
-            return
+        let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] ?? [:]
+        var matchedEndpoint: Endpoint?
+        for (uuid, data) in serviceData where uuid == BleProtocol.response || uuid.uuidString.uppercased().contains("ADB0") {
+            matchedEndpoint = Endpoint(payload: data)
+            if matchedEndpoint != nil { break }
+        }
+        let serviceUUIDs = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
+        guard matchedEndpoint != nil || hasResponseUuid else { return }
+        let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
+
+        if let old = self.activePeripheral, old.identifier != peripheral.identifier {
+            if old.state == .connecting || old.state == .connected {
+                central.cancelPeripheralConnection(old)
+            }
+            self.clearDiscoveredCharacteristics()
         }
 
-        for (uuid, data) in serviceData {
-            if uuid == BleProtocol.response || uuid.uuidString.uppercased().contains("ADB0") {
-                guard let endpoint = Endpoint(payload: data) else { continue }
+        // Retain peripheral for GATT connection
+        self.activePeripheral = peripheral
+        peripheral.delegate = self
 
-                if let old = self.activePeripheral, old.identifier != peripheral.identifier {
-                    if old.state == .connecting || old.state == .connected {
-                        central.cancelPeripheralConnection(old)
-                    }
-                    self.clearDiscoveredCharacteristics()
-                }
+        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
 
-                // Retain peripheral for GATT connection
-                self.activePeripheral = peripheral
-                peripheral.delegate = self
+        if isProbing {
+            stop()
+            onEndpoint?(endpoint, RSSI.intValue, devName)
+        }
 
-                let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
-
-                if isProbing {
-                    stop()
-                    onEndpoint?(endpoint, RSSI.intValue, devName)
-                }
-
-                // If any GATT requests are waiting, live sync or clip alerts,
-                // notif forwarding, or auto GATT connect need us, connect!
-                if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
-                    if peripheral.state == .connected {
-                        beginDiscovery(peripheral)
-                    } else if peripheral.state != .connecting {
-                        connectPeripheral(peripheral)
-                    }
-                }
-                return
+        // If any GATT requests are waiting, live sync or clip alerts,
+        // notif forwarding, or auto GATT connect need us, connect!
+        if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
+            if peripheral.state == .connected {
+                beginDiscovery(peripheral)
+            } else if peripheral.state != .connecting {
+                connectPeripheral(peripheral)
             }
         }
     }
@@ -888,6 +943,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
@@ -898,6 +954,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
             activePeripheral = nil
@@ -910,21 +967,10 @@ extension BleHandshake: CBCentralManagerDelegate {
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
 
-        // The owner (AppModel) owns the reconnect policy: instant retry while at
-        // the desk, back-off 5s → 30s → sleep when the phone walks away.
+        // The owner (AppModel) owns the reconnect policy: 1s→60s back-off, then
+        // standby with a slow probe while the phone is away.
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
-        }
-    }
-}
-
-// MARK: - CBPeripheralManagerDelegate
-
-extension BleHandshake: CBPeripheralManagerDelegate {
-    func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        onStateChange?(peripheral.state)
-        if peripheral.state == .poweredOn && isProbing {
-            beginProbe()
         }
     }
 }
@@ -1000,6 +1046,14 @@ extension BleHandshake: CBPeripheralDelegate {
         }
 
         cancelConnectionTimeouts()
+        if !didSendMacName, charNotif != nil {
+            didSendMacName = true
+            // Tell the phone which computer is on the other end so its tile and
+            // ongoing card can show the real device name instead of a fallback.
+            let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+            writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
+        }
+        startKeepalive()
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()
@@ -1033,7 +1087,10 @@ extension BleHandshake: CBPeripheralDelegate {
             }
 
             let raw = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            let lines = raw.components(separatedBy: "\n")
+            // Use ASCII Record Separator (\u{1E}) as the primary entry delimiter.
+            // Falls back to newline splitting only when no RS is present (old firmware).
+            let delimiter: String = raw.contains("\u{1E}") ? "\u{1E}" : "\n"
+            let lines = raw.components(separatedBy: delimiter)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0 != "[Empty]" }
 
@@ -1092,28 +1149,25 @@ extension BleHandshake: CBPeripheralDelegate {
             guard let data = characteristic.value, !data.isEmpty else { return }
             let bytes = [UInt8](data)
             let action = bytes[0]
-            if action == 0x01 && bytes.count >= 7 { // Image Available
+            if action == 0x01 && bytes.count >= 41 { // Image Available
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
                 let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
-                var shaHex = ""
-                if bytes.count >= 39 {
-                    let shaSlice = bytes[7..<39]
-                    shaHex = shaSlice.map { String(format: "%02x", $0) }.joined()
-                }
-                onPhoneImageAvailable?(port, size, shaHex)
-            } else if action == 0x03 && bytes.count >= 3 { // Server Ready for Push
+                let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
+                let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+                onPhoneImageAvailable?(port, size, shaHex, psm)
+            } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                if bytes.count - 3 == PhoneHttp.tokenLength,
-                   let token = String(bytes: bytes[3...], encoding: .utf8) {
+                let psm = Int(bytes[3]) << 8 | Int(bytes[4])
+                if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
                     PhoneHttp.setToken(token)
                 }
                 let ops = pendingImagePortQueue
                 pendingImagePortQueue.removeAll()
                 ops.forEach {
                     $0.workItem.cancel()
-                    $0.completion(.success(port))
+                    $0.completion(.success((port: port, psm: psm)))
                 }
-                onImagePushPortReady?(port)
+                onImagePushPortReady?(port, psm)
             }
         } else if characteristic.uuid == BleProtocol.charNotifForward {
             guard let data = characteristic.value, !data.isEmpty else { return }
@@ -1198,6 +1252,17 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        // Any successful GATT write proves the link is alive.
+        if error == nil {
+            noteKeepaliveSuccess()
+        }
+        if characteristic.uuid == BleProtocol.charAdbControl {
+            if let error {
+                PersistentLogStore.shared.log("control write error: \(error.localizedDescription)")
+                noteKeepaliveFailure()
+            }
+            return
+        }
         guard characteristic.uuid == BleProtocol.charClipWrite else {
             if let error = error {
                 PersistentLogStore.shared.log("write error (\(characteristic.uuid.uuidString)): \(error.localizedDescription)")

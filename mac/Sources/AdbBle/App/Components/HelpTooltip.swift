@@ -2,14 +2,35 @@ import SwiftUI
 
 struct HelpTooltip: View {
     let tooltip: String
-    @State private var isHovered = false
+    var title: String? = nil
+    @State private var isPresented = false
 
     var body: some View {
-        Image(systemName: "questionmark.circle")
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.55))
-            .contentShape(Circle())
-            .help(tooltip)
-            .onHover { isHovered = $0 }
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title.map { "More information about \($0)" } ?? "More information")
+        .accessibilityHint("Show details")
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                if let title {
+                    Text(title)
+                        .font(.headline)
+                }
+                Text(tooltip)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(width: 260, alignment: .leading)
+        }
     }
 }

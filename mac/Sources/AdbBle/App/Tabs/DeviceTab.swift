@@ -7,114 +7,7 @@ extension MenuBarView {
     // MARK: - Tab 1: Device
 
     var deviceTab: some View {
-        VStack(spacing: 12) {
-            // Live GATT telemetry: battery, sound profile, notifications.
-            telemetryCard
-
-            // Discovery strip: shown while neither GATT nor ADB is linked.
-            discoveryStrip
-
-            if let error = model.errorText {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: error.localizedCaseInsensitiveContains("Shizuku") ? "info.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(error.localizedCaseInsensitiveContains("Shizuku") ? Color.accentColor : Color.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(error)
-                            .font(.caption2)
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        if error.localizedCaseInsensitiveContains("Shizuku") {
-                            Text("Launch Shizuku on phone to enable ADB")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: model.isGattConnected)
-    }
-
-
-    // MARK: - Discovery strip
-
-    /// Shown only while BLE GATT is disconnected: reports scan state with inline Scan control.
-    @ViewBuilder
-    var discoveryStrip: some View {
-        if !model.isGattConnected {
-            HStack(spacing: 9) {
-                Image(systemName: discoveryIcon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(discoveryTint)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        discoveryTint.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(discoveryTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text(discoverySubtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-
-                if model.isProbing {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                Button(model.isProbing ? "Cancel" : "Scan") {
-                    model.toggleProbe()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-            .transition(.opacity)
-        }
-    }
-
-
-    var discoveryIcon: String {
-        if model.isProbing { return "dot.radiowaves.left.and.right" }
-        return model.endpoint == nil ? "iphone.slash" : "iphone.gen3"
-    }
-
-
-    var discoveryTint: Color {
-        if model.isProbing { return .orange }
-        return model.endpoint == nil ? .secondary : .green
-    }
-
-
-    var discoveryTitle: String {
-        if model.isProbing { return "Scanning for phone…" }
-        if model.endpoint != nil { return model.deviceName ?? "Device found" }
-        return "No device found"
-    }
-
-
-    var discoverySubtitle: String {
-        if let endpoint = model.endpoint {
-            let addr = endpoint.hasAdb ? endpoint.address : endpoint.ip
-            if let rssi = model.rssi {
-                return "\(addr) · \(rssi) dBm"
-            }
-            return addr
-        }
-        return model.isProbing
-            ? "Searching…"
-            : "Tap Scan to link phone"
+        telemetryCard
     }
 
 
@@ -125,54 +18,254 @@ extension MenuBarView {
     @ViewBuilder
     var telemetryCard: some View {
         if model.isGattConnected {
-            VStack(spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(alignment: .firstTextBaseline, spacing: 1) {
-                            Text(model.batteryPct.map(String.init) ?? "—")
-                                .font(.system(size: 46, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .contentTransition(.numericText())
-                                .animation(.snappy(duration: 0.3), value: model.batteryPct)
-                                .foregroundStyle(batteryTextTint)
-                            Text("%")
-                                .font(.system(size: 18, weight: .semibold, design: .rounded))
-                                .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
+            GlassGroup(spacing: 10) {
+                VStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                Text(model.batteryPct.map(String.init) ?? "—")
+                                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                                    .monospacedDigit()
+                                    .contentTransition(.numericText())
+                                    .animation(.snappy(duration: 0.3), value: model.batteryPct)
+                                    .foregroundStyle(batteryTextTint)
+                                Text("%")
+                                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
+                            }
+
+                            HStack(spacing: 4) {
+                                Image(systemName: batteryIcon)
+                                    .symbolReplaceTransition()
+                                    .animation(
+                                        reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.72),
+                                        value: batteryIcon
+                                    )
+                                Text(model.isCharging ? "Charging" : "On battery")
+                                    .contentTransition(.interpolate)
+                                    .animation(
+                                        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78),
+                                        value: model.isCharging
+                                    )
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(batteryStatusTint)
                         }
 
-                        Label(
-                            model.isCharging ? "Charging" : "On battery",
-                            systemImage: batteryIcon
-                        )
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(batteryStatusTint)
+                        Spacer(minLength: 0)
+
+                        SoundProfileBadge(ringerMode: model.ringerMode)
+                    }
+
+                    notificationRow
+                }
+                .padding(12)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        } else {
+            linkStateCard
+        }
+    }
+
+
+    // MARK: - Link state
+
+    /// Full trying/error state while Bluetooth is not linked. The menu bar
+    /// strip stays compact; this card owns the action on the Device tab.
+    @ViewBuilder
+    private var linkStateCard: some View {
+        if isRetrying, model.errorText == nil {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                ReconnectingStatusCard(
+                    countdown: linkProgressText(at: context.date),
+                    tint: linkTint,
+                    action: runLinkAction
+                )
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    LiquidGlassCircleSymbolBadge(
+                        systemImage: linkIcon,
+                        tint: linkTint,
+                        size: 36,
+                        symbolSize: 15,
+                        tintOpacity: 0.26,
+                        isPulsing: linkIsTrying,
+                        trigger: linkIcon
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(linkTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(linkDetail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if linkIsTrying {
+                            HStack(spacing: 6) {
+                                LoadingRing(tint: linkTint)
+                                if isRetrying && !model.isProbing {
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                                        progressText(at: context.date)
+                                    }
+                                } else {
+                                    progressText(at: Date())
+                                }
+                            }
+                            .padding(.top, 3)
+                        }
                     }
 
                     Spacer(minLength: 0)
-
-                    soundProfileSymbol
                 }
 
                 HStack(spacing: 8) {
-                    notificationCountBox
-                    clearNotificationsButton
+                    Spacer(minLength: 0)
+                    if !model.bluetoothOK {
+                        Button {
+                            openBluetoothSettings()
+                        } label: {
+                            linkButtonLabel("Settings", systemImage: "gearshape")
+                        }
+                        .buttonStyle(LinkActionButtonStyle(prominent: false))
+                    }
+                    if let title = linkActionTitle {
+                        if title == "Retry now" || title == "Try again" {
+                            LinkRetryButton(title: title, action: runLinkAction)
+                        } else {
+                            Button {
+                                runLinkAction()
+                            } label: {
+                                linkButtonLabel(title, systemImage: linkActionIcon)
+                            }
+                            .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                        }
+                    }
                 }
             }
             .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var linkIsTrying: Bool {
+        model.isProbing || isRetrying
+    }
+
+    private var isRetrying: Bool {
+        model.bluetoothOK
+            && !model.isGattConnected
+            && model.wantsLiveLink
+            && model.smartLinkPhase == .reconnecting
+    }
+
+    private var linkTitle: String {
+        if !model.bluetoothOK { return "Bluetooth is off" }
+        if let presentation = model.errorPresentation { return presentation.title }
+        if model.isProbing { return "Scanning for phone" }
+        if isRetrying { return "Reconnecting" }
+        if model.smartLinkPhase == .sleeping {
+            return model.isSmartAutoSync ? "Sync paused" : "Auto-connect paused"
+        }
+        if model.isAdbConnected { return "Bluetooth link needed" }
+        return "No phone linked"
+    }
+
+    private var linkDetail: String {
+        if !model.bluetoothOK {
+            return "Turn on Bluetooth in System Settings, then scan again."
+        }
+        if let presentation = model.errorPresentation { return presentation.detail }
+        if model.isProbing {
+            return "Keep the phone nearby and unlocked."
+        }
+        if isRetrying {
+            return "Trying to restore the link automatically."
+        }
+        if model.smartLinkPhase == .sleeping {
+            return "Phone not reachable yet. Retry when it is nearby."
+        }
+        if model.isAdbConnected {
+            return "ADB is connected. Link over Bluetooth for battery and notifications."
+        }
+        return "Scan to find your phone over Bluetooth."
+    }
+
+    private var linkIcon: String {
+        if !model.bluetoothOK { return "bluetooth.slash" }
+        if model.errorText != nil { return "exclamationmark.triangle.fill" }
+        if model.isProbing { return "dot.radiowaves.left.and.right" }
+        if isRetrying { return "arrow.triangle.2.circlepath" }
+        if model.smartLinkPhase == .sleeping { return "moon.zzz.fill" }
+        if model.isAdbConnected { return "iphone.radiowaves.left.and.right" }
+        return "iphone"
+    }
+
+    private var linkTint: Color {
+        if !model.bluetoothOK { return .red }
+        if model.errorText != nil { return .orange }
+        if linkIsTrying { return .orange }
+        if model.smartLinkPhase == .sleeping { return .secondary }
+        if model.isAdbConnected { return .blue }
+        return .secondary
+    }
+
+    private var linkActionTitle: String? {
+        if !model.bluetoothOK { return nil }
+        if model.isProbing { return "Cancel" }
+        if isRetrying || model.smartLinkPhase == .sleeping { return "Retry now" }
+        if model.errorText != nil { return "Try again" }
+        return "Scan"
+    }
+
+    private var linkActionIcon: String {
+        if model.isProbing { return "xmark" }
+        if isRetrying || model.smartLinkPhase == .sleeping || model.errorText != nil {
+            return "arrow.clockwise"
+        }
+        return "dot.radiowaves.left.and.right"
+    }
+
+    private func progressText(at now: Date) -> some View {
+        Text(linkProgressText(at: now))
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+    }
+
+    private func linkProgressText(at now: Date) -> String {
+        if model.isProbing { return "Searching for nearby devices…" }
+        guard isRetrying else { return "" }
+        guard let next = model.nextReconnectAt else { return "Trying to reconnect…" }
+        let seconds = Int(next.timeIntervalSince(now).rounded())
+        return seconds > 0 ? "Next attempt in \(seconds)s" : "Trying to reconnect…"
+    }
+
+    private func runLinkAction() {
+        if model.isProbing {
+            model.cancelProbe()
+        } else if isRetrying || model.smartLinkPhase == .sleeping {
+            model.forceReconnectSmartLink()
         } else {
-            HStack(spacing: 8) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("Connect via Bluetooth to view battery, sound profile, and notifications")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            .padding(10)
-            .background(Color.primary.opacity(0.02), in: RoundedRectangle(cornerRadius: 8))
+            model.startProbe()
+        }
+    }
+
+    private func linkButtonLabel(_ title: String, systemImage: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .semibold))
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+        }
+    }
+
+    private func openBluetoothSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -198,103 +291,126 @@ extension MenuBarView {
     var batteryIcon: String {
         if model.isCharging { return "bolt.fill" }
         guard let pct = model.batteryPct else { return "battery.100percent" }
+        // Matches the menu bar glyph thresholds so both read the same level.
         switch pct {
-        case ...10: return "battery.0percent"
-        case 11...25: return "battery.25percent"
-        case 26...50: return "battery.50percent"
-        case 51...75: return "battery.75percent"
+        case ...12: return "battery.0percent"
+        case 13...37: return "battery.25percent"
+        case 38...62: return "battery.50percent"
+        case 63...87: return "battery.75percent"
         default: return "battery.100percent"
         }
     }
 
 
-    /// SF Symbol for the phone's current sound profile.
-    var soundProfileSymbol: some View {
-        VStack(spacing: 3) {
-            Image(systemName: soundProfileIcon)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(soundProfileTint)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 34, height: 34)
-                .background(soundProfileTint.opacity(0.12), in: Circle())
-                .help(soundProfileLabel)
-
-            Text(soundProfileLabel)
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+    private var notificationRow: some View {
+        HStack(spacing: 8) {
+            notificationCountBox
+            clearNotificationsButton
         }
     }
 
-
-    var soundProfileIcon: String {
-        switch model.ringerMode {
-        case .normal:  return "speaker.wave.2.fill"
-        case .vibrate: return "iphone.radiowaves.left.and.right"
-        case .silent:  return "speaker.slash.fill"
-        case .none:    return "speaker.wave.2"
-        }
+    private var notificationPillShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
     }
 
-
-    var soundProfileLabel: String {
-        switch model.ringerMode {
-        case .normal:  return "Ring"
-        case .vibrate: return "Vibrate"
-        case .silent:  return "Silent"
-        case .none:    return "Sound"
-        }
-    }
-
-
-    var soundProfileTint: Color {
-        switch model.ringerMode {
-        case .normal:  return .green
-        case .vibrate: return .indigo
-        case .silent:  return .orange
-        case .none:    return .secondary
-        }
-    }
-
-
-    /// Rectangular, code-styled notification counter.
+    /// Glass-styled notification counter with stacked marble app icons.
     var notificationCountBox: some View {
-        HStack(spacing: 7) {
+        let content = HStack(spacing: 7) {
             Image(systemName: model.notificationCount > 0 ? "bell.badge.fill" : "bell")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(model.notificationCount > 0 ? Color.orange : Color.secondary)
+                .symbolReplaceTransition()
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.70),
+                    value: model.notificationCount > 0
+                )
 
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .font(.system(size: 15, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .animation(.snappy(duration: 0.3), value: model.notificationCount)
                 .foregroundStyle(.primary)
 
             Text("NOTIFICATIONS")
-                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+
+            if !notifApps.isEmpty {
+                HStack(spacing: notifOverflow > 0 ? -4 : -5) {
+                    ForEach(Array(notifApps.prefix(5).enumerated()), id: \.element.hash) { index, app in
+                        NotifAppIcon(
+                            hash: app.hash,
+                            label: app.label,
+                            epoch: model.iconCacheEpoch,
+                            size: notifIconSize
+                        )
+                        .zIndex(Double(notifApps.count - index))
+                    }
+                    if notifOverflow > 0 {
+                        NotifOverflowIcon(count: notifOverflow, size: notifIconSize)
+                            .zIndex(Double(notifApps.count + 1))
+                    }
+                }
+                .fixedSize()
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 34)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08))
-        )
+        .frame(height: 36)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: notifApps.map(\.hash))
+
+        return Group {
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.regular, in: notificationPillShape)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: notificationPillShape)
+                    .overlay(
+                        notificationPillShape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
+        }
+    }
+
+    /// One entry per app with a live notification, newest first. Top-app icons
+    /// stay in this stack so the notification box says who is talking.
+    private var notifApps: [(hash: UInt16, label: String)] {
+        var seen = Set<UInt16>()
+        var result: [(hash: UInt16, label: String)] = []
+        for entry in model.notifHistory.sorted(by: { $0.timestamp > $1.timestamp }) {
+            guard seen.insert(entry.appHash).inserted else { continue }
+            result.append((entry.appHash, entry.appLabel))
+        }
+        return result
+    }
+
+    /// Apps beyond the five shown icons collapse into one `+N` circle.
+    private var notifOverflow: Int {
+        max(0, notifApps.count - 5)
+    }
+
+    private var notifIconSize: CGFloat {
+        notifOverflow > 0 ? 18 : 20
     }
 
 
-    /// Square clear button: dismisses every notification on the phone.
+    /// Square glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
-            Group {
+            let icon = Group {
                 if model.isClearingNotifications {
                     ProgressView()
                         .controlSize(.small)
@@ -304,20 +420,446 @@ extension MenuBarView {
                 }
             }
             .foregroundStyle(Color.orange)
-            .frame(width: 34, height: 34)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.22))
-            )
-            .contentShape(Rectangle())
+            .frame(width: 36, height: 36)
+            .contentShape(notificationPillShape)
+
+            if #available(macOS 26.0, *) {
+                icon
+                    .glassEffect(
+                        .regular.tint(Color.orange.opacity(0.36)).interactive(),
+                        in: notificationPillShape
+                    )
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.76),
+                        value: model.isClearingNotifications
+                    )
+            } else {
+                icon
+                    .background(.ultraThinMaterial, in: notificationPillShape)
+                    .background(Color.orange.opacity(0.10), in: notificationPillShape)
+                    .overlay(
+                        notificationPillShape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.orange.opacity(0.35), Color.orange.opacity(0.12)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+            }
         }
         .buttonStyle(.plain)
         .disabled(!model.isGattConnected || model.isClearingNotifications)
         .opacity(model.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
+        .accessibilityLabel("Clear all notifications on the phone")
+    }
+}
+
+/// Liquid Glass orb and label for the phone's current sound profile.
+private struct SoundProfileBadge: View {
+    let ringerMode: RingerMode?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var icon: String {
+        switch ringerMode {
+        case .normal:  return "speaker.wave.2.fill"
+        case .vibrate: return "iphone.radiowaves.left.and.right"
+        case .silent:  return "speaker.slash.fill"
+        case .none:    return "speaker.wave.2"
+        }
+    }
+
+    private var label: String {
+        switch ringerMode {
+        case .normal:  return "Ring"
+        case .vibrate: return "Vibrate"
+        case .silent:  return "Silent"
+        case .none:    return "Sound"
+        }
+    }
+
+    private var tint: Color {
+        switch ringerMode {
+        case .normal:  return .green
+        case .vibrate: return .indigo
+        case .silent:  return .orange
+        case .none:    return .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 3) {
+            LiquidGlassCircleSymbolBadge(
+                systemImage: icon,
+                tint: tint,
+                size: 38,
+                symbolSize: 18.5,
+                tintOpacity: 0.46,
+                trigger: ringerMode
+            )
+            .help(label)
+
+            Text(label)
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentTransition(.interpolate)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.65),
+                    value: ringerMode
+                )
+        }
+    }
+}
+
+/// Smooth capsule button used in the disconnected/reconnecting link card.
+private struct LinkActionButtonStyle: ButtonStyle {
+    var prominent: Bool = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration, prominent: prominent)
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let prominent: Bool
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(prominent ? Color.white : Color.primary)
+                .padding(.horizontal, 11)
+                .frame(height: 25)
+                .background(background)
+                .overlay(border)
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+                .shadow(
+                    color: prominent
+                        ? Color.accentColor.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.30 : 0.18))
+                        : .clear,
+                    radius: configuration.isPressed ? 2 : 5,
+                    y: configuration.isPressed ? 1 : 2
+                )
+                .scaleEffect((configuration.isPressed && !reduceMotion) ? 0.96 : 1.0)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+                    value: configuration.isPressed
+                )
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: 0.14),
+                    value: isHovered
+                )
+                .onHover { isHovered = $0 }
+        }
+
+        @ViewBuilder
+        private var background: some View {
+            if prominent {
+                Capsule().fill(
+                    LinearGradient(
+                        colors: [
+                            Color.accentColor.opacity(configuration.isPressed ? 0.85 : (isHovered ? 1.0 : 0.94)),
+                            Color.accentColor.opacity(configuration.isPressed ? 0.72 : (isHovered ? 0.88 : 0.80))
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            } else {
+                Capsule().fill(
+                    Color.primary.opacity(
+                        configuration.isPressed ? 0.14 : (isHovered ? 0.11 : 0.07)
+                    )
+                )
+            }
+        }
+
+        private var border: some View {
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: prominent
+                        ? [Color.white.opacity(isHovered ? 0.34 : 0.24), Color.white.opacity(0.05)]
+                        : [Color.primary.opacity(isHovered ? 0.18 : 0.11), Color.primary.opacity(0.05)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
+        }
+    }
+}
+
+private struct ReconnectingStatusCard: View {
+    let countdown: String
+    let tint: Color
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isGliding = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Reconnecting")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(countdown)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+
+                Spacer(minLength: 8)
+
+                LinkRetryButton(title: "Retry now", action: action)
+            }
+
+            progressGlow
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onAppear {
+            isGliding = !reduceMotion
+        }
+        .onChange(of: reduceMotion) { _, isReduced in
+            var transaction = Transaction()
+            transaction.disablesAnimations = isReduced
+            withTransaction(transaction) {
+                isGliding = !isReduced
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var progressGlow: some View {
+        if reduceMotion {
+            Capsule()
+                .fill(tint.opacity(0.32))
+                .frame(height: 3)
+                .accessibilityHidden(true)
+        } else {
+            GeometryReader { proxy in
+                let glowWidth = max(36, proxy.size.width * 0.34)
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    .clear,
+                                    tint.opacity(0.24),
+                                    tint.opacity(0.8),
+                                    .white.opacity(0.9),
+                                    tint.opacity(0.8),
+                                    tint.opacity(0.24),
+                                    .clear
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: glowWidth)
+                        .blur(radius: 2)
+                        .offset(x: isGliding ? proxy.size.width : -glowWidth)
+                        .animation(
+                            .linear(duration: 1.65).repeatForever(autoreverses: false),
+                            value: isGliding
+                        )
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: 3)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct LinkRetryButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.clockwise")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .liquidGlass(tint: .blue, tintOpacity: 0.24, interactive: true, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Small ring spinner tinted to the link state.
+private struct LoadingRing: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
+            let angle = reduceMotion
+                ? 0
+                : (timeline.date.timeIntervalSinceReferenceDate / 0.85)
+                    .truncatingRemainder(dividingBy: 1.0) * 360.0
+            ZStack {
+                Circle()
+                    .stroke(tint.opacity(0.16), lineWidth: 1.6)
+                Circle()
+                    .trim(from: 0, to: 0.3)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .rotationEffect(.degrees(angle))
+            }
+            .frame(width: 12, height: 12)
+        }
+    }
+}
+
+/// Shared glass-marble shading & blended rim for circular notification badges.
+private struct MarbleCircleOverlay: View {
+    var body: some View {
+        ZStack {
+            // Subtle spherical depth: soft shadow along the lower-right limb
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [.clear, .clear, Color.black.opacity(0.24)],
+                        center: UnitPoint(x: 0.35, y: 0.3),
+                        startRadius: 2,
+                        endRadius: 14
+                    )
+                )
+
+            // Top-left glossy marble specular highlight
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.52), Color.white.opacity(0.12), .clear],
+                        center: UnitPoint(x: 0.30, y: 0.24),
+                        startRadius: 0,
+                        endRadius: 9
+                    )
+                )
+
+            // Blended translucent rim so edges melt smoothly into the glass pill
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.50),
+                            Color.white.opacity(0.10),
+                            Color.white.opacity(0.24),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// `+N` marble circle shown when more than five apps have notifications.
+private struct NotifOverflowIcon: View {
+    let count: Int
+    var size: CGFloat = 20
+
+    var body: some View {
+        Text("+\(count)")
+            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+            .frame(width: size, height: size)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(MarbleCircleOverlay())
+            .clipShape(Circle())
+            .shadow(color: .black.opacity(0.22), radius: 2.5, y: 1)
+            .help(count == 1 ? "1 more app with notifications" : "\(count) more apps with notifications")
+            .accessibilityLabel("\(count) more apps with notifications")
+    }
+}
+
+/// Small circular app icon styled as a blended glass marble in the notification stack.
+private struct NotifAppIcon: View {
+    let hash: UInt16
+    let label: String
+    let epoch: Int
+    var size: CGFloat = 20
+
+    var body: some View {
+        let _ = epoch // subscribe to icon downloads
+        let marble = IconCache.shared.cachedMarbleAppIcon(for: hash)
+        let baseColor = marble.map { Color(nsColor: $0.mainColor) } ?? fallbackColor
+
+        ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            baseColor.opacity(0.38),
+                            baseColor.opacity(0.78),
+                        ],
+                        center: UnitPoint(x: 0.35, y: 0.3),
+                        startRadius: 1,
+                        endRadius: size * 0.65
+                    )
+                )
+
+            if let marble {
+                Image(nsImage: marble.image)
+                    .resizable()
+                    .scaledToFill()
+                    .scaleEffect(marble.strippedBackground ? 0.92 : 1.06)
+            } else if let initial = label.first {
+                Text(String(initial))
+                    .font(.system(size: size * 0.52, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "app.fill")
+                    .font(.system(size: size * 0.48))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        // Softly feather the outer edge so the marble blends smoothly into the glass pill
+        .mask(
+            RadialGradient(
+                stops: [
+                    .init(color: .white, location: 0.0),
+                    .init(color: .white, location: 0.84),
+                    .init(color: .white.opacity(0.75), location: 0.96),
+                    .init(color: .clear, location: 1.0),
+                ],
+                center: .center,
+                startRadius: 0,
+                endRadius: size * 0.5
+            )
+        )
+        .overlay(MarbleCircleOverlay())
+        .clipShape(Circle())
+        .shadow(color: .black.opacity(0.24), radius: 2.5, y: 1)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private var fallbackColor: Color {
+        let palette: [Color] = [.blue, .green, .orange, .pink, .indigo, .teal]
+        return palette[Int(hash) % palette.count]
     }
 }

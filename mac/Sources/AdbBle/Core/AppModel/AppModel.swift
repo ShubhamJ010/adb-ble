@@ -34,6 +34,7 @@ final class AppModel {
         static let clipboardNotify = "clipboardNotify"
         static let linkNotify = "linkNotify"
         static let syncClipboardImages = "syncClipboardImages"
+        static let clipScreenGate = "clipScreenGate"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let pushedClips = "pushedClips"
@@ -46,6 +47,7 @@ final class AppModel {
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
+        static let hiddenTopApps = "hiddenTopApps"
     }
 
     // MARK: - Navigation
@@ -75,6 +77,57 @@ final class AppModel {
     var bluetoothState: CBManagerState = .unknown
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
+
+    struct ErrorPresentation {
+        let title: String
+        let detail: String
+    }
+
+    var errorPresentation: ErrorPresentation? {
+        guard let errorText, !errorText.isEmpty else { return nil }
+        let lower = errorText.lowercased()
+
+        if lower.contains("daemon not running")
+            || lower.contains("failed to start daemon")
+            || lower.contains("adb.501.log")
+            || lower.contains("cannot connect to daemon") {
+            return ErrorPresentation(
+                title: "ADB server could not start",
+                detail: "The Mac’s ADB service is unavailable. The app is reconnecting; quit and reopen AdbBle if the issue remains."
+            )
+        }
+        if lower.contains("no route to host")
+            || lower.contains("phone wi-fi ip missing")
+            || lower.contains("phone & mac")
+            || lower.contains("cannot reach") {
+            return ErrorPresentation(
+                title: "Phone is not reachable",
+                detail: "Make sure phone and Mac are on the same Wi-Fi, then try again."
+            )
+        }
+        if lower.contains("connection refused") {
+            return ErrorPresentation(
+                title: "Wireless ADB refused connection",
+                detail: "Check Wireless debugging on the phone and try connecting again."
+            )
+        }
+        if lower.contains("timed out") || lower.contains("did not answer") {
+            return ErrorPresentation(
+                title: "The phone did not respond",
+                detail: "Keep the phone nearby and unlocked, then retry."
+            )
+        }
+        if lower.contains("bluetooth") {
+            return ErrorPresentation(
+                title: "Bluetooth is unavailable",
+                detail: "Turn on Bluetooth in macOS System Settings, then try again."
+            )
+        }
+        return ErrorPresentation(
+            title: "Something went wrong",
+            detail: errorText
+        )
+    }
 
     // MARK: - Published state: Clipboard
 
@@ -131,6 +184,32 @@ final class AppModel {
             ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
         }
+    }
+
+    /// “Copy Only When Screen On” — clips from this Mac are written to the phone
+    /// clipboard only while its screen is on. Off by default, so a normal sync
+    /// never holds a clip back.
+    var isClipScreenGateEnabled: Bool {
+        didSet {
+            defaults.set(isClipScreenGateEnabled, forKey: Keys.clipScreenGate)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    /// One clip held back while the phone screen is off: text or image bytes.
+    enum HeldPhoneClip {
+        case text(String)
+        case image(Data, mimeType: String)
+    }
+
+    /// Newest Mac clip waiting for the phone screen to wake. One slot only.
+    var heldPhoneClip: HeldPhoneClip?
+    /// An ADB connect request waiting for the phone screen to wake.
+    var isAdbHeldForScreenOn = false
+
+    /// True while Mac→phone clipboard must stay local (gate on, screen off).
+    var isPhoneClipHeldNow: Bool {
+        isClipScreenGateEnabled && !isPhoneScreenOn
     }
 
     /// “Auto-Sync Screenshots” — watches phone OEM screenshot folders via MediaStore
@@ -190,6 +269,9 @@ final class AppModel {
 
     var topAppLimit: Int = 5
     var topApps: [TopAppInfo] = []
+    /// Apps switched off for forwarding. Kept locally because the phone's
+    /// config drops disabled packages, which would otherwise lose the entry.
+    var hiddenTopApps: [TopAppInfo] = []
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
@@ -231,9 +313,18 @@ final class AppModel {
     var nextReconnectAt: Date?
 
     var backoffStep = 0
-    let backoffDelays: [TimeInterval] = [5, 30]
+    let backoffDelays: [TimeInterval] = [1, 2, 5, 10, 30, 60]
+    /// Slow probe cadence once the back-off chain is exhausted (standby).
+    static let sleepProbeInterval: TimeInterval = 60
     var reconnectWork: DispatchWorkItem?
     var linkGeneration = 0
+
+    /// One operation replayed after the link comes back, so a timeout does not
+    /// force the user to press the button again. Budget resets on each drop.
+    var pendingReconnectRetry: (() -> Void)?
+    var reconnectRetryBudget = 0
+    /// Keeps App Nap from throttling the reconnect timers while a live link is wanted.
+    var activityToken: NSObjectProtocol?
 
     /// Run `adb connect` automatically when the phone replies.
     var autoConnect: Bool {
@@ -329,6 +420,7 @@ final class AppModel {
         isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
         isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
         isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
+        isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
@@ -344,6 +436,14 @@ final class AppModel {
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
             notifHistory = decoded
+        }
+        if let hiddenData = defaults.data(forKey: Keys.hiddenTopApps),
+           let decoded = try? JSONDecoder().decode([TopAppInfo].self, from: hiddenData) {
+            hiddenTopApps = decoded.map { app in
+                var copy = app
+                copy.enabled = false
+                return copy
+            }
         }
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
@@ -373,11 +473,22 @@ final class AppModel {
         ble.onPhoneClipReceived = { [weak self] text in
             self?.handlePhoneClipNotify(text)
         }
-        ble.onPhoneImageAvailable = { [weak self] port, size, sha256 in
-            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256)
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm in
+            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256, psm: psm)
+        }
+        ble.onImagePushPortReady = { [weak self] port, psm in
+            guard let self else { return }
+            if port > 0 { self.phoneHttpPort = port }
+            if psm > 0 { self.phoneL2capPsm = psm }
         }
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
+        }
+        ble.shouldHoldClipForPhone = { [weak self] in
+            self?.isPhoneClipHeldNow ?? false
+        }
+        ble.onClipHeld = { [weak self] text in
+            self?.holdPhoneClip(text)
         }
         ble.onMacClipCopied = { [weak self] text in
             guard let self, text != self.lastNotifiedClip else { return }
@@ -386,6 +497,9 @@ final class AppModel {
         }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
+        }
+        ble.onAutoWriteFailed = { [weak self] text, err in
+            self?.handleAutoWriteFailed(text: text, error: err)
         }
         ble.onGattStatusChange = { [weak self] connected in
             self?.handleGattStatus(connected)
@@ -415,7 +529,7 @@ final class AppModel {
             self?.handlePhoneMediaState(dict)
         }
         ble.onPhoneScreenState = { [weak self] on in
-            self?.isPhoneScreenOn = on
+            self?.updatePhoneScreenState(on)
         }
         ble.onPhoneBatteryAlert = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
@@ -437,9 +551,6 @@ final class AppModel {
         }
         NotificationForwarder.shared.onDismissAction = { [weak self] nk in
             self?.dismissNotif(notifKey: nk)
-        }
-        NotificationForwarder.shared.onCallAction = { [weak self] action in
-            self?.respondToCall(action)
         }
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
             self?.sendMediaCommand(cmd)
@@ -524,13 +635,17 @@ final class AppModel {
     }
 
     var smartLinkText: String {
+        smartLinkText(at: Date())
+    }
+
+    func smartLinkText(at now: Date) -> String {
         guard isSmartAutoSync else { return "Off" }
         switch smartLinkPhase {
         case .connected:
             return "Live Sync"
         case .reconnecting:
             if let next = nextReconnectAt {
-                let secs = Int(next.timeIntervalSinceNow.rounded())
+                let secs = Int(next.timeIntervalSince(now).rounded())
                 return secs > 0 ? "Connecting in \(secs)s…" : "Connecting…"
             }
             return "Connecting…"
@@ -566,12 +681,14 @@ final class AppModel {
         stopProbing()
         self.rssi = rssi
 
-        let keepExistingAdbPort = isAdbConnected
-            && !endpoint.hasAdb
-            && self.endpoint?.ip == endpoint.ip
-            && self.endpoint?.hasAdb == true
-        if !keepExistingAdbPort {
-            self.endpoint = endpoint
+        if endpoint.isDiscovered {
+            let keepExistingAdbPort = isAdbConnected
+                && !endpoint.hasAdb
+                && self.endpoint?.ip == endpoint.ip
+                && self.endpoint?.hasAdb == true
+            if !keepExistingAdbPort {
+                self.endpoint = endpoint
+            }
         }
         if let name, !name.isEmpty {
             self.deviceName = name
@@ -584,13 +701,13 @@ final class AppModel {
             if autoConnect {
                 adbConnect()
             }
-        } else {
+        } else if endpoint.isDiscovered {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
+        } else {
+            appendLog("found phone · \(rssi) dBm")
         }
-
-        if autoGattConnect && !isGattConnected {
-            connectGatt()
-        }
+        // The discovery callback owns GATT connect for every probe, so no
+        // second connect is started here (it queued duplicate completions).
     }
 
     func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
@@ -620,6 +737,7 @@ final class AppModel {
     func enableAdb(allowAdbRecovery: Bool = true) {
         guard !isAdbConnecting else { return }
         isAdbConnecting = true
+        isAdbHeldForScreenOn = false
         errorText = nil
         appendLog("requesting ADB from phone…")
 
@@ -640,6 +758,19 @@ final class AppModel {
                 self.adbConnect(allowRecovery: allowAdbRecovery)
             case .failure(let err):
                 self.isAdbConnecting = false
+                let isSetupError: Bool
+                switch self.adbState {
+                case .noWifi, .noShizukuApp, .shizukuStopped, .shizukuNoPermission:
+                    isSetupError = true
+                default:
+                    isSetupError = false
+                }
+                if !self.isPhoneScreenOn && self.isGattConnected && !isSetupError {
+                    self.isAdbHeldForScreenOn = true
+                    self.errorText = nil
+                    self.appendLog("adb waiting · phone screen off")
+                    return
+                }
                 self.errorText = err.localizedDescription
                 self.appendLog("adb request failed · \(err.localizedDescription)")
             }
