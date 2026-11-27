@@ -226,11 +226,29 @@ extension MenuBarView {
         }
         .overlay(alignment: .bottom) {
             if let error = model.errorText {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-                    .offset(y: 14)
+                let presentation = model.errorPresentation
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(presentation?.title ?? "Something went wrong")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(presentation?.detail ?? error)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(Color.orange.opacity(0.35))
+                )
+                .offset(y: 32)
             }
         }
     }

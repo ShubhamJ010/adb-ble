@@ -78,6 +78,57 @@ final class AppModel {
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
 
+    struct ErrorPresentation {
+        let title: String
+        let detail: String
+    }
+
+    var errorPresentation: ErrorPresentation? {
+        guard let errorText, !errorText.isEmpty else { return nil }
+        let lower = errorText.lowercased()
+
+        if lower.contains("daemon not running")
+            || lower.contains("failed to start daemon")
+            || lower.contains("adb.501.log")
+            || lower.contains("cannot connect to daemon") {
+            return ErrorPresentation(
+                title: "ADB server could not start",
+                detail: "The Mac’s ADB service is unavailable. The app is reconnecting; quit and reopen AdbBle if the issue remains."
+            )
+        }
+        if lower.contains("no route to host")
+            || lower.contains("phone wi-fi ip missing")
+            || lower.contains("phone & mac")
+            || lower.contains("cannot reach") {
+            return ErrorPresentation(
+                title: "Phone is not reachable",
+                detail: "Make sure phone and Mac are on the same Wi-Fi, then try again."
+            )
+        }
+        if lower.contains("connection refused") {
+            return ErrorPresentation(
+                title: "Wireless ADB refused connection",
+                detail: "Check Wireless debugging on the phone and try connecting again."
+            )
+        }
+        if lower.contains("timed out") || lower.contains("did not answer") {
+            return ErrorPresentation(
+                title: "The phone did not respond",
+                detail: "Keep the phone nearby and unlocked, then retry."
+            )
+        }
+        if lower.contains("bluetooth") {
+            return ErrorPresentation(
+                title: "Bluetooth is unavailable",
+                detail: "Turn on Bluetooth in macOS System Settings, then try again."
+            )
+        }
+        return ErrorPresentation(
+            title: "Something went wrong",
+            detail: errorText
+        )
+    }
+
     // MARK: - Published state: Clipboard
 
     var phoneClipboard: String = ""
