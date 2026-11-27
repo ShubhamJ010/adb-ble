@@ -34,6 +34,7 @@ final class AppModel {
         static let clipboardNotify = "clipboardNotify"
         static let linkNotify = "linkNotify"
         static let syncClipboardImages = "syncClipboardImages"
+        static let clipScreenGate = "clipScreenGate"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let pushedClips = "pushedClips"
@@ -132,6 +133,30 @@ final class AppModel {
             ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
         }
+    }
+
+    /// “Copy Only When Screen On” — clips from this Mac are written to the phone
+    /// clipboard only while its screen is on. Off by default, so a normal sync
+    /// never holds a clip back.
+    var isClipScreenGateEnabled: Bool {
+        didSet {
+            defaults.set(isClipScreenGateEnabled, forKey: Keys.clipScreenGate)
+            syncPhoneNotifSettings()
+        }
+    }
+
+    /// One clip held back while the phone screen is off: text or image bytes.
+    enum HeldPhoneClip {
+        case text(String)
+        case image(Data, mimeType: String)
+    }
+
+    /// Newest Mac clip waiting for the phone screen to wake. One slot only.
+    var heldPhoneClip: HeldPhoneClip?
+
+    /// True while Mac→phone clipboard must stay local (gate on, screen off).
+    var isPhoneClipHeldNow: Bool {
+        isClipScreenGateEnabled && !isPhoneScreenOn
     }
 
     /// “Auto-Sync Screenshots” — watches phone OEM screenshot folders via MediaStore
@@ -342,6 +367,7 @@ final class AppModel {
         isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
         isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
         isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
+        isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
@@ -405,6 +431,12 @@ final class AppModel {
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
         }
+        ble.shouldHoldClipForPhone = { [weak self] in
+            self?.isPhoneClipHeldNow ?? false
+        }
+        ble.onClipHeld = { [weak self] text in
+            self?.holdPhoneClip(text)
+        }
         ble.onMacClipCopied = { [weak self] text in
             guard let self, text != self.lastNotifiedClip else { return }
             self.lastNotifiedClip = text
@@ -444,7 +476,7 @@ final class AppModel {
             self?.handlePhoneMediaState(dict)
         }
         ble.onPhoneScreenState = { [weak self] on in
-            self?.isPhoneScreenOn = on
+            self?.updatePhoneScreenState(on)
         }
         ble.onPhoneBatteryAlert = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }

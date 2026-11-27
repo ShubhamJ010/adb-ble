@@ -10,10 +10,10 @@ extension MenuBarView {
         VStack(alignment: .leading, spacing: 9) {
             if model.isSmartAutoSync {
                 autoSyncDeck
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             } else {
                 clipActionDeck
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
 
             if model.phoneClipboardImageURL != nil && model.phoneClipboardImageThumbnail != nil {
@@ -23,8 +23,15 @@ extension MenuBarView {
 
             clipEntryList
         }
-        .animation(.easeInOut(duration: 0.22), value: model.isSmartAutoSync)
-        .animation(.easeInOut(duration: 0.22), value: model.phoneClipboardImageURL != nil)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: model.phoneClipboardImageURL != nil)
+    }
+
+
+    /// Gate on with the phone screen off: the newest clip stays on the Mac and
+    /// nothing is sent until the screen wakes.
+    var isClipHolding: Bool {
+        model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
     }
 
 
@@ -66,10 +73,23 @@ extension MenuBarView {
     var autoSyncDeck: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Auto Sync")
+                Text("Clipboard")
                     .font(.system(size: 12.5, weight: .semibold))
-                smartLinkStatusLabel(fontSize: 10)
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 4) {
+                    Text(isClipHolding ? "Holding" : "Syncing")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isClipHolding ? Color.orange : Color.green)
+                        .lineLimit(1)
+                    if isClipHolding {
+                        HelpTooltip(
+                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+                        )
+                    }
+                }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isClipHolding)
 
             Spacer(minLength: 8)
 
@@ -80,14 +100,15 @@ extension MenuBarView {
                     .help("This Mac")
 
                 SyncFlowLane(
-                    tint: autoSyncTint,
-                    isLive: model.isGattConnected,
-                    isFlashing: syncFlash
+                    tint: isClipHolding ? Color.orange : .green,
+                    isLive: isClipHolding ? false : model.isGattConnected,
+                    isFlashing: syncFlash,
+                    isHolding: isClipHolding
                 )
 
                 Image(systemName: "iphone.gen3")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(autoSyncTint)
+                    .foregroundStyle(isClipHolding ? Color.orange : autoSyncTint)
                     .help(model.deviceName ?? "Phone")
             }
         }
@@ -109,7 +130,6 @@ extension MenuBarView {
                 withAnimation(.easeOut(duration: 0.35)) { syncFlash = false }
             }
         }
-        .help("Auto Sync is on — links and clips move both ways automatically")
     }
 
 
@@ -134,10 +154,6 @@ extension MenuBarView {
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Label("pull to refresh", systemImage: "arrow.down")
-                    .labelStyle(.titleAndIcon)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
             }
 
             if model.clipboardEntries.isEmpty {
@@ -148,7 +164,7 @@ extension MenuBarView {
                     Text("No clipboard entries yet")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text("Pull from the phone or pull to refresh")
+                    Text("Pull down to refresh")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
                 }
@@ -220,74 +236,9 @@ extension MenuBarView {
     }
 
 
-    /// Classic macOS-style pull indicator: the arrow rotates with the pull, then
-    /// becomes a spinner while the list reloads and collapses when done.
-    var isPullIndicatorVisible: Bool {
-        swipe.pullProgress > 0 || model.isRefreshing
-    }
-
-
-    /// Stage wording while the gesture travels: the ring fills, the arrow turns,
-    /// and the instruction changes once the pull is far enough to release.
-    var pullStageText: String {
-        if swipe.pullProgress >= 1 { return "Release to refresh" }
-        if swipe.pullProgress >= 0.55 { return "Keep pulling…" }
-        return "Pull to refresh"
-    }
-
-
-    /// While the pull runs, show what the link is actually doing. A live log
-    /// sentence stands in for "Refreshing…" until the GATT link is up.
-    var busyStatusText: String {
-        if model.isGattConnected { return "Refreshing…" }
-        return model.logs.last?.text ?? "Connecting to phone…"
-    }
-
-
+    /// Same pull pill as the Alerts tab: one shared indicator, no bespoke stages.
     var refreshBanner: some View {
-        HStack(spacing: 6) {
-            if model.isRefreshing {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(busyStatusText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 240, alignment: .leading)
-                    .contentTransition(.opacity)
-            } else {
-                ZStack {
-                    Circle()
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
-                    Circle()
-                        .trim(from: 0, to: swipe.pullProgress)
-                        .stroke(
-                            Color.primary.opacity(0.55),
-                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 7, weight: .bold))
-                        .rotationEffect(.degrees(Double(swipe.pullProgress) * 180))
-                }
-                .frame(width: 14, height: 14)
-                Text(pullStageText)
-                    .contentTransition(.opacity)
-            }
-        }
-        .font(.system(size: 9, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        .opacity(isPullIndicatorVisible ? 1 : 0)
-        .scaleEffect(isPullIndicatorVisible ? 1 : 0.9, anchor: .top)
-        .offset(y: 4 + swipe.pullProgress * 10)
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.12), value: swipe.pullProgress)
-        .animation(.spring(response: 0.26, dampingFraction: 0.9), value: isPullIndicatorVisible)
-        .animation(.easeInOut(duration: 0.2), value: model.isRefreshing)
-        .animation(.easeInOut(duration: 0.2), value: busyStatusText)
+        PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: model.isRefreshing)
     }
 
 

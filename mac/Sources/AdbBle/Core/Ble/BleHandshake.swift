@@ -52,6 +52,10 @@ final class BleHandshake: NSObject {
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
+    /// True while the owner wants Mac→phone clips held locally instead of sent.
+    var shouldHoldClipForPhone: (() -> Bool)?
+    /// Hands a detected clip back to the owner so it can be held.
+    var onClipHeld: ((String) -> Void)?
     var onAutoWriteFailed: ((String, Error) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
@@ -832,6 +836,13 @@ final class BleHandshake: NSObject {
 
         guard isLiveSyncing, text != lastKnownClipText else { return }
         lastKnownClipText = text
+
+        // Phone screen off: keep the payload on the Mac until it can be pasted.
+        if shouldHoldClipForPhone?() == true {
+            onClipHeld?(text)
+            return
+        }
+
         writeClip(text) { [weak self] result in
             if case .failure(let err) = result {
                 self?.onAutoWriteFailed?(text, err)

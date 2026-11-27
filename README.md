@@ -13,6 +13,7 @@
 * **Central-only Mac (`0xADB0`)**: Phone passively advertises `0xADB0` (`0.0.0.0:0`) while disconnected; Mac scans + owns GATT connect, keepalive, and reconnect.
 * **Connection-gated phone**: When Mac disconnects, Android stops telemetry, notification receivers, screenshot observer, HTTP/L2CAP servers, and Shizuku refreshes.
 * **Self-healing link**: `12s` `CB04` `0x06` keepalive catches half-open drops in ~24s -> backoff `1s -> 2s -> 5s -> 10s -> 30s -> 60s` -> `60s` slow probe -> replays 1 parked op on reconnect.
+* **Screen-gated Mac -> phone clips**: With `Copy Only When Screen On` (off by default), the Mac holds the newest clip in one slot while the phone screen is off, so no `CB03` write and no image upload happen. The clip goes out the moment the phone reports its screen awake over `CB07` telemetry.
 * **Dual asset transport**: Images & notification assets stream over LAN HTTP with auth token, or **BLE L2CAP CoC** when Wi-Fi is unavailable.
 * **On-demand ADB**: `CB04` `0x01` wakes Shizuku -> resolves dynamic `adb_wifi` port -> Mac runs `adb connect`.
 
@@ -84,7 +85,12 @@ sequenceDiagram
 
     Note over M,G: Clipboard Text
     G-->>M: Notify CB01 (Phone copy -> Mac pasteboard)
-    M->>G: Write CB03 (Mac copy -> Phone stage/handover)
+    alt Gate on & phone screen off (CB07 scr=false)
+        M->>M: Hold newest clip in one slot (no CB03, no upload)
+    else Gate off or screen on
+        M->>G: Write CB03 (Mac copy -> Phone stage/handover)
+    end
+    G-->>M: CB07 telemetry scr=true -> Mac sends the held clip
     M->>G: Read CB02 (History ring, RS \x1E delimited)
 
     Note over M,L: Images & Notification Assets
@@ -167,7 +173,7 @@ graph TD
 | **ADB Control** | Bidir | `…CB04…` | Byte cmd / 7B status | Write ops below; Read/Notify `[status(1B)][port(2B BE)][ip(4B)]` |
 | **Image Sync** | Bidir | `…CB05…` | Binary frame | Notify `0x01` `[port(2B)][size(4B)][sha256(32B)][psm(2B)]`; `0x03` `[port(2B)][psm(2B)][token]` |
 | **Notif / Media / Name** | Bidir | `…CB06…` | CBOR / `[0x80][seq][idx][total]` | Chunked above ATT MTU; direct read returns raw CBOR config map (`0xA0..0xBF`) |
-| **Telemetry** | Phone -> Mac | `…CB07…` | CBOR map | Battery %, charging, ringer mode, active notif count |
+| **Telemetry** | Phone -> Mac | `…CB07…` | CBOR map | Battery %, charging, ringer mode, active notif count, screen awake (`scr`, drives the clipboard screen gate) |
 
 ### Control Opcodes (`CB04`, `CB05`, `CB06`)
 
@@ -196,6 +202,7 @@ graph TD
 | **Reconnect Backoff** | `[1, 2, 5, 10, 30, 60]s` -> `.sleeping` w/ `60s` slow probe | Fast recovery at desk; stays reachable forever without wake-only dead end |
 | **Single Connect Path** | Only `didDiscover` calls `connectPeripheral` | Eliminates duplicate `connectGatt()` calls & duplicate logs |
 | **Connection Gating (ADR-001)** | Subsystems start on `onConnected`, stop on `onDisconnected`; thread pools `60s` idle timeout | Cuts idle Android battery drain to near zero when Mac disconnected |
+| **Clipboard Screen Gate (ADR-002)** | `AppModel.heldPhoneClip` (one slot) while `Copy Only When Screen On` is on and `isPhoneScreenOn == false`; released on the screen-off -> on edge or when the setting is turned off | Skips the `CB03` write and any image upload while the phone cannot paste; keeps the phone clipboard clean |
 
 ---
 
@@ -209,7 +216,8 @@ graph TD
 │   ├── PERFORMANCE.md
 │   ├── assets/
 │   └── decisions/
-│       └── 0001-passive-ble-beacon-and-lazy-connection-gating.md
+│       ├── 0001-passive-ble-beacon-and-lazy-connection-gating.md
+│       └── 0002-mac-side-clipboard-screen-gate.md
 ├── android/src/main/java/in/sj010/adbble/
 │   ├── adb/          # AdbPortResolver, AdbWifi
 │   ├── ble/          # BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
@@ -279,7 +287,7 @@ adb shell settings put secure clipboard_show_access_notifications 0
 |-----|---------------------|
 | **Device** | Phone status, RSSI/ADB badge, `Connect ADB` (`⌘K`), battery/charging/ringer telemetry, active media widget + playback controls |
 | **Alerts** | Live forwarded notifications, inline reply / mark read / dismiss, incoming call actions, notification history |
-| **Clip** | `Pull` / `Push`, `Auto Sync` state, `ImageClipCard` preview/Save/Copy, link cards, `\x1E` multiline history, pull-to-refresh (`CB02`) |
-| **Settings** | Auto ADB, probe timeout (`2s`–`15s`), Smart Auto Sync, clip/link alerts, image/screenshot sync, forwarded app list (hide/restore), Quiet Hours, DND/screen gate, launch at login, diagnostics (`~/Library/Logs/AdbBle/app.log`) |
+| **Clip** | `Pull` / `Push`, `Auto Sync` state (`Holding` + `?` popover while the screen gate waits), `ImageClipCard` preview/Save/Copy, link cards, `\x1E` multiline history, pull-to-refresh (`CB02`) |
+| **Settings** | Auto ADB, probe timeout (`2s`–`15s`), Smart Auto Sync, copy-only-when-screen-on, clip/link alerts, image/screenshot sync, forwarded app list (hide/restore), Quiet Hours, DND/screen gate, launch at login, diagnostics (`~/Library/Logs/AdbBle/app.log`) |
 
-See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) & [ADR-001](docs/decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) for profiling data and lazy-asset design.
+See [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [ADR-001](docs/decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) and [ADR-002](docs/decisions/0002-mac-side-clipboard-screen-gate.md) for profiling data, lazy-asset design, and the clipboard screen gate.

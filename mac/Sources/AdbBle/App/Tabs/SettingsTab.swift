@@ -225,6 +225,23 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Copy Only When Screen On",
+                    tooltip: "Do not send this Mac's clipboard to the phone while its screen is off. The newest clip is sent when the screen wakes, keeping the phone clipboard clean. Off by default."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isClipScreenGateEnabled },
+                            set: { model.setClipScreenGate($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Notify on Changes",
                     tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
                 ) {

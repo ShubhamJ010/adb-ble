@@ -68,7 +68,7 @@ extension AppModel {
 
     func pushClipboard(isRetry: Bool = false) {
         if let picked = BleHandshake.readPasteboardImage(maxBytes: Self.maxImageBytes) {
-            prepareAndPushMacImage(picked.data, mimeType: picked.mimeType, ignoreShaMatch: true)
+            pushMacClipImage(picked.data, mimeType: picked.mimeType, ignoreShaMatch: true)
             return
         }
 
@@ -79,6 +79,10 @@ extension AppModel {
             return
         }
 
+        pushClipboardText(text, isRetry: isRetry)
+    }
+
+    func pushClipboardText(_ text: String, isRetry: Bool = false) {
         if !isRetry {
             let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
             appendLog("pushing clip to phone: \"\(preview)\"")
@@ -99,7 +103,7 @@ extension AppModel {
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
                         self.retryAfterReconnect { [weak self] in
-                            self?.pushClipboard(isRetry: true)
+                            self?.pushClipboardText(text, isRetry: true)
                         }
                     } else {
                         self.errorText = err.localizedDescription
@@ -110,7 +114,65 @@ extension AppModel {
         }
     }
 
+    // MARK: - Phone Screen Gate (Mac-side hold)
+
+    /// Gate-aware image send shared by manual push and the pasteboard watcher.
+    func pushMacClipImage(_ data: Data, mimeType: String, ignoreShaMatch: Bool) {
+        if isPhoneClipHeldNow {
+            holdPhoneImage(data, mimeType: mimeType)
+            return
+        }
+        prepareAndPushMacImage(data, mimeType: mimeType, ignoreShaMatch: ignoreShaMatch)
+    }
+
+    /// Remembers the newest clip instead of sending it while the phone screen is
+    /// off, so nothing crosses the link until the phone can actually paste it.
+    func holdPhoneClip(_ text: String) {
+        heldPhoneClip = .text(text)
+        appendLog("clip held · phone screen off")
+    }
+
+    func holdPhoneImage(_ data: Data, mimeType: String) {
+        heldPhoneClip = .image(data, mimeType: mimeType)
+        appendLog("image held · phone screen off")
+    }
+
+    /// Screen state arrives from CB07 telemetry (always) and CB06 (forwarding).
+    func updatePhoneScreenState(_ on: Bool) {
+        let wasOn = isPhoneScreenOn
+        isPhoneScreenOn = on
+        if on && !wasOn {
+            flushHeldPhoneClip()
+        }
+    }
+
+    /// Sends the one held clip when the screen wakes, or when the gate is off.
+    func flushHeldPhoneClip() {
+        guard let held = heldPhoneClip else { return }
+        // A push already running owns the one-op watchdog; try again just after.
+        guard !isClipOperating else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.flushHeldPhoneClip()
+            }
+            return
+        }
+        heldPhoneClip = nil
+        switch held {
+        case .text(let text):
+            appendLog("sending held clip")
+            pushClipboardText(text)
+        case .image(let data, let mimeType):
+            appendLog("sending held image")
+            prepareAndPushMacImage(data, mimeType: mimeType, ignoreShaMatch: true)
+        }
+    }
+
     func handleAutoWriteFailed(text: String, error: Error, isRetry: Bool = false) {
+        // A retry can land after the screen went off: hold instead of writing.
+        if isPhoneClipHeldNow {
+            holdPhoneClip(text)
+            return
+        }
         guard !isRetry else {
             errorText = error.localizedDescription
             appendLog("auto push clip error: \(error.localizedDescription)")
@@ -151,6 +213,19 @@ extension AppModel {
         guard enabled != isSyncClipboardImagesEnabled else { return }
         isSyncClipboardImagesEnabled = enabled
         appendLog("sync clipboard images: \(enabled ? "on" : "off")")
+    }
+
+    /// Screen gate for clips pushed from this Mac: while on, the newest clip is
+    /// held locally and nothing is written or uploaded until the phone screen is
+    /// on. The gate runs entirely on the Mac; the phone just receives the clip.
+    func setClipScreenGate(_ enabled: Bool) {
+        guard enabled != isClipScreenGateEnabled else { return }
+        isClipScreenGateEnabled = enabled
+        appendLog("clipboard screen gate: \(enabled ? "on" : "off")")
+        // Turning the gate off is also a release: send what was waiting.
+        if !enabled {
+            flushHeldPhoneClip()
+        }
     }
 
     func setAutoSyncScreenshots(_ enabled: Bool) {

@@ -725,6 +725,19 @@ public class ClipboardMonitor {
             android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
             ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
 
+            // This app must own the clip: the clipboard service then hands the
+            // ClipFileProvider URI grant to the pasting app. A shell-owned clip
+            // leaves readers without a grant, so the image cannot be pasted.
+            if (clipboardManager != null) {
+                try {
+                    clipboardManager.setPrimaryClip(clip);
+                    Log.i(TAG, "Phone clipboard set with image (" + contentUri + ")");
+                    return;
+                } catch (Throwable t) {
+                    Log.w(TAG, "ClipboardManager image set failed, trying Shizuku", t);
+                }
+            }
+
             if (shizukuClipboardService != null) {
                 try {
                     context.grantUriPermission("com.android.shell", contentUri,
@@ -742,23 +755,11 @@ public class ClipboardMonitor {
                         if (pTypes.length > 3) invokeArgs[3] = 0;
                         if (pTypes.length > 4) invokeArgs[4] = 0;
                         cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
-                        Log.i(TAG, "Phone clipboard successfully set with image via Shizuku (" + contentUri + ")");
-                        return;
+                        Log.i(TAG, "Phone clipboard set with image via Shizuku (" + contentUri + ")");
                     }
                 } catch (Throwable t) {
-                    Log.w(TAG, "Shizuku image clipboard set failed, trying ClipboardManager", t);
+                    Log.e(TAG, "Failed setting image clipboard via Shizuku", t);
                 }
-            }
-
-            if (clipboardManager != null) {
-                handler.post(() -> {
-                    try {
-                        clipboardManager.setPrimaryClip(clip);
-                        Log.i(TAG, "Phone clipboard set via ClipboardManager (" + contentUri + ")");
-                    } catch (Throwable t) {
-                        Log.e(TAG, "Failed setting image clipboard", t);
-                    }
-                });
             }
         });
     }

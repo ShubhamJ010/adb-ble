@@ -49,32 +49,36 @@ struct SyncFlowLane: View {
     let tint: Color
     let isLive: Bool
     let isFlashing: Bool
+    let isHolding: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isLive || reduceMotion)) { timeline in
+        let live = isLive && !isHolding
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !live || reduceMotion)) { timeline in
             let elapsed = timeline.date.timeIntervalSinceReferenceDate
             ZStack {
                 Capsule()
-                    .fill(tint.opacity(isFlashing ? 0.5 : 0.18))
+                    .fill(tint.opacity(isFlashing || isHolding ? 0.6 : 0.18))
                     .frame(height: 2)
 
                 HStack(spacing: 6) {
                     ForEach(0..<3, id: \.self) { index in
-                        let phase = (elapsed - Double(index) * 0.15) * (.pi / 0.9)
-                        let yOffset: CGFloat = (isLive && !reduceMotion) ? CGFloat(sin(phase)) * 2.0 : 0
+                        let phase = isHolding
+                            ? (elapsed - Double(index) * 0.45) * (.pi / 0.9)
+                            : (elapsed - Double(index) * 0.15) * (.pi / 0.9)
+                        let yOffset: CGFloat = (live && !reduceMotion) ? CGFloat(sin(phase)) * 2.0 : 0
                         Circle()
                             .fill(tint)
-                            .frame(width: 3, height: 3)
-                            .opacity(isLive ? 1 : 0.35)
+                            .frame(width: isHolding ? 3.2 : 3, height: isHolding ? 3.2 : 3)
+                            .opacity(live ? 1 : isHolding ? 0.5 : 0.35)
                             .offset(y: yOffset)
                     }
                 }
             }
             .frame(width: 54, height: 10)
             .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
-            .animation(.easeOut(duration: 0.3), value: isFlashing)
+            .animation(.easeOut(duration: 0.3), value: isFlashing || isHolding)
         }
     }
 }
@@ -85,6 +89,7 @@ struct ImageClipCard: View {
     @State private var copied = false
     @State private var saved = false
     @State private var isThumbHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -111,7 +116,7 @@ struct ImageClipCard: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { isThumbHovered = $0 }
-                .animation(.easeOut(duration: 0.14), value: isThumbHovered)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isThumbHovered)
                 .help("Open image in Preview")
             }
 
@@ -182,6 +187,7 @@ struct ClipCardIconButton: View {
     let action: () -> Void
 
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -200,8 +206,9 @@ struct ClipCardIconButton: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1)
         .onHover { isHovered = $0 }
-        .animation(.easeOut(duration: 0.14), value: isHovered)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2, extraBounce: 0.06), value: isHovered)
         .help(help)
     }
 }
@@ -212,6 +219,15 @@ struct ClipEntryCard: View {
     let onCopy: () -> Void
 
     @State private var copied = false
+    /// Only the newest card previews on hover: it releases its clamp so the whole
+    /// clip is readable. History rows keep their compact two-line shape.
+    @State private var isPreviewing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// One spring drives the grow, the fill and the border so they stay in step.
+    private var previewAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)
+    }
 
     @ViewBuilder
     var body: some View {
@@ -239,23 +255,25 @@ struct ClipEntryCard: View {
                     Text(linkTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(isPreviewing ? 2 : 1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Text(entry.text)
                         .font(.system(size: 9))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(isPreviewing ? nil : 1)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Text(entry.text)
                     .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(2)
+                    .lineLimit(isPreviewing ? nil : 2)
                     .truncationMode(.tail)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, isTop ? 1 : 0)
             }
 
@@ -292,6 +310,8 @@ struct ClipEntryCard: View {
             radius: isTop ? 12 : 0,
             y: isTop ? 3 : 0
         )
+        .onHover { isPreviewing = isTop && $0 }
+        .animation(previewAnimation, value: isPreviewing)
     }
 
     // MARK: Link cards
@@ -336,8 +356,8 @@ struct ClipEntryCard: View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(
                 isTop
-                    ? AnyShapeStyle(Color.white.opacity(0.10))
-                    : AnyShapeStyle(Color.primary.opacity(0.045))
+                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.15 : 0.10))
+                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.08 : 0.045))
             )
     }
 
@@ -345,8 +365,8 @@ struct ClipEntryCard: View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(
                 isTop
-                    ? AnyShapeStyle(Color.white.opacity(0.5))
-                    : AnyShapeStyle(Color.primary.opacity(0.05)),
+                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.72 : 0.5))
+                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.22 : 0.05)),
                 lineWidth: isTop ? 1.2 : 0.8
             )
     }

@@ -43,12 +43,15 @@ public final class DeviceTelemetryMonitor {
     private int ringerMode = -1;
     private int notificationCount = 0;
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
+    /** Screen awake state; the Mac uses it for the clipboard screen gate. */
+    private volatile boolean screenOn = true;
 
     private int lastEmittedBattery = -2;
     private boolean lastEmittedCharging = false;
     private int lastEmittedRinger = -2;
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
+    private boolean lastEmittedScreen = true;
 
     public DeviceTelemetryMonitor(Context context) {
         this.context = context.getApplicationContext();
@@ -65,10 +68,15 @@ public final class DeviceTelemetryMonitor {
         refreshDeviceName();
         refreshRingerMode(false);
         refreshNotificationCountValue();
+        android.os.PowerManager pm =
+                (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        screenOn = pm == null || pm.isInteractive();
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
 
         receiver = new BroadcastReceiver() {
             @Override
@@ -79,6 +87,10 @@ public final class DeviceTelemetryMonitor {
                     applyBatteryIntent(intent, true);
                 } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(action)) {
                     refreshRingerMode(true);
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    applyScreenState(true);
+                } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    applyScreenState(false);
                 }
             }
         };
@@ -121,7 +133,14 @@ public final class DeviceTelemetryMonitor {
         m.put("rng", ringerMode);
         m.put("nc", notificationCount);
         m.put("name", deviceName);
+        m.put("scr", screenOn);
         return CborCodec.encode(m);
+    }
+
+    private void applyScreenState(boolean on) {
+        if (screenOn == on) return;
+        screenOn = on;
+        emitIfChanged();
     }
 
     private void refreshNotificationCount() {
@@ -191,7 +210,8 @@ public final class DeviceTelemetryMonitor {
                     && isCharging == lastEmittedCharging
                     && ringerMode == lastEmittedRinger
                     && notificationCount == lastEmittedNotifCount
-                    && Objects.equals(deviceName, lastEmittedName)) {
+                    && Objects.equals(deviceName, lastEmittedName)
+                    && screenOn == lastEmittedScreen) {
                 return;
             }
             lastEmittedBattery = batteryPct;
@@ -199,6 +219,7 @@ public final class DeviceTelemetryMonitor {
             lastEmittedRinger = ringerMode;
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
+            lastEmittedScreen = screenOn;
             target = listener;
             payload = target != null ? toCborBytes() : null;
         }

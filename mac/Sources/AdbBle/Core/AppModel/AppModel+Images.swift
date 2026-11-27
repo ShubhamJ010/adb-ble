@@ -187,7 +187,7 @@ extension AppModel {
 
     func handleMacImageDetected(_ rawData: Data, mimeType: String) {
         guard isSyncClipboardImagesEnabled else { return }
-        prepareAndPushMacImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
+        pushMacClipImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
     }
 
     func prepareAndPushMacImage(_ rawData: Data, mimeType: String, ignoreShaMatch: Bool) {

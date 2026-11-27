@@ -1,6 +1,63 @@
 import AppKit
 import SwiftUI
 
+/// Pill action for a ringing or active call. Both actions share one shape so
+/// the pair reads as a unit: filled capsule, hairline rim, tinted glow on
+/// hover and a short press dip.
+private struct CallActionButton: View {
+    enum Kind { case accept, decline }
+
+    let kind: Kind
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color { kind == .accept ? .green : .red }
+
+    var body: some View {
+        let shape = Capsule(style: .continuous)
+
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .bold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 24)
+            .background(shape.fill(tint.gradient))
+            .overlay(shape.strokeBorder(.white.opacity(isHovered ? 0.4 : 0.18), lineWidth: 0.8))
+            .shadow(
+                color: tint.opacity(isHovered ? 0.45 : 0.22),
+                radius: isHovered ? 5 : 2,
+                y: isHovered ? 2 : 1
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(CallActionButtonStyle())
+        .scaleEffect(isHovered && !reduceMotion ? 1.04 : 1)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.72), value: isHovered)
+        .onHover { isHovered = $0 }
+        .help(kind == .accept ? "Answer this call on the phone" : "\(title) this call on the phone")
+        .accessibilityLabel(title)
+    }
+}
+
+/// Press feel for the call actions: a small dip instead of the default fade.
+private struct CallActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .brightness(configuration.isPressed ? -0.06 : 0)
+            .animation(.spring(response: 0.2, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
 /// Alerts tab inside the menu bar popover: active call banner, media widget,
 /// Top-5 app filter chips with cached Android icons, inline reply, and alert history.
 struct AlertsTabView: View {
@@ -121,25 +178,22 @@ struct AlertsTabView: View {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            if call.state == "ringing" {
-                Button {
-                    model.respondToCall("accept")
-                } label: {
-                    Image(systemName: "phone.fill")
+            Spacer(minLength: 6)
+            HStack(spacing: 6) {
+                if call.state == "ringing" {
+                    CallActionButton(kind: .accept, title: "Accept", systemImage: "phone.fill") {
+                        model.respondToCall("accept")
+                    }
                 }
-                .tint(.green)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
+                CallActionButton(
+                    kind: .decline,
+                    title: call.state == "ringing" ? "Decline" : "End",
+                    systemImage: "phone.down.fill"
+                ) {
+                    model.respondToCall("reject")
+                }
             }
-            Button {
-                model.respondToCall("reject")
-            } label: {
-                Image(systemName: "phone.down.fill")
-            }
-            .tint(.red)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.mini)
+            .fixedSize()
         }
         .padding(8)
         .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -295,33 +349,6 @@ struct AlertsTabView: View {
     }
 
     private var pullRefreshBanner: some View {
-        let visible = swipe.pullProgress > 0
-        return HStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
-                Circle()
-                    .trim(from: 0, to: swipe.pullProgress)
-                    .stroke(Color.primary.opacity(0.55), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 7, weight: .bold))
-                    .rotationEffect(.degrees(Double(swipe.pullProgress) * 180))
-            }
-            .frame(width: 14, height: 14)
-            Text(swipe.pullProgress >= 1 ? "Release to refresh" : "Pull to refresh")
-                .contentTransition(.opacity)
-        }
-        .font(.system(size: 9, weight: .medium))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3.5)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
-        .opacity(visible ? 1 : 0)
-        .scaleEffect(visible ? 1 : 0.9, anchor: .top)
-        .offset(y: 4 + swipe.pullProgress * 10)
-        .allowsHitTesting(false)
-        .animation(.easeOut(duration: 0.12), value: swipe.pullProgress)
+        PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: false)
     }
 }

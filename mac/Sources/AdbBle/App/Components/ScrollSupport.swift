@@ -33,6 +33,58 @@ struct ScrollViewLocator: NSViewRepresentable {
     }
 }
 
+/// Shared pull-to-refresh pill for the Alerts and Clipboard lists: the ring
+/// fills with the pull, the arrow turns, and the pill becomes a spinner while
+/// the list reloads. Both tabs use this one view so the gesture looks the same.
+struct PullRefreshIndicator: View {
+    let progress: CGFloat
+    let isRefreshing: Bool
+
+    private var isVisible: Bool { progress > 0 || isRefreshing }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Refreshing…")
+                    .contentTransition(.opacity)
+            } else {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 1.4)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            Color.primary.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 7, weight: .bold))
+                        .rotationEffect(.degrees(Double(progress) * 180))
+                }
+                .frame(width: 14, height: 14)
+                Text(progress >= 1 ? "Release to refresh" : "Pull to refresh")
+                    .contentTransition(.opacity)
+            }
+        }
+        .font(.system(size: 9, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
+        .opacity(isVisible ? 1 : 0)
+        .scaleEffect(isVisible ? 1 : 0.9, anchor: .top)
+        .offset(y: 4 + progress * 10)
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.12), value: progress)
+        .animation(.spring(response: 0.26, dampingFraction: 0.9), value: isVisible)
+        .animation(.easeInOut(duration: 0.2), value: isRefreshing)
+    }
+}
+
 @Observable
 final class SwipeRefreshGate {
     var monitor: Any?

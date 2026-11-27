@@ -181,6 +181,11 @@ extension AppModel {
         if let name = telemetry.deviceName, !name.isEmpty {
             deviceName = name
         }
+        // CB07 is always subscribed, so the gate's hold state is known even
+        // when notification forwarding (the other screen-state source) is off.
+        if let screenOn = telemetry.isScreenOn {
+            updatePhoneScreenState(screenOn)
+        }
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false
             appendLog("phone notifications cleared")
