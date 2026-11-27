@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         app.setActivationPolicy(.regular)
         let model = AppModel()
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
+        model.selectedTab = .settings
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
             .frame(width: 340)

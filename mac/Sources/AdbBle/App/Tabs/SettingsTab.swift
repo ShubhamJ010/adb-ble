@@ -8,13 +8,14 @@ extension MenuBarView {
 
     var settingsTab: some View {
         AdaptiveScrollView(maxHeight: settingsMaxHeight) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 16) {
                 connectionCategory
                 alertsCategory
+                notificationAppsCategory
                 clipboardCategory
                 systemCategory
             }
-            .toggleStyle(.switch)
+            .toggleStyle(SettingsSwitchStyle())
         }
     }
 
@@ -29,11 +30,12 @@ extension MenuBarView {
     // MARK: - Settings Categories
 
     var connectionCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "ADB", icon: "antenna.radiowaves.left.and.right")
             SettingCard {
                 SettingRow(
                     title: "Auto-connect ADB",
+                    subtitle: "Connect automatically when your phone is ready",
                     tooltip: "Automatically run adb connect when your phone's ADB endpoint is ready."
                 ) {
                     Toggle("", isOn: $model.autoConnect)
@@ -62,11 +64,12 @@ extension MenuBarView {
 
 
     var alertsCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "NOTIFICATION FORWARDING", icon: "bell.badge")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Notification Forwarding", icon: "bell.badge")
             SettingCard {
                 SettingRow(
                     title: "Notification Forwarding",
+                    subtitle: "Send notifications from selected Android apps",
                     tooltip: "Forward notifications from your top \(model.topAppLimit) most-interacted Android apps over BLE CB06 with cached app icons."
                 ) {
                     Toggle(
@@ -81,26 +84,6 @@ extension MenuBarView {
                 }
 
                 if model.isNotifForwardEnabled {
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Forwarded Apps",
-                        tooltip: "Number of top-interacted Android apps to forward (default 5)."
-                    ) {
-                        Stepper(
-                            value: Binding(
-                                get: { model.topAppLimit },
-                                set: { model.setTopAppLimit($0) }
-                            ),
-                            in: 1...12
-                        ) {
-                            Text("\(model.topAppLimit)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .monospacedDigit()
-                        }
-                        .controlSize(.mini)
-                    }
-
                     SettingDivider()
 
                     SettingRow(
@@ -153,50 +136,99 @@ extension MenuBarView {
                     }
 
                     if model.isQuietHoursEnabled {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 12) {
                             Stepper(value: $model.quietStartHour, in: 0...23) {
                                 Text("From \(model.quietStartHour):00")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 12))
                                     .monospacedDigit()
                             }
-                            .controlSize(.mini)
+                            .controlSize(.small)
                             Stepper(value: $model.quietEndHour, in: 0...23) {
                                 Text("To \(model.quietEndHour):00")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 12))
                                     .monospacedDigit()
                             }
-                            .controlSize(.mini)
+                            .controlSize(.small)
                         }
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 2)
                     }
 
-                    if !model.topApps.isEmpty {
-                        SettingDivider()
+                }
+            }
+        }
+    }
 
+    var notificationAppsCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Notification Apps & Sounds", icon: "app.badge")
+            Text("Choose which Android apps can send notifications and set each app’s sound.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
+
+            SettingCard {
+                if model.isNotifForwardEnabled {
+                    SettingRow(
+                        title: "Apps to forward",
+                        subtitle: "Ranked by phone activity",
+                        tooltip: "Choose how many of your most-used Android apps are included."
+                    ) {
+                        Stepper(
+                            value: Binding(
+                                get: { model.topAppLimit },
+                                set: { model.setTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.topAppLimit)")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    SettingDivider()
+
+                    if !model.topApps.isEmpty {
                         HStack {
-                            Text("Top \(model.topAppLimit) Apps & Sounds")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Top \(model.topAppLimit) apps")
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("Refresh") { model.refreshTopApps() }
-                                .font(.system(size: 10))
+                                .font(.system(size: 12))
                                 .buttonStyle(.plain)
                                 .foregroundStyle(.blue)
                         }
-                        .padding(.top, 2)
+                        .padding(.top, 4)
 
                         ForwardedAppsList(model: model)
+                    } else {
+                        Text(model.isGattConnected
+                             ? "No Android apps available yet."
+                             : "Connect your phone to load its apps.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 12)
                     }
 
                     if model.isGattConnected, !model.disabledTopApps.isEmpty {
                         SettingDivider()
-
                         HiddenAppsSection(
                             apps: model.disabledTopApps,
                             epoch: model.iconCacheEpoch,
                             onToggle: { model.toggleTopApp($0) }
                         )
                     }
+                } else {
+                    Text("Turn on Notification Forwarding above to manage app alerts.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 12)
                 }
             }
         }
@@ -204,11 +236,12 @@ extension MenuBarView {
 
 
     var clipboardCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "CLIPBOARD SYNC", icon: "doc.on.clipboard")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Clipboard Sync", icon: "doc.on.clipboard")
             SettingCard {
                 SettingRow(
                     title: "Smart Auto Sync",
+                    subtitle: "Keep Mac and phone clipboards in sync",
                     tooltip: "Instant two-way clipboard sync with automatic handover on sleep and wake."
                 ) {
                     Toggle(
@@ -312,8 +345,8 @@ extension MenuBarView {
 
 
     var systemCategory: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SettingSectionHeader(title: "SYSTEM", icon: "gearshape")
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "System", icon: "gearshape")
             SettingCard {
                 SettingRow(
                     title: "Launch at Login",

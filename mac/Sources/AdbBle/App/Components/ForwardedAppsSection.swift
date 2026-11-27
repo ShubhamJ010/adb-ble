@@ -8,31 +8,33 @@ struct ForwardedAppsList: View {
     var body: some View {
         let enabledApps = model.topApps.filter(\.enabled)
 
-        VStack(spacing: 0) {
-            ForEach(enabledApps) { app in
-                ForwardedAppRow(
-                    app: app,
-                    sound: model.sound(forPkg: app.pkg),
-                    epoch: model.iconCacheEpoch,
-                    onSoundChange: { model.setSound($0, forPkg: app.pkg) },
-                    onToggle: { model.toggleTopApp(app) }
-                )
-                .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+        GlassGroup(spacing: 12) {
+            VStack(spacing: 0) {
+                ForEach(enabledApps) { app in
+                    ForwardedAppRow(
+                        app: app,
+                        sound: model.sound(forPkg: app.pkg),
+                        epoch: model.iconCacheEpoch,
+                        onSoundChange: { model.setSound($0, forPkg: app.pkg) },
+                        onToggle: { model.toggleTopApp(app) }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
-            if enabledApps.isEmpty {
-                Text("No apps enabled")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
+                if enabledApps.isEmpty {
+                    Text("No apps enabled")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                }
             }
         }
         .animation(.easeInOut(duration: 0.18), value: enabledApps.map(\.hash))
     }
 }
 
-/// One forwarded app: icon, label + usage, sound picker, on/off switch.
+/// One forwarded app: icon, label + usage, sound picker, and forwarding switch.
 struct ForwardedAppRow: View {
     let app: TopAppInfo
     let sound: NotifSound
@@ -41,16 +43,16 @@ struct ForwardedAppRow: View {
     let onToggle: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
-            AppIconBadge(appHash: app.hash, epoch: epoch, size: 18)
+        HStack(spacing: 8) {
+            AppIconBadge(appHash: app.hash, epoch: epoch, size: 24)
 
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(app.label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                 if let sub = topAppSubtitle(app) {
                     Text(sub)
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -63,14 +65,12 @@ struct ForwardedAppRow: View {
                 }
             }
             .labelsHidden()
-            .controlSize(.mini)
-            .frame(width: 78)
+            .controlSize(.small)
+            .frame(width: 86)
 
-            Toggle("", isOn: Binding(get: { true }, set: { _ in onToggle() }))
-                .labelsHidden()
-                .controlSize(.mini)
+            ForwardedAppToggle(isOn: true, appLabel: app.label, onToggle: onToggle)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 6)
     }
 }
 
@@ -114,25 +114,45 @@ struct HiddenAppsSection: View {
             .help(isExpanded ? "Hide disabled apps" : "Show disabled apps")
 
             if isExpanded {
-                ForEach(apps) { app in
-                    HStack(spacing: 6) {
-                        AppIconBadge(appHash: app.hash, epoch: epoch, size: 14)
-                        Text(app.label)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Toggle("", isOn: Binding(get: { false }, set: { _ in onToggle(app) }))
-                            .labelsHidden()
-                            .controlSize(.mini)
-                            .help("Turn forwarding back on for \(app.label)")
+                GlassGroup(spacing: 8) {
+                    ForEach(apps) { app in
+                        HStack(spacing: 8) {
+                            AppIconBadge(appHash: app.hash, epoch: epoch, size: 18)
+                            Text(app.label)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            ForwardedAppToggle(
+                                isOn: false,
+                                appLabel: app.label,
+                                onToggle: { onToggle(app) }
+                            )
+                        }
+                        .padding(.vertical, 4)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                    .padding(.vertical, 1)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: apps.map(\.hash))
+    }
+}
+
+private struct ForwardedAppToggle: View {
+    let isOn: Bool
+    let appLabel: String
+    let onToggle: () -> Void
+
+    var body: some View {
+        Toggle("", isOn: Binding(get: { isOn }, set: { _ in onToggle() }))
+            .labelsHidden()
+            .toggleStyle(SettingsSwitchStyle())
+            .controlSize(.small)
+            .accessibilityLabel("Forward notifications from \(appLabel)")
+            .help(isOn
+                  ? "Stop forwarding notifications from \(appLabel)"
+                  : "Forward notifications from \(appLabel)")
     }
 }
 
