@@ -39,10 +39,14 @@ extension AppModel {
     }
 
     func handleAdbState(_ state: AdbState) {
+        let wasRefreshing = isAdbRefreshing
         adbRefreshTimeoutWork?.cancel()
         adbRefreshTimeoutWork = nil
         isAdbRefreshing = false
         adbState = state
+        if wasRefreshing {
+            appendLog("adb: \(state.statusSummary.lowercased())")
+        }
         switch state {
         case .active(let ep):
             endpoint = ep

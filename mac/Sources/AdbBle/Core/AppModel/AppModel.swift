@@ -734,12 +734,14 @@ final class AppModel {
     }
 
     /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
-    func enableAdb(allowAdbRecovery: Bool = true) {
+    func enableAdb(allowAdbRecovery: Bool = true, isRetry: Bool = false) {
         guard !isAdbConnecting else { return }
         isAdbConnecting = true
         isAdbHeldForScreenOn = false
         errorText = nil
-        appendLog("requesting ADB from phone…")
+        if !isRetry {
+            appendLog("requesting ADB from phone…")
+        }
 
         ble.requestAdbPort { [weak self] result in
             guard let self else { return }
@@ -770,6 +772,11 @@ final class AppModel {
                     self.errorText = nil
                     self.appendLog("adb waiting · phone screen off")
                     return
+                }
+                if !isRetry && !isSetupError {
+                    self.retryAfterReconnect { [weak self] in
+                        self?.enableAdb(allowAdbRecovery: allowAdbRecovery, isRetry: true)
+                    }
                 }
                 self.errorText = err.localizedDescription
                 self.appendLog("adb request failed · \(err.localizedDescription)")
