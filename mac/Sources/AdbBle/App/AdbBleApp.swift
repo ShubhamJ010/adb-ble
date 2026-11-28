@@ -398,11 +398,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showPopover() {
         guard let button = statusItem?.button else { return }
 
+        let screen = button.window?.screen
+            ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
+            ?? NSScreen.main
+
+        let hosting = NSHostingController(
+            rootView: MenuBarView(model: model, screenHeight: screen?.visibleFrame.height)
+        )
+        hosting.sizingOptions = .preferredContentSize
+        hosting.view.layoutSubtreeIfNeeded()
+
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: MenuBarView(model: model))
+        popover.contentViewController = hosting
+        let initialSize = hosting.view.fittingSize
+        if initialSize.width > 0, initialSize.height > 0 {
+            popover.contentSize = initialSize
+        }
 
         self.popover = popover
         dismissCallPill()

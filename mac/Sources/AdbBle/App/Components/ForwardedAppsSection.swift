@@ -147,7 +147,7 @@ private struct ForwardedAppToggle: View {
     var body: some View {
         Toggle("", isOn: Binding(get: { isOn }, set: { _ in onToggle() }))
             .labelsHidden()
-            .toggleStyle(SettingsSwitchStyle())
+            .toggleStyle(.switch)
             .controlSize(.small)
             .accessibilityLabel("Forward notifications from \(appLabel)")
             .help(isOn

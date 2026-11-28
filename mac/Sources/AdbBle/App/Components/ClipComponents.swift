@@ -225,9 +225,7 @@ struct ClipFeedCard: View {
         )
         .contentShape(shape)
         .onHover { inside in
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.06)) {
-                isHovered = inside
-            }
+            isHovered = inside
         }
         .onTapGesture(perform: primaryAction)
         .accessibilityElement(children: .combine)
@@ -324,6 +322,7 @@ struct ClipFeedCard: View {
                     .lineLimit(isHovered ? 2 : 1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .transaction { $0.animation = nil }
 
                 Text(item.text)
                     .font(.system(size: 9))
@@ -335,11 +334,12 @@ struct ClipFeedCard: View {
         case .text:
             Text(item.text)
                 .font(.system(size: 11, design: .monospaced))
-                .lineLimit(isHovered ? nil : 2)
+                .lineLimit(isHovered ? 8 : 2)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
+                .transaction { $0.animation = nil }
         case .image:
             VStack(alignment: .leading, spacing: 1) {
                 Text("Image")
@@ -417,6 +417,7 @@ struct ClipFeedCard: View {
                 }
             }
             .opacity(isHovered || isNewest ? 1 : 0.72)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
         }
     }
 
@@ -469,6 +470,7 @@ struct ClipFeedCard: View {
                 ? Color.white.opacity(isHovered ? 0.13 : 0.09)
                 : Color.primary.opacity(isHovered ? 0.075 : 0.045)
         )
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
     }
 
     private var cardBorder: some View {
@@ -478,6 +480,7 @@ struct ClipFeedCard: View {
                 : Color.primary.opacity(isHovered ? 0.16 : 0.06),
             lineWidth: isNewest ? 1.1 : 0.8
         )
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
     }
 
     // MARK: Link helpers

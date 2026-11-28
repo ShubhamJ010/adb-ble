@@ -5,6 +5,7 @@ import SwiftUI
 /// Popover menu bar UI: header, tab bar, tab content.
 struct MenuBarView: View {
     @Bindable var model: AppModel
+    let screenHeight: CGFloat?
     @State var swipe = SwipeRefreshGate()
     @State var isOverHistory = false
     @State var historyScroll: NSScrollView?
@@ -22,8 +23,9 @@ struct MenuBarView: View {
     @State private var contentScale: CGFloat = 1
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    init(model: AppModel) {
+    init(model: AppModel, screenHeight: CGFloat? = nil) {
         self.model = model
+        self.screenHeight = screenHeight
         let initialTab: AppTab = (model.isGattConnected || model.selectedTab == .settings)
             ? model.selectedTab
             : .device

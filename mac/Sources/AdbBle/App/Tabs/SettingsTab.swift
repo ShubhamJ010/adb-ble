@@ -15,15 +15,15 @@ extension MenuBarView {
                 clipboardCategory
                 systemCategory
             }
-            .toggleStyle(SettingsSwitchStyle())
+            .toggleStyle(.switch)
         }
     }
 
     /// Leave room for the menu bar, header and tab bar so the popover never
     /// runs past the bottom of the display.
     private var settingsMaxHeight: CGFloat {
-        let visible = NSScreen.main?.visibleFrame.height ?? 900
-        return max(360, visible - 240)
+        let visible = screenHeight ?? NSScreen.main?.visibleFrame.height ?? 900
+        return min(540, max(300, visible - 220))
     }
 
 

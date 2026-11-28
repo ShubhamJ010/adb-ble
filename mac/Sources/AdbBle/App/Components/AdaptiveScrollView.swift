@@ -28,13 +28,13 @@ struct AdaptiveScrollView<Content: View>: View {
         .frame(height: clampedHeight)
         .scrollIndicators(needsScrolling ? .automatic : .never)
         .onPreferenceChange(ContentHeightKey.self) { height in
-            guard height > 0 else { return }
+            guard height > 0, abs(contentHeight - height) > 0.5 else { return }
             contentHeight = height
         }
     }
 
     private var clampedHeight: CGFloat {
-        min(max(contentHeight, 160), maxHeight)
+        min(max(contentHeight, 96), maxHeight)
     }
 
     private var needsScrolling: Bool {
@@ -46,6 +46,6 @@ private struct ContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+        value = nextValue()
     }
 }

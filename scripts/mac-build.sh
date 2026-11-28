@@ -7,10 +7,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/build/mac/AdbBle.app"
 CONFIG="${CONFIG:-release}"
 
-echo "🏗️  [1/3] swift build ($CONFIG)"
-swift build --package-path "$ROOT/mac" -c "$CONFIG"
+MIN_MACOS="14.0"
+SDK_VERSION="$(xcrun --show-sdk-version --sdk macosx 2>/dev/null || true)"
+BUILD_FLAGS=(-c "$CONFIG")
+if [[ -n "$SDK_VERSION" ]]; then
+  # Xcode 27's SwiftPM build system stamps LC_BUILD_VERSION.sdk with minos (14.0)
+  # unless -platform_version passes the active SDK, keeping macOS in legacy UI mode.
+  BUILD_FLAGS+=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION")
+fi
 
-BIN="$(swift build --package-path "$ROOT/mac" -c "$CONFIG" --show-bin-path)/AdbBle"
+echo "🏗️  [1/3] swift build ($CONFIG)"
+swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}"
+
+BIN="$(swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}" --show-bin-path)/AdbBle"
 [[ -x "$BIN" ]] || { echo "error: binary not found at $BIN" >&2; exit 1; }
 
 echo "📦 [2/3] bundle"

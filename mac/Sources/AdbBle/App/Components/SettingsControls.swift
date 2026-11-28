@@ -84,25 +84,3 @@ struct SettingDivider: View {
             .padding(.vertical, 1)
     }
 }
-
-struct SettingsSwitchStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            Capsule()
-                .fill(configuration.isOn ? Color.blue : Color.gray.opacity(0.42))
-                .frame(width: 44, height: 24)
-                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 20, height: 20)
-                        .padding(2)
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.16), value: configuration.isOn)
-        .accessibilityValue(configuration.isOn ? "On" : "Off")
-    }
-}

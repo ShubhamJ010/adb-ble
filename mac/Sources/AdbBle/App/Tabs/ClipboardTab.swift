@@ -53,8 +53,8 @@ extension MenuBarView {
     }
 
     private var feedMaxHeight: CGFloat {
-        let visible = NSScreen.main?.visibleFrame.height ?? 900
-        return max(220, min(420, visible - 320))
+        let visible = screenHeight ?? NSScreen.main?.visibleFrame.height ?? 900
+        return max(220, min(400, visible - 300))
     }
 
     var clipFeedEmptyState: some View {
