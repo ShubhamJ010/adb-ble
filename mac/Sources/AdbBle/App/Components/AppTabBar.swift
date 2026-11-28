@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Four equal, compact targets. Icon and label sit side by side so the bar stays
-/// short. On macOS 26 the bar and the selected pill are Liquid Glass; the pill
-/// springs between positions while the content crossfades underneath.
+/// short. On macOS 26+ this uses `GlassEffectContainer` + `glassEffectID` so
+/// the selected Liquid Glass capsule morphs natively between tabs.
 struct AppTabBar: View {
     @Binding var selection: AppTab
     let isConnected: Bool
@@ -10,8 +10,8 @@ struct AppTabBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered: AppTab?
 
-    private let barShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-    private let pillShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+    private let barShape = Capsule(style: .continuous)
+    private let pillShape = Capsule(style: .continuous)
 
     /// Alerts and Clip need the live BLE link, so they only join the bar once
     /// the phone is connected.
@@ -22,12 +22,11 @@ struct AppTabBar: View {
     var body: some View {
         Group {
             if #available(macOS 26.0, *) {
-                GlassEffectContainer(spacing: 10) {
-                    bar
-                        .glassEffect(.regular, in: barShape)
+                GlassEffectContainer(spacing: 2) {
+                    glassBar
                 }
             } else {
-                bar
+                fallbackBar
                     .background(.thinMaterial, in: barShape)
                     .overlay(
                         barShape.strokeBorder(
@@ -42,30 +41,68 @@ struct AppTabBar: View {
                     .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
             }
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80), value: selection)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: isConnected)
+        .onAppear { keepSelectionVisible() }
+        .onChange(of: isConnected) { _, _ in keepSelectionVisible() }
     }
 
-    private var bar: some View {
+    @available(macOS 26.0, *)
+    private var glassBar: some View {
         HStack(spacing: 2) {
             ForEach(visibleTabs) { tab in
+                let isSelected = selection == tab
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80)) {
+                        selection = tab
+                    }
+                } label: {
+                    tabLabel(for: tab, isSelected: isSelected, selectedColor: .white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                        .contentShape(pillShape)
+                        .glassEffect(
+                            isSelected
+                                ? .regular.tint(Color.accentColor.opacity(0.34)).interactive()
+                                : .identity,
+                            in: .capsule
+                        )
+                        .glassEffectID(isSelected ? "selectedTab" : tab.rawValue, in: pill)
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside {
+                        hovered = tab
+                    } else if hovered == tab {
+                        hovered = nil
+                    }
+                }
+                .help(tab.accessibilityTitle)
+                .accessibilityLabel(tab.accessibilityTitle)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.06), in: barShape)
+    }
+
+    private var fallbackBar: some View {
+        HStack(spacing: 2) {
+            ForEach(visibleTabs) { tab in
+                let isSelected = selection == tab
                 Button {
                     selection = tab
                 } label: {
                     ZStack {
-                        if hovered == tab && selection != tab {
+                        if hovered == tab && !isSelected {
                             pillShape.fill(Color.primary.opacity(0.055))
                         }
-                        if selection == tab {
-                            selectedPill
+                        if isSelected {
+                            fallbackSelectedPill
                                 .matchedGeometryEffect(id: "tabPill", in: pill)
                         }
-                        HStack(spacing: 5) {
-                            Image(systemName: tab.icon)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(tab.shortTitle)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(labelColor(for: tab))
+                        tabLabel(for: tab, isSelected: isSelected, selectedColor: .white)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 26)
@@ -83,15 +120,22 @@ struct AppTabBar: View {
                 }
                 .help(tab.accessibilityTitle)
                 .accessibilityLabel(tab.accessibilityTitle)
-                .accessibilityAddTraits(selection == tab ? .isSelected : [])
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(3)
         .frame(maxWidth: .infinity)
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: selection)
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84), value: isConnected)
-        .onAppear { keepSelectionVisible() }
-        .onChange(of: isConnected) { _, _ in keepSelectionVisible() }
+    }
+
+    private func tabLabel(for tab: AppTab, isSelected: Bool, selectedColor: Color = .primary) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: tab.icon)
+                .font(.system(size: 11, weight: .semibold))
+            Text(tab.shortTitle)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(labelColor(for: tab, isSelected: isSelected, selectedColor: selectedColor))
     }
 
     private func keepSelectionVisible() {
@@ -99,50 +143,30 @@ struct AppTabBar: View {
         selection = .device
     }
 
-    @ViewBuilder
-    private var selectedPill: some View {
-        if #available(macOS 26.0, *) {
-            pillShape
-                .fill(Color.accentColor.opacity(0.38))
-                .glassEffect(
-                    .regular.tint(Color.accentColor.opacity(0.55)).interactive(),
-                    in: pillShape
+    private var fallbackSelectedPill: some View {
+        pillShape
+            .fill(
+                LinearGradient(
+                    colors: [Color.accentColor.opacity(0.95), Color.accentColor.opacity(0.72)],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .overlay(
-                    pillShape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
-                )
-        } else {
-            pillShape
-                .fill(
+            )
+            .overlay(
+                pillShape.strokeBorder(
                     LinearGradient(
-                        colors: [Color.accentColor.opacity(0.95), Color.accentColor.opacity(0.72)],
+                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.04)],
                         startPoint: .top,
                         endPoint: .bottom
-                    )
+                    ),
+                    lineWidth: 0.8
                 )
-                .overlay(
-                    pillShape.strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.45), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
-                )
-                .shadow(color: Color.accentColor.opacity(0.30), radius: 4, y: 1)
-        }
+            )
+            .shadow(color: Color.accentColor.opacity(0.30), radius: 4, y: 1)
     }
 
-    private func labelColor(for tab: AppTab) -> Color {
-        if selection == tab { return .white }
+    private func labelColor(for tab: AppTab, isSelected: Bool, selectedColor: Color) -> Color {
+        if isSelected { return selectedColor }
         if hovered == tab { return .primary }
         return .secondary
     }
