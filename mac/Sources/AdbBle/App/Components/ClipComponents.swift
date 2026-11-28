@@ -186,6 +186,8 @@ struct ClipFeedCard: View {
     @State private var copied = false
     @State private var saved = false
     @State private var isHovered = false
+    @State private var isExpanded = false
+    @State private var hoverWork: DispatchWorkItem?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shape: RoundedRectangle {
@@ -224,8 +226,10 @@ struct ClipFeedCard: View {
             y: isNewest ? 2 : 0
         )
         .contentShape(shape)
-        .onHover { inside in
-            isHovered = inside
+        .onHover(perform: handleHover)
+        .onDisappear {
+            hoverWork?.cancel()
+            hoverWork = nil
         }
         .onTapGesture(perform: primaryAction)
         .accessibilityElement(children: .combine)
@@ -316,13 +320,13 @@ struct ClipFeedCard: View {
         switch item.kind {
         case .link:
             VStack(alignment: .leading, spacing: 1) {
-                Text(linkTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(isHovered ? 2 : 1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transaction { $0.animation = nil }
+                ExpandableClipText(
+                    text: linkTitle,
+                    font: .system(size: 11.5, weight: .semibold),
+                    collapsedLines: 1,
+                    expandedLines: 2,
+                    isExpanded: isExpanded
+                )
 
                 Text(item.text)
                     .font(.system(size: 9))
@@ -332,14 +336,13 @@ struct ClipFeedCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .text:
-            Text(item.text)
-                .font(.system(size: 11, design: .monospaced))
-                .lineLimit(isHovered ? 8 : 2)
-                .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .transaction { $0.animation = nil }
+            ExpandableClipText(
+                text: item.text,
+                font: .system(size: 11, design: .monospaced),
+                collapsedLines: 2,
+                expandedLines: 8,
+                isExpanded: isExpanded
+            )
         case .image:
             VStack(alignment: .leading, spacing: 1) {
                 Text("Image")
@@ -433,6 +436,32 @@ struct ClipFeedCard: View {
 
     // MARK: Actions & styling
 
+    private func handleHover(_ inside: Bool) {
+        hoverWork?.cancel()
+        hoverWork = nil
+
+        if reduceMotion {
+            isHovered = inside
+            isExpanded = inside
+            return
+        }
+
+        withAnimation(.easeOut(duration: 0.14)) {
+            isHovered = inside
+        }
+
+        let work = DispatchWorkItem {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.88)) {
+                isExpanded = inside
+            }
+        }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + (inside ? 0.14 : 0.06),
+            execute: work
+        )
+    }
+
     private func primaryAction() {
         switch item.kind {
         case .text, .link:
@@ -513,6 +542,105 @@ struct ClipFeedCard: View {
         case .link:  return "Shared link: \(item.text)"
         case .image: return "Synced image, \(imageMeta)"
         }
+    }
+}
+
+/// Smoothly reveals truncated text from `collapsedLines` to `expandedLines`
+/// by interpolating the clipped height while keeping both `Text` layouts fixed,
+/// avoiding glyph crossfade ghosting and abrupt height snaps inside the feed.
+private struct ExpandableClipText: View {
+    let text: String
+    let font: Font
+    let collapsedLines: Int
+    let expandedLines: Int
+    let isExpanded: Bool
+
+    @State private var collapsedHeight: CGFloat = 0
+    @State private var expandedHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var canExpand: Bool {
+        collapsedHeight > 0 && expandedHeight > collapsedHeight + 0.5
+    }
+
+    private var showExpanded: Bool {
+        isExpanded && canExpand
+    }
+
+    private var targetHeight: CGFloat? {
+        guard canExpand else { return nil }
+        return showExpanded ? expandedHeight : collapsedHeight
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // Probe full expanded height at the exact proposed width without
+            // affecting the collapsed layout size.
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: 0)
+                .background(alignment: .topLeading) {
+                    textView(lines: expandedLines)
+                        .hidden()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .background(heightReader(ExpandedHeightKey.self))
+                }
+
+            textView(lines: collapsedLines)
+                .transaction { $0.animation = nil }
+                .opacity(showExpanded ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: showExpanded)
+                .background(heightReader(CollapsedHeightKey.self))
+
+            if canExpand {
+                textView(lines: expandedLines)
+                    .transaction { $0.animation = nil }
+                    .opacity(showExpanded ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: showExpanded)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: targetHeight, alignment: .top)
+        .clipped()
+        .onPreferenceChange(CollapsedHeightKey.self) { height in
+            guard height > 0, abs(collapsedHeight - height) > 0.5 else { return }
+            collapsedHeight = height
+        }
+        .onPreferenceChange(ExpandedHeightKey.self) { height in
+            guard height > 0, abs(expandedHeight - height) > 0.5 else { return }
+            expandedHeight = height
+        }
+    }
+
+    private func textView(lines: Int) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(.primary)
+            .lineLimit(lines)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func heightReader<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
+        GeometryReader { proxy in
+            Color.clear.preference(key: key, value: proxy.size.height)
+        }
+    }
+}
+
+private struct CollapsedHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct ExpandedHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

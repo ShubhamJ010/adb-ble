@@ -18,7 +18,7 @@ extension MenuBarView {
     /// status card above it never moves.
     var clipFeed: some View {
         AdaptiveScrollView(maxHeight: feedMaxHeight) {
-            LazyVStack(spacing: 8) {
+            VStack(spacing: 8) {
                 if model.clipFeed.isEmpty {
                     clipFeedEmptyState
                 } else {
