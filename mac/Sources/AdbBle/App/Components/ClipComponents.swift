@@ -297,15 +297,15 @@ struct ClipFeedCard: View {
             Text(sourceLabel)
                 .font(.system(size: 8.5, weight: .bold, design: .rounded))
                 .tracking(0.45)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isNewest ? AnyShapeStyle(Color.primary.opacity(0.75)) : AnyShapeStyle(.secondary))
 
             Text("·")
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(isNewest ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
 
             Text(item.date, format: .relative(presentation: .named))
                 .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(isNewest ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
 
             Spacer(minLength: 0)
         }
