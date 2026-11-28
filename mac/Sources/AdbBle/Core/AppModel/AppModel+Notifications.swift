@@ -248,6 +248,7 @@ extension AppModel {
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
             "maxApps": topAppLimit,
+            "clipLimit": clipHistoryLimit,
         ])
     }
 

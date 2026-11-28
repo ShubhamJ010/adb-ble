@@ -95,14 +95,25 @@ extension AppModel {
     }
 
     func applyDownloadedImageFile(_ fileURL: URL, wireSha256: String, mimeType: String, via: String? = nil) {
-        if let oldURL = phoneClipboardImageURL, oldURL != fileURL {
-            try? FileManager.default.removeItem(at: oldURL)
-        }
-
         let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let receivedAt = Date()
         phoneClipboardImageURL = fileURL
         phoneClipboardImageSize = fileSize
-        phoneClipboardImageDate = Date()
+        phoneClipboardImageDate = receivedAt
+
+        // Keep the image in the feed. Older files stay on disk until the feed
+        // window evicts them, so every card can still preview and re-copy.
+        let feedImage = ClipFeedImage(
+            id: wireSha256,
+            fileURL: fileURL,
+            thumbnail: nil,
+            dimensions: nil,
+            byteCount: fileSize,
+            date: receivedAt
+        )
+        clipFeedImages.removeAll { $0.id == wireSha256 }
+        clipFeedImages.insert(feedImage, at: 0)
+        trimFeedCaches()
 
         // Generate thumbnail + read pixel dimensions & original bytes off main thread.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -130,7 +141,16 @@ extension AppModel {
             let pbData = try? Data(contentsOf: fileURL)
 
             DispatchQueue.main.async {
-                guard let self, self.phoneClipboardImageURL == fileURL else { return }
+                guard let self else { return }
+
+                // The feed row can finish its thumbnail even when a newer image
+                // already took over the "latest image" slots.
+                if let index = self.clipFeedImages.firstIndex(where: { $0.id == wireSha256 }) {
+                    self.clipFeedImages[index].thumbnail = thumb
+                    self.clipFeedImages[index].dimensions = fullDims
+                }
+
+                guard self.phoneClipboardImageURL == fileURL else { return }
                 self.phoneClipboardImageThumbnail = thumb
                 self.phoneClipboardImageDimensions = fullDims
 
@@ -151,8 +171,16 @@ extension AppModel {
     }
 
     func copySyncedImageToPasteboard() {
-        guard let url = phoneClipboardImageURL,
-              let data = try? Data(contentsOf: url) else { return }
+        guard let url = phoneClipboardImageURL else { return }
+        copyImage(at: url)
+    }
+
+    func copyImageToPasteboard(_ image: ClipFeedImage) {
+        copyImage(at: image.fileURL)
+    }
+
+    private func copyImage(at url: URL) {
+        guard let data = try? Data(contentsOf: url) else { return }
         let mime = Self.detectImageMime(at: url)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setData(data, forType: Self.pasteboardType(for: mime))
@@ -161,7 +189,19 @@ extension AppModel {
     }
 
     func saveImageToDownloads() {
-        guard let url = phoneClipboardImageURL, FileManager.default.fileExists(atPath: url.path) else {
+        guard let url = phoneClipboardImageURL else {
+            errorText = "No image to save"
+            return
+        }
+        saveImage(at: url)
+    }
+
+    func saveImageToDownloads(_ image: ClipFeedImage) {
+        saveImage(at: image.fileURL)
+    }
+
+    private func saveImage(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
             errorText = "No image to save"
             return
         }
@@ -181,7 +221,16 @@ extension AppModel {
     }
 
     func openImageInPreview() {
-        guard let url = phoneClipboardImageURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        guard let url = phoneClipboardImageURL else { return }
+        openImage(at: url)
+    }
+
+    func openImageInPreview(_ image: ClipFeedImage) {
+        openImage(at: image.fileURL)
+    }
+
+    private func openImage(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -391,11 +440,21 @@ extension AppModel {
                 case .success(let items):
                     finish()
                     self.isRefreshing = false
-                    self.clipboardHistory = items
+                    let limit = self.clipHistoryLimit
+                    self.clipboardHistory = Array(items.prefix(limit))
+                    self.clipHistoryStamp = Date()
                     // The phone's newest entry is authoritative: keep the top card
                     // in step with the refreshed list instead of leaving it stale.
                     let visible = self.filterMacPushes ? items.filter { !self.isMacPushed($0) } : items
                     self.phoneClipboard = visible.first ?? ""
+                    // History arrives newest-first without timestamps. Anchor the
+                    // entries we have not seen live so text and images stay merged.
+                    for (index, text) in self.clipboardHistory.enumerated()
+                    where self.clipTextDates[text] == nil {
+                        self.clipTextDates[text] = self.clipHistoryStamp
+                            .addingTimeInterval(-Double(index + 1) * 0.05)
+                    }
+                    self.trimFeedCaches()
                     let visibleCount = visible.count
                     self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
                 case .failure(let err):

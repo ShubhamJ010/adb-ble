@@ -7,251 +7,110 @@ extension MenuBarView {
     // MARK: - Tab 2: Clipboard
 
     var clipboardTab: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if model.isSmartAutoSync {
-                autoSyncDeck
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
-            } else {
-                clipActionDeck
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
-            }
-
-            if model.phoneClipboardImageURL != nil && model.phoneClipboardImageThumbnail != nil {
-                imageClipDeck
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
-            }
-
-            clipEntryList
+        VStack(alignment: .leading, spacing: 10) {
+            ClipStatusCard(model: model)
+            clipFeed
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: model.phoneClipboardImageURL != nil)
     }
 
-
-    /// Gate on with the phone screen off: the newest clip stays on the Mac and
-    /// nothing is sent until the screen wakes.
-    var isClipHolding: Bool {
-        model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
-    }
-
-
-    var imageClipDeck: some View {
-        ImageClipCard(model: model)
-    }
-
-
-    /// Top section: two minimal glass buttons — Pull (phone → Mac) and Push (Mac → phone).
-    var clipActionDeck: some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                ClipGlassButton(
-                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
-                    subtext: "Pull",
-                    tint: .cyan
-                ) {
-                    model.pullClipboard()
-                }
-                .help("Pull the newest phone clipboard to this Mac")
-
-                ClipGlassButton(
-                    systemImage: "arrow.up.page.on.clipboard",
-                    subtext: "Push",
-                    tint: .indigo
-                ) {
-                    model.pushClipboard()
-                }
-                .help("Push this Mac's clipboard to the phone")
-            }
-        }
-        .disabled(!model.bluetoothOK || model.isClipOperating)
-        .opacity(model.bluetoothOK ? 1 : 0.5)
-        .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
-    }
-
-
-    /// Composite auto-sync card: replaces Pull / Push while Smart Auto Sync is on
-    /// and carries the live link status. The Mac ⇄ phone lane fills the row and
-    /// reacts to the link instead of showing a spinner.
-    var autoSyncDeck: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Clipboard")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-
-                HStack(spacing: 4) {
-                    Text(isClipHolding ? "Holding" : "Syncing")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isClipHolding ? Color.orange : Color.green)
-                        .lineLimit(1)
-                    if isClipHolding {
-                        HelpTooltip(
-                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+    /// One feed for every clipboard source. The cards grow with the content and
+    /// the list scrolls once it would push the popover past the screen; the
+    /// status card above it never moves.
+    var clipFeed: some View {
+        AdaptiveScrollView(maxHeight: feedMaxHeight) {
+            LazyVStack(spacing: 8) {
+                if model.clipFeed.isEmpty {
+                    clipFeedEmptyState
+                } else {
+                    ForEach(model.clipFeed) { item in
+                        ClipFeedCard(
+                            item: item,
+                            isNewest: item.id == model.clipFeed.first?.id,
+                            model: model
+                        )
+                        .transition(
+                            .asymmetric(
+                                insertion: .move(edge: .top)
+                                    .combined(with: .opacity)
+                                    .combined(with: .scale(scale: 0.96, anchor: .top)),
+                                removal: .opacity
+                                    .combined(with: .scale(scale: 0.97, anchor: .top))
+                            )
                         )
                     }
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isClipHolding)
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 7) {
-                Image(systemName: "laptopcomputer")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .help("This Mac")
-
-                SyncFlowLane(
-                    tint: isClipHolding ? Color.orange : .green,
-                    isLive: isClipHolding ? false : model.isGattConnected,
-                    isFlashing: syncFlash,
-                    isHolding: isClipHolding
-                )
-
-                Image(systemName: "iphone.gen3")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isClipHolding ? Color.orange : autoSyncTint)
-                    .help(model.deviceName ?? "Phone")
-            }
+            .padding(.vertical, 2)
+            .background(ScrollViewLocator { historyScroll = $0 })
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),
+                value: model.clipFeed.map(\.id)
+            )
         }
-        .padding(.horizontal, 12)
+        .onHover { isOverHistory = $0 }
+        .overlay(alignment: .top) { refreshBanner }
+        .overlay(alignment: .bottom) { clipErrorBanner }
+    }
+
+    private var feedMaxHeight: CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        return max(220, min(420, visible - 320))
+    }
+
+    var clipFeedEmptyState: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "rectangle.stack.badge.plus")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text("Nothing copied yet")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("Copy text, a link, or an image on your phone.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+        }
         .frame(maxWidth: .infinity)
-        .frame(height: 52)
+        .padding(.vertical, 38)
         .background(
-            Color.primary.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            Color.primary.opacity(0.03),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
-        )
-        .onChange(of: model.clipSyncCount) { _, _ in
-            // A clip just arrived from the phone: flash the lane briefly.
-            withAnimation(.easeOut(duration: 0.18)) { syncFlash = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                withAnimation(.easeOut(duration: 0.35)) { syncFlash = false }
-            }
-        }
-    }
-
-
-    var autoSyncTint: Color {
-        switch model.smartLinkPhase {
-        case .connected:    return .green
-        case .reconnecting: return .orange
-        case .sleeping, .off: return .secondary
-        }
-    }
-
-
-    var clipEntryList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("CLIPBOARD ENTRIES")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                if !model.clipboardEntries.isEmpty {
-                    Text("×\(model.clipboardEntries.count)")
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer()
-            }
-
-            if model.clipboardEntries.isEmpty {
-                VStack(spacing: 4) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: 22))
-                        .foregroundStyle(.tertiary)
-                    Text("No clipboard entries yet")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("Pull down to refresh")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                let entries = model.clipboardEntries
-                let history = Array(entries.dropFirst())
-                let entriesKey = entries.map(\.text)
-
-                VStack(spacing: 7) {
-                    // The newest entry sits above the scrolling history container.
-                    if let latest = entries.first {
-                        ClipEntryCard(entry: latest, isTop: true) {
-                            model.copyHistoryItem(latest.text)
-                        }
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.985, anchor: .top)),
-                            removal: .opacity
-                        ))
-                    }
-
-                    if history.isEmpty {
-                        Text("Older clips will appear here")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 10)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 7) {
-                                ForEach(Array(history.enumerated()), id: \.element.text) { offset, entry in
-                                    ClipEntryCard(entry: entry, isTop: false) {
-                                        model.copyHistoryItem(entry.text)
-                                    }
-                                    .transition(.opacity)
-                                    .animation(
-                                        .spring(response: 0.24, dampingFraction: 0.92)
-                                            .delay(Double(offset) * 0.012),
-                                        value: entriesKey
-                                    )
-                                }
-                            }
-                            .padding(.vertical, 3)
-                            .background(ScrollViewLocator { historyScroll = $0 })
-                        }
-                        .frame(height: 164)
-                        .scrollIndicators(.never)
-                        .onHover { isOverHistory = $0 }
-                    }
-                }
-                .animation(.spring(response: 0.24, dampingFraction: 0.92), value: entriesKey)
-            }
-        }
-        .overlay(alignment: .top) {
-            // Floats over the list, so refreshing never shifts the cards.
-            refreshBanner
-        }
-        .overlay(alignment: .bottom) {
-            if let error = model.errorText {
-                let presentation = model.errorPresentation
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(presentation?.title ?? "Something went wrong")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(presentation?.detail ?? error)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                        .strokeBorder(Color.orange.opacity(0.35))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    Color.primary.opacity(0.05),
+                    style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
                 )
-                .offset(y: 32)
+        )
+    }
+
+    @ViewBuilder
+    var clipErrorBanner: some View {
+        if let error = model.errorText {
+            let presentation = model.errorPresentation
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(presentation?.title ?? "Something went wrong")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(presentation?.detail ?? error)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.35))
+            )
+            .padding(.bottom, 2)
         }
     }
 
@@ -284,10 +143,36 @@ extension MenuBarView {
 
     func handleScrollEvent(_ event: NSEvent) {
         guard model.selectedTab == .clipboard || model.selectedTab == .alerts else { return }
-        // Inside the scrolling history, the pull only counts once the list is back at
-        // its top; anywhere else in the popover it works regardless.
+
+        // Momentum events are inertia from a previous flick, never an active pull.
+        // Ignoring them prevents scrolling up to the top from triggering a refresh.
+        if !event.momentumPhase.isEmpty {
+            if event.momentumPhase == .began || event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                swipe.reset()
+                swipe.canPullFromTop = true
+            }
+            return
+        }
+
         let isOverActiveHistory = model.selectedTab == .clipboard ? isOverHistory : isOverAlertsHistory
-        if isOverActiveHistory, !isAtHistoryTop() {
+        let atTop = !isOverActiveHistory || isAtHistoryTop()
+
+        if event.phase == .mayBegin || event.phase == .began {
+            swipe.canPullFromTop = atTop
+            swipe.reset()
+            return
+        }
+
+        let released = event.phase == .ended || event.phase == .cancelled
+        if released {
+            swipe.canPullFromTop = true
+            releasePull()
+            return
+        }
+
+        // Inside the scrolling history, the pull only counts if the gesture started
+        // at the top and the list is still at the top.
+        if isOverActiveHistory && (!atTop || !swipe.canPullFromTop) {
             swipe.reset()
             return
         }
@@ -299,19 +184,9 @@ extension MenuBarView {
         }
         swipe.lastEvent = now
 
-        // Two fingers moving down resolve to a negative vertical intent in either
-        // scrolling mode (AppKit flips the sign for natural scrolling).
-        let direction: CGFloat = event.isDirectionInvertedFromDevice ? -1 : 1
-        let delta = event.scrollingDeltaY * direction
-
-        // A lift ends the gesture even when the final event carries no delta.
-        let released = event.phase == .ended
-            || event.phase == .cancelled
-            || event.momentumPhase == .began
-        if released {
-            releasePull()
-            return
-        }
+        // In AppKit, positive scrollingDeltaY always means scrolling toward the top
+        // (pulling content down), regardless of natural scrolling preference.
+        let delta = -event.scrollingDeltaY
 
         if delta < 0 {
             swipe.accumulator += delta
@@ -328,7 +203,10 @@ extension MenuBarView {
                 scheduleReleaseCheck()
             }
         } else if delta > 0 {
-            // Moving back up cancels the pull; refresh only ever happens on release.
+            // Scrolling down into the list cancels the pull and locks out this gesture.
+            if !event.phase.isEmpty {
+                swipe.canPullFromTop = false
+            }
             swipe.reset()
         }
     }
@@ -361,7 +239,11 @@ extension MenuBarView {
         guard let scroll, let doc = scroll.documentView else { return true }
         let clip = scroll.contentView
         let scrollable = doc.frame.height > clip.frame.height + 0.5
-        return !scrollable || clip.bounds.origin.y <= 0.5
+        if !scrollable { return true }
+        if doc.isFlipped {
+            return clip.bounds.origin.y <= 0.5
+        }
+        return clip.bounds.origin.y >= doc.frame.height - clip.frame.height - 0.5
     }
 
 

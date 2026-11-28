@@ -323,6 +323,32 @@ extension MenuBarView {
                     .labelsHidden()
                     .controlSize(.small)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "History Size",
+                    subtitle: "Cards kept on the phone and in the feed",
+                    tooltip: "The phone keeps this many clipboard items even while the Mac is disconnected. The Clip feed shows the same number of cards."
+                ) {
+                    HStack(spacing: 6) {
+                        Text("\(model.clipHistoryLimit)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .frame(minWidth: 18, alignment: .trailing)
+
+                        Stepper(
+                            "",
+                            value: Binding(
+                                get: { model.clipHistoryLimit },
+                                set: { model.setClipHistoryLimit($0) }
+                            ),
+                            in: 5...50
+                        )
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                }
             }
         }
     }

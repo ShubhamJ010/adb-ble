@@ -35,6 +35,7 @@ final class AppModel {
         static let linkNotify = "linkNotify"
         static let syncClipboardImages = "syncClipboardImages"
         static let clipScreenGate = "clipScreenGate"
+        static let clipHistoryLimit = "clipHistoryLimit"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let pushedClips = "pushedClips"
@@ -137,6 +138,20 @@ final class AppModel {
     var isRefreshing = false
     var clipSyncCount = 0
     var isGattConnected = false
+
+    /// How many cards the feed keeps. Mirrors the phone's clipboard ring size,
+    /// which the phone maintains even while the Mac is disconnected.
+    var clipHistoryLimit = 10
+
+    /// Images received from the phone, newest first. Text and links come from
+    /// `clipboardEntries`; `clipFeed` merges both into one ordered list.
+    var clipFeedImages: [ClipFeedImage] = []
+
+    /// When each text clip entered the feed, so text and images merge in order.
+    var clipTextDates: [String: Date] = [:]
+
+    /// Anchor for history entries the Mac has not seen arrive live.
+    var clipHistoryStamp = Date()
 
     // MARK: - Published state: Image Clipboard
 
@@ -432,6 +447,8 @@ final class AppModel {
         quietEndHour = qe ?? 7
         let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
         topAppLimit = min(12, max(1, storedLimit ?? 5))
+        let storedClipLimit = defaults.object(forKey: Keys.clipHistoryLimit) as? Int
+        clipHistoryLimit = min(50, max(5, storedClipLimit ?? 10))
         appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
@@ -634,6 +651,26 @@ final class AppModel {
         return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
     }
 
+    /// One chronological feed: text, links, and images share the same list and
+    /// the same limit. The newest card is always first.
+    var clipFeed: [ClipFeedItem] {
+        var items: [ClipFeedItem] = []
+        items.reserveCapacity(clipboardEntries.count + clipFeedImages.count)
+
+        for (index, entry) in clipboardEntries.enumerated() {
+            let date = clipTextDates[entry.text]
+                ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
+            items.append(.text(entry.text, date: date))
+        }
+        items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
+
+        items.sort { lhs, rhs in
+            if lhs.date == rhs.date { return lhs.id < rhs.id }
+            return lhs.date > rhs.date
+        }
+        return Array(items.prefix(clipHistoryLimit))
+    }
+
     var smartLinkText: String {
         smartLinkText(at: Date())
     }
@@ -733,6 +770,87 @@ final class AppModel {
         ]
     }
 
+    /// Snapshot-only feed data so the Clip tab can be rendered without a phone.
+    func seedMockClipboardFeed() {
+        let now = Date()
+        let texts = [
+            "https://developer.apple.com/design/human-interface-guidelines/",
+            "Meeting moved to 4:30 — see you in the studio",
+            "adb connect 192.168.1.80:41929",
+            "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.",
+        ]
+        clipboardHistory = texts
+        phoneClipboard = texts[0]
+        clipHistoryStamp = now
+        clipTextDates = [:]
+        for (index, text) in texts.enumerated() {
+            clipTextDates[text] = now.addingTimeInterval(-Double(index) * 90 - 30)
+        }
+        clipFeedImages = [
+            mockFeedImage(
+                sha: "mock-image-1",
+                date: now.addingTimeInterval(-45),
+                dimensions: CGSize(width: 1440, height: 3120),
+                byteCount: 1_820_000,
+                tint: .systemTeal
+            ),
+            mockFeedImage(
+                sha: "mock-image-2",
+                date: now.addingTimeInterval(-240),
+                dimensions: CGSize(width: 3024, height: 4032),
+                byteCount: 3_400_000,
+                tint: .systemIndigo
+            ),
+        ]
+        clipHistoryLimit = 10
+    }
+
+    private func mockFeedImage(
+        sha: String,
+        date: Date,
+        dimensions: CGSize,
+        byteCount: Int,
+        tint: NSColor
+    ) -> ClipFeedImage {
+        let side: CGFloat = 120
+        let image = NSImage(size: NSSize(width: side, height: side))
+        image.lockFocus()
+        let rect = NSRect(x: 0, y: 0, width: side, height: side)
+        let gradient = NSGradient(
+            colors: [tint, tint.blended(withFraction: 0.55, of: .black) ?? tint]
+        )
+        gradient?.draw(in: rect, angle: -45)
+        if let symbol = NSImage(
+            systemSymbolName: "photo.on.rectangle.angled",
+            accessibilityDescription: nil
+        )?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 42, weight: .regular)
+        ) {
+            let symbolRect = NSRect(
+                x: (side - symbol.size.width) / 2,
+                y: (side - symbol.size.height) / 2,
+                width: symbol.size.width,
+                height: symbol.size.height
+            )
+            symbol.draw(
+                in: symbolRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 0.85
+            )
+        }
+        image.unlockFocus()
+
+        return ClipFeedImage(
+            id: sha,
+            fileURL: URL(fileURLWithPath: "/tmp/\(sha).png"),
+            thumbnail: image,
+            dimensions: dimensions,
+            byteCount: byteCount,
+            date: date
+        )
+    }
+
     /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
     func enableAdb(allowAdbRecovery: Bool = true, isRetry: Bool = false) {
         guard !isAdbConnecting else { return }
@@ -824,9 +942,44 @@ final class AppModel {
     // MARK: - Pasteboard Helpers
 
     func recordHistoryEntry(_ text: String) {
-        var items = clipboardHistory.filter { $0 != text }
-        items.insert(text, at: 0)
-        clipboardHistory = Array(items.prefix(10))
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var items = clipboardHistory.filter { $0 != trimmed }
+        items.insert(trimmed, at: 0)
+        clipboardHistory = Array(items.prefix(clipHistoryLimit))
+        clipTextDates[trimmed] = Date()
+        trimFeedCaches()
+    }
+
+    /// Changes the feed size and tells the phone how many clips to keep. The
+    /// phone persists the number, so its history survives a disconnected Mac.
+    func setClipHistoryLimit(_ value: Int) {
+        let clamped = min(50, max(5, value))
+        guard clamped != clipHistoryLimit else { return }
+        clipHistoryLimit = clamped
+        defaults.set(clamped, forKey: Keys.clipHistoryLimit)
+        clipboardHistory = Array(clipboardHistory.prefix(clamped))
+        trimFeedCaches()
+        if isNotifForwardEnabled {
+            syncPhoneNotifSettings()
+        } else {
+            ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clamped])
+        }
+        appendLog("clip history size \(clamped)")
+    }
+
+    /// Drops dates and image files that fell out of the feed's window.
+    func trimFeedCaches() {
+        let keep = Set(clipboardEntries.map(\.text))
+        if clipTextDates.count > clipHistoryLimit * 2 {
+            clipTextDates = clipTextDates.filter { keep.contains($0.key) }
+        }
+        guard clipFeedImages.count > clipHistoryLimit else { return }
+        let removed = clipFeedImages.suffix(from: clipHistoryLimit)
+        clipFeedImages = Array(clipFeedImages.prefix(clipHistoryLimit))
+        for image in removed {
+            try? FileManager.default.removeItem(at: image.fileURL)
+        }
     }
 
     func copyToMacPasteboard(_ text: String) {

@@ -888,6 +888,9 @@ extension BleHandshake: CBCentralManagerDelegate {
         }
     }
 
+    // TODO(security/multi-device): Pin to a paired peripheral (save peripheral.identifier / picker UI)
+    // and/or verify a shared pairing token in 0xADB0 serviceData or CB04 handshake before connecting.
+    // Currently first-discovered ADB0 peripheral wins, causing a race if 2+ phones run this app nearby.
     func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,

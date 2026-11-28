@@ -1,4 +1,148 @@
+import AppKit
 import SwiftUI
+
+/// Fixed header above the feed. Shows the live sync card when Smart Auto Sync
+/// is on, or the two large lean Pull / Push glass buttons when off.
+struct ClipStatusCard: View {
+    let model: AppModel
+
+    @State private var flash = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isHolding: Bool {
+        model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
+    }
+
+    private var tint: Color {
+        if isHolding { return .orange }
+        guard model.isSmartAutoSync else { return .secondary }
+        switch model.smartLinkPhase {
+        case .connected:    return .green
+        case .reconnecting: return .orange
+        case .sleeping, .off: return .secondary
+        }
+    }
+
+    private var statusText: String {
+        if isHolding { return "Holding" }
+        guard model.isSmartAutoSync else { return "Off" }
+        switch model.smartLinkPhase {
+        case .connected:    return "Live Sync"
+        case .reconnecting: return "Connecting…"
+        case .sleeping:     return "Standby"
+        case .off:          return "Off"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if model.isSmartAutoSync {
+                autoSyncCard
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            } else {
+                manualActionButtons
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
+        .onChange(of: model.clipFeed.first?.id) { _, _ in
+            guard !reduceMotion else { return }
+            // A clip or image just landed on top: flash the lane briefly.
+            withAnimation(.easeOut(duration: 0.18)) { flash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                withAnimation(.easeOut(duration: 0.35)) { flash = false }
+            }
+        }
+    }
+
+    private var autoSyncCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Clipboard")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 5, height: 5)
+                        .shadow(color: tint.opacity(0.55), radius: 3)
+
+                    Text(statusText)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isHolding ? Color.orange : tint)
+                        .lineLimit(1)
+
+                    if isHolding {
+                        HelpTooltip(
+                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+                        )
+                    }
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isHolding)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 7) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help("This Mac")
+
+                SyncFlowLane(
+                    tint: isHolding ? Color.orange : .green,
+                    isLive: !isHolding && model.isGattConnected,
+                    isFlashing: flash,
+                    isHolding: isHolding
+                )
+
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(isHolding ? Color.orange : tint)
+                    .help(model.deviceName ?? "Phone")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .background(
+            Color.primary.opacity(0.04),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
+        )
+    }
+
+    private var manualActionButtons: some View {
+        GlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
+                ClipGlassButton(
+                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
+                    subtext: "Pull",
+                    tint: .cyan
+                ) {
+                    model.pullClipboard()
+                }
+                .help("Pull the newest phone clipboard to this Mac")
+
+                ClipGlassButton(
+                    systemImage: "arrow.up.page.on.clipboard",
+                    subtext: "Push",
+                    tint: .indigo
+                ) {
+                    model.pushClipboard()
+                }
+                .help("Push this Mac's clipboard to the phone")
+            }
+        }
+        .disabled(!model.bluetoothOK || model.isClipOperating)
+        .opacity(model.bluetoothOK ? 1 : 0.5)
+        .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
+    }
+}
 
 struct ClipGlassButton: View {
     let systemImage: String
@@ -23,20 +167,349 @@ struct ClipGlassButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
-        .modifier(GlassSurface(tint: tint))
-    }
-}
-
-struct GlassSurface: ViewModifier {
-    let tint: Color
-
-    func body(content: Content) -> some View {
-        content.liquidGlass(
+        .liquidGlass(
             tint: tint,
             tintOpacity: 0.16,
             interactive: true,
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
+    }
+}
+
+/// One card in the unified clipboard feed. Text, links, and images share the
+/// same surface; only the leading glyph and the actions change.
+struct ClipFeedCard: View {
+    let item: ClipFeedItem
+    let isNewest: Bool
+    let model: AppModel
+
+    @State private var copied = false
+    @State private var saved = false
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+    }
+
+    private var sourceLabel: String {
+        switch item.kind {
+        case .text:  return "TEXT"
+        case .link:  return "LINK"
+        case .image: return "IMAGE"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            leading
+
+            VStack(alignment: .leading, spacing: 3) {
+                header
+                content
+            }
+
+            Spacer(minLength: 0)
+
+            actions
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+        .overlay(cardBorder)
+        .shadow(
+            color: isNewest ? Color.white.opacity(0.22) : .clear,
+            radius: isNewest ? 10 : 0,
+            y: isNewest ? 2 : 0
+        )
+        .contentShape(shape)
+        .onHover { inside in
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.06)) {
+                isHovered = inside
+            }
+        }
+        .onTapGesture(perform: primaryAction)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    // MARK: Leading glyph / thumbnail
+
+    @ViewBuilder
+    private var leading: some View {
+        switch item.kind {
+        case .image:
+            imageThumbnail
+        case .link:
+            glyph("link", tint: .blue)
+        case .text:
+            glyph("text.alignleft", tint: .teal)
+        }
+    }
+
+    @ViewBuilder
+    private var imageThumbnail: some View {
+        if let image = item.image {
+            if let thumb = image.thumbnail {
+                Button {
+                    model.openImageInPreview(image)
+                } label: {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(isHovered ? 0.30 : 0.12), lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Open image in Preview")
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(width: 44, height: 44)
+                    .overlay(
+                        Image(systemName: "photo")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                    )
+            }
+        }
+    }
+
+    private func glyph(_ name: String, tint: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 28, height: 28)
+            .background(
+                tint.opacity(0.14),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+
+    // MARK: Header / content
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Text(sourceLabel)
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .tracking(0.45)
+                .foregroundStyle(.secondary)
+
+            Text("·")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.tertiary)
+
+            Text(item.date, format: .relative(presentation: .named))
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(.tertiary)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch item.kind {
+        case .link:
+            VStack(alignment: .leading, spacing: 1) {
+                Text(linkTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(isHovered ? 2 : 1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(item.text)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .text:
+            Text(item.text)
+                .font(.system(size: 11, design: .monospaced))
+                .lineLimit(isHovered ? nil : 2)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        case .image:
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Image")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                Text(imageMeta)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var imageMeta: String {
+        guard let image = item.image else { return "" }
+        var parts: [String] = []
+        if let dim = image.dimensions {
+            parts.append("\(Int(dim.width)) × \(Int(dim.height))")
+        }
+        parts.append(
+            ByteCountFormatter.string(fromByteCount: Int64(image.byteCount), countStyle: .file)
+        )
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: Actions
+
+    @ViewBuilder
+    private var actions: some View {
+        let hasButtons = !isNewest || item.kind != .text
+        if hasButtons {
+            GlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    switch item.kind {
+                    case .link:
+                        if let url = item.text.singleLinkURL {
+                            ClipCardIconButton(
+                                systemImage: "globe",
+                                tint: .blue,
+                                help: "Open link in Safari"
+                            ) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        if !isNewest {
+                            copyButton
+                        }
+                    case .text:
+                        if !isNewest {
+                            copyButton
+                        }
+                    case .image:
+                        if let image = item.image {
+                            ClipCardIconButton(
+                                systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                                tint: saved ? .green : .blue,
+                                help: "Save image to Downloads"
+                            ) {
+                                model.saveImageToDownloads(image)
+                                flashSaved()
+                            }
+                        }
+                        if !isNewest, let image = item.image {
+                            ClipCardIconButton(
+                                systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+                                tint: copied ? .green : Color.primary.opacity(0.8),
+                                help: "Copy image to clipboard"
+                            ) {
+                                model.copyImageToPasteboard(image)
+                                flashCopied()
+                            }
+                        }
+                    }
+                }
+            }
+            .opacity(isHovered || isNewest ? 1 : 0.72)
+        }
+    }
+
+    private var copyButton: some View {
+        ClipCardIconButton(
+            systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
+            tint: copied ? .green : Color.primary.opacity(0.8),
+            help: "Copy to clipboard"
+        ) {
+            copyTapped()
+        }
+    }
+
+    // MARK: Actions & styling
+
+    private func primaryAction() {
+        switch item.kind {
+        case .text, .link:
+            copyTapped()
+        case .image:
+            if let image = item.image {
+                model.copyImageToPasteboard(image)
+                flashCopied()
+            }
+        }
+    }
+
+    private func copyTapped() {
+        model.copyHistoryItem(item.text)
+        flashCopied()
+    }
+
+    private func flashCopied() {
+        withAnimation(.snappy(duration: 0.25)) { copied = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.snappy(duration: 0.25)) { copied = false }
+        }
+    }
+
+    private func flashSaved() {
+        withAnimation(.snappy(duration: 0.25)) { saved = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.snappy(duration: 0.25)) { saved = false }
+        }
+    }
+
+    private var cardBackground: some View {
+        shape.fill(
+            isNewest
+                ? Color.white.opacity(isHovered ? 0.13 : 0.09)
+                : Color.primary.opacity(isHovered ? 0.075 : 0.045)
+        )
+    }
+
+    private var cardBorder: some View {
+        shape.strokeBorder(
+            isNewest
+                ? Color.white.opacity(isHovered ? 0.52 : 0.34)
+                : Color.primary.opacity(isHovered ? 0.16 : 0.06),
+            lineWidth: isNewest ? 1.1 : 0.8
+        )
+    }
+
+    // MARK: Link helpers
+
+    private var linkTitle: String {
+        guard let url = item.text.singleLinkURL else { return item.text }
+        let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
+        let site = host.split(separator: ".").first.map(String.init) ?? host
+
+        let segments = url.path.split(separator: "/").map(String.init)
+        if let slug = segments.last(where: { segment in
+            let decoded = segment.removingPercentEncoding ?? segment
+            return !decoded.isEmpty && !decoded.allSatisfy(\.isNumber)
+        }) {
+            let decoded = slug.removingPercentEncoding ?? slug
+            let words = decoded
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "_", with: " ")
+                .trimmingCharacters(in: .whitespaces)
+            if words.count > 1, words.count < 60 {
+                return words.capitalized
+            }
+        }
+        return site.capitalized
+    }
+
+    private var accessibilityText: String {
+        switch item.kind {
+        case .text:  return "Copied text: \(item.text)"
+        case .link:  return "Shared link: \(item.text)"
+        case .image: return "Synced image, \(imageMeta)"
+        }
     }
 }
 
@@ -78,105 +551,6 @@ struct SyncFlowLane: View {
     }
 }
 
-struct ImageClipCard: View {
-    let model: AppModel
-
-    @State private var copied = false
-    @State private var saved = false
-    @State private var isThumbHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-
-        HStack(alignment: .center, spacing: 9) {
-            if let thumb = model.phoneClipboardImageThumbnail {
-                let thumbShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-                Button {
-                    model.openImageInPreview()
-                } label: {
-                    Image(nsImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 44, height: 44)
-                        .clipShape(thumbShape)
-                        .overlay(
-                            thumbShape.strokeBorder(
-                                Color.primary.opacity(isThumbHovered ? 0.35 : 0.12),
-                                lineWidth: 1
-                            )
-                        )
-                        .scaleEffect(isThumbHovered ? 1.03 : 1.0)
-                        .contentShape(thumbShape)
-                }
-                .buttonStyle(.plain)
-                .onHover { isThumbHovered = $0 }
-                .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isThumbHovered)
-                .help("Open image in Preview")
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text("Synced Image")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    if let size = model.phoneClipboardImageSize {
-                        Text("• \(size / 1024) KB")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if let dim = model.phoneClipboardImageDimensions {
-                    Text("\(Int(dim.width)) × \(Int(dim.height))")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            GlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    ClipCardIconButton(
-                        systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                        tint: saved ? .green : .blue,
-                        help: "Save image to Downloads",
-                        action: saveTapped
-                    )
-
-                    ClipCardIconButton(
-                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                        tint: copied ? .green : Color.primary.opacity(0.8),
-                        help: "Copy image to clipboard",
-                        action: copyTapped
-                    )
-                }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(Color.primary.opacity(0.045)))
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8))
-    }
-
-    private func saveTapped() {
-        model.saveImageToDownloads()
-        withAnimation(.snappy(duration: 0.25)) { saved = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            withAnimation(.snappy(duration: 0.25)) { saved = false }
-        }
-    }
-
-    private func copyTapped() {
-        model.copySyncedImageToPasteboard()
-        withAnimation(.snappy(duration: 0.25)) { copied = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            withAnimation(.snappy(duration: 0.25)) { copied = false }
-        }
-    }
-}
-
 struct ClipCardIconButton: View {
     let systemImage: String
     let tint: Color
@@ -198,177 +572,16 @@ struct ClipCardIconButton: View {
                 .contentShape(shape)
                 .liquidGlass(
                     tint: tint,
-                    tintOpacity: isHovered ? 0.26 : 0.16,
+                    tintOpacity: isHovered ? 0.30 : 0.16,
                     interactive: true,
                     in: shape
                 )
+                .shadow(color: isHovered ? tint.opacity(0.35) : .clear, radius: 5)
         }
         .buttonStyle(.plain)
-        .scaleEffect(isHovered && !reduceMotion ? 1.06 : 1)
         .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.08), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
         .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: systemImage)
         .help(help)
-    }
-}
-
-struct ClipEntryCard: View {
-    let entry: ClipEntry
-    let isTop: Bool
-    let onCopy: () -> Void
-
-    @State private var copied = false
-    /// Only the newest card previews on hover: it releases its clamp so the whole
-    /// clip is readable. History rows keep their compact two-line shape.
-    @State private var isPreviewing = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// One spring drives the grow, the fill and the border so they stay in step.
-    private var previewAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)
-    }
-
-    @ViewBuilder
-    var body: some View {
-        if isTop {
-            cardBody
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .onTapGesture(perform: onCopy)
-        } else {
-            cardBody
-        }
-    }
-
-    private var cardBody: some View {
-        HStack(alignment: .top, spacing: 8) {
-            if !isTop {
-                Text("\(entry.index)")
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 17, height: 17)
-                    .background(Circle().fill(Color.primary.opacity(0.07)))
-            }
-
-            if linkURL != nil {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(linkTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(isPreviewing ? 2 : 1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(entry.text)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(isPreviewing ? nil : 1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Text(entry.text)
-                    .font(.system(size: 11, design: .monospaced))
-                    .lineLimit(isPreviewing ? nil : 2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, isTop ? 1 : 0)
-            }
-
-            Spacer(minLength: 0)
-
-            // Every card carries the same 26pt action slots: Safari for links,
-            // copy for everything.
-            GlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    if let url = linkURL {
-                        ClipCardIconButton(
-                            systemImage: "safari",
-                            tint: .blue,
-                            help: "Open link in Safari"
-                        ) {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-
-                    ClipCardIconButton(
-                        systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
-                        tint: copied ? .green : Color.primary.opacity(0.8),
-                        help: "Copy to clipboard",
-                        action: copyTapped
-                    )
-                }
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
-        .overlay(cardBorder)
-        .shadow(
-            color: isTop ? Color.white.opacity(0.28) : .clear,
-            radius: isTop ? 12 : 0,
-            y: isTop ? 3 : 0
-        )
-        .onHover { isPreviewing = isTop && $0 }
-        .animation(previewAnimation, value: isPreviewing)
-    }
-
-    // MARK: Link cards
-
-    /// History entries that are plain http(s) URLs render as link cards.
-    private var linkURL: URL? { entry.text.singleLinkURL }
-
-    /// Title parsed from the link: the humanised last path segment, else the site name.
-    private var linkTitle: String {
-        guard let url = linkURL else { return entry.text }
-        let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
-        let site = host.split(separator: ".").first.map(String.init) ?? host
-
-        let segments = url.path.split(separator: "/").map(String.init)
-        if let slug = segments.last(where: { segment in
-            let decoded = segment.removingPercentEncoding ?? segment
-            return !decoded.isEmpty && !decoded.allSatisfy(\.isNumber)
-        }) {
-            let decoded = slug.removingPercentEncoding ?? slug
-            let words = decoded
-                .replacingOccurrences(of: "-", with: " ")
-                .replacingOccurrences(of: "_", with: " ")
-                .trimmingCharacters(in: .whitespaces)
-            if words.count > 1, words.count < 60 {
-                return words.capitalized
-            }
-        }
-        return site.capitalized
-    }
-
-    private func copyTapped() {
-        onCopy()
-        withAnimation(.snappy(duration: 0.25)) { copied = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            withAnimation(.snappy(duration: 0.25)) { copied = false }
-        }
-    }
-
-    /// The newest entry floats above the rest: plain surface lifted by a soft white
-    /// glow and drop shadow, no colour gradient.
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(
-                isTop
-                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.15 : 0.10))
-                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.08 : 0.045))
-            )
-    }
-
-    private var cardBorder: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(
-                isTop
-                    ? AnyShapeStyle(Color.white.opacity(isPreviewing ? 0.72 : 0.5))
-                    : AnyShapeStyle(Color.primary.opacity(isPreviewing ? 0.22 : 0.05)),
-                lineWidth: isTop ? 1.2 : 0.8
-            )
     }
 }

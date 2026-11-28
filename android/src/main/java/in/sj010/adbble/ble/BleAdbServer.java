@@ -100,7 +100,10 @@ public class BleAdbServer {
      * Broadcasts a balanced-rate beacon burst for durationMs, then falls back to
      * passive low-power advertising if still wanted, or stops. No low-latency
      * (100 ms) mode is used anywhere.
+     *
+     * @deprecated TODO(cleanup): Remove soon. Only live caller is opcode 0x01 (when Mac is already connected).
      */
+    @Deprecated
     public synchronized void burstAdvertise(long durationMs) {
         BluetoothAdapter adapter = getAdapter();
         if (adapter == null || !adapter.isEnabled()) return;

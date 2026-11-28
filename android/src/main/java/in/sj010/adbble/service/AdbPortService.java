@@ -170,6 +170,7 @@ public class AdbPortService extends Service {
     private static final String KEY_LEGACY_BOND_CLEANUP = "legacy_bond_cleanup_v1";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
+    private static final String KEY_CLIP_HISTORY_LIMIT = "clip_history_limit";
 
     private volatile byte lastPublishedStatus = -1;
     private volatile String lastPublishedIp = null;
@@ -231,6 +232,8 @@ public class AdbPortService extends Service {
         registerShizukuListeners();
 
         // Start BLE Clipboard GATT Server and Monitor
+        clipboardHistory.setMaxItems(getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
             if (text == null || text.trim().isEmpty()) return;
@@ -653,6 +656,7 @@ public class AdbPortService extends Service {
             String freshIp = adbWifi.getLocalWifiIp();
             int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
+            // TODO(cleanup): Pass triggerBurst=false; Mac is already GATT-connected when sending 0x01.
             publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true, true);
         });
     }
@@ -683,6 +687,10 @@ public class AdbPortService extends Service {
         });
     }
 
+    /**
+     * @deprecated TODO(cleanup): Remove soon; unused (0 callers).
+     */
+    @Deprecated
     public void enableAdbWifiAsync(Runnable onComplete) {
         ioExecutor.execute(() -> {
             adbWifi.enableAdbWifiViaShizuku();
@@ -992,6 +1000,12 @@ public class AdbPortService extends Service {
             if (usageTracker.setMaxTopApps(maxApps)) {
                 broadcastNotifConfig();
             }
+        }
+        if (map.get("clipLimit") instanceof Number) {
+            clipboardHistory.setMaxItems(((Number) map.get("clipLimit")).intValue());
+            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                    .putInt(KEY_CLIP_HISTORY_LIMIT, clipboardHistory.getMaxItems())
+                    .apply();
         }
     }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 
 let PullThreshold: CGFloat = 170
+let PullDeadZone: CGFloat = 16
 
 struct ScrollViewLocator: NSViewRepresentable {
     let onResolve: (NSScrollView?) -> Void
@@ -94,10 +95,13 @@ final class SwipeRefreshGate {
     var resetWork: DispatchWorkItem?
     /// True once the pull is far enough that releasing should refresh.
     var armed = false
+    /// True only when the active gesture started while the list was already at the top.
+    var canPullFromTop = true
 
     /// 0 at rest, 1 once the pull is far enough to refresh.
     var pullProgress: CGFloat {
-        min(1, max(0, -accumulator / PullThreshold))
+        let effective = max(0, -accumulator - PullDeadZone)
+        return min(1, effective / max(1, PullThreshold - PullDeadZone))
     }
 
     func reset() {

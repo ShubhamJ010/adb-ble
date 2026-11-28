@@ -33,6 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             takeCallPillSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
+            takeClipSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.instance = delegate
@@ -68,6 +72,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.makeKeyAndOrderFront(nil)
 
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        capture(window, fallback: hostingView, to: path)
+    }
+
+    /// Renders the Clip tab with a seeded feed for design review.
+    private static func takeClipSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel()
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        model.seedMockClipboardFeed()
+        model.selectedTab = .clipboard
+        let view = MenuBarView(model: model)
+            .preferredColorScheme(.dark)
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 360, height: 620)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.14, blue: 0.15, alpha: 1.0)
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         capture(window, fallback: hostingView, to: path)
     }
 

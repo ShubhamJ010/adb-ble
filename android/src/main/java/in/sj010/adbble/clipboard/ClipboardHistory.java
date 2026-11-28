@@ -10,13 +10,28 @@ import java.util.List;
  * KISS: Fixed capacity ring buffer, no disk writes, deduplicated.
  */
 public class ClipboardHistory {
-    public static final int MAX_ITEMS = 10;
+    public static final int DEFAULT_MAX_ITEMS = 10;
+    public static final int MIN_ITEMS = 5;
+    public static final int MAX_ITEMS_CAP = 50;
     public static final int MAX_ITEM_BYTES = 2000;
     public static final int MAX_ITEM_LENGTH = MAX_ITEM_BYTES;
     /** ASCII Record Separator — unambiguous delimiter that never appears in clipboard text. */
     public static final String ENTRY_DELIMITER = "\u001E";
 
     private final LinkedList<String> items = new LinkedList<>();
+    private int maxItems = DEFAULT_MAX_ITEMS;
+
+    /** The Mac sets this from Settings → Clipboard Sync → History Size. */
+    public synchronized void setMaxItems(int value) {
+        maxItems = Math.max(MIN_ITEMS, Math.min(MAX_ITEMS_CAP, value));
+        while (items.size() > maxItems) {
+            items.removeLast();
+        }
+    }
+
+    public synchronized int getMaxItems() {
+        return maxItems;
+    }
 
     public synchronized boolean push(String text) {
         if (text == null) return false;
@@ -32,7 +47,7 @@ public class ClipboardHistory {
         }
 
         items.addFirst(clean);
-        while (items.size() > MAX_ITEMS) {
+        while (items.size() > maxItems) {
             items.removeLast();
         }
         return true;
