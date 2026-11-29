@@ -300,6 +300,7 @@ extension MenuBarView {
         if model.isProbing { return "Scanning for phone" }
         if isRetrying { return "Reconnecting" }
         if model.smartLinkPhase == .sleeping {
+            if model.isAdbConnected { return "Bluetooth paused" }
             return model.isSmartAutoSync ? "Sync paused" : "Auto-connect paused"
         }
         if model.isAdbConnected { return "Bluetooth link needed" }
@@ -320,7 +321,9 @@ extension MenuBarView {
                 : "Trying to restore the link automatically."
         }
         if model.smartLinkPhase == .sleeping {
-            return "Phone not reachable yet. Retry when it is nearby."
+            return model.isAdbConnected
+                ? "ADB still works over Wi-Fi. Retry when Bluetooth is nearby."
+                : "Phone not reachable yet. Retry when it is nearby."
         }
         if model.isAdbConnected {
             return "ADB is connected. Link over Bluetooth for battery and notifications."
