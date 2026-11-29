@@ -293,6 +293,24 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Link Previews",
+                    subtitle: "Fetch page title, icon, and preview image",
+                    tooltip: "Fetches Open Graph metadata on this Mac for copied links and caches previews locally. Turn off to avoid network requests for copied URLs."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isLinkPreviewsEnabled },
+                            set: { model.setLinkPreviews($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Sync Clipboard Images",
                     tooltip: "Automatically sync images copied to the clipboard between Mac and phone. On by default."
                 ) {

@@ -130,13 +130,19 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.add(request, withCompletionHandler: nil)
     }
 
-    /// Displays a rich link notification: domain title, origin as subtitle, URL as body.
+    /// Displays a rich link notification: page/domain title, origin as subtitle, URL as body.
     /// Replaces any previous link notification.
-    func notifyLink(url: URL, source: String) {
+    func notifyLink(url: URL, source: String, title: String? = nil) {
         guard let center else { return }
         let content = UNMutableNotificationContent()
-        content.title = url.host ?? "Link"
-        content.subtitle = "From \(source)"
+        let host = url.host ?? "Link"
+        if let title, !title.isEmpty {
+            content.title = title
+            content.subtitle = "\(host) · From \(source)"
+        } else {
+            content.title = host
+            content.subtitle = "From \(source)"
+        }
         content.body = url.absoluteString
         content.categoryIdentifier = Self.linkCategoryId
         content.userInfo = ["url": url.absoluteString]

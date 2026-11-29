@@ -336,7 +336,8 @@ public class AdbPortService extends Service {
         });
         usageTracker = new UsageTracker(this);
         clipImageServer = new ClipImageServer(this, assetStore);
-        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer);
+        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer, clipboardHistory);
+        bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
         telemetryMonitor.setListener(payload -> {
             if (bleClipboardServer != null) {
@@ -1115,10 +1116,8 @@ public class AdbPortService extends Service {
     }
 
     private boolean syncL2capServerState() {
-        if (l2capAssetServer == null || clipboardMonitor == null) return false;
-        boolean needL2cap = isMacConnected && (notifForwardingRequested
-                || clipboardMonitor.isSyncClipboardImagesEnabled()
-                || clipboardMonitor.isAutoSyncScreenshotsEnabled());
+        if (l2capAssetServer == null) return false;
+        boolean needL2cap = isMacConnected;
         int psmBefore = l2capAssetServer.getPsm();
         if (needL2cap && psmBefore == 0) {
             l2capAssetServer.start();

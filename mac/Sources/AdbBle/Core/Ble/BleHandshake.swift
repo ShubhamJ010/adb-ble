@@ -116,6 +116,10 @@ final class BleHandshake: NSObject {
     private var didSendMacName = false
     /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
     private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
+    /// Phone's active L2CAP PSM for the current GATT connection (0 when unavailable).
+    private(set) var phoneL2capPsm: Int = 0
+    /// 1-byte CB01 payload sent by phone when clip text exceeds ATT MTU / 512B.
+    private static let clipOverflowMarker = Data([0x00])
     /// Automatically connects to phone GATT server when discovered
     var autoGattConnect = false
     private var liveSyncTimer: Timer?
@@ -280,6 +284,7 @@ final class BleHandshake: NSObject {
         charNotif = nil
         charTelemetry = nil
         didSendMacName = false
+        phoneL2capPsm = 0
         notifChunkBuffers.removeAll()
     }
 
@@ -296,6 +301,9 @@ final class BleHandshake: NSObject {
         }
         activePeripheral = nil
         clearDiscoveredCharacteristics()
+        let l2capConts = pendingL2capContinuations
+        pendingL2capContinuations.removeAll()
+        l2capConts.forEach { $0.resume(returning: nil) }
         onGattStatusChange?(false)
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
@@ -532,25 +540,42 @@ final class BleHandshake: NSObject {
             case .failure(let err):
                 completion(.failure(err))
             case .success:
-                guard let char = self.charHistory, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if let index = self.pendingReadHistoryQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingReadHistoryQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout reading history")
-                        op.completion(.failure(BleError.timeout("reading history")))
+                    if let raw = await self.fetchTextViaL2cap(path: "/clip/history") {
+                        completion(.success(Self.parseHistoryLines(raw)))
+                        return
                     }
+                    self.readHistoryViaGatt(completion: completion)
                 }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingReadHistoryQueue.append(op)
-                p.readValue(for: char)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
             }
         }
+    }
+
+    private func readHistoryViaGatt(completion: @escaping (Result<[String], Error>) -> Void) {
+        guard let char = charHistory, let p = activePeripheral else {
+            completion(.failure(BleError.characteristicNotFound))
+            return
+        }
+        let opId = UUID()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if let index = self.pendingReadHistoryQueue.firstIndex(where: { $0.id == opId }) {
+                let op = self.pendingReadHistoryQueue.remove(at: index)
+                self.invalidateDeadLink(reason: "timeout reading history")
+                op.completion(.failure(BleError.timeout("reading history")))
+            }
+        }
+        let op = PendingOp(id: opId, completion: completion, workItem: workItem)
+        pendingReadHistoryQueue.append(op)
+        p.readValue(for: char)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
+    }
+
+    static func parseHistoryLines(_ raw: String) -> [String] {
+        raw.components(separatedBy: "\u{1E}")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "[Empty]" }
     }
 
 
@@ -760,6 +785,27 @@ final class BleHandshake: NSObject {
             return nil
         }
         return res.body
+    }
+
+    @MainActor
+    private func ensureL2capPsm() async -> UInt16? {
+        if phoneL2capPsm > 0 { return UInt16(phoneL2capPsm) }
+        let portInfo = await withCheckedContinuation { (cont: CheckedContinuation<(port: Int, psm: Int)?, Never>) in
+            requestImagePushPort { result in
+                cont.resume(returning: try? result.get())
+            }
+        }
+        guard let psm = portInfo?.psm, psm > 0 else { return nil }
+        phoneL2capPsm = psm
+        return UInt16(psm)
+    }
+
+    @MainActor
+    private func fetchTextViaL2cap(path: String) async -> String? {
+        guard let psm = await ensureL2capPsm(),
+              let data = await fetchViaL2cap(psm: psm, path: path)
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Uploads `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
@@ -1063,6 +1109,12 @@ extension BleHandshake: CBPeripheralDelegate {
         callbacks.forEach { $0(.success(())) }
     }
 
+    private func completeLatestClip(_ text: String, ops: [PendingOp<String>]) {
+        lastKnownClipText = text
+        ops.forEach { $0.completion(.success(text)) }
+        onPhoneClipReceived?(text)
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if characteristic.uuid == BleProtocol.charClipLatest {
             let ops = pendingReadLatestQueue
@@ -1074,11 +1126,21 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
-            let text = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            lastKnownClipText = text
+            let data = characteristic.value ?? Data()
+            if data == Self.clipOverflowMarker {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
+                        ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
+                        return
+                    }
+                    self.completeLatestClip(text, ops: ops)
+                }
+                return
+            }
 
-            ops.forEach { $0.completion(.success(text)) }
-            onPhoneClipReceived?(text)
+            let text = String(decoding: data, as: UTF8.self)
+            completeLatestClip(text, ops: ops)
         } else if characteristic.uuid == BleProtocol.charClipHistory {
             let ops = pendingReadHistoryQueue
             pendingReadHistoryQueue.removeAll()
@@ -1089,15 +1151,8 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
-            let raw = characteristic.value.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            // Use ASCII Record Separator (\u{1E}) as the primary entry delimiter.
-            // Falls back to newline splitting only when no RS is present (old firmware).
-            let delimiter: String = raw.contains("\u{1E}") ? "\u{1E}" : "\n"
-            let lines = raw.components(separatedBy: delimiter)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty && $0 != "[Empty]" }
-
-            ops.forEach { $0.completion(.success(lines)) }
+            let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
         } else if characteristic.uuid == BleProtocol.charAdbControl {
             if let error = error {
                 let ops = pendingAdbPortQueue
@@ -1157,10 +1212,12 @@ extension BleHandshake: CBPeripheralDelegate {
                 let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
                 let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
                 let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+                if psm > 0 { phoneL2capPsm = psm }
                 onPhoneImageAvailable?(port, size, shaHex, psm)
             } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
                 let psm = Int(bytes[3]) << 8 | Int(bytes[4])
+                if psm > 0 { phoneL2capPsm = psm }
                 if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
                     PhoneHttp.setToken(token)
                 }
@@ -1206,6 +1263,7 @@ extension BleHandshake: CBPeripheralDelegate {
         // Note: CBOR map major type 5 starts with 0xA0..0xBF. Frame opcodes are 0x01..0x20.
         if bytes[0] >= 0xA0 && bytes[0] <= 0xBF {
             if let dict = (try? CborCodec.decode(data)) as? [String: Any] {
+                if let psm = (dict["psm"] as? Int64).map(Int.init), psm > 0 { phoneL2capPsm = psm }
                 onNotifConfigReceived?(dict)
             }
             return
@@ -1242,7 +1300,10 @@ extension BleHandshake: CBPeripheralDelegate {
                 onPhoneBatteryAlert?(pct, charging)
             }
         case 0x20:
-            if let dict = decoded as? [String: Any] { onNotifConfigReceived?(dict) }
+            if let dict = decoded as? [String: Any] {
+                if let psm = (dict["psm"] as? Int64).map(Int.init), psm > 0 { phoneL2capPsm = psm }
+                onNotifConfigReceived?(dict)
+            }
         default:
             break
         }

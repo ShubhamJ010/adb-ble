@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * Hosts a BLE GATT server for Clipboard synchronization.
@@ -140,6 +141,20 @@ public class BleClipboardServer {
     public void setNotifConfigProvider(NotifConfigProvider provider) {
         this.notifConfigProvider = provider;
     }
+
+    private BooleanSupplier l2capReadySupplier;
+
+    public void setL2capReadySupplier(BooleanSupplier supplier) {
+        this.l2capReadySupplier = supplier;
+    }
+
+    private boolean isL2capReady() {
+        return l2capReadySupplier != null && l2capReadySupplier.getAsBoolean();
+    }
+
+    private static final int MAX_GATT_READ_BYTES = 512;
+    /** 1-byte CB01 marker telling the Mac to fetch full text from L2CAP `/clip/latest`. */
+    private static final byte[] CLIP_OVERFLOW_MARKER = new byte[]{0x00};
 
     private final Context context;
     private final ClipboardHistory history;
@@ -406,8 +421,7 @@ public class BleClipboardServer {
             return;
         }
         for (BluetoothDevice device : subscribedNotifDevices) {
-            int mtu = deviceMtus.containsKey(device) ? deviceMtus.get(device) : 185;
-            int maxAtt = Math.max(20, mtu - 3);
+            int maxAtt = maxAttPayloadBytes(device);
             if (frame.length <= maxAtt) {
                 sendSingleNotifPacket(device, frame);
             } else {
@@ -504,12 +518,24 @@ public class BleClipboardServer {
         return gattServer != null;
     }
 
+    private int maxAttPayloadBytes(BluetoothDevice device) {
+        Integer mtu = deviceMtus.get(device);
+        return Math.max(20, (mtu != null ? mtu : 185) - 3);
+    }
+
     public synchronized void notifyNewClip(String clip) {
         if (gattServer == null || charLatest == null || subscribedClipDevices.isEmpty()) {
             return;
         }
 
-        notifySubscribers(subscribedClipDevices, charLatest, clip.getBytes(StandardCharsets.UTF_8));
+        byte[] payload = clip.getBytes(StandardCharsets.UTF_8);
+        boolean l2capReady = isL2capReady();
+        for (BluetoothDevice device : subscribedClipDevices) {
+            byte[] wire = (l2capReady && payload.length > maxAttPayloadBytes(device))
+                    ? CLIP_OVERFLOW_MARKER
+                    : payload;
+            notifyCharacteristic(device, charLatest, wire);
+        }
     }
 
     public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes, int psm) {
@@ -595,6 +621,9 @@ public class BleClipboardServer {
 
             if (CHAR_LATEST_UUID.equals(uuid)) {
                 fullData = history.getTop().getBytes(StandardCharsets.UTF_8);
+                if (offset == 0 && fullData.length > MAX_GATT_READ_BYTES && isL2capReady()) {
+                    fullData = CLIP_OVERFLOW_MARKER;
+                }
             } else if (CHAR_HISTORY_UUID.equals(uuid)) {
                 fullData = history.getFormattedHistory().getBytes(StandardCharsets.UTF_8);
             } else if (CHAR_CONTROL_UUID.equals(uuid)) {

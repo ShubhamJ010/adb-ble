@@ -203,50 +203,211 @@ struct ClipFeedCard: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            leading
+        let preview = linkPreview
+        let heroBanner = heroImage(from: preview)
 
-            VStack(alignment: .leading, spacing: 3) {
-                header
-                content
+        Group {
+            if let url = item.text.singleLinkURL, let heroBanner {
+                heroLinkBody(url: url, preview: preview, banner: heroBanner)
+            } else {
+                standardBody(preview: preview)
             }
-
-            Spacer(minLength: 0)
-
-            actions
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
         .overlay(cardBorder)
-        .shadow(
-            color: isNewest ? Color.white.opacity(0.22) : .clear,
-            radius: isNewest ? 10 : 0,
-            y: isNewest ? 2 : 0
-        )
         .contentShape(shape)
         .onHover(perform: handleHover)
         .onDisappear {
             hoverWork?.cancel()
             hoverWork = nil
         }
+        .task(id: linkPreviewTaskID) {
+            guard item.kind == .link,
+                  model.isLinkPreviewsEnabled,
+                  let url = item.text.singleLinkURL
+            else { return }
+            model.ensureLinkPreview(for: url)
+        }
         .onTapGesture(perform: primaryAction)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel(accessibilityText(preview: preview))
+    }
+
+    private var linkPreviewTaskID: String {
+        "\(item.id):\(model.isLinkPreviewsEnabled)"
+    }
+
+    private func standardBody(preview: LinkPreview?) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            leading(preview: preview)
+
+            VStack(alignment: .leading, spacing: 3) {
+                header
+                content(preview: preview)
+            }
+
+            Spacer(minLength: 0)
+
+            actions
+        }
+    }
+
+    private func heroLinkBody(url: URL, preview: LinkPreview?, banner: NSImage) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 7) {
+                linkIconBadge(preview: preview, size: 20)
+                header
+                Spacer(minLength: 0)
+                actions
+            }
+
+            Button {
+                NSWorkspace.shared.open(url)
+            } label: {
+                heroBannerView(banner)
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Open \(url.host ?? "link") in browser")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(resolvedLinkTitle(preview: preview))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                if let desc = preview?.description, !desc.isEmpty {
+                    Text(desc)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Text(linkSubtitle(url: url, preview: preview))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
     // MARK: Leading glyph / thumbnail
 
     @ViewBuilder
-    private var leading: some View {
+    private func leading(preview: LinkPreview?) -> some View {
         switch item.kind {
         case .image:
             imageThumbnail
         case .link:
-            glyph("link", tint: .blue)
+            if let thumb = preview?.thumbnail ?? preview?.image {
+                linkThumbnail(thumb, icon: preview?.icon)
+            } else {
+                linkIconBadge(preview: preview, size: 28)
+            }
         case .text:
             glyph("text.alignleft", tint: .teal)
+        }
+    }
+
+    @ViewBuilder
+    private func heroBannerView(_ banner: NSImage) -> some View {
+        let ratio = banner.size.width / max(banner.size.height, 1)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        if ratio >= 1.25 {
+            Image(nsImage: banner)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .frame(height: heroBannerHeight(for: banner))
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(Color.primary.opacity(isHovered ? 0.28 : 0.14), lineWidth: 0.8)
+                )
+        } else {
+            Image(nsImage: banner)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .frame(height: 136)
+                .background(Color.black.opacity(0.28))
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(Color.primary.opacity(isHovered ? 0.28 : 0.14), lineWidth: 0.8)
+                )
+        }
+    }
+
+    private func linkThumbnail(_ image: NSImage, icon: NSImage?) -> some View {
+        let ratio = image.size.width / max(image.size.height, 1)
+        let thumbShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return ZStack(alignment: .bottomTrailing) {
+            Group {
+                if ratio >= 1.15 {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 72, height: 48)
+                        .background(Color.black.opacity(0.26))
+                }
+            }
+            .frame(width: 72, height: 48)
+            .clipShape(thumbShape)
+            .overlay(
+                thumbShape.strokeBorder(Color.primary.opacity(isHovered ? 0.34 : 0.20), lineWidth: 0.9)
+            )
+
+            if let icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 13, height: 13)
+                    .padding(1.5)
+                    .background(
+                        Color(nsColor: .windowBackgroundColor).opacity(0.92),
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.5)
+                    )
+                    .offset(x: 3, y: 3)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func linkIconBadge(preview: LinkPreview?, size: CGFloat) -> some View {
+        if let icon = preview?.icon {
+            Image(nsImage: icon)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: size * 0.68, height: size * 0.68)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.16, style: .continuous))
+                .frame(width: size, height: size)
+                .background(
+                    Color.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                )
+        } else {
+            Image(systemName: "link")
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(Color.blue)
+                .frame(width: size, height: size)
+                .background(
+                    Color.blue.opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                )
         }
     }
 
@@ -316,19 +477,19 @@ struct ClipFeedCard: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(preview: LinkPreview?) -> some View {
         switch item.kind {
         case .link:
             VStack(alignment: .leading, spacing: 1) {
                 ExpandableClipText(
-                    text: linkTitle,
+                    text: resolvedLinkTitle(preview: preview),
                     font: .system(size: 11.5, weight: .semibold),
                     collapsedLines: 1,
                     expandedLines: 2,
                     isExpanded: isExpanded
                 )
 
-                Text(item.text)
+                Text(item.text.singleLinkURL.map { linkSubtitle(url: $0, preview: preview) } ?? item.text)
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -499,6 +660,11 @@ struct ClipFeedCard: View {
                 ? Color.white.opacity(isHovered ? 0.13 : 0.09)
                 : Color.primary.opacity(isHovered ? 0.075 : 0.045)
         )
+        .shadow(
+            color: isNewest ? Color.white.opacity(0.22) : .clear,
+            radius: isNewest ? 10 : 0,
+            y: isNewest ? 2 : 0
+        )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
     }
 
@@ -513,6 +679,40 @@ struct ClipFeedCard: View {
     }
 
     // MARK: Link helpers
+
+    private var linkPreview: LinkPreview? {
+        guard item.kind == .link, let url = item.text.singleLinkURL else { return nil }
+        return model.linkPreview(for: url)
+    }
+
+    private func heroImage(from preview: LinkPreview?) -> NSImage? {
+        guard isNewest, let img = preview?.image else { return nil }
+        return img
+    }
+
+    private func heroBannerHeight(for image: NSImage) -> CGFloat {
+        // Card inner width is 312pt (360pt popover - 28pt outer - 20pt card padding).
+        let natural = 312 * (image.size.height / max(image.size.width, 1))
+        return min(164, max(108, natural))
+    }
+
+    private func resolvedLinkTitle(preview: LinkPreview?) -> String {
+        if let title = preview?.title, !title.isEmpty {
+            return title
+        }
+        return linkTitle
+    }
+
+    private func linkSubtitle(url: URL, preview: LinkPreview?) -> String {
+        let cleanHost = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
+        let path = url.path == "/" ? "" : url.path
+        let urlLabel = cleanHost + path
+        if let site = preview?.siteName, !site.isEmpty,
+           site.caseInsensitiveCompare(cleanHost) != .orderedSame {
+            return "\(site) · \(urlLabel)"
+        }
+        return urlLabel.isEmpty ? item.text : urlLabel
+    }
 
     private var linkTitle: String {
         guard let url = item.text.singleLinkURL else { return item.text }
@@ -536,10 +736,14 @@ struct ClipFeedCard: View {
         return site.capitalized
     }
 
-    private var accessibilityText: String {
+    private func accessibilityText(preview: LinkPreview?) -> String {
         switch item.kind {
         case .text:  return "Copied text: \(item.text)"
-        case .link:  return "Shared link: \(item.text)"
+        case .link:
+            if let title = preview?.title, !title.isEmpty {
+                return "Shared link: \(title), \(item.text)"
+            }
+            return "Shared link: \(item.text)"
         case .image: return "Synced image, \(imageMeta)"
         }
     }

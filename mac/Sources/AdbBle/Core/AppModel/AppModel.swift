@@ -33,6 +33,7 @@ final class AppModel {
         static let legacySmartAlwaysOn = "smartAlwaysOn"
         static let clipboardNotify = "clipboardNotify"
         static let linkNotify = "linkNotify"
+        static let linkPreviews = "linkPreviews"
         static let syncClipboardImages = "syncClipboardImages"
         static let clipScreenGate = "clipScreenGate"
         static let clipHistoryLimit = "clipHistoryLimit"
@@ -189,6 +190,36 @@ final class AppModel {
             defaults.set(isLinkNotifyEnabled, forKey: Keys.linkNotify)
             applySmartSyncState()
         }
+    }
+
+    /// “Rich Link Previews” — fetches Open Graph title, description, favicon, and
+    /// preview image on the Mac for copied links. Defaults to ON.
+    var isLinkPreviewsEnabled: Bool {
+        didSet {
+            defaults.set(isLinkPreviewsEnabled, forKey: Keys.linkPreviews)
+            linkPreviewEpoch &+= 1
+        }
+    }
+
+    /// Bumped on main thread whenever `LinkPreviewCache` finishes caching a URL.
+    var linkPreviewEpoch = 0
+
+    func linkPreview(for url: URL) -> LinkPreview? {
+        _ = linkPreviewEpoch
+        guard isLinkPreviewsEnabled else { return nil }
+        return LinkPreviewCache.shared.memoryCachedPreview(for: url)
+    }
+
+    func ensureLinkPreview(for url: URL) {
+        guard isLinkPreviewsEnabled else { return }
+        LinkPreviewCache.shared.ensurePreview(for: url) { [weak self] in
+            self?.linkPreviewEpoch &+= 1
+        }
+    }
+
+    func prefetchLinkPreviewIfNeeded(for text: String) {
+        guard isLinkPreviewsEnabled, let url = text.singleLinkURL else { return }
+        ensureLinkPreview(for: url)
     }
 
     /// “Sync Clipboard Images” — automatically syncs images copied to clipboard between
@@ -419,6 +450,7 @@ final class AppModel {
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
             Keys.linkNotify: true,
+            Keys.linkPreviews: true,
             Keys.syncClipboardImages: true,
             Keys.autoGattConnect: true,
             Keys.autoConnect: false
@@ -433,6 +465,7 @@ final class AppModel {
             || defaults.bool(forKey: Keys.legacySmartAlwaysOn)
         isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
         isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
+        isLinkPreviewsEnabled = defaults.object(forKey: Keys.linkPreviews) as? Bool ?? true
         isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
         isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
@@ -948,6 +981,7 @@ final class AppModel {
         items.insert(trimmed, at: 0)
         clipboardHistory = Array(items.prefix(clipHistoryLimit))
         clipTextDates[trimmed] = Date()
+        prefetchLinkPreviewIfNeeded(for: trimmed)
         trimFeedCaches()
     }
 

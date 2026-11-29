@@ -489,6 +489,17 @@ extension AppModel {
         appendLog("link notifications: \(enabled ? "on" : "off")")
     }
 
+    func setLinkPreviews(_ enabled: Bool) {
+        guard enabled != isLinkPreviewsEnabled else { return }
+        isLinkPreviewsEnabled = enabled
+        if enabled {
+            for item in clipFeed where item.kind == .link {
+                prefetchLinkPreviewIfNeeded(for: item.text)
+            }
+        }
+        appendLog("link previews: \(enabled ? "on" : "off")")
+    }
+
     /// On wake/reconnect with Smart Auto Sync, pull phone's latest clipboard.
     /// Only copies to Mac pasteboard if it is a genuinely new clip from the phone.
     func pullLatestPhoneClipOnReconnect() {

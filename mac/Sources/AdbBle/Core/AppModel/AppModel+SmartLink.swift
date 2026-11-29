@@ -236,6 +236,8 @@ extension AppModel {
                 ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clipHistoryLimit])
             }
         } else {
+            phoneHttpPort = 0
+            phoneL2capPsm = 0
             isPhoneScreenOn = false
             activeCall = nil
             mediaState = nil

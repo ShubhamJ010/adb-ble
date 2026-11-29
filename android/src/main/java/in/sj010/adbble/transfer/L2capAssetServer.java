@@ -8,6 +8,8 @@ import android.content.Context;
 import android.os.Build;
 import android.util.Log;
 
+import in.sj010.adbble.clipboard.ClipboardHistory;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -22,8 +24,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * BLE L2CAP Connection-Oriented Channel (CoC) server (Android 10+) for fetching
- * app icons, sprite bundles, notification images, contact photos, and
- * bidirectional clipboard images when Wi-Fi LAN is unavailable.
+ * app icons, sprite bundles, notification images, contact photos, clipboard text/history,
+ * and bidirectional clipboard images when Wi-Fi LAN is unavailable.
  */
 public class L2capAssetServer {
     private static final String TAG = "L2capAssetServer";
@@ -32,16 +34,19 @@ public class L2capAssetServer {
     private final Context context;
     private final AssetStore assets;
     private final ClipImageServer clipImages;
+    private final ClipboardHistory clipboardHistory;
     private BluetoothServerSocket serverSocket;
     private ExecutorService pool;
     private volatile boolean running = false;
     private volatile int psm = 0;
 
-    /** Shares {@link AssetStore} and {@link ClipImageServer} state with the HTTP transport. */
-    public L2capAssetServer(Context context, AssetStore assets, ClipImageServer clipImages) {
+    /** Shares {@link AssetStore}, {@link ClipImageServer}, and {@link ClipboardHistory} state with BLE/HTTP. */
+    public L2capAssetServer(Context context, AssetStore assets, ClipImageServer clipImages,
+                            ClipboardHistory clipboardHistory) {
         this.context = context.getApplicationContext();
         this.assets = assets;
         this.clipImages = clipImages;
+        this.clipboardHistory = clipboardHistory;
     }
 
     public synchronized int start() {
@@ -141,22 +146,35 @@ public class L2capAssetServer {
                     }
                 } else if ("GET".equals(method) && "/clip/image".equals(path)) {
                     handleClipImageDownload(out);
+                } else if ("GET".equals(method) && "/clip/history".equals(path)) {
+                    byte[] body = clipboardHistory != null
+                            ? clipboardHistory.getFormattedHistory().getBytes(StandardCharsets.UTF_8)
+                            : null;
+                    writeBytesResponse(out, body);
+                } else if ("GET".equals(method) && "/clip/latest".equals(path)) {
+                    byte[] body = clipboardHistory != null
+                            ? clipboardHistory.getTop().getBytes(StandardCharsets.UTF_8)
+                            : null;
+                    writeBytesResponse(out, body);
                 } else {
                     AssetStore.Asset asset = assets.resolve(path);
-                    byte[] body = asset != null ? asset.bytes : null;
-                    if (body != null) {
-                        out.writeShort(200);
-                        out.writeInt(body.length);
-                        out.write(body);
-                    } else {
-                        out.writeShort(404);
-                        out.writeInt(0);
-                    }
+                    writeBytesResponse(out, asset != null ? asset.bytes : null);
                 }
                 out.flush();
             }
         } catch (Throwable t) {
             Log.d(TAG, "L2CAP client closed: " + t.getMessage());
+        }
+    }
+
+    private static void writeBytesResponse(DataOutputStream out, byte[] body) throws Exception {
+        if (body != null) {
+            out.writeShort(200);
+            out.writeInt(body.length);
+            out.write(body);
+        } else {
+            out.writeShort(404);
+            out.writeInt(0);
         }
     }
 

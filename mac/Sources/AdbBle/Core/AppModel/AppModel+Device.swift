@@ -242,7 +242,10 @@ extension AppModel {
     /// Replaces previous notification rather than stacking.
     func notifyClipAlert(_ text: String, source: String) {
         if let url = text.singleLinkURL, isLinkNotifyEnabled {
-            ClipboardNotifier.shared.notifyLink(url: url, source: source)
+            let previewTitle = isLinkPreviewsEnabled
+                ? LinkPreviewCache.shared.cachedPreview(for: url)?.title
+                : nil
+            ClipboardNotifier.shared.notifyLink(url: url, source: source, title: previewTitle)
         } else if isClipboardNotifyEnabled {
             ClipboardNotifier.shared.notifyText(title: "From \(source)", body: text)
         }
