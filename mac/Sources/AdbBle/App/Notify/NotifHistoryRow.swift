@@ -327,83 +327,13 @@ private struct NotifCardSurface: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            NotifHoverRadialGlow(
+            SurfaceRadialGlow(
                 color: primaryColor,
                 isActive: isHovered && !entry.dismissed
             )
         }
         .clipShape(cardShape)
-        .modifier(NotifCardGlassModifier(dismissed: entry.dismissed, isHovered: isHovered, primaryColor: primaryColor, shape: cardShape))
-    }
-}
-
-private struct NotifHoverRadialGlow: View {
-    let color: Color
-    let isActive: Bool
-
-    var body: some View {
-        ZStack {
-            RadialGradient(
-                colors: [
-                    color.opacity(0.34),
-                    color.opacity(0.13),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.08, y: 0.22),
-                startRadius: 0,
-                endRadius: 195
-            )
-
-            RadialGradient(
-                colors: [
-                    color.opacity(0.12),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.65, y: 0.60),
-                startRadius: 8,
-                endRadius: 210
-            )
-        }
-        .opacity(isActive ? 1 : 0)
-        .allowsHitTesting(false)
-    }
-}
-
-private struct NotifCardGlassModifier: ViewModifier {
-    let dismissed: Bool
-    let isHovered: Bool
-    let primaryColor: Color
-    let shape: RoundedRectangle
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(
-                    dismissed
-                        ? .clear
-                        : (isHovered ? .regular.tint(primaryColor.opacity(0.08)) : .regular),
-                    in: shape
-                )
-        } else {
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                (isHovered && !dismissed ? primaryColor : Color.white)
-                                    .opacity(dismissed ? 0.06 : (isHovered ? 0.34 : 0.18)),
-                                Color.white.opacity(dismissed ? 0.02 : 0.05),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.8
-                    )
-                )
-                .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-        }
+        .modifier(SurfaceGlassModifier(dismissed: entry.dismissed, isHovered: isHovered, primaryColor: primaryColor, shape: cardShape))
     }
 }
 

@@ -469,8 +469,8 @@ struct ClipFeedCard: View {
                 .foregroundStyle(.white.opacity(0.58))
 
             Text(item.date, format: .relative(presentation: .named))
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.system(size: 9, weight: .regular))
+                .foregroundStyle(.white.opacity(0.5))
 
             Spacer(minLength: 0)
         }
