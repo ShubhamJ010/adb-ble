@@ -155,10 +155,10 @@ extension AppModel {
         do {
             try await task(activeEndpoint.address)
         } catch {
-            closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
+            await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
             throw error
         }
-        closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
+        await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
     }
 
     /// Asks the phone for its current wireless ADB endpoint over CB04.
@@ -182,16 +182,28 @@ extension AppModel {
 
     /// Closes the session Mac-side and tells the phone to stop wireless ADB, so
     /// the phone is not left with a debugging socket running.
+    ///
+    /// An install restarts the phone app, which drops the GATT link before this
+    /// runs. The stop opcode is a GATT write, so wait briefly for the link to
+    /// come back instead of leaving wireless debugging on until the next launch.
     @MainActor
-    private func closeOnDemandAdb(_ ep: Endpoint, wasConnected: Bool) {
+    private func closeOnDemandAdb(_ ep: Endpoint, wasConnected: Bool) async {
         guard !wasConnected else { return }
-        Task { @MainActor in
-            _ = try? await self.adb.disconnect(ep)
-            self.isAdbConnected = false
-            self.isAdbConnecting = false
-            self.ble.reportAdbConnectionState(false)
-            self.ble.disableAdb()
-            self.appendLog("on-demand adb · disconnected, phone wireless debugging stopped")
+        _ = try? await adb.disconnect(ep)
+        isAdbConnected = false
+        isAdbConnecting = false
+        ble.reportAdbConnectionState(false)
+
+        if !ble.isGattConnected {
+            _ = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                ble.ensureAdaptiveLink(timeout: 8) { continuation.resume(returning: $0) }
+            }
+        }
+        if ble.isGattConnected {
+            ble.disableAdb()
+            appendLog("on-demand adb · disconnected, phone wireless debugging stopped")
+        } else {
+            appendLog("on-demand adb · disconnected, link is down so wireless debugging stays on")
         }
     }
 

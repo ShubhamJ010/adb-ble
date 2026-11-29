@@ -162,10 +162,21 @@ public final class DeviceTelemetryMonitor {
     }
 
     /**
+     * Re-reads version and access flags, then emits if anything changed.
+     * A grant made while the link is up does not restart the service, so the
+     * caller has to ask for a refresh. Call off the GATT thread: PackageManager,
+     * AppOps and Shizuku checks can block.
+     */
+    public void refreshAccess() {
+        synchronized (this) {
+            refreshAppInfo();
+        }
+        emitIfChanged();
+    }
+
+    /**
      * Caches the package version and the access flags the Mac shows next to it.
-     * Runs on start only: these change when the app is replaced or a permission
-     * is granted, both of which restart the service. Never call from the GATT
-     * callback — Shizuku and AppOps checks can block.
+     * Runs once from `start()` and again from `refreshAccess()`.
      */
     private synchronized void refreshAppInfo() {
         try {

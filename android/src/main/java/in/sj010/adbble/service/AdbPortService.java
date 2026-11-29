@@ -155,6 +155,9 @@ public class AdbPortService extends Service {
             if (adbPortNotifications != null) {
                 adbPortNotifications.clearPrompt();
             }
+            if (telemetryMonitor != null) {
+                ioExecutor.execute(telemetryMonitor::refreshAccess);
+            }
             refreshEndpointAsync(false, true);
         } else if (adbPortNotifications != null) {
             adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM);
@@ -921,6 +924,9 @@ public class AdbPortService extends Service {
         if (nf != null) {
             nf.setForwardingEnabled(isMacConnected && notifForwardingRequested && connected);
         }
+        if (telemetryMonitor != null) {
+            ioExecutor.execute(telemetryMonitor::refreshAccess);
+        }
         broadcastNotifConfigIfSubscribed();
     }
 
@@ -1088,6 +1094,9 @@ public class AdbPortService extends Service {
                 }
             }
             if (usageTracker != null) usageTracker.refreshNow();
+            // The Mac asked for these grants; report the new access right away
+            // so the Device tab stops listing it as missing.
+            if (telemetryMonitor != null) telemetryMonitor.refreshAccess();
             broadcastNotifConfig();
         });
     }

@@ -173,7 +173,7 @@ graph TD
 | **ADB Control** | Bidir | `…CB04…` | Byte cmd / 7B status | Write ops below; Read/Notify `[status(1B)][port(2B BE)][ip(4B)]` |
 | **Image Sync** | Bidir | `…CB05…` | Binary frame | Notify `0x01` `[port(2B)][size(4B)][sha256(32B)][psm(2B)]`; `0x03` `[port(2B)][psm(2B)][token]` |
 | **Notif / Media / Name** | Bidir | `…CB06…` | CBOR / `[0x80][seq][idx][total]` | Chunked above ATT MTU; direct read returns raw CBOR config map (`0xA0..0xBF`) |
-| **Telemetry** | Phone -> Mac | `…CB07…` | CBOR map | Battery %, charging, ringer mode, active notif count, screen awake (`scr`, drives the clipboard screen gate) |
+| **Telemetry** | Phone -> Mac | `…CB07…` | CBOR map | Battery %, charging, ringer mode, active notif count, screen awake (`scr`, drives the clipboard screen gate), app version (`vc`, `ver`), access flags (`perm`: `bt`, `notif`, `listener`, `usage`, `shizuku`, `battery`, `media`) |
 
 ### Control Opcodes (`CB04`, `CB05`, `CB06`)
 
@@ -184,6 +184,7 @@ graph TD
 | `CB04` | `0x03` | Mac -> Phone | Disable wireless ADB |
 | `CB04` | `0x04` / `0x05` | Mac -> Phone | Mac ADB connected / disconnected feedback (updates Android notification & QS tile) |
 | `CB04` | `0x06` | Mac -> Phone | **Keepalive ping** (`12s` interval, `4s` timeout, `2` misses -> link reset); phone logs debug & returns immediately |
+| `CB04` | `0x07` | Mac -> Phone | **Pair proof**: 8-byte token written over ADB at setup; sent first on every GATT ready, phone ignores other control opcodes until it matches |
 | `CB05` | `0x02` | Mac -> Phone | Request HTTP + L2CAP push port & auth token (`0x03` reply) |
 | `CB05` | `0x04` / `0x05` | Mac -> Phone | Toggle Auto-Sync Screenshots / Sync Clipboard Images (`[op, 0\|1]`) |
 | `CB06` | `0x03`–`0x06` | Mac -> Phone | Refresh top-N apps (`0x03`), toggle app (`0x04`), pin app (`0x05`), config flags (`0x06`) |
