@@ -211,10 +211,12 @@ final class AppModel {
         return LinkPreviewCache.shared.memoryCachedPreview(for: url)
     }
 
-    func ensureLinkPreview(for url: URL) {
+    func ensureLinkPreview(for url: URL, onUpdate: (() -> Void)? = nil) {
         guard isLinkPreviewsEnabled else { return }
         LinkPreviewCache.shared.ensurePreview(for: url) { [weak self] in
-            self?.linkPreviewEpoch &+= 1
+            guard let self, self.isLinkPreviewsEnabled else { return }
+            self.linkPreviewEpoch &+= 1
+            onUpdate?()
         }
     }
 
@@ -403,7 +405,7 @@ final class AppModel {
     var autoUpdatePhoneApp: Bool {
         didSet {
             defaults.set(autoUpdatePhoneApp, forKey: Keys.autoUpdatePhoneApp)
-            appendLog("auto update phone app \(autoUpdatePhoneApp ? "on" : "off")")
+            appendLog("automatic Android app updates \(autoUpdatePhoneApp ? "on" : "off")")
             if autoUpdatePhoneApp {
                 maybeAutoUpdatePhoneApp()
             }

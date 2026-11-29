@@ -65,7 +65,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
         switch self {
         case .welcome: return "Set up a phone"
         case .connect: return "Connect over ADB"
-        case .install: return "Phone app"
+        case .install: return "Android app"
         case .preferences: return "Phone settings"
         case .done: return "Ready"
         }
@@ -100,8 +100,8 @@ enum SetupIntent: Equatable {
     var installAction: String {
         switch self {
         case .addPhone: return "Install over ADB"
-        case .update: return "Update phone app"
-        case .reinstall: return "Reinstall phone app"
+        case .update: return "Update Android app"
+        case .reinstall: return "Reinstall Android app"
         }
     }
 

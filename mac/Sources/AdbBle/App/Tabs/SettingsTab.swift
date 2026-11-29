@@ -104,9 +104,9 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Update phone app automatically",
-                    subtitle: "Version arrives over Bluetooth; ADB opens only for the install",
-                    tooltip: "When the phone app reports an older version than the APK bundled in this Mac build, update it over a short on-demand ADB session and disconnect ADB afterwards."
+                    title: "Automatically update Android app",
+                    subtitle: "Install this Mac’s bundled version over a temporary ADB connection",
+                    tooltip: "When your phone reports an older Android app version, install the version bundled with this Mac over On-Demand ADB, then close the temporary ADB connection."
                 ) {
                     Toggle("", isOn: $model.autoUpdatePhoneApp)
                         .labelsHidden()
@@ -364,8 +364,8 @@ extension MenuBarView {
 
                 SettingRow(
                     title: "Link Previews",
-                    subtitle: "Fetch page title, icon, and preview image",
-                    tooltip: "Fetches Open Graph metadata on this Mac for copied links and caches previews locally. Turn off to avoid network requests for copied URLs."
+                    subtitle: "Show page details and images in clipboard cards and link notifications",
+                    tooltip: "Fetches and caches link titles, descriptions, icons, and preview images on this Mac. Used in clipboard cards and link notifications. Turn off to avoid preview network requests."
                 ) {
                     Toggle(
                         "",

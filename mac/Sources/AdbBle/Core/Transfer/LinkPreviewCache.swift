@@ -67,6 +67,7 @@ final class LinkPreviewCache: NSObject, URLSessionTaskDelegate, @unchecked Senda
     private let queue = DispatchQueue(label: "in.sj010.adbble.linkpreview", qos: .utility)
     private let memoryCache = NSCache<NSString, CacheBox>()
     private var inFlightURLs: Set<String> = []
+    private var updateCallbacks: [String: [() -> Void]] = [:]
     private var diskEntries: [String: DiskEntry] = [:]
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -137,19 +138,22 @@ final class LinkPreviewCache: NSObject, URLSessionTaskDelegate, @unchecked Senda
                 return
             }
             if self.inFlightURLs.contains(urlString) {
+                self.updateCallbacks[urlString, default: []].append(onUpdate)
                 return
             }
             self.inFlightURLs.insert(urlString)
+            self.updateCallbacks[urlString] = [onUpdate]
 
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
                 let fetched = await self.fetchAndStore(url: url, key: key)
                 await MainActor.run {
-                    self.queue.sync {
+                    let callbacks = self.queue.sync { () -> [() -> Void] in
                         _ = self.inFlightURLs.remove(urlString)
+                        return self.updateCallbacks.removeValue(forKey: urlString) ?? []
                     }
                     if fetched != nil {
-                        onUpdate()
+                        callbacks.forEach { $0() }
                     }
                 }
             }

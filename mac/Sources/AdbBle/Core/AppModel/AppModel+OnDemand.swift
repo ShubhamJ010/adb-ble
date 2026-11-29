@@ -16,7 +16,7 @@ enum PhoneUpdateState: Equatable {
         switch self {
         case .idle: return nil
         case .updating(let text): return text
-        case .updated: return "Up to date"
+        case .updated: return "Android app updated"
         case .failed(let text): return text
         }
     }
@@ -38,7 +38,7 @@ extension AppModel {
             case .busy: return "Another ADB task is already running"
             case .linkUnavailable: return "Bluetooth link to the phone is unavailable"
             case .noWifi: return "Phone Wi-Fi address is missing"
-            case .apkMissing: return "The bundled phone APK is missing — run make android, then make install"
+            case .apkMissing: return "The bundled Android app is missing — run make android, then make install"
             case .badSignature: return "The bundled APK is not signed with the release key"
             }
         }
@@ -56,7 +56,7 @@ extension AppModel {
         guard !isOnDemandAdbBusy, pendingUpdateVersion != code else { return }
         pendingUpdateVersion = code
         appendLog(
-            "phone app \(code) is older than \(SetupConfig.bundledAppVersionCode) · updating over ADB"
+            "Android app \(code) is older than \(SetupConfig.bundledAppVersionCode) · updating over On-Demand ADB"
         )
         Task { @MainActor in
             await self.updatePhoneApp()
@@ -68,15 +68,20 @@ extension AppModel {
     @MainActor
     func updatePhoneApp() async {
         guard !isOnDemandAdbBusy else { return }
-        phoneUpdateState = .updating("Preparing update…")
+        phoneUpdateState = .updating("Preparing the update…")
         do {
             let apkPath = try await verifiedReleaseAPK()
-            try await runOnDemandAdb(label: "phone app update") { [weak self] serial in
+            try await runOnDemandAdb(
+                label: "Android app update",
+                onPhase: { [weak self] phase in
+                    self?.phoneUpdateState = .updating(phase)
+                }
+            ) { [weak self] serial in
                 guard let self else { return }
-                self.phoneUpdateState = .updating("Installing \(SetupConfig.bundledAppVersionCode)…")
+                self.phoneUpdateState = .updating("Installing version \(SetupConfig.bundledAppVersionName)…")
                 _ = try await self.adb.installApp(atPath: apkPath, serial: serial)
 
-                self.phoneUpdateState = .updating("Granting permissions…")
+                self.phoneUpdateState = .updating("Restoring Android access…")
                 for permission in SetupConfig.runtimePermissions {
                     _ = try? await self.adb.shell(
                         ["pm", "grant", SetupConfig.package, permission],
@@ -100,10 +105,10 @@ extension AppModel {
                 )
             }
             phoneUpdateState = .updated
-            appendLog("phone app updated · \(SetupConfig.bundledAppVersionCode)")
+            appendLog("Android app updated · \(SetupConfig.bundledAppVersionName)")
         } catch {
             phoneUpdateState = .failed(error.localizedDescription)
-            appendLog("phone app update failed · \(error.localizedDescription)")
+            appendLog("Android app update failed · \(error.localizedDescription)")
         }
     }
 
@@ -114,6 +119,7 @@ extension AppModel {
     @MainActor
     func runOnDemandAdb(
         label: String,
+        onPhase: @escaping (String) -> Void = { _ in },
         task: @escaping (String) async throws -> Void
     ) async throws {
         guard !isOnDemandAdbBusy else { throw OnDemandAdbError.busy }
@@ -121,6 +127,7 @@ extension AppModel {
         let adbWasConnected = isAdbConnected
         defer { isOnDemandAdbBusy = false }
 
+        onPhase("Connecting to the phone…")
         if !isGattConnected {
             appendLog("on-demand adb · linking over Bluetooth")
             let linked = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -136,6 +143,7 @@ extension AppModel {
             activeEndpoint = existing
             appendLog("on-demand adb · \(label) · reusing \(existing.address)")
         } else {
+            onPhase("Opening a temporary ADB session…")
             activeEndpoint = try await requestAdbEndpointForTask()
             endpoint = activeEndpoint
             appendLog("on-demand adb · \(label) · \(activeEndpoint.address)")
@@ -152,12 +160,15 @@ extension AppModel {
         isAdbConnecting = false
         ble.reportAdbConnectionState(true)
 
+        onPhase("Running \(label)…")
         do {
             try await task(activeEndpoint.address)
         } catch {
+            onPhase("Finishing the ADB session…")
             await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
             throw error
         }
+        onPhase("Finishing the ADB session…")
         await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
     }
 

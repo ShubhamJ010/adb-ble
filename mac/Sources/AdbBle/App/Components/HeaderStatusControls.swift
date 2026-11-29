@@ -138,7 +138,7 @@ struct HeaderStatusControls: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
 
-                    Text("Phone app")
+                    Text("Android app")
                         .font(.system(size: 10.5, weight: .semibold))
 
                     Spacer(minLength: 4)
@@ -161,7 +161,7 @@ struct HeaderStatusControls: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
                         .disabled(model.isOnDemandAdbBusy)
-                        .help("Install the phone app bundled in this Mac build")
+                        .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
                     }
                 }
 

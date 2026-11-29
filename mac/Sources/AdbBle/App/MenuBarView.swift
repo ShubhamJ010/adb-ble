@@ -114,6 +114,10 @@ struct MenuBarView: View {
                         }
                     }
                 }
+            if model.phoneUpdateState != .idle {
+                PhoneUpdateTaskBanner(model: model)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
     }
 
