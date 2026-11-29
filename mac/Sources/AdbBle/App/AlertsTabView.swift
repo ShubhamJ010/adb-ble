@@ -211,32 +211,34 @@ struct AlertsTabView: View {
                 .frame(height: 130)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(items) { entry in
-                            NotifHistoryRow(
-                                entry: entry,
-                                epoch: model.iconCacheEpoch,
-                                isReplying: replyingKey == entry.notifKey,
-                                replyDraft: $replyDraft,
-                                onToggleReply: {
-                                    if replyingKey == entry.notifKey {
-                                        replyingKey = nil
-                                    } else {
-                                        replyingKey = entry.notifKey
+                    GlassGroup(spacing: 8) {
+                        LazyVStack(spacing: 8) {
+                            ForEach(items) { entry in
+                                NotifHistoryRow(
+                                    entry: entry,
+                                    epoch: model.iconCacheEpoch,
+                                    isReplying: replyingKey == entry.notifKey,
+                                    replyDraft: $replyDraft,
+                                    onToggleReply: {
+                                        if replyingKey == entry.notifKey {
+                                            replyingKey = nil
+                                        } else {
+                                            replyingKey = entry.notifKey
+                                            replyDraft = ""
+                                        }
+                                    },
+                                    onSendReply: {
+                                        let text = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        guard !text.isEmpty else { return }
+                                        model.replyToNotif(notifKey: entry.notifKey, text: text)
                                         replyDraft = ""
-                                    }
-                                },
-                                onSendReply: {
-                                    let text = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !text.isEmpty else { return }
-                                    model.replyToNotif(notifKey: entry.notifKey, text: text)
-                                    replyDraft = ""
-                                    replyingKey = nil
-                                },
-                                onMarkRead: { model.markNotifRead(notifKey: entry.notifKey) },
-                                onSwipeRead: { model.clearNotifFromMac(notifKey: entry.notifKey) },
-                                onDismiss: { model.dismissNotif(notifKey: entry.notifKey) }
-                            )
+                                        replyingKey = nil
+                                    },
+                                    onMarkRead: { model.markNotifRead(notifKey: entry.notifKey) },
+                                    onSwipeRead: { model.clearNotifFromMac(notifKey: entry.notifKey) },
+                                    onDismiss: { model.dismissNotif(notifKey: entry.notifKey) }
+                                )
+                            }
                         }
                     }
                     .background(ScrollViewLocator { historyScroll = $0 })

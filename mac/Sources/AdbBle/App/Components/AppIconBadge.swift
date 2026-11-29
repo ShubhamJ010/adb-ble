@@ -16,7 +16,7 @@ struct AppIconBadge: View {
         } else {
             Image(systemName: "app.badge.fill")
                 .font(.system(size: size * 0.72))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.88))
                 .frame(width: size, height: size)
         }
     }

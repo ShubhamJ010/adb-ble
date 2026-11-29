@@ -22,17 +22,9 @@ struct AdbButton: View {
         Button {
             showInfo.toggle()
         } label: {
-            Group {
-                if model.isAdbConnecting {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(iconColor)
-                } else {
-                    AdbIconShape()
-                        .fill(iconColor, style: FillStyle(eoFill: true))
-                        .frame(width: 16, height: 16)
-                }
-            }
+            AdbIconShape()
+                .fill(iconColor, style: FillStyle(eoFill: true))
+                .frame(width: 16, height: 16)
             .frame(width: 26, height: 26)
             .contentShape(shape)
             .liquidGlass(
@@ -140,15 +132,7 @@ struct AdbButton: View {
                 .frame(maxWidth: .infinity)
             }
         } else if model.isAdbConnecting {
-            Button {} label: {
-                HStack(spacing: 7) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                    Text("Connecting…")
-                        .contentTransition(.numericText())
-                }
-            }
+            Button("Connecting…") {}
             .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: true))
             .frame(maxWidth: .infinity)
             .disabled(true)
@@ -160,19 +144,14 @@ struct AdbButton: View {
                     model.enableAdb()
                 }
             }
-            .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: model.isAdbConnecting))
+            .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
             .frame(maxWidth: .infinity)
         } else if model.isGattConnected {
             Button {
                 model.refreshAdb()
             } label: {
                 if model.isAdbRefreshing {
-                    HStack(spacing: 7) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                        Text("Refreshing…")
-                    }
+                    Text("Refreshing…")
                 } else {
                     Text("Refresh")
                 }
@@ -181,8 +160,14 @@ struct AdbButton: View {
             .frame(maxWidth: .infinity)
             .disabled(model.isAdbRefreshing)
         } else {
-            Button(model.isProbing ? "Cancel Scan" : "Scan Phone") {
+            Button {
                 model.toggleProbe()
+            } label: {
+                if model.isProbing {
+                    Text("Cancel Scan")
+                } else {
+                    Text("Scan Phone")
+                }
             }
             .buttonStyle(FlowActionButtonStyle(
                 tint: model.isProbing ? .secondary : .accentColor,
@@ -204,27 +189,14 @@ struct FlowActionButtonStyle: ButtonStyle {
                 .fill(tint.opacity(configuration.isPressed ? 0.78 : 0.92))
 
             if isLoading {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    let x = timeline.date.timeIntervalSinceReferenceDate
-                    let travel = ((x.truncatingRemainder(dividingBy: 2.4) / 2.4) * 2.4) - 0.8
-                    Rectangle()
-                        .fill(
-                            LinearGradient(
-                                colors: [.clear, .white.opacity(0.38), .clear],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: 28)
-                        .rotationEffect(.degrees(12))
-                        .offset(x: travel * 70)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                LoadingSweep()
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
             configuration.label
                 .font(.system(size: isLarge ? 12 : 11, weight: .semibold))
                 .foregroundStyle(.white)
+                .zIndex(1)
         }
         .frame(height: isLarge ? 42 : 28)
         .scaleEffect(configuration.isPressed ? 0.975 : 1)
@@ -238,5 +210,39 @@ struct FlowActionButtonStyle: ButtonStyle {
             radius: configuration.isPressed ? 2 : 5,
             y: 2
         )
+    }
+}
+
+private struct LoadingSweep: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isMoving = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let sweepWidth = max(42, proxy.size.width * 0.36)
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [.clear, .white.opacity(0.48), .white.opacity(0.62), .white.opacity(0.48), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: sweepWidth)
+                .offset(x: isMoving ? proxy.size.width : -sweepWidth)
+                .animation(
+                    reduceMotion ? nil : .linear(duration: 1.35).repeatForever(autoreverses: false),
+                    value: isMoving
+                )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            isMoving = !reduceMotion
+        }
+        .onChange(of: reduceMotion) { _, isReduced in
+            isMoving = !isReduced
+        }
     }
 }

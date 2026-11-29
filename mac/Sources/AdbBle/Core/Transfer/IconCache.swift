@@ -93,6 +93,11 @@ final class IconCache {
         }
     }
 
+    /// Returns the extracted primary chromatic color for an app icon, if cached.
+    func cachedAppPrimaryColor(for hash: UInt16) -> NSColor? {
+        cachedMarbleAppIcon(for: hash)?.mainColor
+    }
+
     /// Returns a processed icon with any outer white background removed and its
     /// dominant chromatic color extracted for marble badge rendering.
     func cachedMarbleAppIcon(for hash: UInt16) -> MarbleIconData? {
@@ -431,6 +436,7 @@ final class IconCache {
             try? png.write(to: fileURL, options: .atomic)
             manifest[key] = ManifestEntry(pkg: pkg, label: label, versionCode: versionCode, fetchedAt: Date())
             nsImageCache.removeValue(forKey: key)
+            marbleIconCache.removeValue(forKey: key)
             saveManifest()
             return fileURL
         }
@@ -536,6 +542,7 @@ final class IconCache {
                 try? FileManager.default.removeItem(at: url)
                 self.manifest.removeValue(forKey: key)
                 self.nsImageCache.removeValue(forKey: key)
+                self.marbleIconCache.removeValue(forKey: key)
                 changed = true
             }
             if changed { self.saveManifest() }
@@ -610,6 +617,7 @@ final class IconCache {
                     fetchedAt: Date()
                 )
                 nsImageCache.removeValue(forKey: key)
+                marbleIconCache.removeValue(forKey: key)
                 stored += 1
             }
             if stored > 0 { saveManifest() }

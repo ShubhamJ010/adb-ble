@@ -264,7 +264,7 @@ struct ClipFeedCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(isHovered ? 0.30 : 0.12), lineWidth: 1)
+                                .strokeBorder(Color.primary.opacity(isHovered ? 0.38 : 0.24), lineWidth: 1)
                         )
                         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
@@ -299,17 +299,17 @@ struct ClipFeedCard: View {
     private var header: some View {
         HStack(spacing: 5) {
             Text(sourceLabel)
-                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .font(.system(size: 9, weight: .bold, design: .rounded))
                 .tracking(0.45)
-                .foregroundStyle(isNewest ? AnyShapeStyle(Color.primary.opacity(0.75)) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isNewest ? AnyShapeStyle(Color.white.opacity(0.96)) : AnyShapeStyle(.white.opacity(0.86)))
 
             Text("·")
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(isNewest ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(.white.opacity(0.58))
 
             Text(item.date, format: .relative(presentation: .named))
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(isNewest ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
 
             Spacer(minLength: 0)
         }

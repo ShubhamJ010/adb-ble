@@ -8,13 +8,13 @@ struct SettingSectionHeader: View {
         HStack(spacing: 6) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.82))
             }
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
         }
-        .foregroundStyle(.secondary)
         .padding(.leading, 2)
         .padding(.bottom, 2)
     }
@@ -51,7 +51,8 @@ struct SettingRow<Control: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(title)
-                        .font(.system(size: 13, weight: .regular))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.96))
                         .lineLimit(1)
 
                     if let tooltip, !tooltip.isEmpty {

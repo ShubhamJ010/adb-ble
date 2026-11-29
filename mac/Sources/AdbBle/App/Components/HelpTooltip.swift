@@ -10,8 +10,8 @@ struct HelpTooltip: View {
             isPresented.toggle()
         } label: {
             Image(systemName: "questionmark.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.88))
                 .padding(2)
                 .contentShape(Circle())
         }

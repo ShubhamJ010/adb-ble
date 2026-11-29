@@ -126,6 +126,12 @@ extension MenuBarView {
     func startSwipeMonitor() {
         guard swipe.monitor == nil else { return }
         swipe.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            if model.selectedTab == .clipboard,
+               isOverHistory,
+               abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
+               abs(event.scrollingDeltaX) > 0.5 {
+                return nil
+            }
             handleScrollEvent(event)
             return event
         }

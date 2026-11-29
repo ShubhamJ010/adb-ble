@@ -91,6 +91,7 @@ struct MenuBarView: View {
         HStack(alignment: .center, spacing: 10) {
             Text(model.deviceName ?? "ADB BLE")
                 .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white.opacity(0.96))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 6)

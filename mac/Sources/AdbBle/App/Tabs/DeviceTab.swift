@@ -410,18 +410,16 @@ extension MenuBarView {
     /// Square glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
-            let icon = Group {
-                if model.isClearingNotifications {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "bell.slash.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-            }
-            .foregroundStyle(Color.orange)
-            .frame(width: 36, height: 36)
-            .contentShape(notificationPillShape)
+            let icon = Image(systemName: "bell.slash.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .symbolEffect(
+                    .pulse,
+                    options: .repeating,
+                    isActive: model.isClearingNotifications && !reduceMotion
+                )
+                .foregroundStyle(Color.orange)
+                .frame(width: 36, height: 36)
+                .contentShape(notificationPillShape)
 
             if #available(macOS 26.0, *) {
                 icon
