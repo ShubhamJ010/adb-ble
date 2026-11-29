@@ -10,6 +10,7 @@ struct AlertsTabView: View {
     @Binding var historyScroll: NSScrollView?
     @State private var replyingKey: String? = nil
     @State private var replyDraft: String = ""
+    @State private var historyFadeState = ScrollEdgeFadeState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -239,9 +240,17 @@ struct AlertsTabView: View {
                         }
                     }
                     .background(ScrollViewLocator { historyScroll = $0 })
+                    .background(
+                        ScrollOffsetObserver(maxFade: 28) { next in
+                            if abs(historyFadeState.topFade - next.topFade) > 0.5 || abs(historyFadeState.bottomFade - next.bottomFade) > 0.5 {
+                                historyFadeState = next
+                            }
+                        }
+                    )
                 }
                 .frame(height: 175)
                 .scrollIndicators(.never)
+                .scrollEdgeFade(historyFadeState)
                 .onHover { isOverHistory = $0 }
             }
         }

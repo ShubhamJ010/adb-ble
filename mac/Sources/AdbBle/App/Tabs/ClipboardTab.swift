@@ -40,7 +40,7 @@ extension MenuBarView {
                     }
                 }
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
             .background(ScrollViewLocator { historyScroll = $0 })
             .animation(
                 reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),

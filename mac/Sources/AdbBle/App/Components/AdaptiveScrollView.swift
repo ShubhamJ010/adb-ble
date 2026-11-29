@@ -7,6 +7,7 @@ struct AdaptiveScrollView<Content: View>: View {
     let content: Content
 
     @State private var contentHeight: CGFloat = 320
+    @State private var fadeState = ScrollEdgeFadeState()
 
     init(maxHeight: CGFloat, @ViewBuilder content: () -> Content) {
         self.maxHeight = maxHeight
@@ -16,6 +17,13 @@ struct AdaptiveScrollView<Content: View>: View {
     var body: some View {
         ScrollView(.vertical) {
             content
+                .background(
+                    ScrollOffsetObserver(maxFade: 28) { next in
+                        if abs(fadeState.topFade - next.topFade) > 0.5 || abs(fadeState.bottomFade - next.bottomFade) > 0.5 {
+                            fadeState = next
+                        }
+                    }
+                )
                 .background(
                     GeometryReader { proxy in
                         Color.clear.preference(
@@ -27,6 +35,7 @@ struct AdaptiveScrollView<Content: View>: View {
         }
         .frame(height: clampedHeight)
         .scrollIndicators(needsScrolling ? .automatic : .never)
+        .scrollEdgeFade(fadeState)
         .onPreferenceChange(ContentHeightKey.self) { height in
             guard height > 0, abs(contentHeight - height) > 0.5 else { return }
             contentHeight = height
