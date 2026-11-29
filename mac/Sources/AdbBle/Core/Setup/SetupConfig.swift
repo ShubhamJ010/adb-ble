@@ -7,6 +7,11 @@ enum SetupConfig {
     static let releaseSignerSHA256 = "c5b3aa98be35599082ced340479c33920ef458ee811b3780d89f1f7beac5d835"
 
     static let package = "in.sj010.adbble"
+
+    /// versionCode of the APK bundled in this build. `scripts/mac-build.sh`
+    /// refuses to bundle an APK whose versionCode differs, so the Mac can never
+    /// offer an update to a build it does not actually ship.
+    static let bundledAppVersionCode = 9
     static let serviceComponent = "in.sj010.adbble/.service.AdbPortService"
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
     static let tileComponent = "in.sj010.adbble/.service.AdbTileService"

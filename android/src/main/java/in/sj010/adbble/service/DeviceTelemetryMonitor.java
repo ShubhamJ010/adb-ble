@@ -3,20 +3,26 @@ package in.sj010.adbble.service;
 import in.sj010.adbble.notify.NotificationForwarder;
 import in.sj010.adbble.protocol.CborCodec;
 
+import android.Manifest;
+import android.app.AppOpsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+
+import rikka.shizuku.Shizuku;
 
 /**
  * Observes local Android telemetry (battery, charging state, ringer mode,
@@ -46,12 +52,20 @@ public final class DeviceTelemetryMonitor {
     /** Screen awake state; the Mac uses it for the clipboard screen gate. */
     private volatile boolean screenOn = true;
 
+    /** Installed app version, reported so the Mac can offer an update over BLE. */
+    private int appVersionCode = -1;
+    private String appVersionName = null;
+    /** Which optional access the app currently holds, keyed for the Mac. */
+    private Map<String, Boolean> permissionState = new LinkedHashMap<>();
+
     private int lastEmittedBattery = -2;
     private boolean lastEmittedCharging = false;
     private int lastEmittedRinger = -2;
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
+    private int lastEmittedVersion = -2;
+    private String lastEmittedPermissionSignature = null;
 
     public DeviceTelemetryMonitor(Context context) {
         this.context = context.getApplicationContext();
@@ -65,6 +79,7 @@ public final class DeviceTelemetryMonitor {
     public synchronized void start() {
         if (active) return;
         active = true;
+        refreshAppInfo();
         refreshDeviceName();
         refreshRingerMode(false);
         refreshNotificationCountValue();
@@ -134,7 +149,112 @@ public final class DeviceTelemetryMonitor {
         m.put("nc", notificationCount);
         m.put("name", deviceName);
         m.put("scr", screenOn);
+        if (appVersionCode > 0) {
+            m.put("vc", appVersionCode);
+        }
+        if (appVersionName != null) {
+            m.put("ver", appVersionName);
+        }
+        if (!permissionState.isEmpty()) {
+            m.put("perm", new LinkedHashMap<>(permissionState));
+        }
         return CborCodec.encode(m);
+    }
+
+    /**
+     * Caches the package version and the access flags the Mac shows next to it.
+     * Runs on start only: these change when the app is replaced or a permission
+     * is granted, both of which restart the service. Never call from the GATT
+     * callback — Shizuku and AppOps checks can block.
+     */
+    private synchronized void refreshAppInfo() {
+        try {
+            PackageManager pm = context.getPackageManager();
+            android.content.pm.PackageInfo info = pm.getPackageInfo(context.getPackageName(), 0);
+            appVersionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? (int) info.getLongVersionCode()
+                    : info.versionCode;
+            appVersionName = info.versionName;
+        } catch (Throwable t) {
+            appVersionCode = -1;
+            appVersionName = null;
+        }
+
+        Map<String, Boolean> perms = new LinkedHashMap<>();
+        perms.put("bt", hasPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                && hasPermission(Manifest.permission.BLUETOOTH_SCAN)
+                && hasPermission(Manifest.permission.BLUETOOTH_ADVERTISE));
+        perms.put("notif", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || hasPermission(Manifest.permission.POST_NOTIFICATIONS));
+        perms.put("media", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || hasPermission(Manifest.permission.READ_MEDIA_IMAGES));
+        perms.put("shizuku", shizukuGranted());
+        perms.put("listener", notificationListenerEnabled());
+        perms.put("usage", usageAccessGranted());
+        perms.put("battery", batteryUnrestricted());
+        permissionState = perms;
+    }
+
+    private boolean hasPermission(String permission) {
+        return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean shizukuGranted() {
+        try {
+            return Shizuku.pingBinder()
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean notificationListenerEnabled() {
+        try {
+            String enabled = Settings.Secure.getString(
+                    context.getContentResolver(), "enabled_notification_listeners");
+            if (enabled == null || enabled.isEmpty()) return false;
+            String component = new android.content.ComponentName(
+                    context, NotificationForwarder.class).flattenToString();
+            return enabled.contains(component) || enabled.contains(context.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean usageAccessGranted() {
+        try {
+            AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+            if (ops == null) return false;
+            int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? ops.unsafeCheckOpNoThrow(
+                            AppOpsManager.OPSTR_GET_USAGE_STATS,
+                            android.os.Process.myUid(),
+                            context.getPackageName())
+                    : ops.checkOpNoThrow(
+                            AppOpsManager.OPSTR_GET_USAGE_STATS,
+                            android.os.Process.myUid(),
+                            context.getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean batteryUnrestricted() {
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private synchronized String permissionSignature() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Boolean> e : permissionState.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+        }
+        return sb.toString();
     }
 
     private void applyScreenState(boolean on) {
@@ -211,7 +331,9 @@ public final class DeviceTelemetryMonitor {
                     && ringerMode == lastEmittedRinger
                     && notificationCount == lastEmittedNotifCount
                     && Objects.equals(deviceName, lastEmittedName)
-                    && screenOn == lastEmittedScreen) {
+                    && screenOn == lastEmittedScreen
+                    && appVersionCode == lastEmittedVersion
+                    && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)) {
                 return;
             }
             lastEmittedBattery = batteryPct;
@@ -220,6 +342,8 @@ public final class DeviceTelemetryMonitor {
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;
+            lastEmittedVersion = appVersionCode;
+            lastEmittedPermissionSignature = permissionSignature();
             target = listener;
             payload = target != null ? toCborBytes() : null;
         }

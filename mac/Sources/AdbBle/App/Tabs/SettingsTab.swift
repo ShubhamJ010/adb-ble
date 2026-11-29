@@ -95,6 +95,18 @@ extension MenuBarView {
                         .labelsHidden()
                         .controlSize(.small)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Update phone app automatically",
+                    subtitle: "Version arrives over Bluetooth; ADB opens only for the install",
+                    tooltip: "When the phone app reports an older version than the APK bundled in this Mac build, update it over a short on-demand ADB session and disconnect ADB afterwards."
+                ) {
+                    Toggle("", isOn: $model.autoUpdatePhoneApp)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
             }
         }
     }

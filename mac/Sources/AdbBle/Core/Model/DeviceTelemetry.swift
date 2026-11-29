@@ -16,6 +16,11 @@ struct DeviceTelemetry: Equatable, Sendable {
     let deviceName: String?
     /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
     let isScreenOn: Bool?
+    /// Installed phone app version, sent so the Mac can offer an update.
+    let appVersionCode: Int?
+    let appVersionName: String?
+    /// Which optional access the phone app currently holds, keyed like `bt`, `notif`.
+    let permissions: [String: Bool]
 
     init(
         batteryPct: Int?,
@@ -23,7 +28,10 @@ struct DeviceTelemetry: Equatable, Sendable {
         ringerMode: RingerMode?,
         notificationCount: Int,
         deviceName: String? = nil,
-        isScreenOn: Bool? = nil
+        isScreenOn: Bool? = nil,
+        appVersionCode: Int? = nil,
+        appVersionName: String? = nil,
+        permissions: [String: Bool] = [:]
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
@@ -31,6 +39,9 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
         self.isScreenOn = isScreenOn
+        self.appVersionCode = appVersionCode
+        self.appVersionName = appVersionName
+        self.permissions = permissions
     }
 
     init?(cborData: Data) {
@@ -42,6 +53,10 @@ struct DeviceTelemetry: Equatable, Sendable {
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
         let screen = dict["scr"] as? Bool
+        let versionCode = (dict["vc"] as? Int64).map(Int.init)
+        let rawVersion = (dict["ver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let versionName = (rawVersion?.isEmpty == false) ? rawVersion : nil
+        let perms = (dict["perm"] as? [String: Any])?.compactMapValues { $0 as? Bool } ?? [:]
 
         let ringer: RingerMode?
         switch rngVal {
@@ -57,7 +72,10 @@ struct DeviceTelemetry: Equatable, Sendable {
             ringerMode: ringer,
             notificationCount: nc,
             deviceName: name,
-            isScreenOn: screen
+            isScreenOn: screen,
+            appVersionCode: versionCode,
+            appVersionName: versionName,
+            permissions: perms
         )
     }
 }

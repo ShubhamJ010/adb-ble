@@ -104,8 +104,15 @@ if [[ "$APK_SIGNER" != "$PINNED" ]]; then
   echo "       got      ${APK_SIGNER:-none}" >&2
   exit 1
 fi
+APK_VERSION="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+PINNED_VERSION="$(sed -n 's/.*bundledAppVersionCode = \([0-9]*\).*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
+if [[ -n "$APK_VERSION" && "$APK_VERSION" != "$PINNED_VERSION" ]]; then
+  echo "error: bundled APK is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
+  echo "       update bundledAppVersionCode so the Mac only offers updates it ships" >&2
+  exit 1
+fi
 cp "$APK_SRC" "$APP/Contents/Resources/adb-ble.apk"
-echo "   apk bundled: release signer ${PINNED:0:12}…"
+echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 resolve_sign_identity() {

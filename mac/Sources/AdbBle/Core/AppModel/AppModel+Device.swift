@@ -196,6 +196,17 @@ extension AppModel {
         if let name = telemetry.deviceName, !name.isEmpty {
             deviceName = name
         }
+        let versionChanged = telemetry.appVersionCode != nil
+            && telemetry.appVersionCode != phoneAppVersionCode
+        phoneAppVersionCode = telemetry.appVersionCode
+        phoneAppVersionName = telemetry.appVersionName
+        phonePermissions = telemetry.permissions
+        if versionChanged {
+            appendLog(
+                "phone app \(telemetry.appVersionName ?? "?") (\(telemetry.appVersionCode ?? 0))"
+            )
+            maybeAutoUpdatePhoneApp()
+        }
         // CB07 is always subscribed, so the gate's hold state is known even
         // when notification forwarding (the other screen-state source) is off.
         if let screenOn = telemetry.isScreenOn {

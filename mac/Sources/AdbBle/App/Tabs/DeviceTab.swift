@@ -7,7 +7,95 @@ extension MenuBarView {
     // MARK: - Tab 1: Device
 
     var deviceTab: some View {
-        telemetryCard
+        VStack(spacing: 10) {
+            telemetryCard
+            phoneAppCard
+        }
+    }
+
+    // MARK: - Phone app version & access
+
+    /// The version and access the phone reports over CB07 telemetry, plus the
+    /// on-demand update that installs the APK bundled in this Mac build.
+    @ViewBuilder
+    private var phoneAppCard: some View {
+        if model.isGattConnected || model.phoneAppVersionCode != nil {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 7) {
+                    Image(systemName: "shippingbox.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    Text("Phone app")
+                        .font(.system(size: 11, weight: .semibold))
+
+                    Spacer(minLength: 4)
+
+                    if let name = model.phoneAppVersionName, let code = model.phoneAppVersionCode {
+                        Text("\(name) (\(code))")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if phoneUpdateAvailable {
+                        Button("Update") {
+                            Task { await model.updatePhoneApp() }
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(model.isOnDemandAdbBusy)
+                        .help("Install the phone app bundled in this Mac build")
+                    }
+                }
+
+                phoneAppStatusLine
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private var phoneUpdateAvailable: Bool {
+        guard let code = model.phoneAppVersionCode, code > 0 else { return false }
+        return code < SetupConfig.bundledAppVersionCode
+    }
+
+    @ViewBuilder
+    private var phoneAppStatusLine: some View {
+        HStack(spacing: 6) {
+            if model.phoneUpdateState.isBusy {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+                Text(model.phoneUpdateState.message ?? "Updating…")
+                    .foregroundStyle(.secondary)
+            } else if case .failed(let message) = model.phoneUpdateState {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else if model.missingPhonePermissions.isEmpty {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("All access granted")
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 9.5))
     }
 
 

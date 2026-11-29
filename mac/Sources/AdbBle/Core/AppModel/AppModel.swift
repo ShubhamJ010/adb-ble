@@ -26,6 +26,7 @@ extension String {
 final class AppModel {
     enum Keys {
         static let autoConnect = "autoConnect"
+        static let autoUpdatePhoneApp = "autoUpdatePhoneApp"
         static let autoGattConnect = "autoGattConnect"
         static let timeout = "timeout"
         static let smartAutoSync = "smartAutoSync"
@@ -346,6 +347,18 @@ final class AppModel {
     var ringerMode: RingerMode?
     /// Number of active notifications on the phone.
     var notificationCount = 0
+    /// Phone app version reported over CB07 telemetry.
+    var phoneAppVersionCode: Int?
+    var phoneAppVersionName: String?
+    /// Which optional access the phone app holds, keyed like `bt`, `notif`.
+    var phonePermissions: [String: Bool] = [:]
+    /// State of the on-demand ADB update, shown on the Device tab.
+    var phoneUpdateState: PhoneUpdateState = .idle
+    /// True while an on-demand ADB session is open for any task.
+    var isOnDemandAdbBusy = false
+    /// The phone version already auto-updated this launch, so telemetry ticks
+    /// cannot start a second install.
+    var pendingUpdateVersion: Int?
     /// The clear-notifications call is in flight.
     var isClearingNotifications = false
     /// Long-lived `adb track-devices` monitor task.
@@ -375,6 +388,18 @@ final class AppModel {
     /// Run `adb connect` automatically when the phone replies.
     var autoConnect: Bool {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
+    }
+
+    /// Update the phone app when its BLE telemetry shows a newer version ships
+    /// in this Mac build. The install runs over a short, temporary ADB session.
+    var autoUpdatePhoneApp: Bool {
+        didSet {
+            defaults.set(autoUpdatePhoneApp, forKey: Keys.autoUpdatePhoneApp)
+            appendLog("auto update phone app \(autoUpdatePhoneApp ? "on" : "off")")
+            if autoUpdatePhoneApp {
+                maybeAutoUpdatePhoneApp()
+            }
+        }
     }
 
     /// Automatically connect to Phone GATT server (CB00) when discovered.
@@ -454,9 +479,11 @@ final class AppModel {
             Keys.linkPreviews: true,
             Keys.syncClipboardImages: true,
             Keys.autoGattConnect: true,
-            Keys.autoConnect: false
+            Keys.autoConnect: false,
+            Keys.autoUpdatePhoneApp: true
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
+        autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
         let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
         let storedTimeout = defaults.double(forKey: Keys.timeout)
