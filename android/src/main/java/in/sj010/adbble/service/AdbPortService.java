@@ -70,15 +70,12 @@ public class AdbPortService extends Service {
     private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
-    /** Separate id so switching to the hidden channel posts a new FGS card. */
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
     private static final byte ADB_OP_PAIR = 0x07;
     private static final String KEY_PAIR_TOKEN = "pair_token_v1";
-    private static final String KEY_HIDE_LINK_NOTIFICATION = "hide_link_notification_v1";
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
-    private static final String EXTRA_HIDE_NOTIFICATION = "hide_notification";
     /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
     private static final String EXTRA_REQUEST_SHIZUKU = "request_shizuku";
     private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
@@ -486,11 +483,6 @@ public class AdbPortService extends Service {
      * UI surfaces deliberately do not drive the BLE backend.
      */
     private Notification buildSilentNotification() {
-        // Hidden means hide the Mac card, not the notification: Android needs a
-        // foreground notification for this process to survive. Content becomes
-        // generic; sound, badge and visibility stay silent.
-        boolean hideLinkNotification = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getBoolean(KEY_HIDE_LINK_NOTIFICATION, false);
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder = new Notification.Builder(this, CHANNEL_ID);
@@ -509,11 +501,7 @@ public class AdbPortService extends Service {
         boolean adbConnected = btEnabled && isAdbConnected();
         int smallIcon = adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only;
 
-        if (hideLinkNotification) {
-            title = "ADB BLE";
-            statusText = "Background link running";
-            smallIcon = R.drawable.ic_ble_only;
-        } else if (!btEnabled) {
+        if (!btEnabled) {
             statusText = "Bluetooth off";
             priority = Notification.PRIORITY_LOW;
         } else if (adbConnected) {
@@ -1116,15 +1104,6 @@ public class AdbPortService extends Service {
         }
         if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
             requestShizukuPermissionFlow();
-        }
-        if (intent != null && intent.hasExtra(EXTRA_HIDE_NOTIFICATION)) {
-            boolean hide = intent.getBooleanExtra(EXTRA_HIDE_NOTIFICATION, false);
-            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_HIDE_LINK_NOTIFICATION, hide).apply();
-            // Same foreground id and channel on purpose: only the content
-            // changes, so the service keeps its required notification.
-            refreshSilentNotification();
-            Log.i(TAG, "Ongoing link notification " + (hide ? "minimal" : "visible"));
         }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
             Log.i(TAG, "Restart action received, force stopping and restarting...");

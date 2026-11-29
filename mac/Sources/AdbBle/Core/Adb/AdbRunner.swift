@@ -7,6 +7,7 @@ protocol AdbRunning {
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
     func listDevices() async -> [AdbDevice]
+    func hardwareIdentifier(serial: String) async -> String?
     func isPackageInstalled(_ package: String, serial: String) async -> Bool
     func installApp(atPath path: String, serial: String) async throws -> String
     func uninstallApp(_ package: String, serial: String) async throws -> String
@@ -89,6 +90,37 @@ struct AdbRunner: AdbRunning {
         // wizard treats an empty list as no phone.
         guard let output = try? await run(["devices", "-l"], timeout: 8) else { return [] }
         return AdbDevice.parse(output)
+    }
+
+    /// Reads a transport-independent identifier from the phone (`ro.serialno`,
+    /// `ro.boot.serialno`, or `android_id`) so IP/port changes don't duplicate
+    /// the phone in the registry.
+    func hardwareIdentifier(serial: String) async -> String? {
+        for prop in ["ro.serialno", "ro.boot.serialno"] {
+            if let value = try? await run(["-s", serial, "shell", "getprop", prop], timeout: 5) {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.isValidHardwareSerial(trimmed) {
+                    return trimmed
+                }
+            }
+        }
+        if let androidId = try? await run(
+            ["-s", serial, "shell", "settings", "get", "secure", "android_id"],
+            timeout: 5
+        ) {
+            let trimmed = androidId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.lowercased() != "null" {
+                return "android:\(trimmed)"
+            }
+        }
+        return nil
+    }
+
+    private static func isValidHardwareSerial(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        return lower != "unknown" && lower != "0123456789abcdef"
     }
 
     func isPackageInstalled(_ package: String, serial: String) async -> Bool {

@@ -5,12 +5,50 @@ import Observation
 
 /// A phone this Mac has installed onto and paired with.
 struct SetupDeviceRecord: Codable, Identifiable, Equatable, Hashable {
-    let serial: String
+    /// Stable identifier for the phone: hardware serial (`ro.serialno` /
+    /// `android_id`) so port, IP, and USB/Wi-Fi changes keep one entry.
+    /// Legacy records fall back to the host part of `serial` until upgraded.
+    let identity: String
+    /// Last ADB address. The port changes, so Settings does not show it.
+    var serial: String
     var name: String
     var model: String
     var pairedAt: Date
 
-    var id: String { serial }
+    var id: String { identity }
+
+    /// Matches an attached device by hardware ID, or by host for legacy records
+    /// that were saved before hardware IDs were stored.
+    func matches(_ device: AdbDevice) -> Bool {
+        if identity == device.identity { return true }
+        let isLegacyHostKey = identity == AdbDevice.identity(forSerial: serial)
+        return isLegacyHostKey && identity == AdbDevice.identity(forSerial: device.serial)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case identity, serial, name, model, pairedAt
+    }
+
+    init(identity: String, serial: String, name: String, model: String, pairedAt: Date) {
+        self.identity = identity
+        self.serial = serial
+        self.name = name
+        self.model = model
+        self.pairedAt = pairedAt
+    }
+
+    /// Records saved before `identity` existed stored only the serial. Deriving
+    /// the key here lets the load merge collapse duplicate ports into one phone.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let serial = try container.decode(String.self, forKey: .serial)
+        self.serial = serial
+        self.name = try container.decode(String.self, forKey: .name)
+        self.model = try container.decode(String.self, forKey: .model)
+        self.pairedAt = try container.decode(Date.self, forKey: .pairedAt)
+        self.identity = try container.decodeIfPresent(String.self, forKey: .identity)
+            ?? AdbDevice.identity(forSerial: serial)
+    }
 }
 
 /// The wizard pages. Order matters: the rail draws them in this order.
@@ -86,7 +124,6 @@ enum SetupIntent: Equatable {
 
 /// One optional phone setting the wizard writes over ADB.
 enum PhoneOption: String, CaseIterable, Identifiable {
-    case hideLinkNotification
     case suppressCopiedPopup
     case notificationAccess
     case batteryWhitelist
@@ -96,7 +133,6 @@ enum PhoneOption: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .hideLinkNotification: return "Hide the Mac notification"
         case .suppressCopiedPopup: return "Silence the copied popup"
         case .notificationAccess: return "Forward notifications"
         case .batteryWhitelist: return "Survive battery saver"
@@ -106,8 +142,6 @@ enum PhoneOption: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .hideLinkNotification:
-            return "Moves the ongoing card out of the status bar and shade. Android may keep a small system chip."
         case .suppressCopiedPopup:
             return "Blocks the system copied toast. This also hides other System UI toasts."
         case .notificationAccess:
@@ -147,7 +181,6 @@ final class SetupCoordinator {
     }
 
     struct PhonePreferences: Equatable {
-        var hideLinkNotification = true
         var suppressCopiedPopup = false
         var notificationAccess = true
         var batteryWhitelist = true
@@ -156,7 +189,6 @@ final class SetupCoordinator {
 
         func isEnabled(_ option: PhoneOption) -> Bool {
             switch option {
-            case .hideLinkNotification: return hideLinkNotification
             case .suppressCopiedPopup: return suppressCopiedPopup
             case .notificationAccess: return notificationAccess
             case .batteryWhitelist: return batteryWhitelist
@@ -166,7 +198,6 @@ final class SetupCoordinator {
 
         mutating func set(_ option: PhoneOption, _ value: Bool) {
             switch option {
-            case .hideLinkNotification: hideLinkNotification = value
             case .suppressCopiedPopup: suppressCopiedPopup = value
             case .notificationAccess: notificationAccess = value
             case .batteryWhitelist: batteryWhitelist = value
@@ -209,6 +240,7 @@ final class SetupCoordinator {
     private let adb: AdbRunning
     private let defaults: UserDefaults
     private var scanTask: Task<Void, Never>?
+    private var hardwareIds: [String: String] = [:]
 
     init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
         self.adb = adb
@@ -216,7 +248,10 @@ final class SetupCoordinator {
         self.apkPath = Self.resolveAPKPath()
         if let data = defaults.data(forKey: SetupConfig.devicesKey),
            let decoded = try? JSONDecoder().decode([SetupDeviceRecord].self, from: data) {
-            self.registry = decoded
+            self.registry = Self.merged(decoded)
+            if registry.count != decoded.count {
+                saveRegistry()
+            }
         }
     }
 
@@ -233,8 +268,8 @@ final class SetupCoordinator {
     }
 
     var attachedIsRegistered: Bool {
-        guard let serial = attachedDevice?.serial else { return false }
-        return registry.contains { $0.serial == serial }
+        guard let device = attachedDevice else { return false }
+        return registry.contains { $0.matches(device) }
     }
 
     var canContinueFromConnect: Bool {
@@ -489,14 +524,27 @@ final class SetupCoordinator {
         }
     }
 
-    /// Reads `adb devices` only. Connecting is the app's job (`enableAdb`),
-    /// which asks the phone for a fresh IP and port before running `adb connect`.
+    /// Reads `adb devices` and resolves each ready phone's hardware ID once per
+    /// active ADB serial so IP/port changes stay matched to the same phone.
     @MainActor
     func refreshDevices() async {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
-        devices = await adb.listDevices()
+        var listed = await adb.listDevices()
+        for index in listed.indices where listed[index].isReady {
+            let serial = listed[index].serial
+            if let cached = hardwareIds[serial] {
+                listed[index].hardwareId = cached
+            } else if let resolved = await adb.hardwareIdentifier(serial: serial) {
+                hardwareIds[serial] = resolved
+                listed[index].hardwareId = resolved
+            }
+        }
+        let activeSerials = Set(listed.filter(\.isReady).map(\.serial))
+        hardwareIds = hardwareIds.filter { activeSerials.contains($0.key) }
+        devices = listed
+        migrateRegistryRecords(for: listed)
     }
 
     // MARK: APK
@@ -646,7 +694,13 @@ final class SetupCoordinator {
             }
         }
 
-        register(device)
+        var registeredDevice = device
+        if registeredDevice.hardwareId == nil,
+           let resolved = await adb.hardwareIdentifier(serial: device.serial) {
+            hardwareIds[device.serial] = resolved
+            registeredDevice.hardwareId = resolved
+        }
+        register(registeredDevice)
         // Pinning is best effort: some OEMs reject the statusbar command, and
         // that should not turn a finished setup into a warning.
         let anyFailure = preferenceResults.contains { option, result in
@@ -680,12 +734,6 @@ final class SetupCoordinator {
 
     private func command(for option: PhoneOption, enabled: Bool) -> [String] {
         switch option {
-        case .hideLinkNotification:
-            return [
-                "am", "start-foreground-service",
-                "-n", SetupConfig.serviceComponent,
-                "--ez", "hide_notification", enabled ? "true" : "false",
-            ]
         case .suppressCopiedPopup:
             return ["appops", "set", SetupConfig.systemUI, "TOAST_WINDOW", enabled ? "deny" : "default"]
         case .notificationAccess:
@@ -708,21 +756,74 @@ final class SetupCoordinator {
     // MARK: Registry
 
     func forget(_ record: SetupDeviceRecord) {
-        registry.removeAll { $0.serial == record.serial }
+        registry.removeAll { $0.identity == record.identity }
         saveRegistry()
     }
 
     private func register(_ device: AdbDevice) {
         let record = SetupDeviceRecord(
+            identity: device.identity,
             serial: device.serial,
             name: device.displayName,
             model: device.model ?? "",
             pairedAt: Date()
         )
-        registry.removeAll { $0.serial == record.serial }
+        registry.removeAll { $0.matches(device) }
         registry.insert(record, at: 0)
         lastSetup = record
         saveRegistry()
+    }
+
+    /// Upgrades a legacy host-keyed record for an already-connected ADB phone
+    /// to its hardware ID even before the user opens the setup wizard.
+    func upgradeLegacyRecordIfNeeded(forSerial serial: String) {
+        let hostKey = AdbDevice.identity(forSerial: serial)
+        guard registry.contains(where: { $0.identity == hostKey }) else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let hwId = await self.adb.hardwareIdentifier(serial: serial) else { return }
+            self.hardwareIds[serial] = hwId
+            let device = AdbDevice(serial: serial, model: nil, state: "device", hardwareId: hwId)
+            self.migrateRegistryRecords(for: [device])
+        }
+    }
+
+    /// Upgrades legacy host-keyed records to the phone's hardware ID once seen
+    /// over ADB and refreshes the displayed serial if the phone moved IP/port.
+    private func migrateRegistryRecords(for devices: [AdbDevice]) {
+        var changed = false
+        var updated = registry
+        for device in devices where device.isReady {
+            for index in updated.indices where updated[index].matches(device) {
+                let current = updated[index]
+                let newIdentity = device.identity
+                if current.identity != newIdentity || current.serial != device.serial {
+                    updated[index] = SetupDeviceRecord(
+                        identity: newIdentity,
+                        serial: device.serial,
+                        name: current.name,
+                        model: current.model,
+                        pairedAt: current.pairedAt
+                    )
+                    changed = true
+                }
+            }
+        }
+        guard changed else { return }
+        registry = Self.merged(updated)
+        saveRegistry()
+    }
+
+    /// One record per identity, newest wins. Collapses the same phone saved
+    /// more than once before the key ignored the wireless port.
+    private static func merged(_ records: [SetupDeviceRecord]) -> [SetupDeviceRecord] {
+        var newest: [String: SetupDeviceRecord] = [:]
+        for record in records {
+            if let kept = newest[record.identity], kept.pairedAt >= record.pairedAt {
+                continue
+            }
+            newest[record.identity] = record
+        }
+        return newest.values.sorted { $0.pairedAt > $1.pairedAt }
     }
 
     private func saveRegistry() {

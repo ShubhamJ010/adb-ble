@@ -7,7 +7,7 @@ extension AppModel {
     // MARK: - Image Synchronization & Management
 
     func handlePhoneImageAvailable(port: Int, size: Int, sha256: String, psm: Int = 0) {
-        guard isSyncClipboardImagesEnabled || isAutoSyncScreenshotsEnabled else { return }
+        guard isSyncClipboardImagesEnabled else { return }
         guard size > 0, size <= Self.maxImageBytes else {
             appendLog("skipped oversized image (\(size / 1024) KB)")
             return

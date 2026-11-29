@@ -230,6 +230,9 @@ final class AppModel {
             defaults.set(isSyncClipboardImagesEnabled, forKey: Keys.syncClipboardImages)
             ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
+            if !isSyncClipboardImagesEnabled && isAutoSyncScreenshotsEnabled {
+                isAutoSyncScreenshotsEnabled = false
+            }
         }
     }
 
@@ -263,8 +266,13 @@ final class AppModel {
     /// and syncs newly captured screenshots without tapping Copy. Off by default.
     var isAutoSyncScreenshotsEnabled: Bool {
         didSet {
-            defaults.set(isAutoSyncScreenshotsEnabled, forKey: Keys.autoSyncScreenshots)
-            ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+            let enabled = isSyncClipboardImagesEnabled && isAutoSyncScreenshotsEnabled
+            defaults.set(enabled, forKey: Keys.autoSyncScreenshots)
+            if isAutoSyncScreenshotsEnabled != enabled {
+                isAutoSyncScreenshotsEnabled = enabled
+            } else {
+                ble.writeScreenshotSyncEnabled(enabled)
+            }
         }
     }
 
@@ -494,8 +502,10 @@ final class AppModel {
         isClipboardNotifyEnabled = defaults.bool(forKey: Keys.clipboardNotify)
         isLinkNotifyEnabled = defaults.object(forKey: Keys.linkNotify) as? Bool ?? true
         isLinkPreviewsEnabled = defaults.object(forKey: Keys.linkPreviews) as? Bool ?? true
-        isSyncClipboardImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
-        isAutoSyncScreenshotsEnabled = defaults.bool(forKey: Keys.autoSyncScreenshots)
+        let syncImagesEnabled = defaults.object(forKey: Keys.syncClipboardImages) as? Bool ?? true
+        isSyncClipboardImagesEnabled = syncImagesEnabled
+        isAutoSyncScreenshotsEnabled = syncImagesEnabled
+            && defaults.bool(forKey: Keys.autoSyncScreenshots)
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)

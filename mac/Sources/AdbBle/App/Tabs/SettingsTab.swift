@@ -46,7 +46,7 @@ extension MenuBarView {
                     ForEach(model.setup.registry) { record in
                         SettingRow(
                             title: record.name,
-                            subtitle: "\(record.serial) · set up \(record.pairedAt.formatted(.relative(presentation: .named)))"
+                            subtitle: phoneSubtitle(for: record)
                         ) {
                             Menu {
                                 Button("Update app") { model.setup.presentUpdate() }
@@ -80,6 +80,11 @@ extension MenuBarView {
                 }
             }
         }
+    }
+
+    private func phoneSubtitle(for record: SetupDeviceRecord) -> String {
+        let relative = record.pairedAt.formatted(.relative(presentation: .named))
+        return "\(record.identity) · set up \(relative)"
     }
 
     var connectionCategory: some View {
@@ -390,21 +395,23 @@ extension MenuBarView {
                     .controlSize(.small)
                 }
 
-                SettingDivider()
+                if model.isSyncClipboardImagesEnabled {
+                    SettingDivider()
 
-                SettingRow(
-                    title: "Auto-Sync Screenshots",
-                    tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Off by default."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isAutoSyncScreenshotsEnabled },
-                            set: { model.setAutoSyncScreenshots($0) }
+                    SettingRow(
+                        title: "Auto-Sync Screenshots",
+                        tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Requires Sync Clipboard Images."
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { model.isAutoSyncScreenshotsEnabled },
+                                set: { model.setAutoSyncScreenshots($0) }
+                            )
                         )
-                    )
-                    .labelsHidden()
-                    .controlSize(.small)
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
                 }
 
                 SettingDivider()

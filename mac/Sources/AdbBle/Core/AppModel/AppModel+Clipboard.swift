@@ -230,8 +230,9 @@ extension AppModel {
     }
 
     func setAutoSyncScreenshots(_ enabled: Bool) {
-        guard enabled != isAutoSyncScreenshotsEnabled else { return }
-        isAutoSyncScreenshotsEnabled = enabled
-        appendLog("auto-sync phone screenshots: \(enabled ? "on" : "off")")
+        let effectiveValue = enabled && isSyncClipboardImagesEnabled
+        guard effectiveValue != isAutoSyncScreenshotsEnabled else { return }
+        isAutoSyncScreenshotsEnabled = effectiveValue
+        appendLog("auto-sync phone screenshots: \(effectiveValue ? "on" : "off")")
     }
 }

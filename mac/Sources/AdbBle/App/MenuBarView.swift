@@ -64,6 +64,7 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 360)
+        .background(.ultraThinMaterial)
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .onAppear {
             startSwipeMonitor()

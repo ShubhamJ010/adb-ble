@@ -5,8 +5,30 @@ struct AdbDevice: Identifiable, Equatable, Hashable {
     let serial: String
     var model: String?
     var state: String
+    /// Stable hardware identifier read over ADB (`ro.serialno` or `android_id`),
+    /// independent of Wi-Fi IP, wireless port, or USB vs Wi-Fi transport.
+    var hardwareId: String?
 
     var id: String { serial }
+
+    /// Host/serial fallback when no hardware ID has been read over ADB.
+    /// Wireless serials look like `192.168.1.80:40475` whose port changes on
+    /// every ADB restart, so stripping the port collapses port-only changes.
+    static func identity(forSerial serial: String) -> String {
+        guard let colon = serial.lastIndex(of: ":"),
+              Int(serial[serial.index(after: colon)...]) != nil
+        else { return serial }
+        let host = String(serial[..<colon])
+        return host.isEmpty ? serial : host
+    }
+
+    /// Registry key for this phone: hardware ID when available, else host/serial.
+    var identity: String {
+        if let hardwareId, !hardwareId.isEmpty {
+            return hardwareId
+        }
+        return Self.identity(forSerial: serial)
+    }
 
     /// `device` is the only state that accepts installs and shell commands.
     var isReady: Bool { state == "device" }

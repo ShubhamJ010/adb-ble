@@ -89,8 +89,9 @@ public class ClipboardMonitor {
         this.history = history;
         this.clipboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        this.autoSyncScreenshotsEnabled = prefs.getBoolean(KEY_AUTO_SYNC_SCREENSHOTS, false);
         this.syncClipboardImagesEnabled = prefs.getBoolean(KEY_SYNC_CLIPBOARD_IMAGES, true);
+        this.autoSyncScreenshotsEnabled = this.syncClipboardImagesEnabled
+                && prefs.getBoolean(KEY_AUTO_SYNC_SCREENSHOTS, false);
     }
 
     public void setListener(OnClipboardChangeListener listener) {
@@ -226,11 +227,18 @@ public class ClipboardMonitor {
     public void setSyncClipboardImages(boolean enabled) {
         this.syncClipboardImagesEnabled = enabled;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_SYNC_CLIPBOARD_IMAGES, enabled).apply();
+        SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_SYNC_CLIPBOARD_IMAGES, enabled);
+        if (!enabled) {
+            autoSyncScreenshotsEnabled = false;
+            editor.putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, false);
+        }
+        editor.apply();
         Log.i(TAG, "Sync clipboard images set to " + enabled);
+        if (!enabled && isStarted) syncScreenshotObserver();
     }
 
     public synchronized void setAutoSyncScreenshots(boolean enabled) {
+        enabled = enabled && syncClipboardImagesEnabled;
         this.autoSyncScreenshotsEnabled = enabled;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         prefs.edit().putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, enabled).apply();

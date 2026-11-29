@@ -29,6 +29,7 @@ extension AppModel {
             if changed {
                 ble.reportAdbConnectionState(true)
                 appendLog("adb active on \(active.address)")
+                setup.upgradeLegacyRecordIfNeeded(forSerial: active.address)
             }
         } else if isAdbConnected {
             isAdbConnected = false
