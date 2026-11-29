@@ -32,6 +32,21 @@ mkdir -p "$OUT/gen" "$OUT/obj" "$OUT/dex"
   --auto-add-overlay \
   "$OUT/res.zip"
 
+# macOS keeps java/javac stubs on PATH; prefer a real JDK for javac and apksigner.
+for java_home in \
+  "${JAVA_HOME:-}" \
+  /opt/homebrew/opt/openjdk \
+  /usr/local/opt/openjdk \
+  "$(/usr/libexec/java_home 2>/dev/null || true)"; do
+  if [[ -n "$java_home" && -x "$java_home/bin/javac" ]]; then
+    export JAVA_HOME="$java_home"
+    export PATH="$JAVA_HOME/bin:$PATH"
+    break
+  fi
+done
+
+[[ -x "$(command -v javac)" ]] || { echo "error: javac not found (install a JDK)" >&2; exit 1; }
+
 echo "📚 [2/5] unzip Shizuku AARs"
 mkdir -p "$OUT/unpacked_libs"
 for aar in "$LIBS"/*.aar; do
@@ -47,7 +62,7 @@ SOURCES=()
 while IFS= read -r f; do
   SOURCES+=("$f")
 done < <(find "$ANDROID/src/main/java" -name '*.java' | sort)
-javac -cp "$CP" -d "$OUT/obj" \
+javac --release 17 -cp "$CP" -d "$OUT/obj" \
   "$OUT/gen/in/sj010/adbble/R.java" \
   "${SOURCES[@]}"
 
@@ -69,14 +84,24 @@ fi
 (cd "$OUT/dex" && zip -q -u ../base.apk classes*.dex)
 
 echo "✍️  [5/5] align + sign"
-KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
-[[ -f "$KEYSTORE" ]] || {
-  echo "error: debug keystore missing at $KEYSTORE (set KEYSTORE)" >&2
-  exit 1
-}
+if [[ "$CONFIG" == "release" ]]; then
+  # Release builds use the local release key the Mac setup flow pins.
+  KEYSTORE="${KEYSTORE:-$HOME/.android/adbble-release.keystore}"
+  PASSFILE="${PASSFILE:-$HOME/.android/adbble-release.pass}"
+  if [[ ! -f "$KEYSTORE" || ! -f "$PASSFILE" ]]; then
+    echo "   release key missing, creating it (scripts/android-keystore.sh)"
+    "$ROOT/scripts/android-keystore.sh" >/dev/null
+  fi
+  SIGN_ARGS=(--ks "$KEYSTORE" --ks-pass "file:$PASSFILE" --ks-key-alias "${KEY_ALIAS:-adbble}")
+else
+  KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
+  [[ -f "$KEYSTORE" ]] || {
+    echo "error: debug keystore missing at $KEYSTORE (set KEYSTORE)" >&2
+    exit 1
+  }
+  SIGN_ARGS=(--ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASS:-android}")
+fi
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/base.apk" "$OUT/adb-ble.apk"
-"$BUILD_TOOLS/apksigner" sign \
-  --ks "$KEYSTORE" --ks-pass "pass:${KEYSTORE_PASS:-android}" \
-  "$OUT/adb-ble.apk"
+"$BUILD_TOOLS/apksigner" sign "${SIGN_ARGS[@]}" "$OUT/adb-ble.apk"
 
 echo "✅ android: $OUT/adb-ble.apk"

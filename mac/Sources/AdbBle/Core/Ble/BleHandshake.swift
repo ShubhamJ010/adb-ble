@@ -122,6 +122,9 @@ final class BleHandshake: NSObject {
     private static let clipOverflowMarker = Data([0x00])
     /// Automatically connects to phone GATT server when discovered
     var autoGattConnect = false
+    /// Pair token written over ADB at setup. Sent on CB04 before any control
+    /// write so a phone set up by this Mac ignores other machines.
+    var pairToken: Data?
     private var liveSyncTimer: Timer?
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
@@ -620,6 +623,19 @@ final class BleHandshake: NSObject {
 
     // MARK: - ADB (CB04)
 
+    /// Sends the pair token on the current link. Called once per connection and
+    /// again after setup writes a new token to the phone.
+    func writePairToken() {
+        guard let token = pairToken, !token.isEmpty,
+              let char = charControl,
+              let peripheral = activePeripheral,
+              peripheral.state == .connected
+        else { return }
+        var payload = Data([BleProtocol.adbOpPair])
+        payload.append(token)
+        peripheral.writeValue(payload, for: char, type: .withResponse)
+    }
+
     func refreshAdbState() {
         ensureGattConnected { [weak self] result in
             guard let self, case .success = result,
@@ -934,9 +950,9 @@ extension BleHandshake: CBCentralManagerDelegate {
         }
     }
 
-    // TODO(security/multi-device): Pin to a paired peripheral (save peripheral.identifier / picker UI)
-    // and/or verify a shared pairing token in 0xADB0 serviceData or CB04 handshake before connecting.
-    // Currently first-discovered ADB0 peripheral wins, causing a race if 2+ phones run this app nearby.
+    // TODO(multi-device): Setup pairs this Mac to a phone over CB04 0x07, but
+    // discovery still takes the first ADB0 peripheral. Add a picker keyed by
+    // SetupCoordinator.registry before claiming multi-phone links.
     func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
@@ -1102,6 +1118,9 @@ extension BleHandshake: CBPeripheralDelegate {
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
         }
+        // Prove possession of the pair token before the owner sends control
+        // opcodes. Writing with response keeps it ahead of later CB04 writes.
+        writePairToken()
         startKeepalive()
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue

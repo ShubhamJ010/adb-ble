@@ -443,6 +443,7 @@ final class AppModel {
 
     let ble = BleHandshake()
     let adb: AdbRunning = AdbRunner()
+    let setup = SetupCoordinator()
     let defaults = UserDefaults.standard
     static let maxLogLines = 25
 
@@ -606,6 +607,10 @@ final class AppModel {
             self?.sendMediaCommand(cmd)
         }
 
+        ble.pairToken = PairToken.bytes
+        setup.onPairTokenWritten = { [weak self] in
+            self?.ble.writePairToken()
+        }
         ble.prepare()
 
         // Restore persistent log history from ~/Library/Logs/AdbBle/app.log

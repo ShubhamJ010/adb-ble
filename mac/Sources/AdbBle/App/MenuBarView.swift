@@ -35,13 +35,23 @@ struct MenuBarView: View {
     private var activeTab: AppTab { displayedTab }
 
     var body: some View {
-        menuContent
-            .padding(14)
-            .frame(width: 360)
-            .onAppear {
-                startSwipeMonitor()
+        Group {
+            if model.setup.isPresented {
+                SetupFlowView(setup: model.setup)
+                    .transition(.opacity)
+            } else {
+                menuContent
             }
-            .onDisappear { stopSwipeMonitor() }
+        }
+        .padding(14)
+        .frame(width: 360)
+        .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
+        .onAppear {
+            startSwipeMonitor()
+            // First launch, no phone registered: open the wizard.
+            Task { @MainActor in model.setup.startIfNeeded() }
+        }
+        .onDisappear { stopSwipeMonitor() }
     }
 
     private var menuContent: some View {

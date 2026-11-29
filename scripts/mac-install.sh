@@ -15,5 +15,17 @@ rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
 touch "$DEST"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
+
+# Stage the release APK where the setup wizard looks for it.
+APK="$ROOT/build/android/adb-ble.apk"
+SUPPORT="$HOME/Library/Application Support/AdbBle"
+if [[ -f "$APK" ]]; then
+  mkdir -p "$SUPPORT"
+  cp "$APK" "$SUPPORT/adb-ble.apk"
+  echo "✅ apk staged: $SUPPORT/adb-ble.apk"
+else
+  echo "note: no APK at $APK, run 'make android' before adding a phone"
+fi
+
 open "$DEST"
 echo "✅ installed: $DEST"

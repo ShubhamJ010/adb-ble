@@ -6,6 +6,10 @@ protocol AdbRunning {
     func disconnect(_ endpoint: Endpoint) async throws -> String
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
+    func listDevices() async -> [AdbDevice]
+    func installApp(atPath path: String, serial: String) async throws -> String
+    func uninstallApp(_ package: String, serial: String) async throws -> String
+    func shell(_ command: [String], serial: String) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -70,6 +74,25 @@ struct AdbRunner: AdbRunning {
 
     func disconnect(_ endpoint: Endpoint) async throws -> String {
         try await run(["disconnect", endpoint.address])
+    }
+
+    // MARK: - Setup
+
+    func listDevices() async -> [AdbDevice] {
+        guard let output = try? await run(["devices", "-l"], timeout: 5) else { return [] }
+        return AdbDevice.parse(output)
+    }
+
+    func installApp(atPath path: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "install", "-r", "-g", path], timeout: 180)
+    }
+
+    func uninstallApp(_ package: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "uninstall", package], timeout: 60)
+    }
+
+    func shell(_ command: [String], serial: String) async throws -> String {
+        try await run(["-s", serial, "shell"] + command, timeout: 20)
     }
 
     func getConnectedEndpoints() async -> [Endpoint] {

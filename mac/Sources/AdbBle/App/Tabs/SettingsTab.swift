@@ -9,6 +9,7 @@ extension MenuBarView {
     var settingsTab: some View {
         AdaptiveScrollView(maxHeight: settingsMaxHeight) {
             VStack(alignment: .leading, spacing: 16) {
+                phonesCategory
                 connectionCategory
                 alertsCategory
                 notificationAppsCategory
@@ -28,6 +29,49 @@ extension MenuBarView {
 
 
     // MARK: - Settings Categories
+
+    /// Registered phones plus the entry point for adding another one.
+    var phonesCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Phones", icon: "iphone.gen3")
+            SettingCard {
+                if model.setup.registry.isEmpty {
+                    Text("No phone set up yet. The wizard installs the phone app over ADB and pairs it with this Mac.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
+                } else {
+                    ForEach(model.setup.registry) { record in
+                        SettingRow(
+                            title: record.name,
+                            subtitle: "\(record.serial) · set up \(record.pairedAt.formatted(.relative(presentation: .named)))"
+                        ) {
+                            Button("Forget") {
+                                model.setup.forget(record)
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.red.opacity(0.9))
+                        }
+                        SettingDivider()
+                    }
+                }
+
+                SettingRow(
+                    title: "Add another phone",
+                    subtitle: "Needs a phone attached over ADB that is not registered"
+                ) {
+                    Button("Set up") {
+                        model.setup.presentAddPhone()
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                    .frame(width: 64)
+                }
+            }
+        }
+    }
 
     var connectionCategory: some View {
         VStack(alignment: .leading, spacing: 6) {

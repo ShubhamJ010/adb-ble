@@ -1,0 +1,444 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Welcome
+
+struct SetupWelcomeStep: View {
+    let onStart: () -> Void
+    let onSkip: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Spacer(minLength: 0)
+                SetupEmblem(symbol: "sparkles", isActive: true, size: 58)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+
+            Text("Link this Mac to your Android phone.")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.94))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .multilineTextAlignment(.center)
+
+            VStack(spacing: 8) {
+                featureRow("doc.on.clipboard.fill", "Clipboard and images in both directions")
+                featureRow("bell.badge.fill", "Android notifications, calls, and media")
+                featureRow("antenna.radiowaves.left.and.right", "Wireless ADB without touching the phone")
+            }
+
+            SetupNote(
+                text: "The phone needs Wireless debugging on and both devices on the same Wi-Fi.",
+                symbol: "wifi",
+                tint: .accentColor
+            )
+
+            VStack(spacing: 7) {
+                SetupPrimaryButton(title: "Get started", action: onStart)
+                SetupSecondaryButton(title: "Not now", action: onSkip)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func featureRow(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+// MARK: - Connect
+
+struct SetupConnectStep: View {
+    let setup: SetupCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Spacer(minLength: 0)
+                SetupEmblem(
+                    symbol: setup.attachedDevice == nil ? "iphone.gen3" : "iphone.gen3.radiowaves.left.and.right",
+                    tint: setup.attachedDevice == nil ? .secondary : .green,
+                    isActive: setup.attachedDevice == nil && setup.isScanning
+                )
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 7) {
+                SetupInstructionRow(index: 1, text: "On the phone, open Developer options and turn on Wireless debugging.")
+                SetupInstructionRow(index: 2, text: "Keep the phone and this Mac on the same Wi-Fi.")
+                SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
+            }
+
+            Group {
+                if let device = setup.attachedDevice {
+                    SetupDeviceCard(device: device, isRegistered: setup.attachedIsRegistered)
+                } else if let blocked = setup.blockedDevice {
+                    SetupNote(
+                        text: blocked.needsApproval
+                            ? "Approve the debugging prompt on the phone, then check again."
+                            : "The phone is attached but offline. Toggle Wireless debugging and retry.",
+                        symbol: "exclamationmark.triangle.fill",
+                        tint: .orange
+                    )
+                } else {
+                    waitingCard
+                }
+            }
+
+            if setup.attachedIsRegistered && !setup.allowsRegisteredDevice {
+                registeredNote
+            }
+
+            VStack(spacing: 7) {
+                SetupPrimaryButton(
+                    title: "Continue",
+                    isEnabled: setup.canContinueFromConnect,
+                    action: setup.continueToInstall
+                )
+                SetupSecondaryButton(
+                    title: setup.isScanning ? "Rescanning…" : "Check again",
+                    isEnabled: !setup.isScanning,
+                    action: { Task { await setup.refreshDevices() } }
+                )
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var waitingCard: some View {
+        HStack(spacing: 9) {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Waiting for a phone")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.94))
+                Text("Connect the phone once with USB if Wireless debugging is not on yet.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var registeredNote: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SetupNote(
+                text: "This phone is already set up. Attach a different phone to add it, or reconfigure this one.",
+                symbol: "checkmark.circle.fill",
+                tint: .green
+            )
+            Button("Reconfigure this phone anyway") {
+                setup.allowsRegisteredDevice = true
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+            .padding(.leading, 2)
+        }
+    }
+}
+
+// MARK: - Install
+
+struct SetupInstallStep: View {
+    let setup: SetupCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Spacer(minLength: 0)
+                SetupEmblem(
+                    symbol: "shippingbox.fill",
+                    tint: setup.signerMatches == false ? .orange : .accentColor,
+                    isActive: setup.activity.isWorking
+                )
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+
+            SettingCard {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(setup.apkName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        signatureBadge
+                    }
+                    Text(setup.apkURL?.deletingLastPathComponent().path ?? "Release APK not found")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.vertical, 9)
+
+                if let device = setup.attachedDevice {
+                    SettingDivider()
+                    SettingRow(title: "Target", subtitle: device.displayName) {
+                        Image(systemName: "iphone.gen3")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            SetupNote(
+                text: "Only a build signed with this Mac's release key installs. Debug and third-party APKs are rejected before they reach the phone.",
+                symbol: "lock.shield.fill",
+                tint: .green
+            )
+
+            if setup.needsReplace {
+                VStack(alignment: .leading, spacing: 7) {
+                    SetupNote(
+                        text: "A copy signed with another key is installed. Replacing it clears the phone app's own settings.",
+                        symbol: "exclamationmark.triangle.fill",
+                        tint: .orange
+                    )
+                    SetupPrimaryButton(
+                        title: "Replace installed app",
+                        isLoading: setup.activity.isWorking,
+                        isEnabled: setup.attachedDevice != nil
+                    ) {
+                        Task { await setup.replaceInstalledApp() }
+                    }
+                }
+            } else {
+                VStack(spacing: 7) {
+                    SetupPrimaryButton(
+                        title: "Install over ADB",
+                        isLoading: setup.activity.isWorking,
+                        isEnabled: setup.attachedDevice != nil && setup.hasStoredAPK && !setup.activity.isWorking
+                    ) {
+                        Task { await setup.install() }
+                    }
+                    SetupSecondaryButton(title: "Choose another APK…", isEnabled: !setup.activity.isWorking) {
+                        chooseAPK()
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if setup.activity != .idle {
+                SetupActivityLine(activity: setup.activity)
+            }
+
+            if !setup.hasStoredAPK {
+                SetupNote(
+                    text: "No APK found. Run make android, then choose build/android/adb-ble.apk.",
+                    symbol: "doc.badge.plus",
+                    tint: .orange
+                )
+            }
+        }
+    }
+
+    private var signatureBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: setup.signerMatches == true ? "checkmark.shield.fill" : "shield.lefthalf.filled")
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(signatureText)
+                .font(.system(size: 9.5, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(signatureColor)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(signatureColor.opacity(0.12), in: Capsule(style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var signatureText: String {
+        switch setup.signerMatches {
+        case true: return "Release key"
+        case false: return "Wrong key"
+        case nil: return "Unchecked"
+        }
+    }
+
+    private var signatureColor: Color {
+        switch setup.signerMatches {
+        case true: return .green
+        case false: return .orange
+        case nil: return .secondary
+        }
+    }
+
+    private func chooseAPK() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Use APK"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        setup.chooseAPK(url)
+    }
+}
+
+// MARK: - Phone settings
+
+struct SetupPreferencesStep: View {
+    @Bindable var setup: SetupCoordinator
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingCard {
+                SettingRow(
+                    title: "Link this Mac",
+                    subtitle: "The phone accepts control only from this Mac",
+                    tooltip: "Setup writes a per-install token to the phone over ADB. The Mac proves it holds the token before sending control commands over Bluetooth."
+                ) {
+                    resultBadge(setup.pairResult)
+                }
+
+                ForEach(PhoneOption.allCases) { option in
+                    SettingDivider()
+                    SettingRow(
+                        title: option.title,
+                        subtitle: option.detail,
+                        tooltip: option.detail
+                    ) {
+                        HStack(spacing: 5) {
+                            resultBadge(setup.preferenceResults[option] ?? .idle)
+                            Toggle("", isOn: binding(for: option))
+                                .labelsHidden()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            .toggleStyle(.switch)
+
+            SetupNote(
+                text: "These are written over ADB. Turning off a setting restores the phone default.",
+                symbol: "terminal.fill",
+                tint: .secondary
+            )
+
+            SetupPrimaryButton(
+                title: "Apply and finish",
+                isLoading: setup.isApplying,
+                isEnabled: !setup.isApplying
+            ) {
+                Task { await setup.applyPreferences() }
+            }
+
+            SetupActivityLine(activity: setup.activity)
+        }
+    }
+
+    private func binding(for option: PhoneOption) -> Binding<Bool> {
+        Binding(
+            get: { setup.preferences.isEnabled(option) },
+            set: { setup.preferences.set(option, $0) }
+        )
+    }
+
+    @ViewBuilder
+    private func resultBadge(_ activity: SetupCoordinator.Activity) -> some View {
+        switch activity {
+        case .idle:
+            EmptyView()
+        case .working:
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 11, height: 11)
+        case .success:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.green)
+                .symbolReplaceTransition()
+        case .failure:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.orange)
+                .symbolReplaceTransition()
+        }
+    }
+}
+
+// MARK: - Done
+
+struct SetupDoneStep: View {
+    let record: SetupDeviceRecord?
+    let onFinish: () -> Void
+    let onAddAnother: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Spacer(minLength: 0)
+                SetupEmblem(symbol: "checkmark.seal.fill", tint: .green, isActive: true, size: 58)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+
+            VStack(spacing: 3) {
+                Text("\(record?.name ?? "Your phone") is ready")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                if let record {
+                    Text(record.model.isEmpty ? record.serial : record.model)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .multilineTextAlignment(.center)
+
+            VStack(alignment: .leading, spacing: 7) {
+                doneRow("The menu bar shows the link and battery")
+                doneRow("Clipboard and images sync both ways")
+                doneRow("Notifications arrive while the link is live")
+            }
+
+            SetupNote(
+                text: "Manage phones and settings from the Settings tab. The wizard stays available for another phone.",
+                symbol: "gearshape",
+                tint: .secondary
+            )
+
+            VStack(spacing: 7) {
+                SetupPrimaryButton(title: "Done", action: onFinish)
+                SetupSecondaryButton(title: "Set up another phone", action: onAddAnother)
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func doneRow(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.green)
+            Text(text)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+    }
+}

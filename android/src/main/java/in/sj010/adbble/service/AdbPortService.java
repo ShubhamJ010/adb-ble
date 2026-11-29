@@ -70,8 +70,18 @@ public class AdbPortService extends Service {
     private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
+    /** Separate id so switching to the hidden channel posts a new FGS card. */
+    private static final int NOTIF_ID_HIDDEN = 1002;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
+    /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
+    private static final byte ADB_OP_PAIR = 0x07;
+    private static final String KEY_PAIR_TOKEN = "pair_token_v1";
+    private static final String KEY_HIDE_LINK_NOTIFICATION = "hide_link_notification_v1";
+    private static final String EXTRA_PAIR_TOKEN = "pair_token";
+    private static final String EXTRA_HIDE_NOTIFICATION = "hide_notification";
+    private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
+    private static final String CHANNEL_HIDDEN_ID = "adb_link_channel_hidden";
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
@@ -81,6 +91,8 @@ public class AdbPortService extends Service {
     private static AdbPortService sInstance;
 
     private NotificationManager notificationManager;
+    /** Id of the live ongoing card. Setup can move it to the hidden channel. */
+    private int currentNotifId = NOTIF_ID;
     private AdbWifi adbWifi;
     private AdbPortNotifications adbPortNotifications;
     private HandoverNotifications handoverNotifications;
@@ -155,6 +167,8 @@ public class AdbPortService extends Service {
     private volatile boolean stagedMacClipNotified = false;
     private volatile long lastMacClipReceivedAt = 0;
     private volatile boolean isMacConnected = false;
+    /** True once this connection's Mac proved the stored pair token. */
+    private volatile boolean macPaired = false;
     private volatile boolean isMacAdbConnected = false;
     /** Computer name the Mac advertises in its BLE probe; null until first seen. */
     private volatile String macDeviceName = null;
@@ -213,14 +227,16 @@ public class AdbPortService extends Service {
         handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor);
         createSilentNotificationChannel();
         createHandoverChannel();
+        currentNotifId = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_HIDE_LINK_NOTIFICATION, false) ? NOTIF_ID_HIDDEN : NOTIF_ID;
 
         Notification silentNotif = buildSilentNotification();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            startForeground(currentNotifId, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
+            startForeground(currentNotifId, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
         } else {
-            startForeground(NOTIF_ID, silentNotif);
+            startForeground(currentNotifId, silentNotif);
         }
         AdbTileService.requestListeningState(this);
 
@@ -256,6 +272,7 @@ public class AdbPortService extends Service {
             @Override
             public void onConnected(BluetoothDevice device) {
                 isMacConnected = true;
+                macPaired = false;
                 String deviceName = null;
                 try {
                     deviceName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -289,6 +306,7 @@ public class AdbPortService extends Service {
             @Override
             public void onDisconnected(BluetoothDevice device) {
                 isMacConnected = false;
+                macPaired = false;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 if (telemetryMonitor != null) {
@@ -456,6 +474,22 @@ public class AdbPortService extends Service {
             channel.setSound(null, null);
             channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             notificationManager.createNotificationChannel(channel);
+
+            // Setup can move the ongoing card to a MIN channel, which drops the
+            // status bar icon and the shade entry. Importance cannot be lowered
+            // on an existing channel, so hidden mode owns its own channel.
+            NotificationChannel hidden = new NotificationChannel(
+                    CHANNEL_HIDDEN_ID,
+                    "Mac connection (hidden)",
+                    NotificationManager.IMPORTANCE_MIN
+            );
+            hidden.setDescription("Keeps the bridge alive without a visible notification");
+            hidden.setShowBadge(false);
+            hidden.enableLights(false);
+            hidden.enableVibration(false);
+            hidden.setSound(null, null);
+            hidden.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+            notificationManager.createNotificationChannel(hidden);
         }
     }
 
@@ -497,9 +531,11 @@ public class AdbPortService extends Service {
      * UI surfaces deliberately do not drive the BLE backend.
      */
     private Notification buildSilentNotification() {
+        boolean hideLinkNotification = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_HIDE_LINK_NOTIFICATION, false);
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, CHANNEL_ID);
+            builder = new Notification.Builder(this, hideLinkNotification ? CHANNEL_HIDDEN_ID : CHANNEL_ID);
         } else {
             builder = new Notification.Builder(this);
         }
@@ -610,12 +646,24 @@ public class AdbPortService extends Service {
     /**
      * Triggered when the Mac writes an ADB command to GATT CB04:
      * 0x01 = enable/connect, 0x02 = refresh capability/port, 0x03 = disable,
-     * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback.
+     * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback,
+     * 0x06 = keepalive, 0x07 = pair token proof.
      */
-    public void handleAdbCommandFromMac(byte opcode) {
+    public void handleAdbCommandFromMac(byte[] payload) {
+        if (payload == null || payload.length == 0) return;
+        byte opcode = payload[0];
         if (opcode == 0x06) {
             // Keepalive ping: the GATT server already acked it. No work, no thread hop.
             Log.d(TAG, "BLE keepalive ping from Mac");
+            return;
+        }
+        if (opcode == ADB_OP_PAIR) {
+            verifyPairToken(payload);
+            return;
+        }
+        if (!isMacAuthorized()) {
+            Log.w(TAG, "Ignoring CB04 0x" + String.format("%02x", opcode)
+                    + ": this phone is paired to another Mac");
             return;
         }
         if (opcode == 0x04 || opcode == 0x05) {
@@ -660,6 +708,42 @@ public class AdbPortService extends Service {
             // TODO(cleanup): Pass triggerBurst=false; Mac is already GATT-connected when sending 0x01.
             publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true, true);
         });
+    }
+
+    /**
+     * Only the Mac that installed this build knows the pair token. Phones set up
+     * manually have no token and keep the old open behaviour.
+     */
+    private boolean isMacAuthorized() {
+        String token = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getString(KEY_PAIR_TOKEN, null);
+        return token == null || macPaired;
+    }
+
+    private void verifyPairToken(byte[] payload) {
+        String stored = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getString(KEY_PAIR_TOKEN, null);
+        if (stored == null) {
+            Log.w(TAG, "Pair attempt ignored: no token stored on this phone");
+            return;
+        }
+        byte[] expected = hexToBytes(stored);
+        byte[] received = new byte[payload.length - 1];
+        System.arraycopy(payload, 1, received, 0, received.length);
+        macPaired = expected != null && java.security.MessageDigest.isEqual(expected, received);
+        Log.i(TAG, macPaired ? "Mac paired" : "Pair token rejected");
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null || hex.length() % 2 != 0) return null;
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     private void requestShizukuPermissionFlow() {
@@ -812,7 +896,7 @@ public class AdbPortService extends Service {
     /** Reposts the ongoing status notification; the one place that refreshes it. */
     private void refreshSilentNotification() {
         if (notificationManager != null) {
-            notificationManager.notify(NOTIF_ID, buildSilentNotification());
+            notificationManager.notify(currentNotifId, buildSilentNotification());
         }
     }
 
@@ -1051,6 +1135,31 @@ public class AdbPortService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.hasExtra(EXTRA_PAIR_TOKEN)) {
+            String token = intent.getStringExtra(EXTRA_PAIR_TOKEN);
+            if (token != null && token.matches(PAIR_TOKEN_PATTERN)) {
+                getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PAIR_TOKEN, token).apply();
+                macPaired = false;
+                Log.i(TAG, "Pair token stored, waiting for the Mac to prove it over CB04");
+            } else {
+                Log.w(TAG, "Ignoring malformed pair token from ADB");
+            }
+        }
+        if (intent != null && intent.hasExtra(EXTRA_HIDE_NOTIFICATION)) {
+            boolean hide = intent.getBooleanExtra(EXTRA_HIDE_NOTIFICATION, false);
+            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_HIDE_LINK_NOTIFICATION, hide).apply();
+            createSilentNotificationChannel();
+            Notification notif = buildSilentNotification();
+            currentNotifId = hide ? NOTIF_ID_HIDDEN : NOTIF_ID;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(currentNotifId, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(currentNotifId, notif);
+            }
+            Log.i(TAG, "Ongoing link notification " + (hide ? "hidden" : "visible"));
+        }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
             Log.i(TAG, "Restart action received, force stopping and restarting...");
             forceStopAndRestart(this);
@@ -1164,6 +1273,7 @@ public class AdbPortService extends Service {
             case BluetoothAdapter.STATE_OFF:
                 Log.i(TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
                 isMacConnected = false;
+                macPaired = false;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 NotificationForwarder nf = NotificationForwarder.getInstance();

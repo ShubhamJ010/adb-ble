@@ -1,0 +1,495 @@
+import Foundation
+import Observation
+
+// MARK: - Model
+
+/// A phone this Mac has installed onto and paired with.
+struct SetupDeviceRecord: Codable, Identifiable, Equatable, Hashable {
+    let serial: String
+    var name: String
+    var model: String
+    var pairedAt: Date
+
+    var id: String { serial }
+}
+
+/// The wizard pages. Order matters: the rail draws them in this order.
+enum SetupStep: Int, CaseIterable, Identifiable {
+    case welcome
+    case connect
+    case install
+    case preferences
+    case done
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .welcome: return "Set up a phone"
+        case .connect: return "Connect over ADB"
+        case .install: return "Install ADB BLE"
+        case .preferences: return "Phone settings"
+        case .done: return "Ready"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .welcome: return "sparkles"
+        case .connect: return "cable.connector"
+        case .install: return "shippingbox.fill"
+        case .preferences: return "slider.horizontal.3"
+        case .done: return "checkmark.seal.fill"
+        }
+    }
+}
+
+/// One optional phone setting the wizard writes over ADB.
+enum PhoneOption: String, CaseIterable, Identifiable {
+    case hideLinkNotification
+    case suppressCopiedPopup
+    case notificationAccess
+    case batteryWhitelist
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .hideLinkNotification: return "Hide the Mac notification"
+        case .suppressCopiedPopup: return "Silence the copied popup"
+        case .notificationAccess: return "Forward notifications"
+        case .batteryWhitelist: return "Survive battery saver"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .hideLinkNotification:
+            return "Moves the ongoing card out of the status bar and shade. Android may keep a small system chip."
+        case .suppressCopiedPopup:
+            return "Blocks the system copied toast. This also hides other System UI toasts."
+        case .notificationAccess:
+            return "Lets Android send app notifications to this Mac."
+        case .batteryWhitelist:
+            return "Keeps the Bluetooth link alive when the battery is low."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .hideLinkNotification: return "bell.slash.fill"
+        case .suppressCopiedPopup: return "rectangle.slash.fill"
+        case .notificationAccess: return "bell.badge.fill"
+        case .batteryWhitelist: return "battery.75percent"
+        }
+    }
+}
+
+// MARK: - Coordinator
+
+/// Owns the menu bar setup wizard: device discovery over ADB, the pinned APK
+/// install, the phone settings, and the registered phone list.
+@Observable
+final class SetupCoordinator {
+    enum Activity: Equatable {
+        case idle
+        case working(String)
+        case success(String)
+        case failure(String)
+
+        var message: String? {
+            switch self {
+            case .idle: return nil
+            case .working(let text), .success(let text), .failure(let text): return text
+            }
+        }
+
+        var isWorking: Bool {
+            if case .working = self { return true }
+            return false
+        }
+    }
+
+    struct PhonePreferences: Equatable {
+        var hideLinkNotification = true
+        var suppressCopiedPopup = false
+        var notificationAccess = true
+        var batteryWhitelist = true
+
+        func isEnabled(_ option: PhoneOption) -> Bool {
+            switch option {
+            case .hideLinkNotification: return hideLinkNotification
+            case .suppressCopiedPopup: return suppressCopiedPopup
+            case .notificationAccess: return notificationAccess
+            case .batteryWhitelist: return batteryWhitelist
+            }
+        }
+
+        mutating func set(_ option: PhoneOption, _ value: Bool) {
+            switch option {
+            case .hideLinkNotification: hideLinkNotification = value
+            case .suppressCopiedPopup: suppressCopiedPopup = value
+            case .notificationAccess: notificationAccess = value
+            case .batteryWhitelist: batteryWhitelist = value
+            }
+        }
+    }
+
+    // MARK: State
+
+    var step: SetupStep = .welcome
+    var isPresented = false
+    var devices: [AdbDevice] = []
+    var isScanning = false
+    var activity: Activity = .idle
+    var apkPath: String?
+    var signerMatches: Bool?
+    var signerDigest: String?
+    var needsReplace = false
+    var preferences = PhonePreferences()
+    var pairResult: Activity = .idle
+    var preferenceResults: [PhoneOption: Activity] = [:]
+    var isApplying = false
+    var allowsRegisteredDevice = false
+    var lastSetup: SetupDeviceRecord?
+    private(set) var registry: [SetupDeviceRecord] = []
+    /// Fired after the pair token reaches the phone, so the live BLE link can
+    /// prove it without waiting for a reconnect.
+    var onPairTokenWritten: (() -> Void)?
+
+    private let adb: AdbRunning
+    private let defaults: UserDefaults
+    private var scanTask: Task<Void, Never>?
+
+    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
+        self.adb = adb
+        self.defaults = defaults
+        self.apkPath = Self.resolveAPKPath()
+        if let data = defaults.data(forKey: SetupConfig.devicesKey),
+           let decoded = try? JSONDecoder().decode([SetupDeviceRecord].self, from: data) {
+            self.registry = decoded
+        }
+    }
+
+    // MARK: Derived state
+
+    /// The first phone that accepts adb commands.
+    var attachedDevice: AdbDevice? {
+        devices.first(where: \.isReady)
+    }
+
+    /// A phone that is attached but waiting for the debugging prompt.
+    var blockedDevice: AdbDevice? {
+        devices.first { $0.needsApproval || $0.isOffline }
+    }
+
+    var attachedIsRegistered: Bool {
+        guard let serial = attachedDevice?.serial else { return false }
+        return registry.contains { $0.serial == serial }
+    }
+
+    var canContinueFromConnect: Bool {
+        attachedDevice != nil && (!attachedIsRegistered || allowsRegisteredDevice)
+    }
+
+    var apkURL: URL? {
+        apkPath.map { URL(fileURLWithPath: $0) }
+    }
+
+    var apkName: String {
+        apkURL?.lastPathComponent ?? "adb-ble.apk"
+    }
+
+    var hasStoredAPK: Bool {
+        guard let apkPath else { return false }
+        return FileManager.default.fileExists(atPath: apkPath)
+    }
+
+    // MARK: Presentation
+
+    /// Shows the wizard on first launch, before any phone is registered.
+    func startIfNeeded() {
+        guard !CommandLine.arguments.contains("--snapshot") else { return }
+        guard registry.isEmpty, !isPresented else { return }
+        isPresented = true
+        beginScan()
+    }
+
+    func present() {
+        resetFlow()
+        isPresented = true
+    }
+
+    /// Entry point from Settings: add a phone that is not registered yet.
+    func presentAddPhone() {
+        resetFlow()
+        allowsRegisteredDevice = false
+        step = .connect
+        isPresented = true
+        beginScan()
+    }
+
+    func dismiss() {
+        scanTask?.cancel()
+        scanTask = nil
+        isScanning = false
+        isPresented = false
+        activity = .idle
+    }
+
+    func finish() {
+        dismiss()
+        step = .welcome
+    }
+
+    func back() {
+        guard !activity.isWorking, !isApplying else { return }
+        guard let previous = SetupStep(rawValue: step.rawValue - 1) else { return }
+        activity = .idle
+        step = previous
+        if previous == .connect {
+            beginScan()
+        }
+    }
+
+    func goToConnect() {
+        step = .connect
+        activity = .idle
+        beginScan()
+    }
+
+    func continueToInstall() {
+        guard canContinueFromConnect else { return }
+        activity = .idle
+        step = .install
+    }
+
+    private func resetFlow() {
+        step = .welcome
+        activity = .idle
+        needsReplace = false
+        signerMatches = nil
+        signerDigest = nil
+        pairResult = .idle
+        preferenceResults = [:]
+        isApplying = false
+        allowsRegisteredDevice = false
+        lastSetup = nil
+        apkPath = Self.resolveAPKPath()
+    }
+
+    // MARK: Device discovery
+
+    /// Polls `adb devices` while the connect page is open. Stops on page change
+    /// or dismiss so the popover never polls in the background.
+    func beginScan() {
+        scanTask?.cancel()
+        isScanning = true
+        scanTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isPresented, self.step == .connect else { break }
+                self.devices = await self.adb.listDevices()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            self?.isScanning = false
+        }
+    }
+
+    @MainActor
+    func refreshDevices() async {
+        devices = await adb.listDevices()
+    }
+
+    // MARK: APK
+
+    func chooseAPK(_ url: URL) {
+        guard url.pathExtension.lowercased() == "apk" else { return }
+        apkPath = url.path
+        signerMatches = nil
+        signerDigest = nil
+        needsReplace = false
+        activity = .idle
+    }
+
+    static func resolveAPKPath() -> String? {
+        var candidates: [String] = []
+        if let override = ProcessInfo.processInfo.environment["ADBBLE_APK"] {
+            candidates.append(override)
+        }
+        candidates.append(SetupConfig.installedAPKPath)
+        candidates.append(FileManager.default.currentDirectoryPath + "/build/android/adb-ble.apk")
+        if let bundle = Bundle.main.resourceURL?.path {
+            candidates.append(bundle + "/adb-ble.apk")
+        }
+        return candidates.first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    // MARK: Install
+
+    /// Verifies the pinned signature, installs over ADB, then starts the daemon.
+    @MainActor
+    func install() async {
+        guard !activity.isWorking else { return }
+        guard let device = attachedDevice else {
+            activity = .failure("No phone is attached over ADB.")
+            return
+        }
+        guard let apkURL else {
+            activity = .failure("The release APK was not found. Build it with make android.")
+            return
+        }
+
+        activity = .working("Checking the APK signature…")
+        do {
+            let digest = try await ApkSigner.certificateDigest(apkURL: apkURL)
+            signerDigest = digest
+            signerMatches = digest == SetupConfig.releaseSignerSHA256
+        } catch {
+            signerMatches = false
+            activity = .failure(error.localizedDescription)
+            return
+        }
+
+        guard signerMatches == true else {
+            activity = .failure("This APK is signed by a different key. Build it with make android.")
+            return
+        }
+
+        activity = .working("Installing on \(device.displayName)…")
+        do {
+            _ = try await adb.installApp(atPath: apkURL.path, serial: device.serial)
+        } catch {
+            let message = error.localizedDescription
+            needsReplace = message.localizedCaseInsensitiveContains("UPDATE_INCOMPATIBLE")
+            activity = .failure(
+                needsReplace
+                    ? "A copy signed with another key is already installed. Replace it to continue."
+                    : message
+            )
+            return
+        }
+
+        needsReplace = false
+        activity = .working("Starting the phone service…")
+        _ = try? await adb.shell(
+            ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],
+            serial: device.serial
+        )
+        activity = .success("Installed on \(device.displayName).")
+        step = .preferences
+    }
+
+    /// Uninstalls the phone app so the pinned build can replace a debug build.
+    /// This erases the phone app's own settings.
+    @MainActor
+    func replaceInstalledApp() async {
+        guard !activity.isWorking, let device = attachedDevice else { return }
+        activity = .working("Removing the old app…")
+        _ = try? await adb.uninstallApp(SetupConfig.package, serial: device.serial)
+        needsReplace = false
+        await install()
+    }
+
+    // MARK: Pairing and phone settings
+
+    /// Writes the pair token, applies the chosen phone settings, then records
+    /// the phone as set up.
+    @MainActor
+    func applyPreferences() async {
+        guard !isApplying, let device = attachedDevice else { return }
+        isApplying = true
+        defer { isApplying = false }
+
+        pairResult = .working("Linking…")
+        do {
+            _ = try await adb.shell(pairTokenCommand, serial: device.serial)
+            pairResult = .success("Linked")
+            onPairTokenWritten?()
+        } catch {
+            pairResult = .failure(error.localizedDescription)
+            activity = .failure("This Mac could not link to the phone. Check the ADB connection and retry.")
+            return
+        }
+
+        for option in PhoneOption.allCases {
+            guard preferences.isEnabled(option) else {
+                preferenceResults[option] = .idle
+                continue
+            }
+            preferenceResults[option] = .working("Applying…")
+            do {
+                _ = try await adb.shell(command(for: option, enabled: true), serial: device.serial)
+                preferenceResults[option] = .success("Applied")
+            } catch {
+                preferenceResults[option] = .failure(error.localizedDescription)
+            }
+        }
+
+        register(device)
+        let anyFailure = preferenceResults.values.contains { result in
+            if case .failure = result { return true }
+            return false
+        }
+        activity = anyFailure
+            ? .failure("Some settings did not apply. You can retry from Settings.")
+            : .success("Phone is ready.")
+        step = .done
+    }
+
+    private var pairTokenCommand: [String] {
+        [
+            "am", "start-foreground-service",
+            "-n", SetupConfig.serviceComponent,
+            "--es", "pair_token", PairToken.value,
+        ]
+    }
+
+    private func command(for option: PhoneOption, enabled: Bool) -> [String] {
+        switch option {
+        case .hideLinkNotification:
+            return [
+                "am", "start-foreground-service",
+                "-n", SetupConfig.serviceComponent,
+                "--ez", "hide_notification", enabled ? "true" : "false",
+            ]
+        case .suppressCopiedPopup:
+            return ["appops", "set", SetupConfig.systemUI, "TOAST_WINDOW", enabled ? "deny" : "default"]
+        case .notificationAccess:
+            return [
+                "cmd", "notification",
+                enabled ? "allow_listener" : "disallow_listener",
+                SetupConfig.notifListener,
+            ]
+        case .batteryWhitelist:
+            return [
+                "cmd", "deviceidle", "whitelist",
+                (enabled ? "+" : "-") + SetupConfig.package,
+            ]
+        }
+    }
+
+    // MARK: Registry
+
+    func forget(_ record: SetupDeviceRecord) {
+        registry.removeAll { $0.serial == record.serial }
+        saveRegistry()
+    }
+
+    private func register(_ device: AdbDevice) {
+        let record = SetupDeviceRecord(
+            serial: device.serial,
+            name: device.displayName,
+            model: device.model ?? "",
+            pairedAt: Date()
+        )
+        registry.removeAll { $0.serial == record.serial }
+        registry.insert(record, at: 0)
+        lastSetup = record
+        saveRegistry()
+    }
+
+    private func saveRegistry() {
+        guard let data = try? JSONEncoder().encode(registry) else { return }
+        defaults.set(data, forKey: SetupConfig.devicesKey)
+    }
+}

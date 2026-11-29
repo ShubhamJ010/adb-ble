@@ -1,0 +1,104 @@
+import SwiftUI
+
+/// Onboarding shell inside the menu bar popover. The wizard replaces the tab
+/// content while it is presented, so the popover has one focus at a time.
+struct SetupFlowView: View {
+    @Bindable var setup: SetupCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            SetupStepRail(step: setup.step)
+            AdaptiveScrollView(maxHeight: 372) {
+                stepContent
+                    .id(setup.step)
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity.combined(with: .offset(y: reduceMotion ? 0 : 8)),
+                            removal: .opacity
+                        )
+                    )
+            }
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: setup.step)
+        }
+        .onDisappear {
+            setup.dismiss()
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(setup.step.title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.96))
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if setup.step != .welcome {
+                Button {
+                    setup.back()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(setup.activity.isWorking || setup.isApplying)
+                .help("Back")
+                .accessibilityLabel("Back")
+            }
+            Button {
+                setup.finish()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 24, height: 24)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Close setup")
+            .accessibilityLabel("Close setup")
+        }
+    }
+
+    private var subtitle: String {
+        switch setup.step {
+        case .welcome: return "One phone, one minute"
+        case .connect: return setup.isScanning ? "Looking for a phone…" : "Wireless debugging must be on"
+        case .install: return "Pinned build, installed over ADB"
+        case .preferences: return "Written over ADB"
+        case .done: return "Link is live"
+        }
+    }
+
+    @ViewBuilder
+    private var stepContent: some View {
+        switch setup.step {
+        case .welcome:
+            SetupWelcomeStep(
+                onStart: { setup.goToConnect() },
+                onSkip: { setup.dismiss() }
+            )
+        case .connect:
+            SetupConnectStep(setup: setup)
+        case .install:
+            SetupInstallStep(setup: setup)
+        case .preferences:
+            SetupPreferencesStep(setup: setup)
+        case .done:
+            SetupDoneStep(
+                record: setup.lastSetup,
+                onFinish: { setup.finish() },
+                onAddAnother: { setup.presentAddPhone() }
+            )
+        }
+    }
+}

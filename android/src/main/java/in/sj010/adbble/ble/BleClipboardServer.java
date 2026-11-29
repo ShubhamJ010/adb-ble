@@ -56,7 +56,7 @@ public class BleClipboardServer {
     private OnClipReceivedListener clipReceivedListener;
 
     public interface OnAdbCommandListener {
-        void onAdbCommand(byte opcode);
+        void onAdbCommand(byte[] payload);
     }
     private OnAdbCommandListener adbCommandListener;
 
@@ -671,7 +671,7 @@ public class BleClipboardServer {
                 if (value != null && value.length > 0 && adbCommandListener != null) {
                     Log.i(TAG, "ADB command 0x" + String.format("%02x", value[0])
                             + " received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
-                    adbCommandListener.onAdbCommand(value[0]);
+                    adbCommandListener.onAdbCommand(value);
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
