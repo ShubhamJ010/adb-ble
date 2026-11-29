@@ -13,7 +13,7 @@ public class ClipboardHistory {
     public static final int DEFAULT_MAX_ITEMS = 10;
     public static final int MIN_ITEMS = 5;
     public static final int MAX_ITEMS_CAP = 50;
-    public static final int MAX_ITEM_BYTES = 2000;
+    public static final int MAX_ITEM_BYTES = 16384;
     public static final int MAX_ITEM_LENGTH = MAX_ITEM_BYTES;
     /** ASCII Record Separator — unambiguous delimiter that never appears in clipboard text. */
     public static final String ENTRY_DELIMITER = "\u001E";
