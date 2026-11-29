@@ -434,6 +434,14 @@ struct SetupPreferencesStep: View {
             }
             .toggleStyle(.switch)
 
+            if setup.skippingInstall {
+                SetupNote(
+                    text: "Using the app already on the phone. Update or re-set up later if pairing or settings do not stick.",
+                    symbol: "shippingbox",
+                    tint: .orange
+                )
+            }
+
             SetupNote(
                 text: "These are written over ADB. Only the options you leave on are sent to the phone.",
                 symbol: "terminal.fill",
