@@ -11,9 +11,6 @@ enum SetupConfig {
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
     static let systemUI = "com.android.systemui"
 
-    /// Where the installed app keeps the APK for the next setup run.
-    static let installedAPKPath = NSHomeDirectory() + "/Library/Application Support/AdbBle/adb-ble.apk"
-
     // MARK: - Persistence keys
 
     static let devicesKey = "setupDevices"

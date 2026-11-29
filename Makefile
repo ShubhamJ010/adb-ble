@@ -1,14 +1,15 @@
-# ADB BLE — monorepo entry points.
-#   make android   build debug APK      -> build/android/adb-ble.apk
-#   make mac       build menubar .app   -> build/mac/AdbBle.app
+# ADB BLE entry points. The Mac app is the product; it carries the signed
+# release APK inside its bundle.
+#   make           build menubar .app   -> build/mac/AdbBle.app
 #   make install   build + install mac  -> /Applications/AdbBle.app
+#   make android   rebuild the release APK the Mac app bundles
 #   make cert      create local "AdbBle Signing" cert in login keychain
 #   make android-cert  create local Android release signing key
 #   make clean     remove all build output
 
 .PHONY: all android android-cert mac install cert clean
 
-all: android mac
+all: mac
 
 android:
 	@./scripts/android-build.sh

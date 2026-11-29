@@ -16,6 +16,43 @@ if [[ -n "$SDK_VERSION" ]]; then
   BUILD_FLAGS+=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION")
 fi
 
+# apksigner needs a real JDK; macOS ships a java stub on PATH.
+for java_home in \
+  "${JAVA_HOME:-}" \
+  /opt/homebrew/opt/openjdk \
+  /usr/local/opt/openjdk \
+  "$(/usr/libexec/java_home 2>/dev/null || true)"; do
+  if [[ -n "$java_home" && -x "$java_home/bin/java" ]]; then
+    export PATH="$java_home/bin:$PATH"
+    break
+  fi
+done
+
+resolve_apksigner() {
+  if [[ -n "${APKSIGNER:-}" ]]; then
+    echo "$APKSIGNER"
+    return
+  fi
+  local roots=(
+    "${ANDROID_HOME:-}"
+    "${ANDROID_SDK_ROOT:-}"
+    "$HOME/Library/Android/sdk"
+    /opt/homebrew/share/android-commandlinetools
+    /usr/local/share/android-commandlinetools
+  )
+  local root version
+  for root in "${roots[@]}"; do
+    [[ -n "$root" && -d "$root/build-tools" ]] || continue
+    while IFS= read -r version; do
+      if [[ -x "$root/build-tools/$version/apksigner" ]]; then
+        echo "$root/build-tools/$version/apksigner"
+        return
+      fi
+    done < <(ls -1 "$root/build-tools" | sort -Vr)
+  done
+  command -v apksigner 2>/dev/null || true
+}
+
 echo "🏗️  [1/3] swift build ($CONFIG)"
 swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}"
 
@@ -45,6 +82,30 @@ if [[ -d "$ICON_SRC" ]] && xcrun --find actool >/dev/null 2>&1; then
 elif [[ -f "$ROOT/mac/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
+
+# The release APK ships inside the bundle, so the app signature covers it.
+# Refuse any APK whose signer is not the pinned release key.
+APK_SRC="$ROOT/build/android/adb-ble.apk"
+[[ -f "$APK_SRC" ]] || {
+  echo "error: release APK missing at $APK_SRC" >&2
+  echo "       run 'make android' to build it, then 'make install'" >&2
+  exit 1
+}
+PINNED="$(sed -n 's/.*releaseSignerSHA256 = "\([0-9a-f]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift")"
+[[ -n "$PINNED" ]] || { echo "error: pinned signer digest not found in SetupConfig.swift" >&2; exit 1; }
+SIGNER_TOOL="$(resolve_apksigner)"
+[[ -n "$SIGNER_TOOL" ]] || { echo "error: apksigner not found; install Android build-tools or set APKSIGNER" >&2; exit 1; }
+APK_SIGNER="$("$SIGNER_TOOL" verify --print-certs "$APK_SRC" 2>/dev/null \
+  | sed -n 's/.*certificate SHA-256 digest: *//p' \
+  | head -n 1 | tr -d ': ' | tr 'A-F' 'a-f')"
+if [[ "$APK_SIGNER" != "$PINNED" ]]; then
+  echo "error: APK signer mismatch" >&2
+  echo "       expected $PINNED" >&2
+  echo "       got      ${APK_SIGNER:-none}" >&2
+  exit 1
+fi
+cp "$APK_SRC" "$APP/Contents/Resources/adb-ble.apk"
+echo "   apk bundled: release signer ${PINNED:0:12}…"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 resolve_sign_identity() {

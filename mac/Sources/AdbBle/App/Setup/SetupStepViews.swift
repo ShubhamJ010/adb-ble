@@ -248,7 +248,7 @@ struct SetupInstallStep: View {
 
             if !setup.hasStoredAPK {
                 SetupNote(
-                    text: "No APK found. Run make android, then choose build/android/adb-ble.apk.",
+                    text: "No APK is bundled with this build. Run make android, then make install.",
                     symbol: "doc.badge.plus",
                     tint: .orange
                 )

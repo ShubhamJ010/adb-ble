@@ -316,11 +316,11 @@ final class SetupCoordinator {
         if let override = ProcessInfo.processInfo.environment["ADBBLE_APK"] {
             candidates.append(override)
         }
-        candidates.append(SetupConfig.installedAPKPath)
-        candidates.append(FileManager.default.currentDirectoryPath + "/build/android/adb-ble.apk")
+        // The signed release APK ships inside the app bundle.
         if let bundle = Bundle.main.resourceURL?.path {
             candidates.append(bundle + "/adb-ble.apk")
         }
+        candidates.append(FileManager.default.currentDirectoryPath + "/build/android/adb-ble.apk")
         return candidates.first { FileManager.default.fileExists(atPath: $0) }
     }
 
