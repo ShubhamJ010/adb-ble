@@ -612,6 +612,7 @@ final class AppModel {
             self?.ble.writePairToken()
         }
         setup.endpointProvider = { [weak self] in self?.endpoint }
+        setup.adbReadyProvider = { [weak self] in self?.isAdbConnected ?? false }
         ble.prepare()
 
         // Restore persistent log history from ~/Library/Logs/AdbBle/app.log

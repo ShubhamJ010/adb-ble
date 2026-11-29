@@ -266,13 +266,6 @@ struct SetupInstallStep: View {
                     SetupSecondaryButton(title: "Choose another APK…", isEnabled: !setup.activity.isWorking) {
                         chooseAPK()
                     }
-                    Button("Already installed? Skip to phone settings") {
-                        setup.skipInstallation()
-                    }
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .disabled(setup.activity.isWorking)
                 }
                 .padding(.top, 2)
             }
@@ -304,6 +297,14 @@ struct SetupInstallStep: View {
         .padding(.vertical, 3)
         .background(signatureColor.opacity(0.12), in: Capsule(style: .continuous))
         .accessibilityElement(children: .combine)
+        .help(signatureHelp)
+    }
+
+    private var signatureHelp: String {
+        guard let digest = setup.signerDigest else {
+            return "The signer is checked the first time you install."
+        }
+        return "SHA-256 \(digest.prefix(16))…"
     }
 
     private var signatureText: String {
@@ -361,6 +362,7 @@ struct SetupPreferencesStep: View {
                             Toggle("", isOn: binding(for: option))
                                 .labelsHidden()
                                 .controlSize(.small)
+                                .disabled(setup.isApplying)
                         }
                     }
                 }
@@ -376,9 +378,17 @@ struct SetupPreferencesStep: View {
             SetupPrimaryButton(
                 title: "Apply and finish",
                 isLoading: setup.isApplying,
-                isEnabled: !setup.isApplying
+                isEnabled: !setup.isApplying && setup.attachedDevice != nil
             ) {
                 Task { await setup.applyPreferences() }
+            }
+
+            if setup.attachedDevice == nil {
+                SetupNote(
+                    text: "The phone disconnected. Reconnect it over ADB before applying.",
+                    symbol: "cable.connector.slash",
+                    tint: .orange
+                )
             }
 
             SetupActivityLine(activity: setup.activity)
@@ -419,6 +429,7 @@ struct SetupPreferencesStep: View {
 
 struct SetupDoneStep: View {
     let record: SetupDeviceRecord?
+    let activity: SetupCoordinator.Activity
     let onFinish: () -> Void
     let onAddAnother: () -> Void
 
@@ -449,6 +460,11 @@ struct SetupDoneStep: View {
                 doneRow("The menu bar shows the link and battery")
                 doneRow("Clipboard and images sync both ways")
                 doneRow("Notifications arrive while the link is live")
+            }
+
+            // A phone can register while one setting still failed. Do not hide that.
+            if case .failure = activity {
+                SetupActivityLine(activity: activity)
             }
 
             SetupNote(

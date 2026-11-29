@@ -75,14 +75,6 @@ enum PhoneOption: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .hideLinkNotification: return "bell.slash.fill"
-        case .suppressCopiedPopup: return "rectangle.slash.fill"
-        case .notificationAccess: return "bell.badge.fill"
-        case .batteryWhitelist: return "battery.75percent"
-        }
-    }
 }
 
 // MARK: - Coordinator
@@ -141,7 +133,7 @@ final class SetupCoordinator {
     var isPresented = false
     var devices: [AdbDevice] = []
     var isScanning = false
-    var isChecking = false
+    private(set) var isChecking = false
     var activity: Activity = .idle
     var apkPath: String?
     var signerMatches: Bool?
@@ -160,11 +152,15 @@ final class SetupCoordinator {
     /// Endpoint the app already resolved over Bluetooth. Used to recover a
     /// device that the adb server forgot.
     var endpointProvider: (() -> Endpoint?)?
+    /// True while the app itself believes wireless ADB is connected.
+    var adbReadyProvider: (() -> Bool)?
 
     private let adb: AdbRunning
     private let defaults: UserDefaults
     private var scanTask: Task<Void, Never>?
-    private var lastConnectAttempt: Date?
+    /// One recovery connect per scan session. `AdbRunner.connect` restarts the
+    /// adb server on failure, so retrying it every poll would fight the app.
+    private var didRecoverADB = false
 
     init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
         self.adb = adb
@@ -212,16 +208,12 @@ final class SetupCoordinator {
 
     // MARK: Presentation
 
-    /// Shows the wizard on first launch, before any phone is registered.
+    /// Shows the wizard on first launch, before any phone is registered and
+    /// before the user has closed it once.
     func startIfNeeded() {
         guard !CommandLine.arguments.contains("--snapshot") else { return }
         guard registry.isEmpty, !isPresented else { return }
-        isPresented = true
-        beginScan()
-    }
-
-    func present() {
-        resetFlow()
+        guard !defaults.bool(forKey: SetupConfig.onboardingDismissedKey) else { return }
         isPresented = true
     }
 
@@ -231,15 +223,32 @@ final class SetupCoordinator {
         allowsRegisteredDevice = false
         step = .connect
         isPresented = true
+        defaults.set(false, forKey: SetupConfig.onboardingDismissedKey)
         beginScan()
     }
 
     func dismiss() {
+        pauseScan()
+        isPresented = false
+        if registry.isEmpty {
+            defaults.set(true, forKey: SetupConfig.onboardingDismissedKey)
+        }
+        if !activity.isWorking {
+            activity = .idle
+        }
+    }
+
+    /// Stops polling without losing the page. The popover calls this when it
+    /// closes, so reopening resumes where the user left off.
+    func pauseScan() {
         scanTask?.cancel()
         scanTask = nil
         isScanning = false
-        isPresented = false
-        activity = .idle
+    }
+
+    func resumeScanIfNeeded() {
+        guard isPresented, step == .connect, scanTask == nil else { return }
+        beginScan()
     }
 
     func finish() {
@@ -254,6 +263,8 @@ final class SetupCoordinator {
         step = previous
         if previous == .connect {
             beginScan()
+        } else {
+            pauseScan()
         }
     }
 
@@ -289,6 +300,7 @@ final class SetupCoordinator {
     /// or dismiss so the popover never polls in the background.
     func beginScan() {
         scanTask?.cancel()
+        didRecoverADB = false
         isScanning = true
         scanTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -296,7 +308,11 @@ final class SetupCoordinator {
                 await self.refreshDevices()
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
-            self?.isScanning = false
+            // A newer scan may already be running; only the cancelled task's
+            // own tail is allowed to report idle.
+            if !Task.isCancelled {
+                self?.isScanning = false
+            }
         }
     }
 
@@ -310,12 +326,18 @@ final class SetupCoordinator {
 
         var found = await adb.listDevices()
         if found.isEmpty,
+           !didRecoverADB,
+           adbReadyProvider?() == true,
            let endpoint = endpointProvider?(),
-           endpoint.isUsable,
-           lastConnectAttempt.map({ Date().timeIntervalSince($0) > 8 }) ?? true {
-            lastConnectAttempt = Date()
+           endpoint.isUsable {
+            // The app thinks ADB is up but the server has no device: reconnect
+            // once. Without that guard a stale endpoint restarts adb forever.
+            didRecoverADB = true
             _ = try? await adb.connect(to: endpoint)
             found = await adb.listDevices()
+        }
+        if !found.isEmpty {
+            didRecoverADB = false
         }
         devices = found
     }
@@ -355,7 +377,7 @@ final class SetupCoordinator {
             return
         }
         guard let apkURL else {
-            activity = .failure("The release APK was not found. Build it with make android.")
+            activity = .failure("The release APK was not found. Run make android, then make install.")
             return
         }
 
@@ -371,7 +393,7 @@ final class SetupCoordinator {
         }
 
         guard signerMatches == true else {
-            activity = .failure("This APK is signed by a different key. Build it with make android.")
+            activity = .failure("This APK is signed by a different key. Rebuild it with the pinned release key: make android, then make install.")
             return
         }
 
@@ -399,13 +421,6 @@ final class SetupCoordinator {
         step = .preferences
     }
 
-    /// Leaves the installed phone app alone and moves on to pairing and settings.
-    func skipInstallation() {
-        activity = .idle
-        needsReplace = false
-        step = .preferences
-    }
-
     /// Uninstalls the phone app so the pinned build can replace a debug build.
     /// This erases the phone app's own settings.
     @MainActor
@@ -414,6 +429,8 @@ final class SetupCoordinator {
         activity = .working("Removing the old app…")
         _ = try? await adb.uninstallApp(SetupConfig.package, serial: device.serial)
         needsReplace = false
+        // `install` refuses to start while it thinks another install is running.
+        activity = .idle
         await install()
     }
 
@@ -423,7 +440,11 @@ final class SetupCoordinator {
     /// the phone as set up.
     @MainActor
     func applyPreferences() async {
-        guard !isApplying, let device = attachedDevice else { return }
+        guard !isApplying else { return }
+        guard let device = attachedDevice else {
+            activity = .failure("No phone is attached over ADB.")
+            return
+        }
         isApplying = true
         defer { isApplying = false }
 

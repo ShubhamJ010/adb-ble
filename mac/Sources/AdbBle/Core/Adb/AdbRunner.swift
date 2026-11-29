@@ -79,7 +79,9 @@ struct AdbRunner: AdbRunning {
     // MARK: - Setup
 
     func listDevices() async -> [AdbDevice] {
-        guard let output = try? await run(["devices", "-l"], timeout: 5) else { return [] }
+        // The first call can start the adb daemon; give it room before the
+        // wizard treats an empty list as no phone.
+        guard let output = try? await run(["devices", "-l"], timeout: 8) else { return [] }
         return AdbDevice.parse(output)
     }
 

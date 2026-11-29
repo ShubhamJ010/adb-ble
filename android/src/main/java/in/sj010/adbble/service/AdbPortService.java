@@ -1152,6 +1152,8 @@ public class AdbPortService extends Service {
                     .putBoolean(KEY_HIDE_LINK_NOTIFICATION, hide).apply();
             createSilentNotificationChannel();
             Notification notif = buildSilentNotification();
+            // Dropping the old card keeps one visible entry after the switch.
+            notificationManager.cancel(hide ? NOTIF_ID : NOTIF_ID_HIDDEN);
             currentNotifId = hide ? NOTIF_ID_HIDDEN : NOTIF_ID;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(currentNotifId, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);

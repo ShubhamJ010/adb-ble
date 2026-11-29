@@ -15,7 +15,7 @@ struct AdbDevice: Identifiable, Equatable, Hashable {
 
     /// `SM_G973F` becomes `SM G973F` for the setup card.
     var displayName: String {
-        let raw = model?.trimmingCharacters(in: .whitespaces) ?? ""
+        let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !raw.isEmpty else { return serial }
         return raw.replacingOccurrences(of: "_", with: " ")
     }
@@ -23,7 +23,7 @@ struct AdbDevice: Identifiable, Equatable, Hashable {
     /// Parses the plain `adb devices -l` text output.
     static func parse(_ output: String) -> [AdbDevice] {
         output.components(separatedBy: .newlines).compactMap { line in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
                   !trimmed.hasPrefix("List of devices"),
                   !trimmed.hasPrefix("*")

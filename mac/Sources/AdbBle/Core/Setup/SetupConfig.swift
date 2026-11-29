@@ -15,6 +15,8 @@ enum SetupConfig {
 
     static let devicesKey = "setupDevices"
     static let pairTokenKey = "phonePairToken"
+    /// Set when the user closes the wizard without setting up a phone.
+    static let onboardingDismissedKey = "setupOnboardingDismissed"
 
     /// Hex token length in characters. Eight bytes keeps the CB04 pair write
     /// inside the default ATT MTU.

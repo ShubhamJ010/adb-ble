@@ -34,6 +34,11 @@ struct MenuBarView: View {
 
     private var activeTab: AppTab { displayedTab }
 
+    /// Keep the wizard inside the display, leaving room for the header and rail.
+    private var setupContentHeight: CGFloat {
+        min(372, max(220, (screenHeight ?? 900) - 260))
+    }
+
     var body: some View {
         Group {
             if model.setup.isPresented {
@@ -48,7 +53,8 @@ struct MenuBarView: View {
                         phoneName: model.deviceName
                     ),
                     onEnableADB: { model.enableAdb() },
-                    onReconnectLink: { model.forceReconnectSmartLink() }
+                    onReconnectLink: { model.forceReconnectSmartLink() },
+                    maxContentHeight: setupContentHeight
                 )
                 .transition(.opacity)
             } else {
@@ -60,8 +66,10 @@ struct MenuBarView: View {
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .onAppear {
             startSwipeMonitor()
-            // First launch, no phone registered: open the wizard.
-            Task { @MainActor in model.setup.startIfNeeded() }
+            Task { @MainActor in
+                model.setup.startIfNeeded()
+                model.setup.resumeScanIfNeeded()
+            }
         }
         .onDisappear { stopSwipeMonitor() }
     }

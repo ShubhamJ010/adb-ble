@@ -7,13 +7,15 @@ struct SetupFlowView: View {
     let link: SetupLinkStatus
     let onEnableADB: () -> Void
     let onReconnectLink: () -> Void
+    /// Height budget left after the header and step rail on this display.
+    var maxContentHeight: CGFloat = 372
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             SetupStepRail(step: setup.step)
-            AdaptiveScrollView(maxHeight: 372) {
+            AdaptiveScrollView(maxHeight: max(220, maxContentHeight)) {
                 stepContent
                     .id(setup.step)
                     .transition(
@@ -26,7 +28,8 @@ struct SetupFlowView: View {
             .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: setup.step)
         }
         .onDisappear {
-            setup.dismiss()
+            // Closing the popover keeps the wizard where it is; only polling stops.
+            setup.pauseScan()
         }
     }
 
@@ -67,7 +70,8 @@ struct SetupFlowView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("Close setup")
+            .disabled(setup.activity.isWorking || setup.isApplying)
+            .help(setup.activity.isWorking || setup.isApplying ? "Finish the current step first" : "Close setup")
             .accessibilityLabel("Close setup")
         }
     }
@@ -75,7 +79,8 @@ struct SetupFlowView: View {
     private var subtitle: String {
         switch setup.step {
         case .welcome: return "One phone, one minute"
-        case .connect: return setup.isScanning ? "Looking for a phone…" : "Wireless debugging must be on"
+        case .connect:
+            return link.adbReady ? link.adbText : "Wireless debugging must be on"
         case .install: return "Pinned build, installed over ADB"
         case .preferences: return "Written over ADB"
         case .done: return "Link is live"
@@ -104,6 +109,7 @@ struct SetupFlowView: View {
         case .done:
             SetupDoneStep(
                 record: setup.lastSetup,
+                activity: setup.activity,
                 onFinish: { setup.finish() },
                 onAddAnother: { setup.presentAddPhone() }
             )
