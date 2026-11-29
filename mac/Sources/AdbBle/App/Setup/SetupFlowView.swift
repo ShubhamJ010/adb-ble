@@ -5,6 +5,9 @@ import SwiftUI
 struct SetupFlowView: View {
     @Bindable var setup: SetupCoordinator
     let link: SetupLinkStatus
+    /// Last connection error the menu bar would show, so setup can explain a
+    /// dead endpoint instead of silently waiting.
+    let error: AppModel.ErrorPresentation?
     let onEnableADB: () -> Void
     let onReconnectLink: () -> Void
     /// Height budget left after the header and step rail on this display.
@@ -99,6 +102,7 @@ struct SetupFlowView: View {
             SetupConnectStep(
                 setup: setup,
                 link: link,
+                error: error,
                 onEnableADB: onEnableADB,
                 onReconnectLink: onReconnectLink
             )

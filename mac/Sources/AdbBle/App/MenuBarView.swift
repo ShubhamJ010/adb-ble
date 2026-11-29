@@ -52,6 +52,7 @@ struct MenuBarView: View {
                         endpoint: model.endpoint,
                         phoneName: model.deviceName
                     ),
+                    error: model.errorPresentation,
                     onEnableADB: { model.enableAdb() },
                     onReconnectLink: { model.forceReconnectSmartLink() },
                     maxContentHeight: setupContentHeight

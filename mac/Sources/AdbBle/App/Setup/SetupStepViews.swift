@@ -64,6 +64,7 @@ struct SetupWelcomeStep: View {
 struct SetupConnectStep: View {
     let setup: SetupCoordinator
     let link: SetupLinkStatus
+    let error: AppModel.ErrorPresentation?
     let onEnableADB: () -> Void
     let onReconnectLink: () -> Void
 
@@ -103,6 +104,10 @@ struct SetupConnectStep: View {
                     symbol: "exclamationmark.triangle.fill",
                     tint: .orange
                 )
+            }
+
+            if setup.attachedDevice == nil, let error {
+                SetupNote(text: error.detail, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
 
             if setup.attachedIsRegistered && !setup.allowsRegisteredDevice {
@@ -169,6 +174,10 @@ struct SetupConnectStep: View {
                     isEnabled: setup.canContinueFromConnect,
                     action: setup.continueToInstall
                 )
+            } else if link.adbReady && link.gattConnected {
+                // The cached address may be stale or the phone changed networks.
+                // This re-asks the phone for its current IP and port.
+                SetupPrimaryButton(title: "Refresh ADB from phone", action: onEnableADB)
             } else if link.canAskForADB {
                 SetupPrimaryButton(title: "Ask phone for ADB", action: onEnableADB)
             } else if link.canReconnectLink {

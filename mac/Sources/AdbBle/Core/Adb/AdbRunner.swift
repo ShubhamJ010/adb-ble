@@ -56,10 +56,15 @@ struct AdbRunner: AdbRunning {
         }
 
         if Self.isConnectionFailure(output) {
-            _ = try? await run(["kill-server"])
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            // A long-lived adb server keeps a dead route cached even when the
+            // port is reachable, and reports "No route to host". Restarting the
+            // server clears it; `start-server` makes the retry wait for a fresh
+            // daemon instead of racing it.
+            _ = try? await run(["kill-server"], timeout: 8)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            _ = try? await run(["start-server"], timeout: 8)
             do {
-                output = try await run(["connect", endpoint.address], timeout: 5)
+                output = try await run(["connect", endpoint.address], timeout: 8)
             } catch AdbError.timedOut {
                 throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
             }

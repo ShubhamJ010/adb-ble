@@ -149,18 +149,10 @@ final class SetupCoordinator {
     /// Fired after the pair token reaches the phone, so the live BLE link can
     /// prove it without waiting for a reconnect.
     var onPairTokenWritten: (() -> Void)?
-    /// Endpoint the app already resolved over Bluetooth. Used to recover a
-    /// device that the adb server forgot.
-    var endpointProvider: (() -> Endpoint?)?
-    /// True while the app itself believes wireless ADB is connected.
-    var adbReadyProvider: (() -> Bool)?
 
     private let adb: AdbRunning
     private let defaults: UserDefaults
     private var scanTask: Task<Void, Never>?
-    /// One recovery connect per scan session. `AdbRunner.connect` restarts the
-    /// adb server on failure, so retrying it every poll would fight the app.
-    private var didRecoverADB = false
 
     init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
         self.adb = adb
@@ -300,7 +292,6 @@ final class SetupCoordinator {
     /// or dismiss so the popover never polls in the background.
     func beginScan() {
         scanTask?.cancel()
-        didRecoverADB = false
         isScanning = true
         scanTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -316,30 +307,14 @@ final class SetupCoordinator {
         }
     }
 
-    /// Reads `adb devices`. When the list is empty but the app already knows a
-    /// wireless endpoint, it retries `adb connect` so setup follows the link.
+    /// Reads `adb devices` only. Connecting is the app's job (`enableAdb`),
+    /// which asks the phone for a fresh IP and port before running `adb connect`.
     @MainActor
     func refreshDevices() async {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
-
-        var found = await adb.listDevices()
-        if found.isEmpty,
-           !didRecoverADB,
-           adbReadyProvider?() == true,
-           let endpoint = endpointProvider?(),
-           endpoint.isUsable {
-            // The app thinks ADB is up but the server has no device: reconnect
-            // once. Without that guard a stale endpoint restarts adb forever.
-            didRecoverADB = true
-            _ = try? await adb.connect(to: endpoint)
-            found = await adb.listDevices()
-        }
-        if !found.isEmpty {
-            didRecoverADB = false
-        }
-        devices = found
+        devices = await adb.listDevices()
     }
 
     // MARK: APK

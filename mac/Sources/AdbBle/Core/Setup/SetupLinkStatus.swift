@@ -60,6 +60,6 @@ struct SetupLinkStatus: Equatable {
         if !adbReady {
             return "The phone is linked. Ask it for its wireless ADB port to continue."
         }
-        return "ADB reports a connection but no device yet. Press Check again."
+        return "ADB says connected, but the phone does not answer. Refresh the address from the phone."
     }
 }

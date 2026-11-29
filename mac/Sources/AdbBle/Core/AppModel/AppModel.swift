@@ -104,7 +104,7 @@ final class AppModel {
             || lower.contains("cannot reach") {
             return ErrorPresentation(
                 title: "Phone is not reachable",
-                detail: "Make sure phone and Mac are on the same Wi-Fi, then try again."
+                detail: "Make sure phone and Mac are on the same Wi-Fi. If the phone reconnected, ask it for its ADB port again."
             )
         }
         if lower.contains("connection refused") {
@@ -611,8 +611,6 @@ final class AppModel {
         setup.onPairTokenWritten = { [weak self] in
             self?.ble.writePairToken()
         }
-        setup.endpointProvider = { [weak self] in self?.endpoint }
-        setup.adbReadyProvider = { [weak self] in self?.isAdbConnected ?? false }
         ble.prepare()
 
         // Restore persistent log history from ~/Library/Logs/AdbBle/app.log
