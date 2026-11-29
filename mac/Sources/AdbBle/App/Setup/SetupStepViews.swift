@@ -63,72 +63,75 @@ struct SetupWelcomeStep: View {
 
 struct SetupConnectStep: View {
     let setup: SetupCoordinator
+    let link: SetupLinkStatus
+    let onEnableADB: () -> Void
+    let onReconnectLink: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Spacer(minLength: 0)
                 SetupEmblem(
-                    symbol: setup.attachedDevice == nil ? "iphone.gen3" : "iphone.gen3.radiowaves.left.and.right",
-                    tint: setup.attachedDevice == nil ? .secondary : .green,
+                    symbol: emblemSymbol,
+                    tint: emblemTint,
                     isActive: setup.attachedDevice == nil && setup.isScanning
                 )
                 Spacer(minLength: 0)
             }
             .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 7) {
-                SetupInstructionRow(index: 1, text: "On the phone, open Developer options and turn on Wireless debugging.")
-                SetupInstructionRow(index: 2, text: "Keep the phone and this Mac on the same Wi-Fi.")
-                SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
+            // Same state the menu bar shows, so "Syncing…" never reads as a
+            // setup bug.
+            SetupLinkCard(link: link)
+
+            if setup.attachedDevice == nil {
+                VStack(alignment: .leading, spacing: 7) {
+                    SetupInstructionRow(index: 1, text: "On the phone, open Developer options and turn on Wireless debugging.")
+                    SetupInstructionRow(index: 2, text: "Keep the phone and this Mac on the same Wi-Fi.")
+                    SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
+                }
+                waitingCard
+            } else if let device = setup.attachedDevice {
+                SetupDeviceCard(device: device, isRegistered: setup.attachedIsRegistered)
             }
 
-            Group {
-                if let device = setup.attachedDevice {
-                    SetupDeviceCard(device: device, isRegistered: setup.attachedIsRegistered)
-                } else if let blocked = setup.blockedDevice {
-                    SetupNote(
-                        text: blocked.needsApproval
-                            ? "Approve the debugging prompt on the phone, then check again."
-                            : "The phone is attached but offline. Toggle Wireless debugging and retry.",
-                        symbol: "exclamationmark.triangle.fill",
-                        tint: .orange
-                    )
-                } else {
-                    waitingCard
-                }
+            if let blocked = setup.blockedDevice, setup.attachedDevice == nil {
+                SetupNote(
+                    text: blocked.needsApproval
+                        ? "Approve the debugging prompt on the phone, then check again."
+                        : "The phone is attached but offline. Toggle Wireless debugging and retry.",
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: .orange
+                )
             }
 
             if setup.attachedIsRegistered && !setup.allowsRegisteredDevice {
                 registeredNote
             }
 
-            VStack(spacing: 7) {
-                SetupPrimaryButton(
-                    title: "Continue",
-                    isEnabled: setup.canContinueFromConnect,
-                    action: setup.continueToInstall
-                )
-                SetupSecondaryButton(
-                    title: setup.isScanning ? "Rescanning…" : "Check again",
-                    isEnabled: !setup.isScanning,
-                    action: { Task { await setup.refreshDevices() } }
-                )
-            }
-            .padding(.top, 2)
+            actions
         }
     }
 
+    private var emblemSymbol: String {
+        guard setup.attachedDevice != nil else { return "iphone.gen3" }
+        return "iphone.radiowaves.left.and.right"
+    }
+
+    private var emblemTint: Color {
+        setup.attachedDevice == nil ? .secondary : .green
+    }
+
     private var waitingCard: some View {
-        HStack(spacing: 9) {
+        HStack(alignment: .top, spacing: 9) {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Waiting for a phone")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.94))
-                Text("Connect the phone once with USB if Wireless debugging is not on yet.")
+                Text(link.waitingHint)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -136,7 +139,7 @@ struct SetupConnectStep: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
@@ -155,6 +158,31 @@ struct SetupConnectStep: View {
             .foregroundStyle(Color.accentColor)
             .padding(.leading, 2)
         }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        VStack(spacing: 7) {
+            if setup.attachedDevice != nil {
+                SetupPrimaryButton(
+                    title: "Continue",
+                    isEnabled: setup.canContinueFromConnect,
+                    action: setup.continueToInstall
+                )
+            } else if link.canAskForADB {
+                SetupPrimaryButton(title: "Ask phone for ADB", action: onEnableADB)
+            } else if link.canReconnectLink {
+                SetupPrimaryButton(title: "Reconnect phone", action: onReconnectLink)
+            } else {
+                SetupPrimaryButton(title: "Continue", isEnabled: false, action: {})
+            }
+
+            SetupSecondaryButton(
+                title: "Check again",
+                action: { Task { await setup.refreshDevices() } }
+            )
+        }
+        .padding(.top, 2)
     }
 }
 
@@ -238,6 +266,13 @@ struct SetupInstallStep: View {
                     SetupSecondaryButton(title: "Choose another APK…", isEnabled: !setup.activity.isWorking) {
                         chooseAPK()
                     }
+                    Button("Already installed? Skip to phone settings") {
+                        setup.skipInstallation()
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(setup.activity.isWorking)
                 }
                 .padding(.top, 2)
             }

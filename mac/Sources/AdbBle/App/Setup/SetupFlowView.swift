@@ -4,6 +4,9 @@ import SwiftUI
 /// content while it is presented, so the popover has one focus at a time.
 struct SetupFlowView: View {
     @Bindable var setup: SetupCoordinator
+    let link: SetupLinkStatus
+    let onEnableADB: () -> Void
+    let onReconnectLink: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -88,7 +91,12 @@ struct SetupFlowView: View {
                 onSkip: { setup.dismiss() }
             )
         case .connect:
-            SetupConnectStep(setup: setup)
+            SetupConnectStep(
+                setup: setup,
+                link: link,
+                onEnableADB: onEnableADB,
+                onReconnectLink: onReconnectLink
+            )
         case .install:
             SetupInstallStep(setup: setup)
         case .preferences:

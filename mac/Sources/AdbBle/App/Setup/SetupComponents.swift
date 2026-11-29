@@ -178,6 +178,50 @@ struct SetupNote: View {
     }
 }
 
+/// Two live rows that mirror the menu bar: Bluetooth link and ADB.
+struct SetupLinkCard: View {
+    let link: SetupLinkStatus
+
+    var body: some View {
+        SettingCard {
+            row(symbol: "antenna.radiowaves.left.and.right", title: "Bluetooth link", value: link.linkText, tone: link.linkTone)
+            SettingDivider()
+            row(symbol: "cable.connector", title: "ADB", value: link.adbText, tone: link.adbTone)
+        }
+    }
+
+    private func row(symbol: String, title: String, value: String, tone: SetupLinkStatus.Tone) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 15)
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.94))
+            Spacer(minLength: 6)
+            Circle()
+                .fill(color(for: tone))
+                .frame(width: 6, height: 6)
+            Text(value)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(minHeight: 26)
+        .padding(.vertical, 3)
+    }
+
+    private func color(for tone: SetupLinkStatus.Tone) -> Color {
+        switch tone {
+        case .good: return .green
+        case .waiting: return .orange
+        case .off: return .red
+        }
+    }
+}
+
 /// Attached phone summary with its serial and readiness.
 struct SetupDeviceCard: View {
     let device: AdbDevice

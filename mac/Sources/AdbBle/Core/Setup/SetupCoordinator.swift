@@ -141,6 +141,7 @@ final class SetupCoordinator {
     var isPresented = false
     var devices: [AdbDevice] = []
     var isScanning = false
+    var isChecking = false
     var activity: Activity = .idle
     var apkPath: String?
     var signerMatches: Bool?
@@ -156,10 +157,14 @@ final class SetupCoordinator {
     /// Fired after the pair token reaches the phone, so the live BLE link can
     /// prove it without waiting for a reconnect.
     var onPairTokenWritten: (() -> Void)?
+    /// Endpoint the app already resolved over Bluetooth. Used to recover a
+    /// device that the adb server forgot.
+    var endpointProvider: (() -> Endpoint?)?
 
     private let adb: AdbRunning
     private let defaults: UserDefaults
     private var scanTask: Task<Void, Never>?
+    private var lastConnectAttempt: Date?
 
     init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
         self.adb = adb
@@ -288,16 +293,31 @@ final class SetupCoordinator {
         scanTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, self.isPresented, self.step == .connect else { break }
-                self.devices = await self.adb.listDevices()
+                await self.refreshDevices()
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
             self?.isScanning = false
         }
     }
 
+    /// Reads `adb devices`. When the list is empty but the app already knows a
+    /// wireless endpoint, it retries `adb connect` so setup follows the link.
     @MainActor
     func refreshDevices() async {
-        devices = await adb.listDevices()
+        guard !isChecking else { return }
+        isChecking = true
+        defer { isChecking = false }
+
+        var found = await adb.listDevices()
+        if found.isEmpty,
+           let endpoint = endpointProvider?(),
+           endpoint.isUsable,
+           lastConnectAttempt.map({ Date().timeIntervalSince($0) > 8 }) ?? true {
+            lastConnectAttempt = Date()
+            _ = try? await adb.connect(to: endpoint)
+            found = await adb.listDevices()
+        }
+        devices = found
     }
 
     // MARK: APK
@@ -376,6 +396,13 @@ final class SetupCoordinator {
             serial: device.serial
         )
         activity = .success("Installed on \(device.displayName).")
+        step = .preferences
+    }
+
+    /// Leaves the installed phone app alone and moves on to pairing and settings.
+    func skipInstallation() {
+        activity = .idle
+        needsReplace = false
         step = .preferences
     }
 

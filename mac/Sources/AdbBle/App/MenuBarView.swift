@@ -37,8 +37,20 @@ struct MenuBarView: View {
     var body: some View {
         Group {
             if model.setup.isPresented {
-                SetupFlowView(setup: model.setup)
-                    .transition(.opacity)
+                SetupFlowView(
+                    setup: model.setup,
+                    link: SetupLinkStatus(
+                        bluetoothOn: model.bluetoothOK,
+                        gattConnected: model.isGattConnected,
+                        reconnecting: model.smartLinkPhase == .reconnecting,
+                        adbReady: model.isAdbConnected,
+                        endpoint: model.endpoint,
+                        phoneName: model.deviceName
+                    ),
+                    onEnableADB: { model.enableAdb() },
+                    onReconnectLink: { model.forceReconnectSmartLink() }
+                )
+                .transition(.opacity)
             } else {
                 menuContent
             }
