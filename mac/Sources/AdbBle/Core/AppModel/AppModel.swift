@@ -709,28 +709,6 @@ final class AppModel {
         return Array(items.prefix(clipHistoryLimit))
     }
 
-    var smartLinkText: String {
-        smartLinkText(at: Date())
-    }
-
-    func smartLinkText(at now: Date) -> String {
-        guard isSmartAutoSync else { return "Off" }
-        switch smartLinkPhase {
-        case .connected:
-            return "Live Sync"
-        case .reconnecting:
-            if let next = nextReconnectAt {
-                let secs = Int(next.timeIntervalSince(now).rounded())
-                return secs > 0 ? "Connecting in \(secs)s…" : "Connecting…"
-            }
-            return "Connecting…"
-        case .sleeping:
-            return "Standby"
-        case .off:
-            return "Off"
-        }
-    }
-
     // MARK: - Settings Commands
 
     func setLaunchAtLogin(_ enabled: Bool) {

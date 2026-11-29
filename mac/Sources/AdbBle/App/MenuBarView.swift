@@ -130,25 +130,6 @@ struct MenuBarView: View {
         }
     }
 
-    // MARK: - Shared smart-link wording
-
-    @ViewBuilder
-    func smartLinkStatusLabel(fontSize: CGFloat) -> some View {
-        if model.smartLinkPhase == .reconnecting {
-            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                Text(model.smartLinkText(at: ctx.date))
-                    .font(.system(size: fontSize))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        } else {
-            Text(model.smartLinkText)
-                .font(.system(size: fontSize))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
     // MARK: - Tabs
 
     @ViewBuilder

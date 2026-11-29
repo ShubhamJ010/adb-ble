@@ -74,81 +74,213 @@ extension MenuBarView {
     /// strip stays compact; this card owns the action on the Device tab.
     @ViewBuilder
     private var linkStateCard: some View {
-        if isRetrying, model.errorText == nil {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                ReconnectingStatusCard(
-                    countdown: linkProgressText(at: context.date),
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                LiquidGlassCircleSymbolBadge(
+                    systemImage: linkIcon,
                     tint: linkTint,
-                    action: runLinkAction
+                    size: 36,
+                    symbolSize: 15,
+                    tintOpacity: 0.26,
+                    isPulsing: linkIsTrying,
+                    trigger: linkIcon
                 )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(linkTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(linkDetail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            stageFlow
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if !model.bluetoothOK {
+                    Button {
+                        openBluetoothSettings()
+                    } label: {
+                        linkButtonLabel("Settings", systemImage: "gearshape")
+                    }
+                    .buttonStyle(LinkActionButtonStyle(prominent: false))
+                }
+                if let title = linkActionTitle {
+                    if title == "Retry now" || title == "Try again" {
+                        LinkRetryButton(title: title, action: runLinkAction)
+                    } else {
+                        Button {
+                            runLinkAction()
+                        } label: {
+                            linkButtonLabel(title, systemImage: linkActionIcon)
+                        }
+                        .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Link stages
+
+    /// How each link in the chain is doing. ADB can stay up while Bluetooth is
+    /// down, so the card shows both instead of one vague status line.
+    private enum StageState {
+        case done
+        case active
+        case waiting
+        case blocked
+        case paused
+
+        var symbol: String {
+            switch self {
+            case .done: return "checkmark.circle.fill"
+            case .active: return "arrow.triangle.2.circlepath"
+            case .waiting: return "circle"
+            case .blocked: return "exclamationmark.circle.fill"
+            case .paused: return "moon.zzz.fill"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .done: return .green
+            case .active: return .orange
+            case .waiting: return .secondary
+            case .blocked: return .red
+            case .paused: return .secondary
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stageFlow: some View {
+        if isRetrying {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                stageList(at: context.date)
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    LiquidGlassCircleSymbolBadge(
-                        systemImage: linkIcon,
-                        tint: linkTint,
-                        size: 36,
-                        symbolSize: 15,
-                        tintOpacity: 0.26,
-                        isPulsing: linkIsTrying,
-                        trigger: linkIcon
-                    )
+            stageList(at: Date())
+        }
+    }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(linkTitle)
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(linkDetail)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+    private func stageList(at now: Date) -> some View {
+        VStack(spacing: 7) {
+            stageRow(
+                title: "Bluetooth",
+                detail: bluetoothStageDetail(at: now),
+                state: bluetoothStageState,
+                isWorking: model.isProbing || isRetrying,
+                workingTint: linkTint
+            )
+            stageRow(
+                title: "ADB over Wi-Fi",
+                detail: adbStageDetail,
+                state: adbStageState,
+                isWorking: false,
+                workingTint: .blue
+            )
+            stageRow(
+                title: "Clipboard",
+                detail: syncStageDetail,
+                state: syncStageState,
+                isWorking: false,
+                workingTint: .green
+            )
+        }
+        .padding(9)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
 
-                        if linkIsTrying {
-                            HStack(spacing: 6) {
-                                LoadingRing(tint: linkTint)
-                                if isRetrying && !model.isProbing {
-                                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                                        progressText(at: context.date)
-                                    }
-                                } else {
-                                    progressText(at: Date())
-                                }
-                            }
-                            .padding(.top, 3)
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-                }
-
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    if !model.bluetoothOK {
-                        Button {
-                            openBluetoothSettings()
-                        } label: {
-                            linkButtonLabel("Settings", systemImage: "gearshape")
-                        }
-                        .buttonStyle(LinkActionButtonStyle(prominent: false))
-                    }
-                    if let title = linkActionTitle {
-                        if title == "Retry now" || title == "Try again" {
-                            LinkRetryButton(title: title, action: runLinkAction)
-                        } else {
-                            Button {
-                                runLinkAction()
-                            } label: {
-                                linkButtonLabel(title, systemImage: linkActionIcon)
-                            }
-                            .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
-                        }
-                    }
+    private func stageRow(
+        title: String,
+        detail: String,
+        state: StageState,
+        isWorking: Bool,
+        workingTint: Color
+    ) -> some View {
+        HStack(spacing: 7) {
+            Group {
+                if isWorking && !reduceMotion {
+                    LoadingRing(tint: workingTint)
+                } else {
+                    Image(systemName: state.symbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(state.tint)
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+            .frame(width: 13, height: 13)
+
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.9))
+                .frame(width: 92, alignment: .leading)
+
+            Text(detail)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title): \(detail)")
+    }
+
+    private var bluetoothStageState: StageState {
+        if !model.bluetoothOK { return .blocked }
+        if model.isGattConnected { return .done }
+        if model.isProbing || isRetrying { return .active }
+        if model.smartLinkPhase == .sleeping { return .paused }
+        return .waiting
+    }
+
+    private func bluetoothStageDetail(at now: Date) -> String {
+        if !model.bluetoothOK { return "Turn on Bluetooth in System Settings" }
+        if model.isGattConnected {
+            return model.deviceName.map { "Linked to \($0)" } ?? "Linked"
+        }
+        if model.isProbing { return "Scanning for the phone" }
+        if isRetrying { return linkProgressText(at: now) }
+        if model.smartLinkPhase == .sleeping { return "Paused, slow retry every 60s" }
+        return "Not linked"
+    }
+
+    private var adbStageState: StageState {
+        model.isAdbConnected ? .done : .waiting
+    }
+
+    private var adbStageDetail: String {
+        if model.isAdbConnected {
+            if let endpoint = model.endpoint, endpoint.hasAdb {
+                return "Connected · \(endpoint.address)"
+            }
+            return "Connected"
+        }
+        if model.isGattConnected { return "Waiting for the phone port" }
+        return "Needs the Bluetooth link"
+    }
+
+    private var syncStageState: StageState {
+        guard model.isGattConnected else { return .waiting }
+        return (model.isClipboardNotifyEnabled || model.isNotifForwardEnabled) ? .done : .paused
+    }
+
+    private var syncStageDetail: String {
+        guard model.isGattConnected else { return "Starts with the link" }
+        if model.isClipboardNotifyEnabled && model.isNotifForwardEnabled { return "Both live" }
+        if model.isClipboardNotifyEnabled { return "Clipboard live" }
+        if model.isNotifForwardEnabled { return "Notifications live" }
+        return "Off in Settings"
     }
 
     private var linkIsTrying: Bool {
@@ -183,7 +315,9 @@ extension MenuBarView {
             return "Keep the phone nearby and unlocked."
         }
         if isRetrying {
-            return "Trying to restore the link automatically."
+            return model.isAdbConnected
+                ? "ADB still works over Wi-Fi. Retrying Bluetooth."
+                : "Trying to restore the link automatically."
         }
         if model.smartLinkPhase == .sleeping {
             return "Phone not reachable yet. Retry when it is nearby."
@@ -227,13 +361,6 @@ extension MenuBarView {
             return "arrow.clockwise"
         }
         return "dot.radiowaves.left.and.right"
-    }
-
-    private func progressText(at now: Date) -> some View {
-        Text(linkProgressText(at: now))
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
     }
 
     private func linkProgressText(at now: Date) -> String {
@@ -589,96 +716,6 @@ private struct LinkActionButtonStyle: ButtonStyle {
                 ),
                 lineWidth: 0.75
             )
-        }
-    }
-}
-
-private struct ReconnectingStatusCard: View {
-    let countdown: String
-    let tint: Color
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isGliding = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Reconnecting")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(countdown)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                }
-
-                Spacer(minLength: 8)
-
-                LinkRetryButton(title: "Retry now", action: action)
-            }
-
-            progressGlow
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onAppear {
-            isGliding = !reduceMotion
-        }
-        .onChange(of: reduceMotion) { _, isReduced in
-            var transaction = Transaction()
-            transaction.disablesAnimations = isReduced
-            withTransaction(transaction) {
-                isGliding = !isReduced
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var progressGlow: some View {
-        if reduceMotion {
-            Capsule()
-                .fill(tint.opacity(0.32))
-                .frame(height: 3)
-                .accessibilityHidden(true)
-        } else {
-            GeometryReader { proxy in
-                let glowWidth = max(36, proxy.size.width * 0.34)
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    .clear,
-                                    tint.opacity(0.24),
-                                    tint.opacity(0.8),
-                                    .white.opacity(0.9),
-                                    tint.opacity(0.8),
-                                    tint.opacity(0.24),
-                                    .clear
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: glowWidth)
-                        .blur(radius: 2)
-                        .offset(x: isGliding ? proxy.size.width : -glowWidth)
-                        .animation(
-                            .linear(duration: 1.65).repeatForever(autoreverses: false),
-                            value: isGliding
-                        )
-                }
-                .clipShape(Capsule())
-            }
-            .frame(height: 3)
-            .accessibilityHidden(true)
         }
     }
 }

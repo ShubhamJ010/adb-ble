@@ -485,16 +485,25 @@ private enum MenuBarIconStyle {
         if model.isSmartAutoSync {
             switch model.smartLinkPhase {
             case .reconnecting:
-                return Style(symbol: "arrow.triangle.2.circlepath", title: "Syncing…")
+                if !model.isGattConnected {
+                    return Style(symbol: "arrow.triangle.2.circlepath", title: "Linking")
+                }
             case .sleeping, .off:
                 if !model.isGattConnected {
-                    return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+                    return Style(
+                        symbol: "antenna.radiowaves.left.and.right.slash",
+                        title: model.isAdbConnected ? "ADB" : nil
+                    )
                 }
             case .connected:
                 break
             }
-        } else if !model.isGattConnected && !model.isAdbConnected {
-            return Style(symbol: "antenna.radiowaves.left.and.right.slash", title: nil)
+        } else if !model.isGattConnected {
+            // Still useful over Wi-Fi only, so say so instead of going blank.
+            return Style(
+                symbol: "antenna.radiowaves.left.and.right.slash",
+                title: model.isAdbConnected ? "ADB" : nil
+            )
         }
 
         let unread = model.isNotifForwardEnabled ? model.menuBarAlertCount : 0
