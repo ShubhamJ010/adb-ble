@@ -199,13 +199,14 @@ struct SetupConnectStep: View {
 
 struct SetupInstallStep: View {
     let setup: SetupCoordinator
+    let link: SetupLinkStatus
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Spacer(minLength: 0)
                 SetupEmblem(
-                    symbol: "shippingbox.fill",
+                    symbol: setup.intent.installSymbol,
                     tint: setup.signerMatches == false ? .orange : .accentColor,
                     isActive: setup.activity.isWorking
                 )
@@ -239,13 +240,28 @@ struct SetupInstallStep: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
+
+                    SettingDivider()
+                    SettingRow(title: "On the phone", subtitle: installedText) {
+                        installedBadge
+                    }
+
+                    SettingDivider()
+                    SettingRow(
+                        title: "Bluetooth",
+                        subtitle: link.gattConnected ? "App is running" : "Not linked yet"
+                    ) {
+                        Circle()
+                            .fill(link.gattConnected ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                    }
                 }
             }
 
             SetupNote(
-                text: "Only a build signed with this Mac's release key installs. Debug and third-party APKs are rejected before they reach the phone.",
-                symbol: "lock.shield.fill",
-                tint: .green
+                text: intentNote,
+                symbol: setup.intent == .reinstall ? "exclamationmark.triangle.fill" : "lock.shield.fill",
+                tint: setup.intent == .reinstall ? .orange : .green
             )
 
             if setup.needsReplace {
@@ -266,12 +282,22 @@ struct SetupInstallStep: View {
             } else {
                 VStack(spacing: 7) {
                     SetupPrimaryButton(
-                        title: "Install over ADB",
+                        title: setup.intent.installAction,
                         isLoading: setup.activity.isWorking,
                         isEnabled: setup.attachedDevice != nil && setup.hasStoredAPK && !setup.activity.isWorking
                     ) {
                         Task { await setup.install() }
                     }
+
+                    if setup.isInstalled && setup.intent == .addPhone {
+                        SetupSecondaryButton(
+                            title: "Use installed app and continue",
+                            isEnabled: !setup.activity.isWorking && !setup.isCheckingInstall
+                        ) {
+                            setup.continueWithInstalledApp()
+                        }
+                    }
+
                     SetupSecondaryButton(title: "Choose another APK…", isEnabled: !setup.activity.isWorking) {
                         chooseAPK()
                     }
@@ -290,6 +316,36 @@ struct SetupInstallStep: View {
                     tint: .orange
                 )
             }
+        }
+    }
+
+    private var installedText: String {
+        if setup.isCheckingInstall { return "Checking…" }
+        return setup.isInstalled ? "Already installed" : "Not installed"
+    }
+
+    @ViewBuilder
+    private var installedBadge: some View {
+        if setup.isCheckingInstall {
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 11, height: 11)
+        } else {
+            Image(systemName: setup.isInstalled ? "checkmark.circle.fill" : "circle.dashed")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(setup.isInstalled ? Color.green : Color.secondary)
+                .symbolReplaceTransition()
+        }
+    }
+
+    private var intentNote: String {
+        switch setup.intent {
+        case .addPhone:
+            return "Only a build signed with this Mac's release key installs. If the app is already there and running over Bluetooth, you can skip the install."
+        case .update:
+            return "Updates replace the installed build in place. The phone app keeps its data and the link token."
+        case .reinstall:
+            return "Reinstalling removes the phone app and its settings first, then installs the pinned build and links it to this Mac again."
         }
     }
 
@@ -379,7 +435,7 @@ struct SetupPreferencesStep: View {
             .toggleStyle(.switch)
 
             SetupNote(
-                text: "These are written over ADB. Turning off a setting restores the phone default.",
+                text: "These are written over ADB. Only the options you leave on are sent to the phone.",
                 symbol: "terminal.fill",
                 tint: .secondary
             )
@@ -438,6 +494,7 @@ struct SetupPreferencesStep: View {
 
 struct SetupDoneStep: View {
     let record: SetupDeviceRecord?
+    let intent: SetupIntent
     let activity: SetupCoordinator.Activity
     let onFinish: () -> Void
     let onAddAnother: () -> Void
@@ -452,7 +509,7 @@ struct SetupDoneStep: View {
             .padding(.top, 4)
 
             VStack(spacing: 3) {
-                Text("\(record?.name ?? "Your phone") is ready")
+                Text(doneHeadline)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.95))
                 if let record {
@@ -487,6 +544,15 @@ struct SetupDoneStep: View {
                 SetupSecondaryButton(title: "Set up another phone", action: onAddAnother)
             }
             .padding(.top, 2)
+        }
+    }
+
+    private var doneHeadline: String {
+        let name = record?.name ?? "Your phone"
+        switch intent {
+        case .addPhone: return "\(name) is ready"
+        case .update: return "\(name) is up to date"
+        case .reinstall: return "\(name) is set up again"
         }
     }
 

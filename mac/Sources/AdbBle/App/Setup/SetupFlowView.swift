@@ -39,7 +39,7 @@ struct SetupFlowView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(setup.step.title)
+                Text(setup.currentStepTitle)
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(.white.opacity(0.96))
                 Text(subtitle)
@@ -84,7 +84,12 @@ struct SetupFlowView: View {
         case .welcome: return "One phone, one minute"
         case .connect:
             return link.adbReady ? link.adbText : "Wireless debugging must be on"
-        case .install: return "Pinned build, installed over ADB"
+        case .install:
+            switch setup.intent {
+            case .addPhone: return "Pinned build, installed over ADB"
+            case .update: return "Replaces the app, keeps its data"
+            case .reinstall: return "Fresh install, then link and settings"
+            }
         case .preferences: return "Written over ADB"
         case .done: return "Link is live"
         }
@@ -107,12 +112,13 @@ struct SetupFlowView: View {
                 onReconnectLink: onReconnectLink
             )
         case .install:
-            SetupInstallStep(setup: setup)
+            SetupInstallStep(setup: setup, link: link)
         case .preferences:
             SetupPreferencesStep(setup: setup)
         case .done:
             SetupDoneStep(
                 record: setup.lastSetup,
+                intent: setup.intent,
                 activity: setup.activity,
                 onFinish: { setup.finish() },
                 onAddAnother: { setup.presentAddPhone() }

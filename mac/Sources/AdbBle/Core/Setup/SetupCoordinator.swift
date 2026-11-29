@@ -27,7 +27,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
         switch self {
         case .welcome: return "Set up a phone"
         case .connect: return "Connect over ADB"
-        case .install: return "Install ADB BLE"
+        case .install: return "Phone app"
         case .preferences: return "Phone settings"
         case .done: return "Ready"
         }
@@ -44,12 +44,53 @@ enum SetupStep: Int, CaseIterable, Identifiable {
     }
 }
 
+/// What the wizard is doing. Every intent uses the same pages and styling;
+/// only the install step and the final wording change.
+enum SetupIntent: Equatable {
+    case addPhone
+    case update
+    case reinstall
+
+    var installTitle: String {
+        switch self {
+        case .addPhone: return "Install ADB BLE"
+        case .update: return "Update ADB BLE"
+        case .reinstall: return "Reinstall ADB BLE"
+        }
+    }
+
+    var installAction: String {
+        switch self {
+        case .addPhone: return "Install over ADB"
+        case .update: return "Update phone app"
+        case .reinstall: return "Reinstall phone app"
+        }
+    }
+
+    var installSymbol: String {
+        switch self {
+        case .addPhone: return "shippingbox.fill"
+        case .update: return "arrow.triangle.2.circlepath.circle.fill"
+        case .reinstall: return "arrow.clockwise.circle.fill"
+        }
+    }
+
+    var doneTitle: String {
+        switch self {
+        case .addPhone: return "Ready"
+        case .update: return "Updated"
+        case .reinstall: return "Set up again"
+        }
+    }
+}
+
 /// One optional phone setting the wizard writes over ADB.
 enum PhoneOption: String, CaseIterable, Identifiable {
     case hideLinkNotification
     case suppressCopiedPopup
     case notificationAccess
     case batteryWhitelist
+    case pinQuickTile
 
     var id: String { rawValue }
 
@@ -59,6 +100,7 @@ enum PhoneOption: String, CaseIterable, Identifiable {
         case .suppressCopiedPopup: return "Silence the copied popup"
         case .notificationAccess: return "Forward notifications"
         case .batteryWhitelist: return "Survive battery saver"
+        case .pinQuickTile: return "Pin the Quick Settings tile"
         }
     }
 
@@ -72,6 +114,8 @@ enum PhoneOption: String, CaseIterable, Identifiable {
             return "Lets Android send app notifications to this Mac."
         case .batteryWhitelist:
             return "Keeps the Bluetooth link alive when the battery is low."
+        case .pinQuickTile:
+            return "Adds the Mac tile to the phone's Quick Settings. Move or remove it there whenever you like."
         }
     }
 
@@ -108,12 +152,15 @@ final class SetupCoordinator {
         var notificationAccess = true
         var batteryWhitelist = true
 
+        var pinQuickTile = true
+
         func isEnabled(_ option: PhoneOption) -> Bool {
             switch option {
             case .hideLinkNotification: return hideLinkNotification
             case .suppressCopiedPopup: return suppressCopiedPopup
             case .notificationAccess: return notificationAccess
             case .batteryWhitelist: return batteryWhitelist
+            case .pinQuickTile: return pinQuickTile
             }
         }
 
@@ -123,6 +170,7 @@ final class SetupCoordinator {
             case .suppressCopiedPopup: suppressCopiedPopup = value
             case .notificationAccess: notificationAccess = value
             case .batteryWhitelist: batteryWhitelist = value
+            case .pinQuickTile: pinQuickTile = value
             }
         }
     }
@@ -130,6 +178,7 @@ final class SetupCoordinator {
     // MARK: State
 
     var step: SetupStep = .welcome
+    var intent: SetupIntent = .addPhone
     var isPresented = false
     var devices: [AdbDevice] = []
     var isScanning = false
@@ -139,6 +188,11 @@ final class SetupCoordinator {
     var signerMatches: Bool?
     var signerDigest: String?
     var needsReplace = false
+    /// Whether the phone already has the app package installed. Detected over
+    /// ADB on entering the install page so setup can finish without reinstalling.
+    var isInstalled = false
+    private(set) var isCheckingInstall = false
+    var skippingInstall = false
     var preferences = PhonePreferences()
     var pairResult: Activity = .idle
     var preferenceResults: [PhoneOption: Activity] = [:]
@@ -209,10 +263,34 @@ final class SetupCoordinator {
         isPresented = true
     }
 
+    var currentStepTitle: String {
+        switch step {
+        case .install: return intent.installTitle
+        case .done: return intent.doneTitle
+        default: return step.title
+        }
+    }
+
     /// Entry point from Settings: add a phone that is not registered yet.
     func presentAddPhone() {
+        present(.addPhone, allowsRegistered: false)
+    }
+
+    /// Updates the installed app in place. Data and the pair token survive.
+    func presentUpdate() {
+        present(.update, allowsRegistered: true)
+    }
+
+    /// Re-runs the whole setup: remove the app, install the pinned build,
+    /// link this Mac again, and re-apply the phone settings.
+    func presentReinstall() {
+        present(.reinstall, allowsRegistered: true)
+    }
+
+    private func present(_ intent: SetupIntent, allowsRegistered: Bool) {
         resetFlow()
-        allowsRegisteredDevice = false
+        self.intent = intent
+        self.allowsRegisteredDevice = allowsRegistered
         step = .connect
         isPresented = true
         defaults.set(false, forKey: SetupConfig.onboardingDismissedKey)
@@ -269,15 +347,57 @@ final class SetupCoordinator {
     func continueToInstall() {
         guard canContinueFromConnect else { return }
         activity = .idle
+        isInstalled = false
+        skippingInstall = false
         step = .install
+        Task { await refreshInstalledState() }
+    }
+
+    /// Reads the phone's package list so the page can say whether the app is
+    /// already there instead of always asking for an install.
+    @MainActor
+    func refreshInstalledState() async {
+        guard let device = attachedDevice else {
+            isInstalled = false
+            return
+        }
+        guard !isCheckingInstall else { return }
+        isCheckingInstall = true
+        isInstalled = await adb.isPackageInstalled(SetupConfig.package, serial: device.serial)
+        isCheckingInstall = false
+    }
+
+    /// Finishes setup with the app already on the phone. Only offered when the
+    /// package was detected, and never during an explicit reinstall.
+    func continueWithInstalledApp() {
+        guard isInstalled, !activity.isWorking, !isCheckingInstall else { return }
+        guard let device = attachedDevice else {
+            activity = .failure("No phone is attached over ADB.")
+            return
+        }
+        skippingInstall = true
+        activity = .working("Starting the phone app…")
+        Task { @MainActor in
+            // The package is there; make sure its service runs before pairing.
+            _ = try? await adb.shell(
+                ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],
+                serial: device.serial
+            )
+            activity = .success("Using the phone app that is already installed.")
+            step = .preferences
+        }
     }
 
     private func resetFlow() {
         step = .welcome
+        intent = .addPhone
         activity = .idle
         needsReplace = false
         signerMatches = nil
         signerDigest = nil
+        isInstalled = false
+        isCheckingInstall = false
+        skippingInstall = false
         pairResult = .idle
         preferenceResults = [:]
         isApplying = false
@@ -372,6 +492,12 @@ final class SetupCoordinator {
             return
         }
 
+        if intent == .reinstall {
+            activity = .working("Removing the installed app…")
+            _ = try? await adb.uninstallApp(SetupConfig.package, serial: device.serial)
+            isInstalled = false
+        }
+
         activity = .working("Installing on \(device.displayName)…")
         do {
             _ = try await adb.installApp(atPath: apkURL.path, serial: device.serial)
@@ -387,6 +513,8 @@ final class SetupCoordinator {
         }
 
         needsReplace = false
+        isInstalled = true
+        skippingInstall = false
         activity = .working("Starting the phone service…")
         _ = try? await adb.shell(
             ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],
@@ -439,6 +567,10 @@ final class SetupCoordinator {
                 preferenceResults[option] = .idle
                 continue
             }
+            if option == .pinQuickTile, await isTilePinned(serial: device.serial) {
+                preferenceResults[option] = .success("Already pinned")
+                continue
+            }
             preferenceResults[option] = .working("Applying…")
             do {
                 _ = try await adb.shell(command(for: option, enabled: true), serial: device.serial)
@@ -449,7 +581,10 @@ final class SetupCoordinator {
         }
 
         register(device)
-        let anyFailure = preferenceResults.values.contains { result in
+        // Pinning is best effort: some OEMs reject the statusbar command, and
+        // that should not turn a finished setup into a warning.
+        let anyFailure = preferenceResults.contains { option, result in
+            guard option != .pinQuickTile else { return false }
             if case .failure = result { return true }
             return false
         }
@@ -457,6 +592,16 @@ final class SetupCoordinator {
             ? .failure("Some settings did not apply. You can retry from Settings.")
             : .success("Phone is ready.")
         step = .done
+    }
+
+    /// The QS list stores entries as `custom(<component>)`, so a substring
+    /// match is enough and avoids a second add that some OEMs reject.
+    private func isTilePinned(serial: String) async -> Bool {
+        guard let output = try? await adb.shell(
+            ["settings", "get", "secure", "sysui_qs_tiles"],
+            serial: serial
+        ) else { return false }
+        return output.contains(SetupConfig.tileComponent)
     }
 
     private var pairTokenCommand: [String] {
@@ -488,6 +633,9 @@ final class SetupCoordinator {
                 "cmd", "deviceidle", "whitelist",
                 (enabled ? "+" : "-") + SetupConfig.package,
             ]
+        case .pinQuickTile:
+            // Adding is idempotent enough; never remove a tile the user placed.
+            return ["cmd", "statusbar", "add-tile", SetupConfig.tileComponent]
         }
     }
 

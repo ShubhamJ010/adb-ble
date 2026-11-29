@@ -7,6 +7,7 @@ protocol AdbRunning {
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
     func listDevices() async -> [AdbDevice]
+    func isPackageInstalled(_ package: String, serial: String) async -> Bool
     func installApp(atPath path: String, serial: String) async throws -> String
     func uninstallApp(_ package: String, serial: String) async throws -> String
     func shell(_ command: [String], serial: String) async throws -> String
@@ -88,6 +89,13 @@ struct AdbRunner: AdbRunning {
         // wizard treats an empty list as no phone.
         guard let output = try? await run(["devices", "-l"], timeout: 8) else { return [] }
         return AdbDevice.parse(output)
+    }
+
+    func isPackageInstalled(_ package: String, serial: String) async -> Bool {
+        guard let output = try? await run(["-s", serial, "shell", "pm", "path", package], timeout: 10) else {
+            return false
+        }
+        return output.contains("package:")
     }
 
     func installApp(atPath path: String, serial: String) async throws -> String {

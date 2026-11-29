@@ -48,12 +48,21 @@ extension MenuBarView {
                             title: record.name,
                             subtitle: "\(record.serial) · set up \(record.pairedAt.formatted(.relative(presentation: .named)))"
                         ) {
-                            Button("Forget") {
-                                model.setup.forget(record)
+                            Menu {
+                                Button("Update app") { model.setup.presentUpdate() }
+                                Button("Re-set up") { model.setup.presentReinstall() }
+                                Divider()
+                                Button("Forget", role: .destructive) { model.setup.forget(record) }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
                             }
-                            .font(.system(size: 11, weight: .semibold))
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.red.opacity(0.9))
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .disabled(model.setup.isPresented)
+                            .help("Update, re-set up, or forget this phone")
                         }
                         SettingDivider()
                     }

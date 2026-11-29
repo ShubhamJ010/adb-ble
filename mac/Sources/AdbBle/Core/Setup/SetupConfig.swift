@@ -9,6 +9,7 @@ enum SetupConfig {
     static let package = "in.sj010.adbble"
     static let serviceComponent = "in.sj010.adbble/.service.AdbPortService"
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
+    static let tileComponent = "in.sj010.adbble/.service.AdbTileService"
     static let systemUI = "com.android.systemui"
 
     // MARK: - Persistence keys
