@@ -83,9 +83,19 @@ extension AppModel {
                         serial: serial
                     )
                 }
+                // Same access setup grants, so an update never regresses the
+                // Alerts tab into asking for usage access again.
+                _ = try? await self.adb.shell(
+                    ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
+                    serial: serial
+                )
 
                 _ = try? await self.adb.shell(
-                    ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],
+                    [
+                        "am", "start-foreground-service",
+                        "-n", SetupConfig.serviceComponent,
+                        "--ez", "request_shizuku", "true",
+                    ],
                     serial: serial
                 )
             }

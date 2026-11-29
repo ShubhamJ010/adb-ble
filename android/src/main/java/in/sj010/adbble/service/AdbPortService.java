@@ -79,6 +79,8 @@ public class AdbPortService extends Service {
     private static final String KEY_HIDE_LINK_NOTIFICATION = "hide_link_notification_v1";
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
     private static final String EXTRA_HIDE_NOTIFICATION = "hide_notification";
+    /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
+    private static final String EXTRA_REQUEST_SHIZUKU = "request_shizuku";
     private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
@@ -1102,6 +1104,9 @@ public class AdbPortService extends Service {
             } else {
                 Log.w(TAG, "Ignoring malformed pair token from ADB");
             }
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
+            requestShizukuPermissionFlow();
         }
         if (intent != null && intent.hasExtra(EXTRA_HIDE_NOTIFICATION)) {
             boolean hide = intent.getBooleanExtra(EXTRA_HIDE_NOTIFICATION, false);

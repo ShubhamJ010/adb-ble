@@ -54,11 +54,12 @@ struct SetupFlowView: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Circle())
+                        .liquidGlass(tint: .secondary, tintOpacity: 0.16, interactive: true, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
                 .disabled(setup.activity.isWorking || setup.isApplying)
                 .help("Back")
                 .accessibilityLabel("Back")
@@ -68,11 +69,12 @@ struct SetupFlowView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
-                    .frame(width: 24, height: 24)
-                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+                    .liquidGlass(tint: .secondary, tintOpacity: 0.16, interactive: true, in: Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
             .disabled(setup.activity.isWorking || setup.isApplying)
             .help(setup.activity.isWorking || setup.isApplying ? "Finish the current step first" : "Close setup")
             .accessibilityLabel("Close setup")

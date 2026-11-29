@@ -409,7 +409,44 @@ final class SetupCoordinator {
                 failures.append(permission.replacingOccurrences(of: "android.permission.", with: ""))
             }
         }
+
+        // Usage access is an AppOps switch, not a runtime permission, so it is
+        // what the Alerts tab warns about for top apps. Grant it as part of the
+        // same pass so a fresh setup never shows that strip.
+        do {
+            _ = try await adb.shell(
+                ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
+                serial: device.serial
+            )
+        } catch {
+            failures.append("Usage access")
+        }
+
+        // Shizuku keeps its own authorization list; `pm grant` alone cannot
+        // approve the app. If Shizuku is installed, ask the phone app to show
+        // the Allow dialog while setup has the user's attention.
+        if await isShizukuInstalled(serial: device.serial) {
+            _ = try? await adb.shell(
+                [
+                    "am", "start-foreground-service",
+                    "-n", SetupConfig.serviceComponent,
+                    "--ez", "request_shizuku", "true",
+                ],
+                serial: device.serial
+            )
+        }
+
         permissionFailures = failures
+    }
+
+    /// Shizuku installs under a suffixed package on some phones, so match the
+    /// prefix instead of an exact name.
+    private func isShizukuInstalled(serial: String) async -> Bool {
+        guard let output = try? await adb.shell(
+            ["pm", "list", "packages", "moe.shizuku.privileged.api"],
+            serial: serial
+        ) else { return false }
+        return output.contains("moe.shizuku.privileged.api")
     }
 
     private func resetFlow() {
