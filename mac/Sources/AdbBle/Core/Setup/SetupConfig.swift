@@ -12,6 +12,20 @@ enum SetupConfig {
     static let tileComponent = "in.sj010.adbble/.service.AdbTileService"
     static let systemUI = "com.android.systemui"
 
+    /// Runtime permissions granted over ADB right after install. Android 14
+    /// refuses the connectedDevice foreground service without the Bluetooth
+    /// trio, which is what stopped the phone app from connecting.
+    static let runtimePermissions = [
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_ADVERTISE",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.READ_MEDIA_IMAGES",
+        // Shizuku's custom permission can be granted by shell; without it the
+        // phone cannot open its wireless ADB port after a reinstall.
+        "moe.shizuku.manager.permission.API_V23",
+    ]
+
     // MARK: - Persistence keys
 
     static let devicesKey = "setupDevices"

@@ -114,6 +114,8 @@ final class BleHandshake: NSObject {
     private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
     /// Name handshake is per connection, not per characteristic discovery.
     private var didSendMacName = false
+    /// Last time a stale system pairing was removed, to avoid thrashing.
+    private var stalePairingResetAt: Date?
     /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
     private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
     /// Phone's active L2CAP PSM for the current GATT connection (0 when unavailable).
@@ -441,6 +443,69 @@ final class BleHandshake: NSObject {
         connectTimeoutWork = nil
         discoveryTimeoutWork?.cancel()
         discoveryTimeoutWork = nil
+    }
+
+    /// macOS keeps a bond the phone no longer has after a reinstall, and then
+    /// every connect dies with "Peer removed pairing information". CoreBluetooth
+    /// cannot forget it. `blueutil` can, when it is installed; otherwise the log
+    /// says what to clear by hand in System Settings > Bluetooth.
+    private func recoverStalePairing(if error: Error?, peripheral: CBPeripheral) {
+        guard let error,
+              error.localizedDescription.localizedCaseInsensitiveContains("removed pairing information")
+        else { return }
+        if let last = stalePairingResetAt, Date().timeIntervalSince(last) < 30 { return }
+        guard let name = peripheral.name, !name.isEmpty else { return }
+        stalePairingResetAt = Date()
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let cleared = Self.unpairSystemDevice(named: name)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                guard let self else { return }
+                PersistentLogStore.shared.log(
+                    cleared
+                        ? "ble pairing cleared · \(name), retrying"
+                        : "ble pairing stale · forget \(name) in System Settings > Bluetooth"
+                )
+                self.central?.connect(peripheral, options: nil)
+            }
+        }
+    }
+
+    /// Removes a system Bluetooth pairing through `blueutil`, which is the only
+    /// local tool with an unpair command. Returns false when it is unavailable
+    /// or no device matches the advertised name.
+    private static func unpairSystemDevice(named name: String) -> Bool {
+        let candidateTools = ["/opt/homebrew/bin/blueutil", "/usr/local/bin/blueutil"]
+        guard let tool = candidateTools.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { return false }
+
+        let list = Process()
+        list.executableURL = URL(fileURLWithPath: tool)
+        list.arguments = ["--paired"]
+        let output = Pipe()
+        list.standardOutput = output
+        list.standardError = FileHandle.nullDevice
+        do { try list.run() } catch { return false }
+        list.waitUntilExit()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+
+        for line in text.split(separator: "\n") {
+            guard line.contains("name: \"\(name)\"") else { continue }
+            let parts = line.components(separatedBy: "address: ")
+            guard parts.count > 1,
+                  let address = parts[1].split(separator: ",").first
+            else { continue }
+
+            let unpair = Process()
+            unpair.executableURL = URL(fileURLWithPath: tool)
+            unpair.arguments = ["--unpair", address.trimmingCharacters(in: .whitespaces)]
+            unpair.standardOutput = FileHandle.nullDevice
+            unpair.standardError = FileHandle.nullDevice
+            do { try unpair.run() } catch { continue }
+            unpair.waitUntilExit()
+            return unpair.terminationStatus == 0
+        }
+        return false
     }
 
     // MARK: - GATT Keepalive
@@ -1000,6 +1065,7 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        PersistentLogStore.shared.log("ble connected · \(peripheral.name ?? "unknown")")
         stop()
         // Report the link as up only once the clipboard characteristics exist;
         // `didConnect` fires before service discovery, so announcing here would
@@ -1008,6 +1074,8 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        PersistentLogStore.shared.log("ble connect failed · \(error?.localizedDescription ?? "no error")")
+        recoverStalePairing(if: error, peripheral: peripheral)
         stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
@@ -1019,6 +1087,9 @@ extension BleHandshake: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        // Keep the reason: a silent drop is otherwise impossible to diagnose.
+        PersistentLogStore.shared.log("ble disconnected · \(error?.localizedDescription ?? "no error")")
+        recoverStalePairing(if: error, peripheral: peripheral)
         stopKeepalive()
         cancelConnectionTimeouts()
         if activePeripheral?.identifier == peripheral.identifier {
@@ -1044,6 +1115,9 @@ extension BleHandshake: CBCentralManagerDelegate {
 
 extension BleHandshake: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        PersistentLogStore.shared.log(
+            "ble services · \(peripheral.services?.count ?? 0) · \(error?.localizedDescription ?? "ok")"
+        )
         guard let services = peripheral.services, error == nil else {
             invalidateDeadLink(reason: "discover services error")
             failAllPendingQueues(with: error ?? BleError.serviceNotFound)
@@ -1068,6 +1142,9 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        PersistentLogStore.shared.log(
+            "ble chars · \(service.characteristics?.count ?? 0) · \(error?.localizedDescription ?? "ok")"
+        )
         guard let chars = service.characteristics, error == nil else {
             invalidateDeadLink(reason: "discover characteristics error")
             failAllPendingQueues(with: error ?? BleError.characteristicNotFound)
@@ -1122,6 +1199,7 @@ extension BleHandshake: CBPeripheralDelegate {
         // opcodes. Writing with response keeps it ahead of later CB04 writes.
         writePairToken()
         startKeepalive()
+        PersistentLogStore.shared.log("ble ready · notif=\(charNotif != nil) control=\(charControl != nil)")
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
         connectCompletionQueue.removeAll()

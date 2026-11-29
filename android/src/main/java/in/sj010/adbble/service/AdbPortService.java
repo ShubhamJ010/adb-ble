@@ -71,7 +71,6 @@ public class AdbPortService extends Service {
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
     /** Separate id so switching to the hidden channel posts a new FGS card. */
-    private static final int NOTIF_ID_HIDDEN = 1002;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
@@ -81,7 +80,6 @@ public class AdbPortService extends Service {
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
     private static final String EXTRA_HIDE_NOTIFICATION = "hide_notification";
     private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
-    private static final String CHANNEL_HIDDEN_ID = "adb_link_channel_hidden";
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
@@ -91,8 +89,6 @@ public class AdbPortService extends Service {
     private static AdbPortService sInstance;
 
     private NotificationManager notificationManager;
-    /** Id of the live ongoing card. Setup can move it to the hidden channel. */
-    private int currentNotifId = NOTIF_ID;
     private AdbWifi adbWifi;
     private AdbPortNotifications adbPortNotifications;
     private HandoverNotifications handoverNotifications;
@@ -181,9 +177,9 @@ public class AdbPortService extends Service {
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final String SERVICE_PREFS = "adbble_prefs";
-    private static final String KEY_LEGACY_BOND_CLEANUP = "legacy_bond_cleanup_v1";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
+    private static final String KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP = "legacy_hidden_channel_cleanup_v1";
     private static final String KEY_CLIP_HISTORY_LIMIT = "clip_history_limit";
 
     private volatile byte lastPublishedStatus = -1;
@@ -227,16 +223,17 @@ public class AdbPortService extends Service {
         handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor);
         createSilentNotificationChannel();
         createHandoverChannel();
-        currentNotifId = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getBoolean(KEY_HIDE_LINK_NOTIFICATION, false) ? NOTIF_ID_HIDDEN : NOTIF_ID;
 
+        // The foreground notification is what keeps this process alive. Hiding
+        // the Mac card only makes its content minimal; it never removes the
+        // notification or moves it to a blocked channel.
         Notification silentNotif = buildSilentNotification();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(currentNotifId, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(currentNotifId, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
+            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
         } else {
-            startForeground(currentNotifId, silentNotif);
+            startForeground(NOTIF_ID, silentNotif);
         }
         AdbTileService.requestListeningState(this);
 
@@ -408,44 +405,6 @@ public class AdbPortService extends Service {
         clipboardMonitor.start();
         syncImageServerState();
 
-        cleanupLegacyBondedDevices();
-    }
-
-    /**
-     * Unpairs/unbonds legacy hardcoded "ADB_PROBE" pairings or stale Mac addresses
-     * to prevent Bluetooth paired device clutter on the phone.
-     */
-    private void cleanupLegacyBondedDevices() {
-        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
-        if (prefs.getBoolean(KEY_LEGACY_BOND_CLEANUP, false)) return;
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null || !adapter.isEnabled()) return;
-            Set<BluetoothDevice> bondedDevices = adapter.getBondedDevices();
-            if (bondedDevices != null) {
-                for (BluetoothDevice device : bondedDevices) {
-                    String name = null;
-                    String addr = device.getAddress();
-                    try {
-                        name = device.getName();
-                    } catch (SecurityException ignored) {}
-
-                    if ((name != null && name.contains("ADB_PROBE")) || "A0:9A:8E:57:36:DA".equalsIgnoreCase(addr)) {
-                        Log.i(TAG, "Unbonding legacy probe device: " + name + " [" + addr + "]");
-                        try {
-                            java.lang.reflect.Method m = device.getClass().getMethod("removeBond");
-                            Object res = m.invoke(device);
-                            Log.i(TAG, "removeBond result for " + addr + ": " + res);
-                        } catch (Throwable t) {
-                            Log.w(TAG, "Failed reflection removeBond on " + addr, t);
-                        }
-                    }
-                }
-            }
-            prefs.edit().putBoolean(KEY_LEGACY_BOND_CLEANUP, true).apply();
-        } catch (Throwable t) {
-            Log.w(TAG, "Error cleaning up legacy bonded devices", t);
-        }
     }
 
     private void createSilentNotificationChannel() {
@@ -475,21 +434,12 @@ public class AdbPortService extends Service {
             channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             notificationManager.createNotificationChannel(channel);
 
-            // Setup can move the ongoing card to a MIN channel, which drops the
-            // status bar icon and the shade entry. Importance cannot be lowered
-            // on an existing channel, so hidden mode owns its own channel.
-            NotificationChannel hidden = new NotificationChannel(
-                    CHANNEL_HIDDEN_ID,
-                    "Mac connection (hidden)",
-                    NotificationManager.IMPORTANCE_MIN
-            );
-            hidden.setDescription("Keeps the bridge alive without a visible notification");
-            hidden.setShowBadge(false);
-            hidden.enableLights(false);
-            hidden.enableVibration(false);
-            hidden.setSound(null, null);
-            hidden.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
-            notificationManager.createNotificationChannel(hidden);
+            if (!prefs.getBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, false)) {
+                // Old builds moved the foreground card to a blocked channel,
+                // which let some OEMs kill the service. Remove it once.
+                notificationManager.deleteNotificationChannel("adb_link_channel_hidden");
+                prefs.edit().putBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, true).apply();
+            }
         }
     }
 
@@ -531,11 +481,14 @@ public class AdbPortService extends Service {
      * UI surfaces deliberately do not drive the BLE backend.
      */
     private Notification buildSilentNotification() {
+        // Hidden means hide the Mac card, not the notification: Android needs a
+        // foreground notification for this process to survive. Content becomes
+        // generic; sound, badge and visibility stay silent.
         boolean hideLinkNotification = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
                 .getBoolean(KEY_HIDE_LINK_NOTIFICATION, false);
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, hideLinkNotification ? CHANNEL_HIDDEN_ID : CHANNEL_ID);
+            builder = new Notification.Builder(this, CHANNEL_ID);
         } else {
             builder = new Notification.Builder(this);
         }
@@ -551,7 +504,11 @@ public class AdbPortService extends Service {
         boolean adbConnected = btEnabled && isAdbConnected();
         int smallIcon = adbConnected ? R.drawable.ic_adb : R.drawable.ic_ble_only;
 
-        if (!btEnabled) {
+        if (hideLinkNotification) {
+            title = "ADB BLE";
+            statusText = "Background link running";
+            smallIcon = R.drawable.ic_ble_only;
+        } else if (!btEnabled) {
             statusText = "Bluetooth off";
             priority = Notification.PRIORITY_LOW;
         } else if (adbConnected) {
@@ -896,7 +853,7 @@ public class AdbPortService extends Service {
     /** Reposts the ongoing status notification; the one place that refreshes it. */
     private void refreshSilentNotification() {
         if (notificationManager != null) {
-            notificationManager.notify(currentNotifId, buildSilentNotification());
+            notificationManager.notify(NOTIF_ID, buildSilentNotification());
         }
     }
 
@@ -1150,17 +1107,10 @@ public class AdbPortService extends Service {
             boolean hide = intent.getBooleanExtra(EXTRA_HIDE_NOTIFICATION, false);
             getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
                     .putBoolean(KEY_HIDE_LINK_NOTIFICATION, hide).apply();
-            createSilentNotificationChannel();
-            Notification notif = buildSilentNotification();
-            // Dropping the old card keeps one visible entry after the switch.
-            notificationManager.cancel(hide ? NOTIF_ID : NOTIF_ID_HIDDEN);
-            currentNotifId = hide ? NOTIF_ID_HIDDEN : NOTIF_ID;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(currentNotifId, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-            } else {
-                startForeground(currentNotifId, notif);
-            }
-            Log.i(TAG, "Ongoing link notification " + (hide ? "hidden" : "visible"));
+            // Same foreground id and channel on purpose: only the content
+            // changes, so the service keeps its required notification.
+            refreshSilentNotification();
+            Log.i(TAG, "Ongoing link notification " + (hide ? "minimal" : "visible"));
         }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
             Log.i(TAG, "Restart action received, force stopping and restarting...");

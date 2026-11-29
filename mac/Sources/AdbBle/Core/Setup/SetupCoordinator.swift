@@ -193,6 +193,8 @@ final class SetupCoordinator {
     var isInstalled = false
     private(set) var isCheckingInstall = false
     var skippingInstall = false
+    /// Permissions `pm grant` refused, shown on the install page.
+    var permissionFailures: [String] = []
     var preferences = PhonePreferences()
     var pairResult: Activity = .idle
     var preferenceResults: [PhoneOption: Activity] = [:]
@@ -376,9 +378,12 @@ final class SetupCoordinator {
             return
         }
         skippingInstall = true
-        activity = .working("Starting the phone app…")
+        activity = .working("Granting phone permissions…")
         Task { @MainActor in
-            // The package is there; make sure its service runs before pairing.
+            // The package is there; grant its runtime permissions and start the
+            // service before pairing, exactly like a fresh install does.
+            await grantPermissions(device)
+            activity = .working("Starting the phone app…")
             _ = try? await adb.shell(
                 ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],
                 serial: device.serial
@@ -386,6 +391,25 @@ final class SetupCoordinator {
             activity = .success("Using the phone app that is already installed.")
             step = .preferences
         }
+    }
+
+    /// Grants the runtime permissions the phone app needs to advertise and to
+    /// keep its foreground service alive. Already-granted permissions succeed
+    /// again, so this is safe on update and on the kept-install path.
+    @MainActor
+    private func grantPermissions(_ device: AdbDevice) async {
+        var failures: [String] = []
+        for permission in SetupConfig.runtimePermissions {
+            do {
+                _ = try await adb.shell(
+                    ["pm", "grant", SetupConfig.package, permission],
+                    serial: device.serial
+                )
+            } catch {
+                failures.append(permission.replacingOccurrences(of: "android.permission.", with: ""))
+            }
+        }
+        permissionFailures = failures
     }
 
     private func resetFlow() {
@@ -398,6 +422,7 @@ final class SetupCoordinator {
         isInstalled = false
         isCheckingInstall = false
         skippingInstall = false
+        permissionFailures = []
         pairResult = .idle
         preferenceResults = [:]
         isApplying = false
@@ -515,6 +540,10 @@ final class SetupCoordinator {
         needsReplace = false
         isInstalled = true
         skippingInstall = false
+
+        activity = .working("Granting phone permissions…")
+        await grantPermissions(device)
+
         activity = .working("Starting the phone service…")
         _ = try? await adb.shell(
             ["am", "start-foreground-service", "-n", SetupConfig.serviceComponent],

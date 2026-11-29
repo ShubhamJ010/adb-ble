@@ -305,6 +305,14 @@ struct SetupInstallStep: View {
                 .padding(.top, 2)
             }
 
+            if !setup.permissionFailures.isEmpty {
+                SetupNote(
+                    text: "These permissions were not granted: \(setup.permissionFailures.joined(separator: ", ")). Grant them on the phone or the background link will stop.",
+                    symbol: "hand.raised.fill",
+                    tint: .orange
+                )
+            }
+
             if setup.activity != .idle {
                 SetupActivityLine(activity: setup.activity)
             }

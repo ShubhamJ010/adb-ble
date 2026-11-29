@@ -183,6 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupDistributedNotifications()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // Drop the GATT link so the phone stops believing the Mac is still
+        // attached and resumes advertising for the next launch.
+        model.ble.disconnectGatt()
+    }
+
     private func setupDistributedNotifications() {
         let center = DistributedNotificationCenter.default()
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.pull"), object: nil, queue: .main) { [weak self] _ in
