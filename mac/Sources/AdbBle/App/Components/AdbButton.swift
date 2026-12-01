@@ -100,8 +100,10 @@ struct AdbButton: View {
 
     private var stateText: String {
         if model.isAdbConnected { return "Device connected" }
+        if model.isAdbFetching { return "Fetching port…" }
         if model.isAdbConnecting { return "Connecting…" }
         if model.isAdbHeldForScreenOn { return "Waiting for phone screen" }
+        if model.endpoint?.hasAdb == true { return "Port ready" }
         if case .active = model.adbState { return "Listening" }
         if case .ready = model.adbState { return "Ready" }
         return "Disconnected"
@@ -122,58 +124,26 @@ struct AdbButton: View {
 
     @ViewBuilder
     private var actionRow: some View {
-        if model.isAdbConnected {
-            HStack(spacing: 6) {
-                Button("Disconnect") {
-                    model.adbDisconnect()
-                    showInfo = false
-                }
-                .buttonStyle(FlowActionButtonStyle(tint: .red))
-                .frame(maxWidth: .infinity)
-            }
-        } else if model.isAdbConnecting {
-            Button("Connecting…") {}
-            .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: true))
-            .frame(maxWidth: .infinity)
-            .disabled(true)
-        } else if model.isGattConnected && model.adbState.isSupported {
-            Button("Connect") {
-                if model.endpoint?.hasAdb == true {
-                    model.adbConnect()
-                } else {
-                    model.enableAdb()
-                }
-            }
-            .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
-            .frame(maxWidth: .infinity)
-        } else if model.isGattConnected {
-            Button {
-                model.refreshAdb()
-            } label: {
-                if model.isAdbRefreshing {
-                    Text("Refreshing…")
-                } else {
-                    Text("Refresh")
-                }
-            }
-            .buttonStyle(FlowActionButtonStyle(tint: .secondary, isLoading: model.isAdbRefreshing))
-            .frame(maxWidth: .infinity)
-            .disabled(model.isAdbRefreshing)
-        } else {
-            Button {
-                model.toggleProbe()
-            } label: {
-                if model.isProbing {
-                    Text("Cancel Scan")
-                } else {
-                    Text("Scan Phone")
-                }
-            }
-            .buttonStyle(FlowActionButtonStyle(
-                tint: model.isProbing ? .secondary : .accentColor,
-                isLoading: model.isProbing
-            ))
-            .frame(maxWidth: .infinity)
+        let action = model.adbNextAction
+        Button {
+            model.performAdbNextAction()
+            if action == .disconnect { showInfo = false }
+        } label: {
+            Text(action.title)
+        }
+        .buttonStyle(FlowActionButtonStyle(
+            tint: actionTint(action),
+            isLoading: action.isBusy
+        ))
+        .frame(maxWidth: .infinity)
+        .disabled(action.isBusy)
+    }
+
+    private func actionTint(_ action: AppModel.AdbNextAction) -> Color {
+        switch action {
+        case .disconnect: return .red
+        case .scan, .cancelScan, .refresh: return .secondary
+        case .fetchEndpoint, .connect, .waiting: return .accentColor
         }
     }
 }

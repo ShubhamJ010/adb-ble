@@ -124,7 +124,9 @@ extension AppModel {
     ) async throws {
         guard !isOnDemandAdbBusy else { throw OnDemandAdbError.busy }
         isOnDemandAdbBusy = true
-        let adbWasConnected = isAdbConnected
+        // Only a transport that answers get-state is safe to leave open after
+        // the task. A stale "connected" flag means this session owns cleanup.
+        var keepAdbAfterTask = false
         defer { isOnDemandAdbBusy = false }
 
         onPhase("Connecting to the phone…")
@@ -139,22 +141,16 @@ extension AppModel {
         // An ADB link the user already keeps open is reused as-is; only a task
         // that needs ADB asks the phone for a port over Bluetooth.
         var activeEndpoint: Endpoint
-        if isAdbConnected, let existing = endpoint, existing.hasAdb {
+        if isAdbConnected, let existing = endpoint, existing.hasAdb,
+           await adb.isReady(serial: existing.address) {
             activeEndpoint = existing
+            keepAdbAfterTask = true
             appendLog("on-demand adb · \(label) · reusing \(existing.address)")
         } else {
-            onPhase("Opening a temporary ADB session…")
-            activeEndpoint = try await requestAdbEndpointForTask()
-            endpoint = activeEndpoint
-            appendLog("on-demand adb · \(label) · \(activeEndpoint.address)")
-            do {
-                _ = try await adb.connect(to: activeEndpoint)
-            } catch {
-                // A port from before an app update can be stale; ask once more.
-                activeEndpoint = try await requestAdbEndpointForTask()
-                endpoint = activeEndpoint
-                _ = try await adb.connect(to: activeEndpoint)
+            if isAdbConnected, let existing = endpoint, existing.hasAdb {
+                appendLog("on-demand adb · \(label) · reused endpoint is offline")
             }
+            activeEndpoint = try await openAdbTransport(label: label, onPhase: onPhase)
         }
         isAdbConnected = true
         isAdbConnecting = false
@@ -165,11 +161,32 @@ extension AppModel {
             try await task(activeEndpoint.address)
         } catch {
             onPhase("Finishing the ADB session…")
-            await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
+            await closeOnDemandAdb(activeEndpoint, wasConnected: keepAdbAfterTask)
             throw error
         }
         onPhase("Finishing the ADB session…")
-        await closeOnDemandAdb(activeEndpoint, wasConnected: adbWasConnected)
+        await closeOnDemandAdb(activeEndpoint, wasConnected: keepAdbAfterTask)
+    }
+
+    /// Opens a fresh transport for a task. One retry with a new phone port
+    /// covers the port changing after the phone app restarts.
+    @MainActor
+    private func openAdbTransport(
+        label: String,
+        onPhase: @escaping (String) -> Void
+    ) async throws -> Endpoint {
+        onPhase("Opening a temporary ADB session…")
+        var candidate = try await requestAdbEndpointForTask()
+        endpoint = candidate
+        appendLog("on-demand adb · \(label) · \(candidate.address)")
+        do {
+            _ = try await adb.connect(to: candidate)
+        } catch {
+            candidate = try await requestAdbEndpointForTask()
+            endpoint = candidate
+            _ = try await adb.connect(to: candidate)
+        }
+        return candidate
     }
 
     /// Asks the phone for its current wireless ADB endpoint over CB04.
@@ -199,8 +216,16 @@ extension AppModel {
     /// come back instead of leaving wireless debugging on until the next launch.
     @MainActor
     private func closeOnDemandAdb(_ ep: Endpoint, wasConnected: Bool) async {
-        guard !wasConnected else { return }
+        // Leave the user's own session alone only while it still answers.
+        // The cached flag can stay true after an install killed the transport.
+        if wasConnected, await adb.isReady(serial: ep.address) {
+            return
+        }
         _ = try? await adb.disconnect(ep)
+        // The session was opened only for this task, so stop the daemon too.
+        // Nothing restarts it until the next task or an explicit connect.
+        stopAdbTracking()
+        await adb.killServer()
         isAdbConnected = false
         isAdbConnecting = false
         ble.reportAdbConnectionState(false)
@@ -210,11 +235,14 @@ extension AppModel {
                 ble.ensureAdaptiveLink(timeout: 8) { continuation.resume(returning: $0) }
             }
         }
+        // Start the cooldown after the link wait. The phone app may publish one
+        // more snapshot with the old port while this close lands.
+        blockAdbAutoConnect()
         if ble.isGattConnected {
             ble.disableAdb()
-            appendLog("on-demand adb · disconnected, phone wireless debugging stopped")
+            appendLog("on-demand adb · disconnected · phone wireless debugging off · adb server stopped")
         } else {
-            appendLog("on-demand adb · disconnected, link is down so wireless debugging stays on")
+            appendLog("on-demand adb · disconnected · adb server stopped · link down so phone wireless debugging stays on")
         }
     }
 

@@ -3,7 +3,93 @@ import Foundation
 import SwiftUI
 
 extension AppModel {
+    // MARK: - ADB Primary Action
+
+    /// The next step the header ADB control offers. The button label and the
+    /// action it runs both come from this value, so they cannot drift.
+    enum AdbNextAction: Equatable {
+        case scan
+        case cancelScan
+        case refresh
+        case fetchEndpoint
+        case connect
+        case disconnect
+        case waiting(String)
+
+        var title: String {
+            switch self {
+            case .scan: return "Scan Phone"
+            case .cancelScan: return "Cancel Scan"
+            case .refresh: return "Refresh"
+            case .fetchEndpoint: return "Fetch Port"
+            case .connect: return "Connect"
+            case .disconnect: return "Disconnect"
+            case .waiting(let text): return text
+            }
+        }
+
+        var isBusy: Bool {
+            if case .waiting = self { return true }
+            return false
+        }
+    }
+
+    /// True for a few seconds after a close, while the phone's last snapshot
+    /// may still name the port that is being turned off.
+    var isAdbAutoConnectBlocked: Bool {
+        guard let until = adbAutoConnectBlockedUntil else { return false }
+        return Date() < until
+    }
+
+    func blockAdbAutoConnect(for seconds: TimeInterval = 5) {
+        adbAutoConnectBlockedUntil = Date().addingTimeInterval(seconds)
+    }
+
+    var adbNextAction: AdbNextAction {
+        if isAdbFetching { return .waiting("Fetching Port…") }
+        if isAdbConnecting { return .waiting("Connecting…") }
+        if isAdbConnected { return .disconnect }
+        if isProbing { return .cancelScan }
+        guard isGattConnected else { return .scan }
+        if isAdbRefreshing { return .waiting("Refreshing…") }
+        if endpoint?.hasAdb == true { return .connect }
+        if adbState.isSupported { return .fetchEndpoint }
+        return .refresh
+    }
+
+    func performAdbNextAction() {
+        switch adbNextAction {
+        case .scan: startProbe()
+        case .cancelScan: cancelProbe()
+        case .refresh: refreshAdb()
+        case .fetchEndpoint: fetchAdbEndpoint()
+        case .connect: adbConnect()
+        case .disconnect: adbDisconnect()
+        case .waiting: break
+        }
+    }
+
     // MARK: - ADB Monitoring & Control
+
+    /// Starts the adb device monitor only once a connection is wanted. Keeping
+    /// it off at launch keeps the adb daemon out of memory until ADB is used.
+    func ensureAdbTracking() {
+        guard adbTrackTask == nil else { return }
+        startAdbTracking()
+    }
+
+    func stopAdbTracking() {
+        adbTrackTask?.cancel()
+        adbTrackTask = nil
+    }
+
+    /// Runs on app quit. The monitor is a child process and the daemon outlives
+    /// its parent, so stop both when this app started ADB.
+    func shutdownAdbForQuit() {
+        guard adbTrackTask != nil else { return }
+        stopAdbTracking()
+        adb.killServerSync()
+    }
 
     func startAdbTracking() {
         Task { @MainActor [weak self] in
@@ -36,6 +122,10 @@ extension AppModel {
             endpoint = adbState.endpoint
             ble.reportAdbConnectionState(false)
             appendLog("adb disconnected")
+            // The transport went away on its own. Stop the monitor and daemon
+            // so no idle adb server is left holding memory.
+            stopAdbTracking()
+            Task { await adb.killServer() }
         }
     }
 
@@ -51,7 +141,8 @@ extension AppModel {
         switch state {
         case .active(let ep):
             endpoint = ep
-            if autoConnect && !isAdbConnected && !isAdbConnecting {
+            if autoConnect && !isAdbConnected && !isAdbConnecting
+                && !isOnDemandAdbBusy && !isAdbAutoConnectBlocked {
                 adbConnect()
             }
         case .ready(let ip):
@@ -96,6 +187,7 @@ extension AppModel {
     }
 
     func adbConnect(allowRecovery: Bool = true) {
+        guard !isOnDemandAdbBusy else { return }
         guard let endpoint else {
             errorText = "No endpoint yet — connect first"
             return
@@ -109,6 +201,7 @@ extension AppModel {
                 isAdbConnected = true
                 isAdbConnecting = false
                 lastSync = Date()
+                ensureAdbTracking()
                 ble.reportAdbConnectionState(true)
                 appendLog(output.isEmpty ? "adb connected" : output)
             } catch {
@@ -116,11 +209,18 @@ extension AppModel {
                 isAdbConnecting = false
                 self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
                 if allowRecovery {
-                    if isGattConnected {
+                    // Auto ADB owns the retry. In the manual flow a stale port
+                    // goes back to the Fetch step instead of skipping ahead.
+                    if isGattConnected && autoConnect {
                         appendLog("adb endpoint stale · refreshing IP & port from phone…")
                         enableAdb(allowAdbRecovery: false)
                         return
-                    } else if !isProbing {
+                    }
+                    if isGattConnected {
+                        appendLog("adb connect failed · fetch the phone port again")
+                        return
+                    }
+                    if !isProbing {
                         appendLog("adb endpoint stale · re-scanning phone…")
                         startProbe()
                         return
@@ -132,23 +232,37 @@ extension AppModel {
         }
     }
 
+    /// User asked ADB off. Turn off the phone's wireless debugging through
+    /// Shizuku, drop the transport, and stop the Mac adb daemon so it holds no
+    /// memory. Nothing reconnects until the user connects or Auto ADB is on.
     func adbDisconnect() {
         isAdbHeldForScreenOn = false
-        guard let endpoint else { return }
-        appendLog("adb disconnect \(endpoint.address)")
+        isAdbHeldFetchOnly = false
+        isAdbFetching = false
+        blockAdbAutoConnect()
+        stopAdbTracking()
+        let target = endpoint
+        appendLog("adb disconnect" + (target.map { " \($0.address)" } ?? ""))
         Task { @MainActor in
-            do {
-                let output = try await adb.disconnect(endpoint)
-                isAdbConnected = false
-                isAdbConnecting = false
-                ble.reportAdbConnectionState(false)
-                appendLog(output.isEmpty ? "adb disconnected" : output)
-            } catch {
-                isAdbConnected = false
-                isAdbConnecting = false
-                ble.reportAdbConnectionState(false)
-                errorText = error.localizedDescription
-                appendLog("adb error · \(error.localizedDescription)")
+            if let target {
+                do {
+                    let output = try await self.adb.disconnect(target)
+                    if !output.isEmpty { self.appendLog(output) }
+                } catch {
+                    self.appendLog("adb disconnect failed · \(error.localizedDescription)")
+                }
+            }
+            await self.adb.killServer()
+            self.isAdbConnected = false
+            self.isAdbConnecting = false
+            self.errorText = nil
+            if let target { self.endpoint = Endpoint(ip: target.ip, port: 0) }
+            self.ble.reportAdbConnectionState(false)
+            if self.isGattConnected {
+                self.ble.disableAdb()
+                self.appendLog("adb disconnected · phone wireless debugging off · adb server stopped")
+            } else {
+                self.appendLog("adb disconnected · adb server stopped · Bluetooth down so phone wireless debugging stays on")
             }
         }
     }
@@ -166,13 +280,20 @@ extension AppModel {
         ble.refreshAdbState()
     }
 
-    /// Retries a screen-off-held ADB connect request once the phone screen wakes.
+    /// Retries a screen-off-held ADB request once the phone screen wakes.
+    /// The held step is replayed, so a fetch does not jump ahead to connect.
     func flushHeldAdbConnect() {
         guard isAdbHeldForScreenOn else { return }
         isAdbHeldForScreenOn = false
         guard isGattConnected, !isAdbConnected, !isAdbConnecting else { return }
-        appendLog("phone screen on · retrying ADB connect")
-        enableAdb()
+        let fetchOnly = isAdbHeldFetchOnly
+        isAdbHeldFetchOnly = false
+        appendLog(fetchOnly ? "phone screen on · fetching ADB port" : "phone screen on · retrying ADB connect")
+        if fetchOnly {
+            fetchAdbEndpoint()
+        } else {
+            enableAdb()
+        }
     }
 
     func copyAddress() {

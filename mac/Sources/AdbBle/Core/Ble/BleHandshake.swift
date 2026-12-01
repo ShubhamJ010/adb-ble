@@ -1114,6 +1114,20 @@ extension BleHandshake: CBCentralManagerDelegate {
 // MARK: - CBPeripheralDelegate
 
 extension BleHandshake: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        guard peripheral.identifier == activePeripheral?.identifier,
+              peripheral.state == .connected,
+              invalidatedServices.contains(where: { $0.uuid == BleProtocol.clipboardService })
+        else { return }
+        // Android's Bluetooth stack emits Service Changed [0x0001;0xffff] when
+        // another GATT service changes, which wipes CoreBluetooth's cached
+        // characteristics. Rediscover on the live link instead of timing out.
+        PersistentLogStore.shared.log("ble services modified · rediscovering")
+        stopKeepalive()
+        clearDiscoveredCharacteristics()
+        beginDiscovery(peripheral)
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         PersistentLogStore.shared.log(
             "ble services · \(peripheral.services?.count ?? 0) · \(error?.localizedDescription ?? "ok")"

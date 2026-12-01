@@ -46,6 +46,9 @@ extension AppModel {
 
     func beginLinkSession(reason: String) {
         guard wantsLiveLink else { return }
+        // Screen wake, system wake, and session active can all fire in one
+        // second. The first probe covers all three.
+        guard !ble.isProbing else { return }
         cancelReconnect()
         backoffStep = 0
         smartLinkPhase = .reconnecting

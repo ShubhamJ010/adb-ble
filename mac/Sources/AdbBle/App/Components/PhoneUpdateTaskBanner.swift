@@ -24,24 +24,9 @@ struct PhoneUpdateTaskBanner: View {
                 symbol: "checkmark.circle.fill",
                 tint: .green
             ) {
-                Button {
+                GlassCapsuleButton(title: "Done", tint: .green) {
                     model.phoneUpdateState = .idle
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 5)
-                        .frame(minWidth: 54)
-                        .contentShape(Capsule())
-                        .liquidGlass(
-                            tint: .green,
-                            tintOpacity: 0.36,
-                            interactive: true,
-                            in: Capsule()
-                        )
                 }
-                .buttonStyle(.plain)
             }
         case .failed(let message):
             banner(
@@ -50,11 +35,9 @@ struct PhoneUpdateTaskBanner: View {
                 symbol: "exclamationmark.circle.fill",
                 tint: .orange
             ) {
-                Button("Retry") {
+                GlassCapsuleButton(title: "Retry", tint: .orange) {
                     Task { await model.updatePhoneApp() }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
         }
     }
@@ -102,5 +85,31 @@ struct PhoneUpdateTaskBanner: View {
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.8))
         .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// One glass capsule for the banner actions, so Done and Retry match.
+private struct GlassCapsuleButton: View {
+    let title: String
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 5)
+                .frame(minWidth: 54)
+                .contentShape(Capsule())
+                .liquidGlass(
+                    tint: tint,
+                    tintOpacity: 0.36,
+                    interactive: true,
+                    in: Capsule()
+                )
+        }
+        .buttonStyle(.plain)
     }
 }

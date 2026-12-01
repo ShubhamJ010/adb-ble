@@ -72,6 +72,11 @@ final class AppModel {
     var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
+    /// True while the manual flow is only asking for the phone's IP and port.
+    var isAdbFetching = false
+    /// Ignore auto-connect until this time. A closing session still gets one
+    /// in-flight CB04 snapshot that reports the port being shut down.
+    var adbAutoConnectBlockedUntil: Date?
     var isAdbRefreshing = false
     var adbRefreshTimeoutWork: DispatchWorkItem?
     var rssi: Int?
@@ -256,8 +261,10 @@ final class AppModel {
 
     /// Newest Mac clip waiting for the phone screen to wake. One slot only.
     var heldPhoneClip: HeldPhoneClip?
-    /// An ADB connect request waiting for the phone screen to wake.
+    /// An ADB request waiting for the phone screen to wake.
     var isAdbHeldForScreenOn = false
+    /// The held request was the fetch step, not a connect. Resumes the same step.
+    var isAdbHeldFetchOnly = false
 
     /// True while Mac→phone clipboard must stay local (gate on, screen off).
     var isPhoneClipHeldNow: Bool {
@@ -660,13 +667,18 @@ final class AppModel {
 
         appendLog("ready")
 
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.shutdownAdbForQuit()
+        }
+
         observeSystemWake()
         ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
 
-        if !CommandLine.arguments.contains("--snapshot") {
-            startAdbTracking()
-        }
     }
 
     // MARK: - Derived UI state
@@ -790,7 +802,10 @@ final class AppModel {
 
         if endpoint.hasAdb {
             appendLog("found \(endpoint.address) · \(rssi) dBm")
-            if autoConnect {
+            // ADB is independent of the BLE link: only the Auto ADB setting
+            // starts a connection, and never on top of an on-demand session.
+            if autoConnect, !isAdbConnected, !isAdbConnecting, !isOnDemandAdbBusy,
+               !isAdbAutoConnectBlocked {
                 adbConnect()
             }
         } else if endpoint.isDiscovered {
@@ -906,14 +921,33 @@ final class AppModel {
         )
     }
 
-    /// On-demand: requests ADB activation and port from phone via GATT CB04, then connects ADB.
+    /// Manual ADB step one: ask the phone for its wireless ADB IP and port.
+    /// Leaves the transport alone so the next tap can connect.
+    func fetchAdbEndpoint(isRetry: Bool = false) {
+        requestAdbEndpoint(connectAfter: false, isRetry: isRetry)
+    }
+
+    /// Asks the phone to enable wireless ADB, then connects in the same step.
+    /// Used by setup and the screen-on retry, which expect a live transport.
     func enableAdb(allowAdbRecovery: Bool = true, isRetry: Bool = false) {
+        requestAdbEndpoint(connectAfter: true, allowAdbRecovery: allowAdbRecovery, isRetry: isRetry)
+    }
+
+    /// One request path for both manual steps. `connectAfter` only decides
+    /// whether the returned endpoint becomes a connection or stays on screen.
+    private func requestAdbEndpoint(
+        connectAfter: Bool,
+        allowAdbRecovery: Bool = true,
+        isRetry: Bool = false
+    ) {
         guard !isAdbConnecting else { return }
         isAdbConnecting = true
+        isAdbFetching = !connectAfter
         isAdbHeldForScreenOn = false
+        isAdbHeldFetchOnly = false
         errorText = nil
         if !isRetry {
-            appendLog("requesting ADB from phone…")
+            appendLog(connectAfter ? "requesting ADB from phone…" : "fetching ADB port from phone…")
         }
 
         ble.requestAdbPort { [weak self] result in
@@ -924,15 +958,23 @@ final class AppModel {
                 self.appendLog("received ADB endpoint: \(resolvedIp ?? "?"):\(info.port)")
                 guard let currentIp = resolvedIp, currentIp != "0.0.0.0", !currentIp.isEmpty else {
                     self.isAdbConnecting = false
+                    self.isAdbFetching = false
                     self.errorText = "Phone Wi-Fi IP missing — connect phone & Mac to same Wi-Fi"
-                    self.appendLog("adb connect failed · phone Wi-Fi IP missing")
+                    self.appendLog("adb endpoint failed · phone Wi-Fi IP missing")
                     return
                 }
                 let updated = Endpoint(ip: currentIp, port: info.port)
                 self.endpoint = updated
-                self.adbConnect(allowRecovery: allowAdbRecovery)
+                if connectAfter {
+                    self.adbConnect(allowRecovery: allowAdbRecovery)
+                } else {
+                    self.isAdbConnecting = false
+                    self.isAdbFetching = false
+                    self.appendLog("adb endpoint ready: \(updated.address) · tap Connect")
+                }
             case .failure(let err):
                 self.isAdbConnecting = false
+                self.isAdbFetching = false
                 let isSetupError: Bool
                 switch self.adbState {
                 case .noWifi, .noShizukuApp, .shizukuStopped, .shizukuNoPermission:
@@ -942,13 +984,18 @@ final class AppModel {
                 }
                 if !self.isPhoneScreenOn && self.isGattConnected && !isSetupError {
                     self.isAdbHeldForScreenOn = true
+                    self.isAdbHeldFetchOnly = !connectAfter
                     self.errorText = nil
                     self.appendLog("adb waiting · phone screen off")
                     return
                 }
                 if !isRetry && !isSetupError {
                     self.retryAfterReconnect { [weak self] in
-                        self?.enableAdb(allowAdbRecovery: allowAdbRecovery, isRetry: true)
+                        self?.requestAdbEndpoint(
+                            connectAfter: connectAfter,
+                            allowAdbRecovery: allowAdbRecovery,
+                            isRetry: true
+                        )
                     }
                 }
                 self.errorText = err.localizedDescription

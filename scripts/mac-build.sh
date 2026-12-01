@@ -105,14 +105,29 @@ if [[ "$APK_SIGNER" != "$PINNED" ]]; then
   exit 1
 fi
 APK_VERSION="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+APK_VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
 PINNED_VERSION="$(sed -n 's/.*bundledAppVersionCode = \([0-9]*\).*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
-if [[ -n "$APK_VERSION" && "$APK_VERSION" != "$PINNED_VERSION" ]]; then
+PINNED_VERSION_NAME="$(sed -n 's/.*bundledAppVersionName = "\([^"]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
+MAC_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
+MAC_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
+
+[[ -n "$APK_VERSION" ]] || { echo "error: android:versionCode missing" >&2; exit 1; }
+if [[ "$APK_VERSION" != "$PINNED_VERSION" ]]; then
   echo "error: bundled APK is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
   echo "       update bundledAppVersionCode so the Mac only offers updates it ships" >&2
   exit 1
 fi
+if [[ -z "$APK_VERSION_NAME" || "$APK_VERSION_NAME" != "$PINNED_VERSION_NAME" ]]; then
+  echo "error: Android versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  exit 1
+fi
+if [[ "$MAC_VERSION" != "$APK_VERSION_NAME" || "$MAC_BUILD" != "$APK_VERSION" ]]; then
+  echo "error: Mac app is ${MAC_VERSION:-missing} (${MAC_BUILD:-missing}) but Android is $APK_VERSION_NAME ($APK_VERSION)" >&2
+  echo "       keep Info.plist, AndroidManifest.xml, and SetupConfig on one version" >&2
+  exit 1
+fi
 cp "$APK_SRC" "$APP/Contents/Resources/adb-ble.apk"
-echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION"
+echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION), Mac $MAC_VERSION ($MAC_BUILD)"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 resolve_sign_identity() {

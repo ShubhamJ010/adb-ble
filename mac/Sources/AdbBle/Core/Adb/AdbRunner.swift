@@ -1,9 +1,16 @@
 import Foundation
+import Network
 
 /// Runs `adb` transport commands (no shell telemetry polling).
 protocol AdbRunning {
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
+    /// True when the transport reports `device`. An `offline` row is not usable.
+    func isReady(serial: String) async -> Bool
+    /// Stops the Mac adb daemon. Nothing restarts it until the next explicit connect.
+    func killServer() async
+    /// Quit-time variant, so app termination cannot orphan a daemon or monitor.
+    func killServerSync()
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
     func listDevices() async -> [AdbDevice]
@@ -43,7 +50,12 @@ struct AdbRunner: AdbRunning {
     func connect(to endpoint: Endpoint) async throws -> String {
         let connected = await getConnectedEndpoints()
         if connected.contains(endpoint) {
-            return "already connected to \(endpoint.address)"
+            if await isReady(serial: endpoint.address) {
+                return "already connected to \(endpoint.address)"
+            }
+            // `adb devices` can still list a transport that went offline.
+            // Drop it so the connect below builds a fresh one.
+            _ = try? await run(["disconnect", endpoint.address])
         }
 
         for existing in connected where existing.ip == endpoint.ip && existing != endpoint {
@@ -57,14 +69,11 @@ struct AdbRunner: AdbRunning {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
-        if Self.isConnectionFailure(output) {
-            // A long-lived adb server keeps a dead route cached even when the
-            // port is reachable, and reports "No route to host". Restarting the
-            // server clears it; `start-server` makes the retry wait for a fresh
-            // daemon instead of racing it.
+        if output.contains("No route to host"), await Self.tcpReachable(host: endpoint.ip, port: endpoint.port) {
+            // The phone answers TCP but the adb daemon still holds a dead
+            // route. That is the daemon, not the phone. Restart it once and
+            // retry. A phone that is truly unreachable never reaches this.
             _ = try? await run(["kill-server"], timeout: 8)
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            _ = try? await run(["start-server"], timeout: 8)
             do {
                 output = try await run(["connect", endpoint.address], timeout: 8)
             } catch AdbError.timedOut {
@@ -79,8 +88,57 @@ struct AdbRunner: AdbRunning {
         return output
     }
 
+    func isReady(serial: String) async -> Bool {
+        guard let state = try? await run(["-s", serial, "get-state"], timeout: 3) else {
+            return false
+        }
+        return state.trimmingCharacters(in: .whitespacesAndNewlines) == "device"
+    }
+
+    /// Bounded TCP probe used to tell a stale adb route from an absent phone.
+    private static func tcpReachable(host: String, port: Int, timeout: TimeInterval = 1.5) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return false }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let latch = RunLatch()
+        let queue = DispatchQueue(label: "adb.tcp.probe")
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if latch.finish() { continuation.resume(returning: true) }
+                    connection.cancel()
+                case .failed, .cancelled:
+                    if latch.finish() { continuation.resume(returning: false) }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeout) {
+                if latch.finish() { continuation.resume(returning: false) }
+                connection.cancel()
+            }
+        }
+    }
+
     func disconnect(_ endpoint: Endpoint) async throws -> String {
         try await run(["disconnect", endpoint.address])
+    }
+
+    func killServer() async {
+        _ = try? await run(["kill-server"], timeout: 8)
+    }
+
+    func killServerSync() {
+        guard let executable else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["kill-server"]
+        process.environment = Self.adbEnvironment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
     }
 
     // MARK: - Setup

@@ -38,11 +38,13 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -511,6 +513,11 @@ public class AdbPortService extends Service {
         } else {
             statusText = "Not connected";
         }
+        String warning = batteryWarningLine();
+        if (warning != null) {
+            statusText += " · " + warning;
+            priority = Notification.PRIORITY_LOW;
+        }
 
         Intent infoIntent = new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -540,6 +547,20 @@ public class AdbPortService extends Service {
         }
 
         return builder.build();
+    }
+
+    /**
+     * One warning line for the ongoing card: battery saver on and battery low.
+     * Runs only when the card is refreshed, so no receiver and no polling.
+     */
+    private String batteryWarningLine() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null || !pm.isPowerSaveMode()) return null;
+        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        if (bm == null) return null;
+        int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        if (pct < 0 || pct > 20) return null;
+        return "Battery saver · " + pct + "% left";
     }
 
     private void registerSettingsObserver() {
@@ -634,6 +655,8 @@ public class AdbPortService extends Service {
                 return;
             }
             if (opcode == 0x03) {
+                // Explicit off: Mac disconnect and the end of an on-demand task.
+                Log.i(TAG, "ADB off requested by Mac; disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(false);
                 publishSnapshot(snap, false, false);
@@ -644,19 +667,28 @@ public class AdbPortService extends Service {
             }
 
             AdbWifi.Snapshot initial = adbWifi.resolveSnapshot(false);
+            Log.i(TAG, "ADB on-demand request: status=" + initial.status + " ip=" + initial.ip);
             if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
-                Log.w(TAG, "ADB requested, unavailable (status=" + initial.status + ")");
+                Log.w(TAG, "ADB on-demand unavailable (status=" + initial.status + ")");
                 publishSnapshot(initial, false, true);
                 return;
             }
 
-            Log.i(TAG, "ADB requested by Mac. Enabling adb_wifi via Shizuku...");
+            Log.i(TAG, "ADB on-demand: enabling adb_wifi via Shizuku");
             adbWifi.enableAdbWifiViaShizuku();
             String freshIp = adbWifi.getLocalWifiIp();
+            if ("0.0.0.0".equals(freshIp) || !adbWifi.hasActiveWifiTransport()) {
+                // adb_wifi is on but the phone has no Wi-Fi address the Mac can
+                // reach. Report NO_WIFI instead of an endpoint the Mac cannot use.
+                Log.w(TAG, "ADB on-demand: no Wi-Fi address, staying off");
+                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), false, true);
+                return;
+            }
             int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
-            // TODO(cleanup): Pass triggerBurst=false; Mac is already GATT-connected when sending 0x01.
-            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true, true);
+            Log.i(TAG, "ADB on-demand endpoint " + freshIp + ":" + port + " (status=" + status + ")");
+            // The Mac sent this over GATT, so it is already connected. No burst needed.
+            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
         });
     }
 
@@ -718,27 +750,6 @@ public class AdbPortService extends Service {
                 Shizuku.requestPermission(SHIZUKU_PERM_REQUEST_CODE);
             } catch (Throwable t) {
                 Log.w(TAG, "Shizuku.requestPermission failed", t);
-            }
-        });
-    }
-
-    /**
-     * @deprecated TODO(cleanup): Remove soon; unused (0 callers).
-     */
-    @Deprecated
-    public void enableAdbWifiAsync(Runnable onComplete) {
-        ioExecutor.execute(() -> {
-            adbWifi.enableAdbWifiViaShizuku();
-            AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-            if (snap.status == AdbWifi.STATUS_READY) {
-                int port = adbWifi.awaitAdbPort(6, 350);
-                if (port > 0) {
-                    snap = new AdbWifi.Snapshot(AdbWifi.STATUS_ACTIVE, snap.ip, port);
-                }
-            }
-            publishSnapshot(snap, true);
-            if (onComplete != null) {
-                handler.post(onComplete);
             }
         });
     }
