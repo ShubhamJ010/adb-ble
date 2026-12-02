@@ -13,6 +13,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -53,7 +55,7 @@ jobs:
           echo "--- Release Notes ($VERSION) ---"
           cat RELEASE_NOTES.md
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -115,6 +117,14 @@ jobs:
             cat AdbBle.dmg.sha256 AdbBle.zip.sha256 adb-ble.apk.sha256 > SHA256SUMS.txt
           )
           ls -lh dist/
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/AdbBle.dmg
+            dist/AdbBle.zip
+            dist/adb-ble.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

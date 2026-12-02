@@ -29,10 +29,12 @@ jobs:
           echo "CHANGELOG.md updated."
 
   scripts:
-    name: Scripts & Version Sync
+    name: Secrets, Scripts & Version Sync
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify version alignment
         run: ./scripts/check-version.sh
@@ -40,13 +42,50 @@ jobs:
       - name: ShellCheck scripts
         run: shellcheck -S warning scripts/*.sh
 
+      - name: Audit tracked files for private data
+        run: |
+          if git ls-files | grep -iE '\.(keystore|jks|p12|pem|key|pass|env|secret|mobileprovision)$'; then
+            echo "::error::Sensitive file extension tracked in git."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import ipaddress, re, subprocess, sys
+          ip_re = re.compile(r'(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9.])')
+          home_re = re.compile(r'/(?:Users|home)/[A-Za-z0-9._-]+')
+          bad = []
+          for f in subprocess.check_output(["git", "ls-files"], text=True).splitlines():
+              if f.endswith((".png", ".icns", ".jar", ".aar")):
+                  continue
+              txt = open(f, errors="ignore").read()
+              for lineno, line in enumerate(txt.splitlines(), 1):
+                  if home_re.search(line):
+                      bad.append(f"{f}:{lineno}: personal home path")
+                  for m in ip_re.finditer(line):
+                      try:
+                          addr = ipaddress.ip_address(m.group(1))
+                      except ValueError:
+                          continue
+                      if not (addr.is_private or addr.is_loopback or addr.is_unspecified):
+                          bad.append(f"{f}:{lineno}: non-private IP {addr}")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("No sensitive paths or public IPs found.")
+          PY
+
+      - name: Secret scan (gitleaks)
+        run: |
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
+            | tar -xz -C /tmp gitleaks
+          /tmp/gitleaks git --redact --verbose .
+
   android:
     name: Android Build, Lint & Profile
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -171,6 +210,13 @@ jobs:
             exit 1
           fi
 
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: build/android/adb-ble.apk
+          retention-days: 14
+
       - name: Publish Android CI summary
         if: always()
         run: |
@@ -243,10 +289,18 @@ jobs:
           WARN_COUNT=$(grep -c ': warning: ' /tmp/swift-build.log || true)
 
           echo "build_ms=$((END - START))" >> "$GITHUB_OUTPUT"
+          echo "bin_path=$BIN" >> "$GITHUB_OUTPUT"
           echo "bin_bytes=$BIN_BYTES" >> "$GITHUB_OUTPUT"
           echo "text_bytes=$TEXT_BYTES" >> "$GITHUB_OUTPUT"
           echo "data_bytes=$DATA_BYTES" >> "$GITHUB_OUTPUT"
           echo "warn_count=$WARN_COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Mac binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-binary
+          path: ${{ steps.build.outputs.bin_path }}
+          retention-days: 14
 
       - name: Publish Mac CI summary
         if: always()
