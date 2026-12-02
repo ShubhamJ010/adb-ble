@@ -12,10 +12,15 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
+
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import rikka.shizuku.Shizuku;
 import moe.shizuku.server.IRemoteProcess;
@@ -32,6 +37,8 @@ public final class HandoverNotifications {
     private final String channelId;
     private final Executor io;
     private boolean grantAttempted;
+    /** Bumped on each clip and on cancel, so a late preview cannot replace a newer notification. */
+    private final AtomicInteger linkEpoch = new AtomicInteger();
 
     public HandoverNotifications(Context context, NotificationManager manager, String channelId, Executor io) {
         this.context = context;
@@ -41,6 +48,7 @@ public final class HandoverNotifications {
     }
 
     public void cancel() {
+        linkEpoch.incrementAndGet();
         if (manager == null) return;
         manager.cancel(HANDOVER_ID);
         manager.cancel(LINK_ID);
@@ -91,71 +99,194 @@ public final class HandoverNotifications {
      * Posts the Mac -> phone handover notification. Links open in the browser.
      * The clip is already staged in the clipboard and history by the receive
      * listener, so this only surfaces the banner.
+     *
+     * <p>A link is posted with the plain host banner immediately. When the phone
+     * has a network, the same id is replaced with the Open Graph title,
+     * description, and image. No network, a private host, or a failed fetch
+     * leaves the plain banner in place.
      */
     public void postText(String body, String macName) {
         if (body == null || body.trim().isEmpty()) return;
         String text = body.trim();
         boolean link = isLink(text);
+        int epoch = linkEpoch.incrementAndGet();
 
         if (!hasPermission() && !grantAttempted) {
             grantAttempted = true;
             grantPermissionViaShizuku();
         }
 
+        if (!link) {
+            if (manager != null) manager.cancel(LINK_ID);
+            postBuilt(buildText(text, macName), HANDOVER_ID, "text");
+            return;
+        }
+
+        if (manager != null) manager.cancel(HANDOVER_ID);
+        postBuilt(buildLink(text, macName, null), LINK_ID, "link");
+        if (!LinkPreview.isFetchablePublicUrl(text) || !hasInternet()) return;
+        try {
+            io.execute(() -> {
+                LinkPreview preview = LinkPreview.fetch(text);
+                if (epoch != linkEpoch.get()) return;
+                if (preview == null || !preview.useful()) {
+                    Log.i(TAG, "Link preview unavailable, kept plain notification");
+                    return;
+                }
+                postBuilt(buildLink(text, macName, preview), LINK_ID, "link-preview");
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Link preview fetch not started", t);
+        }
+    }
+
+    private Notification.Builder baseBuilder() {
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             builder = new Notification.Builder(context, channelId);
         } else {
             builder = new Notification.Builder(context);
         }
-
-        String title = macName != null ? macName : "From Mac";
-        if (link) {
-            String host = null;
-            try {
-                host = Uri.parse(text).getHost();
-            } catch (Exception ignored) {}
-            if (host != null && !host.isEmpty()) {
-                title = host;
-            }
-        }
-
-        builder.setSmallIcon(R.drawable.ic_ble_only)
-                .setContentTitle(title)
-                .setContentText(link ? "Tap to open" : clipped(text))
-                .setStyle(new Notification.BigTextStyle().bigText(text))
+        return builder.setSmallIcon(R.drawable.ic_ble_only)
                 .setAutoCancel(true)
                 .setShowWhen(true);
+    }
 
-        int notifId = link ? LINK_ID : HANDOVER_ID;
+    private Notification buildText(String text, String macName) {
+        Notification.Builder builder = baseBuilder();
+        String title = macName != null ? macName : "From Mac";
+        builder.setContentTitle(title)
+                .setContentText(clipped(text))
+                .setStyle(new Notification.BigTextStyle().bigText(text));
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, text);
+        Intent chooser = Intent.createChooser(share, "Share clip");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        builder.setContentIntent(PendingIntent.getActivity(
+                context, 0, chooser,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        return builder.build();
+    }
 
-        if (link) {
-            Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(text));
-            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            PendingIntent pi = PendingIntent.getActivity(
-                    context, 0, open,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            builder.setContentIntent(pi);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
-                builder.addAction(new Notification.Action.Builder(
-                        R.drawable.ic_ble_only, "Open", pi).build());
+    /**
+     * {@code preview == null} is the plain banner: host as the title, "Tap to open",
+     * and the URL in the expanded text.
+     */
+    private Notification buildLink(String text, String macName, LinkPreview preview) {
+        Notification.Builder builder = baseBuilder();
+        String host = displayHost(text);
+        String title = host != null ? host : (macName != null ? macName : "From Mac");
+        String content = "Tap to open";
+        String big = text;
+        Bitmap picture = null;
+
+        if (preview != null) {
+            String pageTitle = limit(preview.title, 88);
+            String siteName = limit(preview.siteName, 88);
+            String description = limit(preview.description, 120);
+            String expanded = limit(preview.description, 300);
+            String siteOrHost = siteName != null ? siteName : host;
+            if (pageTitle != null) {
+                title = pageTitle;
+            } else if (siteName != null) {
+                title = siteName;
             }
-        } else {
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType("text/plain");
-            share.putExtra(Intent.EXTRA_TEXT, text);
-            Intent chooser = Intent.createChooser(share, "Share clip");
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            builder.setContentIntent(PendingIntent.getActivity(
-                    context, 0, chooser,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            if (description != null) {
+                content = description;
+                if (pageTitle != null && siteOrHost != null) builder.setSubText(siteOrHost);
+            } else if (pageTitle != null && siteOrHost != null) {
+                content = siteOrHost;
+            }
+            if (expanded != null) big = expanded;
+            picture = decodePreview(preview.image);
         }
 
+        builder.setContentTitle(title).setContentText(content);
+        if (picture != null) {
+            Notification.BigPictureStyle style = new Notification.BigPictureStyle()
+                    .bigPicture(picture)
+                    .setBigContentTitle(title)
+                    .setSummaryText(content);
+            builder.setStyle(style).setLargeIcon(picture);
+        } else {
+            builder.setStyle(new Notification.BigTextStyle().bigText(big));
+        }
+
+        Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse(text));
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(
+                context, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        builder.setContentIntent(pi);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            builder.addAction(new Notification.Action.Builder(
+                    R.drawable.ic_ble_only, "Open", pi).build());
+        }
+        return builder.build();
+    }
+
+    private void postBuilt(Notification notification, int notifId, String kind) {
+        if (manager == null) return;
         try {
-            manager.notify(notifId, builder.build());
-            Log.i(TAG, "Notification posted (" + (link ? "link" : "text") + ", id=" + notifId + ")");
+            manager.notify(notifId, notification);
+            Log.i(TAG, "Notification posted (" + kind + ", id=" + notifId + ")");
         } catch (SecurityException e) {
             Log.w(TAG, "Notification blocked by POST_NOTIFICATIONS", e);
+        }
+    }
+
+    /** Active network with internet. A miss keeps the plain link banner. */
+    private boolean hasInternet() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network network = cm.getActiveNetwork();
+            if (network == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String displayHost(String url) {
+        try {
+            String host = Uri.parse(url).getHost();
+            if (host == null || host.isEmpty()) return null;
+            if (host.regionMatches(true, 0, "www.", 0, 4)) host = host.substring(4);
+            return host;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String limit(String value, int max) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.length() <= max) return trimmed;
+        return trimmed.substring(0, max - 1) + "…";
+    }
+
+    /** Banner-sized preview. Rejects tiny or undecodable images. */
+    private static Bitmap decodePreview(byte[] data) {
+        if (data == null || data.length == 0) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+            if (bounds.outWidth < 8 || bounds.outHeight < 8) return null;
+            int sample = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (sample > 0 && maxDim / sample > 1440) sample *= 2;
+            if (sample <= 0) sample = 1;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not decode link preview image", t);
+            return null;
         }
     }
 
@@ -235,6 +366,7 @@ public final class HandoverNotifications {
                     R.drawable.ic_ble_only, "Share", sharePending).build());
         }
 
+        if (manager == null) return;
         try {
             manager.notify(HANDOVER_ID, builder.build());
             Log.i(TAG, "Image notification posted: " + imageFile.getName());
