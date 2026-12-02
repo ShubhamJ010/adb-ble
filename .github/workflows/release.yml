@@ -58,10 +58,19 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android SDK build-tools 35 & platform 35
-        run: sdkmanager "build-tools;35.0.0" "platforms;android-35"
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1)"
+          if [[ -z "$SDKMGR" ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask android-commandlinetools
+            SDK="/opt/homebrew/share/android-commandlinetools"
+            echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+            SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "build-tools;35.0.0" "platforms;android-35"
 
       - name: Restore Android release keystore
         env:

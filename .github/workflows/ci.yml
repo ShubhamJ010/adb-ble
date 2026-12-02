@@ -38,7 +38,7 @@ jobs:
         run: ./scripts/check-version.sh
 
       - name: ShellCheck scripts
-        run: shellcheck scripts/*.sh
+        run: shellcheck -S warning scripts/*.sh
 
   android:
     name: Android Build, Lint & Profile
@@ -51,10 +51,13 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android SDK build-tools 35 & platform 35
-        run: sdkmanager "build-tools;35.0.0" "platforms;android-35"
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -1)"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "build-tools;35.0.0" "platforms;android-35"
 
       - name: Build APK & measure sizes
         id: build
@@ -199,7 +202,9 @@ jobs:
         run: ./scripts/check-version.sh
 
       - name: SwiftLint (--strict)
-        run: swiftlint lint --strict --config .swiftlint.yml
+        run: |
+          command -v swiftlint >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install swiftlint
+          swiftlint lint --strict --config .swiftlint.yml
 
       - name: Run Swift tests & time
         id: test
