@@ -153,15 +153,24 @@ struct HeaderStatusControls: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if phoneUpdateAvailable {
+                    if model.isPhoneUpdateAvailable {
                         Button("Update") {
                             Task { await model.updatePhoneApp() }
                         }
                         .font(.system(size: 10, weight: .semibold))
                         .buttonStyle(.borderedProminent)
                         .controlSize(.mini)
-                        .disabled(model.isOnDemandAdbBusy)
+                        .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
                         .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
+                    } else if model.phoneAppVersionCode != nil {
+                        Button("Reinstall") {
+                            Task { await model.updatePhoneApp() }
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                        .help("Push bundled Android app \(SetupConfig.bundledAppVersionName) over On-Demand ADB")
                     }
                 }
 
@@ -175,11 +184,6 @@ struct HeaderStatusControls: View {
                     .strokeBorder(Color.primary.opacity(0.07))
             )
         }
-    }
-
-    private var phoneUpdateAvailable: Bool {
-        guard let code = model.phoneAppVersionCode, code > 0 else { return false }
-        return code < SetupConfig.bundledAppVersionCode
     }
 
     private var phoneAppStatusLine: some View {

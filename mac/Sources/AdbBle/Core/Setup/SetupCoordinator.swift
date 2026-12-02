@@ -254,6 +254,10 @@ final class SetupCoordinator {
     /// Fired after the pair token reaches the phone, so the live BLE link can
     /// prove it without waiting for a reconnect.
     var onPairTokenWritten: (() -> Void)?
+    /// Fired whenever setup invokes `adb`, so quit knows to clean up the daemon.
+    var onAdbUsed: (() -> Void)?
+
+    var isAdbAvailable: Bool { adb.hasExecutable }
 
     private let adb: AdbRunning
     private let defaults: UserDefaults
@@ -264,6 +268,7 @@ final class SetupCoordinator {
         self.adb = adb
         self.defaults = defaults
         self.apkPath = Self.resolveAPKPath()
+        syncBundledSignerState()
         if let data = defaults.data(forKey: SetupConfig.devicesKey),
            let decoded = try? JSONDecoder().decode([SetupDeviceRecord].self, from: data) {
             self.registry = Self.merged(decoded)
@@ -468,60 +473,9 @@ final class SetupCoordinator {
         }
     }
 
-    /// Grants the runtime permissions the phone app needs to advertise and to
-    /// keep its foreground service alive. Already-granted permissions succeed
-    /// again, so this is safe on update and on the kept-install path.
     @MainActor
     private func grantPermissions(_ device: AdbDevice) async {
-        var failures: [String] = []
-        for permission in SetupConfig.runtimePermissions {
-            do {
-                _ = try await adb.shell(
-                    ["pm", "grant", SetupConfig.package, permission],
-                    serial: device.serial
-                )
-            } catch {
-                failures.append(permission.replacingOccurrences(of: "android.permission.", with: ""))
-            }
-        }
-
-        // Usage access is an AppOps switch, not a runtime permission, so it is
-        // what the Alerts tab warns about for top apps. Grant it as part of the
-        // same pass so a fresh setup never shows that strip.
-        do {
-            _ = try await adb.shell(
-                ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
-                serial: device.serial
-            )
-        } catch {
-            failures.append("Usage access")
-        }
-
-        // Shizuku keeps its own authorization list; `pm grant` alone cannot
-        // approve the app. If Shizuku is installed, ask the phone app to show
-        // the Allow dialog while setup has the user's attention.
-        if await isShizukuInstalled(serial: device.serial) {
-            _ = try? await adb.shell(
-                [
-                    "am", "start-foreground-service",
-                    "-n", SetupConfig.serviceComponent,
-                    "--ez", "request_shizuku", "true",
-                ],
-                serial: device.serial
-            )
-        }
-
-        permissionFailures = failures
-    }
-
-    /// Shizuku installs under a suffixed package on some phones, so match the
-    /// prefix instead of an exact name.
-    private func isShizukuInstalled(serial: String) async -> Bool {
-        guard let output = try? await adb.shell(
-            ["pm", "list", "packages", "moe.shizuku.privileged.api"],
-            serial: serial
-        ) else { return false }
-        return output.contains("moe.shizuku.privileged.api")
+        permissionFailures = await adb.grantAppAccess(serial: device.serial)
     }
 
     private func resetFlow() {
@@ -535,8 +489,6 @@ final class SetupCoordinator {
         showAddNewConnection = false
         activity = .idle
         needsReplace = false
-        signerMatches = nil
-        signerDigest = nil
         isInstalled = false
         isCheckingInstall = false
         skippingInstall = false
@@ -547,6 +499,7 @@ final class SetupCoordinator {
         allowsRegisteredDevice = false
         lastSetup = nil
         apkPath = Self.resolveAPKPath()
+        syncBundledSignerState()
     }
 
     // MARK: Device discovery
@@ -555,6 +508,10 @@ final class SetupCoordinator {
     /// or dismiss so the popover never polls in the background.
     func beginScan() {
         scanTask?.cancel()
+        guard adb.hasExecutable else {
+            isScanning = false
+            return
+        }
         isScanning = true
         scanTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -574,7 +531,8 @@ final class SetupCoordinator {
     /// active ADB serial so IP/port changes stay matched to the same phone.
     @MainActor
     func refreshDevices() async {
-        guard !isChecking else { return }
+        guard adb.hasExecutable, !isChecking else { return }
+        onAdbUsed?()
         isChecking = true
         defer { isChecking = false }
         var listed = await adb.listDevices()
@@ -607,6 +565,7 @@ final class SetupCoordinator {
             return
         }
         activity = .working("Pairing with \(endpoint.address)…")
+        onAdbUsed?()
         do {
             _ = try await adb.pair(endpoint: endpoint, code: code)
             wirelessPairCode = ""
@@ -628,6 +587,7 @@ final class SetupCoordinator {
             return
         }
         activity = .working("Connecting to \(endpoint.address)…")
+        onAdbUsed?()
         do {
             _ = try await adb.connect(to: endpoint)
             await refreshDevices()
@@ -650,10 +610,19 @@ final class SetupCoordinator {
     func chooseAPK(_ url: URL) {
         guard url.pathExtension.lowercased() == "apk" else { return }
         apkPath = url.path
-        signerMatches = nil
-        signerDigest = nil
+        syncBundledSignerState()
         needsReplace = false
         activity = .idle
+    }
+
+    private func syncBundledSignerState() {
+        if let apkPath, SetupConfig.isBundledAPK(path: apkPath) {
+            signerMatches = true
+            signerDigest = SetupConfig.releaseSignerSHA256
+        } else {
+            signerMatches = nil
+            signerDigest = nil
+        }
     }
 
     static func resolveAPKPath() -> String? {
@@ -684,15 +653,17 @@ final class SetupCoordinator {
             return
         }
 
-        activity = .working("Checking the APK signature…")
-        do {
-            let digest = try await ApkSigner.certificateDigest(apkURL: apkURL)
-            signerDigest = digest
-            signerMatches = digest == SetupConfig.releaseSignerSHA256
-        } catch {
-            signerMatches = false
-            activity = .failure(error.localizedDescription)
-            return
+        if signerMatches != true {
+            activity = .working("Checking the APK signature…")
+            do {
+                let digest = try await ApkSigner.certificateDigest(apkURL: apkURL)
+                signerDigest = digest
+                signerMatches = digest == SetupConfig.releaseSignerSHA256
+            } catch {
+                signerMatches = false
+                activity = .failure(error.localizedDescription)
+                return
+            }
         }
 
         guard signerMatches == true else {

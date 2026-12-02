@@ -86,8 +86,9 @@ extension AppModel {
     /// Runs on app quit. The monitor is a child process and the daemon outlives
     /// its parent, so stop both when this app started ADB.
     func shutdownAdbForQuit() {
-        guard adbTrackTask != nil else { return }
+        guard adbTrackTask != nil || hasStartedAdb else { return }
         stopAdbTracking()
+        hasStartedAdb = false
         adb.killServerSync()
     }
 
@@ -193,6 +194,7 @@ extension AppModel {
             return
         }
         isAdbConnecting = true
+        hasStartedAdb = true
         errorText = nil
         appendLog("adb connect \(endpoint.address)")
         Task { @MainActor in
@@ -210,17 +212,13 @@ extension AppModel {
                 self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
                 if allowRecovery {
                     // Auto ADB owns the retry. In the manual flow a stale port
-                    // goes back to the Fetch step instead of skipping ahead.
+                    // stops with the error and returns to Fetch Port.
                     if isGattConnected && autoConnect {
                         appendLog("adb endpoint stale · refreshing IP & port from phone…")
                         enableAdb(allowAdbRecovery: false)
                         return
                     }
-                    if isGattConnected {
-                        appendLog("adb connect failed · fetch the phone port again")
-                        return
-                    }
-                    if !isProbing {
+                    if !isGattConnected && autoConnect && !isProbing {
                         appendLog("adb endpoint stale · re-scanning phone…")
                         startProbe()
                         return
@@ -239,31 +237,48 @@ extension AppModel {
         isAdbHeldForScreenOn = false
         isAdbHeldFetchOnly = false
         isAdbFetching = false
-        blockAdbAutoConnect()
-        stopAdbTracking()
+        errorText = nil
         let target = endpoint
         appendLog("adb disconnect" + (target.map { " \($0.address)" } ?? ""))
         Task { @MainActor in
-            if let target {
-                do {
-                    let output = try await self.adb.disconnect(target)
-                    if !output.isEmpty { self.appendLog(output) }
-                } catch {
-                    self.appendLog("adb disconnect failed · \(error.localizedDescription)")
-                }
+            await closeAdbSession(target, waitForGattSeconds: 0, logPrefix: "adb")
+        }
+    }
+
+    /// Shared close sequence for manual `Disconnect` and on-demand cleanup.
+    @MainActor
+    func closeAdbSession(
+        _ target: Endpoint?,
+        waitForGattSeconds: TimeInterval,
+        logPrefix: String
+    ) async {
+        blockAdbAutoConnect()
+        stopAdbTracking()
+        if let target {
+            _ = try? await adb.disconnect(target)
+        }
+        await adb.killServer()
+        hasStartedAdb = false
+        isAdbConnected = false
+        isAdbConnecting = false
+        if let target {
+            endpoint = Endpoint(ip: target.ip, port: 0)
+        }
+
+        if !ble.isGattConnected && waitForGattSeconds > 0 {
+            _ = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                ble.ensureAdaptiveLink(timeout: waitForGattSeconds) { continuation.resume(returning: $0) }
             }
-            await self.adb.killServer()
-            self.isAdbConnected = false
-            self.isAdbConnecting = false
-            self.errorText = nil
-            if let target { self.endpoint = Endpoint(ip: target.ip, port: 0) }
-            self.ble.reportAdbConnectionState(false)
-            if self.isGattConnected {
-                self.ble.disableAdb()
-                self.appendLog("adb disconnected · phone wireless debugging off · adb server stopped")
-            } else {
-                self.appendLog("adb disconnected · adb server stopped · Bluetooth down so phone wireless debugging stays on")
-            }
+        }
+        // Start the cooldown after any GATT wait. The phone app may publish one
+        // more snapshot with the old port while this close lands.
+        blockAdbAutoConnect()
+        if ble.isGattConnected {
+            ble.reportAdbConnectionState(false)
+            ble.disableAdb()
+            appendLog("\(logPrefix) · disconnected · phone wireless debugging off · adb server stopped")
+        } else {
+            appendLog("\(logPrefix) · disconnected · adb server stopped · Bluetooth down so phone wireless debugging stays on")
         }
     }
 
@@ -320,12 +335,16 @@ extension AppModel {
         }
         let versionChanged = telemetry.appVersionCode != nil
             && telemetry.appVersionCode != phoneAppVersionCode
+        let buildChanged = telemetry.appVersionCode != nil
+            && telemetry.appBuild != phoneAppBuild
         phoneAppVersionCode = telemetry.appVersionCode
         phoneAppVersionName = telemetry.appVersionName
+        phoneAppBuild = telemetry.appBuild
         phonePermissions = telemetry.permissions
-        if versionChanged {
+        if versionChanged || buildChanged {
+            let buildSuffix = telemetry.appBuild.map { " [\($0)]" } ?? ""
             appendLog(
-                "phone app \(telemetry.appVersionName ?? "?") (\(telemetry.appVersionCode ?? 0))"
+                "phone app \(telemetry.appVersionName ?? "?") (\(telemetry.appVersionCode ?? 0))\(buildSuffix)"
             )
             maybeAutoUpdatePhoneApp()
         }

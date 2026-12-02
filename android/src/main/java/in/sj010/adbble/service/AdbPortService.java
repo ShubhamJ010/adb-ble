@@ -169,6 +169,9 @@ public class AdbPortService extends Service {
     private volatile boolean isMacConnected = false;
     /** True once this connection's Mac proved the stored pair token. */
     private volatile boolean macPaired = false;
+    private volatile String storedPairToken = null;
+    private volatile byte[] storedPairTokenBytes = null;
+    private volatile byte[] pendingPairProof = null;
     private volatile boolean isMacAdbConnected = false;
     /** Computer name the Mac advertises in its BLE probe; null until first seen. */
     private volatile String macDeviceName = null;
@@ -249,8 +252,13 @@ public class AdbPortService extends Service {
         registerShizukuListeners();
 
         // Start BLE Clipboard GATT Server and Monitor
-        clipboardHistory.setMaxItems(getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
+        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
+        String savedToken = prefs.getString(KEY_PAIR_TOKEN, null);
+        if (savedToken != null && savedToken.matches(PAIR_TOKEN_PATTERN)) {
+            storedPairToken = savedToken;
+            storedPairTokenBytes = hexToBytes(savedToken);
+        }
+        clipboardHistory.setMaxItems(prefs.getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
             if (text == null || text.trim().isEmpty()) return;
@@ -274,6 +282,7 @@ public class AdbPortService extends Service {
             public void onConnected(BluetoothDevice device) {
                 isMacConnected = true;
                 macPaired = false;
+                pendingPairProof = null;
                 String deviceName = null;
                 try {
                     deviceName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -308,6 +317,7 @@ public class AdbPortService extends Service {
             public void onDisconnected(BluetoothDevice device) {
                 isMacConnected = false;
                 macPaired = false;
+                pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 if (telemetryMonitor != null) {
@@ -678,9 +688,9 @@ public class AdbPortService extends Service {
             adbWifi.enableAdbWifiViaShizuku();
             String freshIp = adbWifi.getLocalWifiIp();
             if ("0.0.0.0".equals(freshIp) || !adbWifi.hasActiveWifiTransport()) {
-                // adb_wifi is on but the phone has no Wi-Fi address the Mac can
-                // reach. Report NO_WIFI instead of an endpoint the Mac cannot use.
-                Log.w(TAG, "ADB on-demand: no Wi-Fi address, staying off");
+                // adb_wifi was enabled above but Wi-Fi dropped; turn it back off so it never stays exposed.
+                Log.w(TAG, "ADB on-demand: no Wi-Fi address, disabling adb_wifi");
+                adbWifi.disableAdbWifiViaShizuku();
                 publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), false, true);
                 return;
             }
@@ -697,22 +707,21 @@ public class AdbPortService extends Service {
      * manually have no token and keep the old open behaviour.
      */
     private boolean isMacAuthorized() {
-        String token = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getString(KEY_PAIR_TOKEN, null);
-        return token == null || macPaired;
+        return storedPairTokenBytes == null || macPaired;
     }
 
     private void verifyPairToken(byte[] payload) {
-        String stored = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getString(KEY_PAIR_TOKEN, null);
-        if (stored == null) {
-            Log.w(TAG, "Pair attempt ignored: no token stored on this phone");
-            return;
-        }
-        byte[] expected = hexToBytes(stored);
         byte[] received = new byte[payload.length - 1];
         System.arraycopy(payload, 1, received, 0, received.length);
-        macPaired = expected != null && java.security.MessageDigest.isEqual(expected, received);
+        // Remember the proof for this connection so an in-flight ADB write
+        // that lands right after 0x07 still pairs without requiring a reconnect.
+        pendingPairProof = received;
+        byte[] expected = storedPairTokenBytes;
+        if (expected == null) {
+            Log.w(TAG, "Pair proof staged: no token stored on this phone yet");
+            return;
+        }
+        macPaired = java.security.MessageDigest.isEqual(expected, received);
         Log.i(TAG, macPaired ? "Mac paired" : "Pair token rejected");
     }
 
@@ -1102,18 +1111,31 @@ public class AdbPortService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean handledSetupExtra = false;
         if (intent != null && intent.hasExtra(EXTRA_PAIR_TOKEN)) {
+            handledSetupExtra = true;
             String token = intent.getStringExtra(EXTRA_PAIR_TOKEN);
             if (token != null && token.matches(PAIR_TOKEN_PATTERN)) {
+                byte[] tokenBytes = hexToBytes(token);
+                boolean unchanged = token.equals(storedPairToken);
                 getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
                         .putString(KEY_PAIR_TOKEN, token).apply();
-                macPaired = false;
-                Log.i(TAG, "Pair token stored, waiting for the Mac to prove it over CB04");
+                storedPairToken = token;
+                storedPairTokenBytes = tokenBytes;
+                byte[] staged = pendingPairProof;
+                if (staged != null && tokenBytes != null && java.security.MessageDigest.isEqual(tokenBytes, staged)) {
+                    macPaired = true;
+                    Log.i(TAG, "Pair token stored and matched staged CB04 proof");
+                } else if (!unchanged) {
+                    macPaired = false;
+                    Log.i(TAG, "Pair token stored, waiting for the Mac to prove it over CB04");
+                }
             } else {
                 Log.w(TAG, "Ignoring malformed pair token from ADB");
             }
         }
         if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
+            handledSetupExtra = true;
             requestShizukuPermissionFlow();
         }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
@@ -1146,7 +1168,7 @@ public class AdbPortService extends Service {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
                 syncImageServerState();
             }
-        } else if (isMacConnected) {
+        } else if (!handledSetupExtra && isMacConnected) {
             refreshEndpointAsync(false);
         }
         return START_STICKY;
@@ -1230,6 +1252,7 @@ public class AdbPortService extends Service {
                 Log.i(TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
                 isMacConnected = false;
                 macPaired = false;
+                pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 NotificationForwarder nf = NotificationForwarder.getInstance();

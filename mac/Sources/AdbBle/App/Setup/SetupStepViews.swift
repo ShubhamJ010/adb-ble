@@ -85,6 +85,14 @@ struct SetupConnectStep: View {
                 SetupLinkCard(link: link)
             }
 
+            if !setup.isAdbAvailable {
+                SetupNote(
+                    text: "adb not found. Install Android platform-tools or set $ADB.",
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: .orange
+                )
+            }
+
             if setup.readyDevices.isEmpty {
                 if setup.intent.usesBluetoothInConnect {
                     VStack(alignment: .leading, spacing: 7) {
@@ -186,7 +194,9 @@ struct SetupConnectStep: View {
             SetupActivityLine(activity: setup.activity)
         }
 
-        waitingCard(hint: "Scanning for a phone over ADB…")
+        if setup.readyDevices.isEmpty && setup.isAdbAvailable {
+            waitingCard(hint: "Scanning for a phone over ADB…")
+        }
     }
 
     private var wirelessCard: some View {

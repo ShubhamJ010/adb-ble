@@ -18,9 +18,14 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import rikka.shizuku.Shizuku;
 
@@ -55,6 +60,7 @@ public final class DeviceTelemetryMonitor {
     /** Installed app version, reported so the Mac can offer an update over BLE. */
     private int appVersionCode = -1;
     private String appVersionName = null;
+    private String appBuild = null;
     /** Which optional access the app currently holds, keyed for the Mac. */
     private Map<String, Boolean> permissionState = new LinkedHashMap<>();
 
@@ -65,6 +71,7 @@ public final class DeviceTelemetryMonitor {
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
     private int lastEmittedVersion = -2;
+    private String lastEmittedBuild = null;
     private String lastEmittedPermissionSignature = null;
 
     public DeviceTelemetryMonitor(Context context) {
@@ -155,6 +162,9 @@ public final class DeviceTelemetryMonitor {
         if (appVersionName != null) {
             m.put("ver", appVersionName);
         }
+        if (appBuild != null) {
+            m.put("bld", appBuild);
+        }
         if (!permissionState.isEmpty()) {
             m.put("perm", new LinkedHashMap<>(permissionState));
         }
@@ -189,6 +199,9 @@ public final class DeviceTelemetryMonitor {
         } catch (Throwable t) {
             appVersionCode = -1;
             appVersionName = null;
+        }
+        if (appBuild == null) {
+            appBuild = computeApkBuildTag();
         }
 
         Map<String, Boolean> perms = new LinkedHashMap<>();
@@ -257,6 +270,45 @@ public final class DeviceTelemetryMonitor {
             return pm != null && pm.isIgnoringBatteryOptimizations(context.getPackageName());
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /**
+     * Deterministic 8-hex build fingerprint from the installed APK's central
+     * directory CRCs so same-version rebuilds still trigger Mac auto-update.
+     */
+    private String computeApkBuildTag() {
+        try {
+            String sourceDir = context.getApplicationInfo().sourceDir;
+            if (sourceDir == null) return null;
+            TreeMap<String, Long> entries = new TreeMap<>();
+            try (ZipFile zf = new ZipFile(sourceDir)) {
+                java.util.Enumeration<? extends ZipEntry> e = zf.entries();
+                while (e.hasMoreElements()) {
+                    ZipEntry ze = e.nextElement();
+                    String name = ze.getName();
+                    if ("AndroidManifest.xml".equals(name)
+                            || "resources.arsc".equals(name)
+                            || (name.startsWith("classes") && name.endsWith(".dex"))) {
+                        entries.put(name, ze.getCrc());
+                    }
+                }
+            }
+            if (entries.isEmpty()) return null;
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, Long> entry : entries.entrySet()) {
+                if (sb.length() > 0) sb.append(';');
+                sb.append(entry.getKey()).append(':').append(entry.getValue());
+            }
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) {
+                hex.append(String.format("%02x", hash[i] & 0xFF));
+            }
+            return hex.toString();
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -344,6 +396,7 @@ public final class DeviceTelemetryMonitor {
                     && Objects.equals(deviceName, lastEmittedName)
                     && screenOn == lastEmittedScreen
                     && appVersionCode == lastEmittedVersion
+                    && Objects.equals(appBuild, lastEmittedBuild)
                     && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)) {
                 return;
             }
@@ -354,6 +407,7 @@ public final class DeviceTelemetryMonitor {
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;
             lastEmittedVersion = appVersionCode;
+            lastEmittedBuild = appBuild;
             lastEmittedPermissionSignature = permissionSignature();
             target = listener;
             payload = target != null ? toCborBytes() : null;

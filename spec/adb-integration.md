@@ -18,8 +18,8 @@ In scope:
 
 Out of scope:
 
-- USB ADB.
-- Multiple phones on one Mac. Discovery still takes the first `0xADB0` peripheral.
+- Runtime USB ADB transport management (the Mac setup wizard handles initial USB/wireless APK install and pairing).
+- Multi-phone runtime links. Discovery still takes the first `0xADB0` peripheral.
 - Forwarding an arbitrary port or device to another machine.
 - mDNS discovery. See ADR-003 for why.
 
@@ -197,7 +197,7 @@ A TCP probe is bounded at 1.5 seconds. `get-state` is bounded at 3 seconds. The 
 ## Security
 
 - Setup writes an 8-byte pair token over ADB. The Mac sends it as `0x07` on every GATT ready.
-- If the phone has a token, every other CB04 control opcode is ignored until `0x07` matches.
+- If the phone has a token, every other CB04 control opcode (except the stateless `0x06` keepalive ping) is ignored until `0x07` matches.
 - A phone set up manually with no token keeps the older open behavior.
 - Commands are fixed strings and argument arrays. No user input is interpolated into a shell command.
 - `adb connect` uses the phone-reported IPv4 address only. It never uses `0.0.0.0`.
@@ -221,7 +221,7 @@ Both apps carry one version: name `0.0.50`, build `50`.
 | `mac/Resources/Info.plist` | `CFBundleShortVersionString` `0.0.50`, `CFBundleVersion` `50` |
 | `SetupConfig` | `bundledAppVersionName` `"0.0.50"`, `bundledAppVersionCode` `50` |
 
-`scripts/mac-build.sh` fails when any of these differ. The phone updates only when its `versionCode` is lower than the bundled one.
+`scripts/mac-build.sh` fails when any of these differ. The phone updates when its `versionCode` is lower than the bundled one, or when its CB07 `bld` build tag differs at the same `versionCode`.
 
 ## Acceptance tests
 

@@ -367,19 +367,23 @@ final class AppModel {
     /// Phone app version reported over CB07 telemetry.
     var phoneAppVersionCode: Int?
     var phoneAppVersionName: String?
+    var phoneAppBuild: String?
     /// Which optional access the phone app holds, keyed like `bt`, `notif`.
     var phonePermissions: [String: Bool] = [:]
     /// State of the on-demand ADB update, shown on the Device tab.
     var phoneUpdateState: PhoneUpdateState = .idle
     /// True while an on-demand ADB session is open for any task.
     var isOnDemandAdbBusy = false
-    /// The phone version already auto-updated this launch, so telemetry ticks
+    /// Version+build key already auto-updated this launch, so telemetry ticks
     /// cannot start a second install.
-    var pendingUpdateVersion: Int?
+    var pendingUpdateKey: String?
     /// The clear-notifications call is in flight.
     var isClearingNotifications = false
     /// Long-lived `adb track-devices` monitor task.
     var adbTrackTask: Task<Void, Never>?
+    /// True once this app spawned an `adb` command, so quit cleans up the daemon
+    /// even if `track-devices` never started (e.g. setup scan only).
+    var hasStartedAdb = false
     /// Last clip announced (either side), so a phone copy isn't echoed as a Mac one.
     var lastNotifiedClip: String?
 
@@ -484,12 +488,15 @@ final class AppModel {
     // MARK: - Dependencies
 
     let ble = BleHandshake()
-    let adb: AdbRunning = AdbRunner()
-    let setup = SetupCoordinator()
-    let defaults = UserDefaults.standard
+    let adb: AdbRunning
+    let setup: SetupCoordinator
+    let defaults: UserDefaults
     static let maxLogLines = 25
 
-    init() {
+    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
+        self.adb = adb
+        self.defaults = defaults
+        self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
             Keys.linkNotify: true,
@@ -654,6 +661,9 @@ final class AppModel {
         }
 
         ble.pairToken = PairToken.bytes
+        setup.onAdbUsed = { [weak self] in
+            self?.hasStartedAdb = true
+        }
         setup.onPairTokenWritten = { [weak self] in
             guard let self else { return }
             self.ble.writePairToken()

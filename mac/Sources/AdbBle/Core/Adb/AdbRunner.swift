@@ -3,6 +3,7 @@ import Network
 
 /// Runs `adb` transport commands (no shell telemetry polling).
 protocol AdbRunning {
+    var hasExecutable: Bool { get }
     func pair(endpoint: Endpoint, code: String) async throws -> String
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
@@ -43,6 +44,7 @@ struct AdbRunner: AdbRunning {
     }
 
     private let executable: String?
+    var hasExecutable: Bool { executable != nil }
 
     init() {
         executable = Self.resolveAdb()
@@ -90,8 +92,17 @@ struct AdbRunner: AdbRunning {
             }
         }
 
+        if output.localizedCaseInsensitiveContains("Connection refused") {
+            throw AdbError.failed("Wireless ADB refused the connection")
+        }
+
         if Self.isConnectionFailure(output) || output.contains("timed out") {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
+        }
+
+        guard await isReady(serial: endpoint.address) else {
+            _ = try? await run(["disconnect", endpoint.address])
+            throw AdbError.failed("ADB connected to \(endpoint.address), but device is not ready")
         }
 
         return output
@@ -266,7 +277,6 @@ struct AdbRunner: AdbRunning {
     private static func isConnectionFailure(_ output: String) -> Bool {
         output.contains("failed to connect")
             || output.contains("No route to host")
-            || output.contains("Connection refused")
     }
 
     private static func parseEndpoints(from output: String) -> [Endpoint] {
@@ -389,5 +399,40 @@ struct AdbRunner: AdbRunning {
             NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb",
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}
+
+extension AdbRunning {
+    /// Grants runtime permissions, usage access, and prompts Shizuku when
+    /// installed. Returns short names of permissions `pm grant` / `appops` refused.
+    func grantAppAccess(serial: String) async -> [String] {
+        var failures: [String] = []
+        for permission in SetupConfig.runtimePermissions {
+            do {
+                _ = try await shell(["pm", "grant", SetupConfig.package, permission], serial: serial)
+            } catch {
+                failures.append(permission.replacingOccurrences(of: "android.permission.", with: ""))
+            }
+        }
+        do {
+            _ = try await shell(
+                ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
+                serial: serial
+            )
+        } catch {
+            failures.append("Usage access")
+        }
+        if let packages = try? await shell(["pm", "list", "packages", "moe.shizuku.privileged.api"], serial: serial),
+           packages.contains("moe.shizuku.privileged.api") {
+            _ = try? await shell(
+                [
+                    "am", "start-foreground-service",
+                    "-n", SetupConfig.serviceComponent,
+                    "--ez", "request_shizuku", "true",
+                ],
+                serial: serial
+            )
+        }
+        return failures
     }
 }

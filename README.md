@@ -297,7 +297,8 @@ Service UUID: `ADBB0000-CB00-4400-8000-ADB0CB000001`.
 │   ├── App/
 │   │   ├── AdbBleApp.swift, MenuBarView.swift, AlertsTabView.swift
 │   │   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
-│   │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls, SettingsControls
+│   │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
+│   │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls, PhoneUpdateTaskBanner, SettingsControls
 │   │   └── Notify/      MediaWidgetView, NotifHistoryControls, NotifHistoryRow
 │   └── Core/
 │       ├── Adb/         AdbRunner, AdbDevice, Endpoint
@@ -352,22 +353,25 @@ adb shell "pm grant in.sj010.adbble android.permission.READ_MEDIA_IMAGES"
 
 adb shell "am start-foreground-service in.sj010.adbble/.service.AdbPortService"
 adb shell "cmd statusbar add-tile in.sj010.adbble/.service.AdbTileService"
-
-adb shell settings put secure clipboard_show_access_notifications 0
+adb shell "cmd notification allow_listener in.sj010.adbble/.notify.NotificationForwarder"
+adb shell "cmd deviceidle whitelist +in.sj010.adbble"
+adb shell "appops set in.sj010.adbble GET_USAGE_STATS allow"
+adb shell "appops set com.android.systemui TOAST_WINDOW deny"
 ```
 
-Updating the phone from the Mac runs all of the above over the on-demand ADB session, except the clipboard toast setting. The Mac app ships the signed release APK and offers the update when `Auto update Android app` is on and the phone reports an older version.
+The setup wizard and on-demand phone updates run the matching grants and toggles over ADB. The Mac app ships the signed release APK and offers the update when `Automatically update Android app` is on and the phone reports an older version.
 
 ---
 
 ## macOS UI
 
-| Tab | Controls |
-|-----|----------|
-| Device | Phone state, RSSI, ADB badge, Connect ADB (`⌘K`), disconnect, battery, charging, ringer, media widget with playback controls |
-| Alerts | Forwarded notifications, inline reply, mark read, dismiss, call actions, history |
+| Surface | Controls |
+|---------|----------|
+| Header | ADB button (`Fetch Port` / `Connect` / `Disconnect`), Phone Bluetooth popover (Android version, missing permissions, manual `Update`), Quit |
+| Device | Battery, charging, ringer, notification count + clear button; disconnected 3-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
+| Alerts | Forwarded notifications, inline reply, mark read, dismiss, active media widget, floating call pill, history |
 | Clip | Pull, Push, Auto Sync, held-clip popover, image card with preview, save, copy, link cards, multiline history, pull to refresh over CB02 |
-| Settings | Auto ADB, probe timeout, Smart Auto Sync, copy only when screen on, clip and link alerts, image and screenshot sync, forwarded apps, Quiet Hours, DND and screen gate, launch at login, logs at `~/Library/Logs/AdbBle/app.log` |
+| Settings | Phones (add, update, re-set up, forget), ADB (`Auto-connect ADB`, `Automatically update Android app`), Notification Forwarding, Apps & Sounds, Clipboard Sync, Launch at Login |
 
 ## Docs
 

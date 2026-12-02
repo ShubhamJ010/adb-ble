@@ -13,6 +13,12 @@ enum SetupConfig {
     /// offer an update to a build it does not actually ship.
     static let bundledAppVersionCode = 50
     static let bundledAppVersionName = "0.0.50"
+    /// Build fingerprint stamped into Info.plist by `scripts/mac-build.sh`.
+    static var bundledAppBuild: String? {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "AdbBleBundledApkBuild") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw?.isEmpty == false ? raw : nil
+    }
     static let serviceComponent = "in.sj010.adbble/.service.AdbPortService"
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
     static let tileComponent = "in.sj010.adbble/.service.AdbTileService"
@@ -42,6 +48,17 @@ enum SetupConfig {
     /// Hex token length in characters. Eight bytes keeps the CB04 pair write
     /// inside the default ATT MTU.
     static let pairTokenLength = 16
+
+    /// APK sealed inside `Contents/Resources`. `scripts/mac-build.sh` already
+    /// verified its release signer at build time, so runtime does not need a JDK.
+    static var bundledAPKPath: String? {
+        Bundle.main.resourceURL?.appendingPathComponent("adb-ble.apk").standardizedFileURL.path
+    }
+
+    static func isBundledAPK(path: String) -> Bool {
+        guard let bundled = bundledAPKPath else { return false }
+        return URL(fileURLWithPath: path).standardizedFileURL.path == bundled
+    }
 }
 
 /// Per-install token that ties the phone app to this Mac. Stored in

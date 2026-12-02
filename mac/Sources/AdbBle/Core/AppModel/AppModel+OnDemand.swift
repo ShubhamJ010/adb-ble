@@ -46,17 +46,36 @@ extension AppModel {
 
     // MARK: - Auto update
 
-    /// Called from CB07 telemetry. Compares the version the phone reports with
-    /// the APK bundled in this Mac build and updates once per version.
+    static func isPhoneUpdateNeeded(
+        phoneVersionCode: Int?,
+        phoneBuild: String?,
+        bundledVersionCode: Int = SetupConfig.bundledAppVersionCode,
+        bundledBuild: String? = SetupConfig.bundledAppBuild
+    ) -> Bool {
+        guard let code = phoneVersionCode, code > 0 else { return false }
+        if code < bundledVersionCode { return true }
+        if code == bundledVersionCode, let bundledBuild {
+            return phoneBuild != bundledBuild
+        }
+        return false
+    }
+
+    var isPhoneUpdateAvailable: Bool {
+        Self.isPhoneUpdateNeeded(phoneVersionCode: phoneAppVersionCode, phoneBuild: phoneAppBuild)
+    }
+
+    /// Called from CB07 telemetry. Compares the version and build tag the phone
+    /// reports with the APK bundled in this Mac build and updates once per build.
     func maybeAutoUpdatePhoneApp() {
         guard autoUpdatePhoneApp, isGattConnected else { return }
-        guard let code = phoneAppVersionCode, code > 0,
-              code < SetupConfig.bundledAppVersionCode
-        else { return }
-        guard !isOnDemandAdbBusy, pendingUpdateVersion != code else { return }
-        pendingUpdateVersion = code
+        guard let code = phoneAppVersionCode, isPhoneUpdateAvailable else { return }
+        let key = "\(code)-\(phoneAppBuild ?? "none")"
+        guard !isOnDemandAdbBusy, pendingUpdateKey != key else { return }
+        pendingUpdateKey = key
+        let currentTag = phoneAppBuild ?? "legacy"
+        let targetTag = SetupConfig.bundledAppBuild ?? "bundled"
         appendLog(
-            "Android app \(code) is older than \(SetupConfig.bundledAppVersionCode) · updating over On-Demand ADB"
+            "Android app \(code) [\(currentTag)] differs from \(SetupConfig.bundledAppVersionCode) [\(targetTag)] · updating over On-Demand ADB"
         )
         Task { @MainActor in
             await self.updatePhoneApp()
@@ -82,27 +101,7 @@ extension AppModel {
                 _ = try await self.adb.installApp(atPath: apkPath, serial: serial)
 
                 self.phoneUpdateState = .updating("Restoring Android access…")
-                for permission in SetupConfig.runtimePermissions {
-                    _ = try? await self.adb.shell(
-                        ["pm", "grant", SetupConfig.package, permission],
-                        serial: serial
-                    )
-                }
-                // Same access setup grants, so an update never regresses the
-                // Alerts tab into asking for usage access again.
-                _ = try? await self.adb.shell(
-                    ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
-                    serial: serial
-                )
-
-                _ = try? await self.adb.shell(
-                    [
-                        "am", "start-foreground-service",
-                        "-n", SetupConfig.serviceComponent,
-                        "--ez", "request_shizuku", "true",
-                    ],
-                    serial: serial
-                )
+                _ = await self.adb.grantAppAccess(serial: serial)
             }
             phoneUpdateState = .updated
             appendLog("Android app updated · \(SetupConfig.bundledAppVersionName)")
@@ -150,7 +149,15 @@ extension AppModel {
             if isAdbConnected, let existing = endpoint, existing.hasAdb {
                 appendLog("on-demand adb · \(label) · reused endpoint is offline")
             }
-            activeEndpoint = try await openAdbTransport(label: label, onPhase: onPhase)
+            hasStartedAdb = true
+            do {
+                activeEndpoint = try await openAdbTransport(label: label, onPhase: onPhase)
+            } catch {
+                if !isAdbConnected {
+                    await closeAdbSession(endpoint, waitForGattSeconds: 0, logPrefix: "on-demand adb")
+                }
+                throw error
+            }
         }
         isAdbConnected = true
         isAdbConnecting = false
@@ -208,12 +215,6 @@ extension AppModel {
         }
     }
 
-    /// Closes the session Mac-side and tells the phone to stop wireless ADB, so
-    /// the phone is not left with a debugging socket running.
-    ///
-    /// An install restarts the phone app, which drops the GATT link before this
-    /// runs. The stop opcode is a GATT write, so wait briefly for the link to
-    /// come back instead of leaving wireless debugging on until the next launch.
     @MainActor
     private func closeOnDemandAdb(_ ep: Endpoint, wasConnected: Bool) async {
         // Leave the user's own session alone only while it still answers.
@@ -221,29 +222,7 @@ extension AppModel {
         if wasConnected, await adb.isReady(serial: ep.address) {
             return
         }
-        _ = try? await adb.disconnect(ep)
-        // The session was opened only for this task, so stop the daemon too.
-        // Nothing restarts it until the next task or an explicit connect.
-        stopAdbTracking()
-        await adb.killServer()
-        isAdbConnected = false
-        isAdbConnecting = false
-        ble.reportAdbConnectionState(false)
-
-        if !ble.isGattConnected {
-            _ = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                ble.ensureAdaptiveLink(timeout: 8) { continuation.resume(returning: $0) }
-            }
-        }
-        // Start the cooldown after the link wait. The phone app may publish one
-        // more snapshot with the old port while this close lands.
-        blockAdbAutoConnect()
-        if ble.isGattConnected {
-            ble.disableAdb()
-            appendLog("on-demand adb · disconnected · phone wireless debugging off · adb server stopped")
-        } else {
-            appendLog("on-demand adb · disconnected · adb server stopped · link down so phone wireless debugging stays on")
-        }
+        await closeAdbSession(ep, waitForGattSeconds: 8, logPrefix: "on-demand adb")
     }
 
     // MARK: - Bundled APK
@@ -251,6 +230,9 @@ extension AppModel {
     private func verifiedReleaseAPK() async throws -> String {
         guard let path = setup.apkPath, FileManager.default.fileExists(atPath: path) else {
             throw OnDemandAdbError.apkMissing
+        }
+        if SetupConfig.isBundledAPK(path: path) {
+            return path
         }
         let digest = try await ApkSigner.certificateDigest(apkURL: URL(fileURLWithPath: path))
         guard digest == SetupConfig.releaseSignerSHA256 else {

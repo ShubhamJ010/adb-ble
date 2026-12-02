@@ -127,7 +127,24 @@ if [[ "$MAC_VERSION" != "$APK_VERSION_NAME" || "$MAC_BUILD" != "$APK_VERSION" ]]
   exit 1
 fi
 cp "$APK_SRC" "$APP/Contents/Resources/adb-ble.apk"
-echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION), Mac $MAC_VERSION ($MAC_BUILD)"
+APK_BUILD_TAG="$(python3 - "$APK_SRC" <<'PY' 2>/dev/null || true
+import hashlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    parts = [
+        f"{i.filename}:{i.CRC}"
+        for i in sorted(zf.infolist(), key=lambda x: x.filename)
+        if i.filename in ("AndroidManifest.xml", "resources.arsc")
+        or (i.filename.startswith("classes") and i.filename.endswith(".dex"))
+    ]
+if parts:
+    print(hashlib.sha256(";".join(parts).encode()).hexdigest()[:8])
+PY
+)"
+if [[ -n "$APK_BUILD_TAG" ]]; then
+  /usr/libexec/PlistBuddy -c "Delete :AdbBleBundledApkBuild" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :AdbBleBundledApkBuild string $APK_BUILD_TAG" "$APP/Contents/Info.plist"
+fi
+echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION) [${APK_BUILD_TAG:-none}], Mac $MAC_VERSION ($MAC_BUILD)"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 resolve_sign_identity() {

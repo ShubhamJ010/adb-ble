@@ -19,6 +19,8 @@ struct DeviceTelemetry: Equatable, Sendable {
     /// Installed phone app version, sent so the Mac can offer an update.
     let appVersionCode: Int?
     let appVersionName: String?
+    /// 8-hex APK build tag (`bld`) so same-version rebuilds still trigger updates.
+    let appBuild: String?
     /// Which optional access the phone app currently holds, keyed like `bt`, `notif`.
     let permissions: [String: Bool]
 
@@ -31,6 +33,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         isScreenOn: Bool? = nil,
         appVersionCode: Int? = nil,
         appVersionName: String? = nil,
+        appBuild: String? = nil,
         permissions: [String: Bool] = [:]
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
@@ -41,6 +44,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.isScreenOn = isScreenOn
         self.appVersionCode = appVersionCode
         self.appVersionName = appVersionName
+        self.appBuild = appBuild
         self.permissions = permissions
     }
 
@@ -56,6 +60,8 @@ struct DeviceTelemetry: Equatable, Sendable {
         let versionCode = (dict["vc"] as? Int64).map(Int.init)
         let rawVersion = (dict["ver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let versionName = (rawVersion?.isEmpty == false) ? rawVersion : nil
+        let rawBuild = (dict["bld"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appBuild = (rawBuild?.isEmpty == false) ? rawBuild : nil
         let perms = (dict["perm"] as? [String: Any])?.compactMapValues { $0 as? Bool } ?? [:]
 
         let ringer: RingerMode?
@@ -75,6 +81,7 @@ struct DeviceTelemetry: Equatable, Sendable {
             isScreenOn: screen,
             appVersionCode: versionCode,
             appVersionName: versionName,
+            appBuild: appBuild,
             permissions: perms
         )
     }
