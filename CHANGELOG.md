@@ -1,0 +1,12 @@
+# Changelog
+
+All notable changes to ADB BLE are documented in this file.
+
+## Unreleased
+
+## 0.0.50 (02 Dec 2026)
+
+- **Menu Bar Setup Wizard & On-Demand ADB**: Guided onboarding in the menu bar for USB and wireless ADB pairing, Shizuku permission batching, and APK update verification against the pinned release signer.
+- **BLE Keepalive & Recovery Hardening**: Added CB04 `0x06` ping keepalive, single-slot pending-op replay on GATT reconnect, exponential backoff (`1s..60s`) with slow probe, and Mac App Nap assertion while link wanted.
+- **Independent ADB Transport**: Decoupled ADB daemon lifecycle from BLE connect/disconnect, added on-demand APK update sessions, and clean teardown on quit.
+- **Rich Clipboard, Notifications & Media Controls**: Added L2CAP text/asset transfer, rich link previews, album art tinting on media controls, and Glass styling for history views.

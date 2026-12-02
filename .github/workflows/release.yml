@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package (e.g. v0.0.50)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Sign, Release & Update Homebrew Tap
+    runs-on: macos-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.].*)?$ ]]; then
+            echo "::error::Invalid release tag '$TAG' (expected vX.Y.Z)."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Verify version sync against tag
+        run: ./scripts/check-version.sh "${{ steps.meta.outputs.tag }}"
+
+      - name: Extract & verify CHANGELOG section
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[?" ver "(\\]|[[:space:]]|$)" { flag=1; next }
+            /^## / && flag { exit }
+            flag' CHANGELOG.md > RELEASE_NOTES.md
+
+          if ! grep -q '[^[:space:]]' RELEASE_NOTES.md; then
+            echo "::error::CHANGELOG.md has no non-empty section for '$VERSION'."
+            exit 1
+          fi
+
+          echo "--- Release Notes ($VERSION) ---"
+          cat RELEASE_NOTES.md
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK build-tools 35 & platform 35
+        run: sdkmanager "build-tools;35.0.0" "platforms;android-35"
+
+      - name: Restore Android release keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          if [[ -z "$ANDROID_KEYSTORE_B64" || -z "$ANDROID_KEYSTORE_PASS" ]]; then
+            echo "::error::ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASS secrets are required for release."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$HOME/.android/adbble-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_PASS" > "$HOME/.android/adbble-release.pass"
+
+      - name: Build & sign Android APK (pinned release key)
+        run: ./scripts/android-build.sh
+
+      - name: Build & ad-hoc sign Mac app (bundles APK)
+        run: |
+          ./scripts/mac-build.sh
+          codesign --verify --deep --strict --verbose=2 build/mac/AdbBle.app
+          rm -f "$HOME/.android/adbble-release.keystore" "$HOME/.android/adbble-release.pass"
+
+      - name: Package DMG, ZIP, APK & SHA256SUMS
+        run: |
+          mkdir -p dist dmg_root
+          ditto -c -k --keepParent build/mac/AdbBle.app dist/AdbBle.zip
+
+          cp -R build/mac/AdbBle.app dmg_root/
+          ln -s /Applications dmg_root/Applications
+          hdiutil create -volname "ADB BLE" -srcfolder dmg_root -ov -format UDZO dist/AdbBle.dmg
+          rm -rf dmg_root
+
+          cp build/android/adb-ble.apk dist/adb-ble.apk
+
+          (
+            cd dist
+            shasum -a 256 AdbBle.dmg > AdbBle.dmg.sha256
+            shasum -a 256 AdbBle.zip > AdbBle.zip.sha256
+            shasum -a 256 adb-ble.apk > adb-ble.apk.sha256
+            cat AdbBle.dmg.sha256 AdbBle.zip.sha256 adb-ble.apk.sha256 > SHA256SUMS.txt
+          )
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "ADB BLE ${{ steps.meta.outputs.tag }}"
+          body_path: RELEASE_NOTES.md
+          files: |
+            dist/AdbBle.dmg
+            dist/AdbBle.dmg.sha256
+            dist/AdbBle.zip
+            dist/AdbBle.zip.sha256
+            dist/adb-ble.apk
+            dist/adb-ble.apk.sha256
+            dist/SHA256SUMS.txt
+          draft: false
+          prerelease: false
+
+      - name: Update Homebrew Tap (ShubhamJ010/homebrew-tap)
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          if [[ -z "$TAP_TOKEN" ]]; then
+            echo "::error::TAP_GITHUB_TOKEN secret is not set."
+            exit 1
+          fi
+
+          VERSION="${{ steps.meta.outputs.version }}"
+          DMG_SHA="$(awk '{print $1}' dist/AdbBle.dmg.sha256)"
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/ShubhamJ010/homebrew-tap.git" tap
+          cd tap
+
+          CASK_FILE="Casks/adb-ble.rb"
+          [[ -f "$CASK_FILE" ]] || { echo "::error::$CASK_FILE not found in homebrew-tap"; exit 1; }
+
+          python3 - "$CASK_FILE" "$VERSION" "$DMG_SHA" <<'PY'
+          import re, sys
+          path, ver, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(path, "r", encoding="utf-8").read()
+          text, n_ver = re.subn(r'version\s+"[^"]+"', f'version "{ver}"', text, count=1)
+          text, n_sha = re.subn(r'sha256\s+(?::no_check|"[^"]+")', f'sha256 "{sha}"', text, count=1)
+          if n_ver != 1 or n_sha != 1:
+              sys.exit(f"error: failed to update version/sha256 in {path} (ver={n_ver}, sha={n_sha})")
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+
+          git add "$CASK_FILE"
+          if git diff --cached --quiet; then
+            echo "No changes in $CASK_FILE (already up to date)."
+          else
+            git commit -m "adb-ble ${VERSION}"
+            git push origin main
+            echo "Updated homebrew-tap Casks/adb-ble.rb to ${VERSION}."
+          fi

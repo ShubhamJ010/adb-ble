@@ -1,0 +1,244 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: Changelog Check
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require CHANGELOG.md update
+        run: |
+          if ! git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qx 'CHANGELOG.md'; then
+            echo "::error::PR must update CHANGELOG.md (or apply the 'skip-changelog' label)."
+            exit 1
+          fi
+          echo "CHANGELOG.md updated."
+
+  scripts:
+    name: Scripts & Version Sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version alignment
+        run: ./scripts/check-version.sh
+
+      - name: ShellCheck scripts
+        run: shellcheck scripts/*.sh
+
+  android:
+    name: Android Build, Lint & Profile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK build-tools 35 & platform 35
+        run: sdkmanager "build-tools;35.0.0" "platforms;android-35"
+
+      - name: Build APK & measure sizes
+        id: build
+        run: |
+          START=$(date +%s%3N)
+          ./scripts/android-build.sh
+          END=$(date +%s%3N)
+          BUILD_MS=$((END - START))
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/android/adb-ble.apk
+
+          APK_BYTES=$(stat -c%s build/android/adb-ble.apk)
+          DEX_BYTES=$(stat -c%s build/android/dex/classes.dex)
+          DEX_INFO=$("$BUILD_TOOLS/dexdump" -f build/android/dex/classes.dex)
+          CLASSES=$(echo "$DEX_INFO" | awk '/class_defs_size/{print $3; exit}')
+          METHODS=$(echo "$DEX_INFO" | awk '/method_ids_size/{print $3; exit}')
+
+          echo "build_ms=$BUILD_MS" >> "$GITHUB_OUTPUT"
+          echo "apk_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
+          echo "dex_bytes=$DEX_BYTES" >> "$GITHUB_OUTPUT"
+          echo "classes=$CLASSES" >> "$GITHUB_OUTPUT"
+          echo "methods=$METHODS" >> "$GITHUB_OUTPUT"
+
+      - name: Strict javac lint (-Xlint:all)
+        id: javac
+        run: |
+          CP="$ANDROID_HOME/platforms/android-35/android.jar:android/libs/annotation-1.3.0.jar:build/android/gen"
+          for jar in build/android/unpacked_libs/*/classes.jar; do CP="$CP:$jar"; done
+          mkdir -p build/android/lint_obj
+          find android/src/main/java -name '*.java' | sort | \
+            xargs javac --release 17 -Xlint:all,-serial,-deprecation -Werror -cp "$CP" -d build/android/lint_obj
+
+          DEP_COUNT=$(find android/src/main/java -name '*.java' | sort | \
+            xargs javac --release 17 -Xlint:deprecation -cp "$CP" -d build/android/lint_obj 2>&1 \
+            | grep -c 'warning: \[deprecation\]' || true)
+          echo "deprecation_warnings=$DEP_COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Run Android unit tests & time
+        id: test
+        run: |
+          CP="$ANDROID_HOME/platforms/android-35/android.jar:android/libs/annotation-1.3.0.jar:build/android/gen"
+          for jar in build/android/unpacked_libs/*/classes.jar; do CP="$CP:$jar"; done
+          mkdir -p build/android/test_obj
+          find android/src/test/java -name '*.java' | sort | \
+            xargs javac --release 17 -cp "$CP:build/android/obj" -d build/android/test_obj
+
+          START=$(date +%s%3N)
+          java -cp "$CP:build/android/obj:build/android/test_obj" in.sj010.adbble.adb.AdbPortResolverTest
+          END=$(date +%s%3N)
+          echo "test_ms=$((END - START))" >> "$GITHUB_OUTPUT"
+
+      - name: Cache static analysis tools
+        uses: actions/cache@v4
+        id: tools-cache
+        with:
+          path: ~/.cache/adbble-lint
+          key: android-lint-spotbugs-4.10.5-pmd-7.30.0
+
+      - name: Install SpotBugs & PMD
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/adbble-lint
+          curl -fsSL "https://github.com/spotbugs/spotbugs/releases/download/4.10.5/spotbugs-4.10.5.tgz" \
+            | tar -xz -C ~/.cache/adbble-lint
+          curl -fsSL "https://github.com/pmd/pmd/releases/download/pmd_releases%2F7.30.0/pmd-dist-7.30.0-bin.zip" \
+            -o /tmp/pmd.zip
+          unzip -qo /tmp/pmd.zip -d ~/.cache/adbble-lint
+          rm -f /tmp/pmd.zip
+
+      - name: Run SpotBugs & PMD
+        id: quality
+        run: |
+          CP="$ANDROID_HOME/platforms/android-35/android.jar:android/libs/annotation-1.3.0.jar:build/android/gen"
+          for jar in build/android/unpacked_libs/*/classes.jar; do CP="$CP:$jar"; done
+
+          SB=~/.cache/adbble-lint/spotbugs-4.10.5/bin/spotbugs
+          PMD=~/.cache/adbble-lint/pmd-bin-7.30.0/bin/pmd
+
+          # Report medium+ findings; fail on Scariest/Scary bugs (rank <= 9).
+          "$SB" -textui -effort:default -medium -exclude config/spotbugs-exclude.xml \
+            -auxclasspath "$CP" build/android/obj > build/android/spotbugs.txt
+          SB_COUNT=$(wc -l < build/android/spotbugs.txt | tr -d ' ')
+          "$SB" -textui -effort:default -maxRank 9 -exitcode -exclude config/spotbugs-exclude.xml \
+            -auxclasspath "$CP" build/android/obj
+
+          # PMD focused ruleset: fail only if regressions exceed baseline (8).
+          "$PMD" check -d android/src/main/java -R config/pmd-ruleset.xml -f text --no-cache \
+            --no-fail-on-violation -r build/android/pmd.txt
+          PMD_COUNT=$(grep -c '^android/' build/android/pmd.txt || true)
+          echo "sb_count=$SB_COUNT" >> "$GITHUB_OUTPUT"
+          echo "pmd_count=$PMD_COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$PMD_COUNT" -gt 8 ]; then
+            echo "::error::PMD violations increased ($PMD_COUNT > baseline 8):"
+            cat build/android/pmd.txt
+            exit 1
+          fi
+
+      - name: Publish Android CI summary
+        if: always()
+        run: |
+          {
+            echo "### Android CI Measurements"
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            echo "| Clean APK build | ${{ steps.build.outputs.build_ms }} ms |"
+            echo "| APK size | ${{ steps.build.outputs.apk_bytes }} bytes |"
+            echo "| DEX size | ${{ steps.build.outputs.dex_bytes }} bytes |"
+            echo "| DEX classes / methods | ${{ steps.build.outputs.classes }} / ${{ steps.build.outputs.methods }} |"
+            echo "| Unit test time | ${{ steps.test.outputs.test_ms }} ms |"
+            echo "| Deprecation warnings | ${{ steps.javac.outputs.deprecation_warnings }} |"
+            echo "| SpotBugs findings (medium+) | ${{ steps.quality.outputs.sb_count }} |"
+            echo "| PMD findings (baseline <= 8) | ${{ steps.quality.outputs.pmd_count }} |"
+            if [ -s build/android/spotbugs.txt ]; then
+              echo ""
+              echo "<details><summary>SpotBugs findings</summary>"
+              echo ""
+              echo '```'
+              cat build/android/spotbugs.txt
+              echo '```'
+              echo "</details>"
+            fi
+            if [ -s build/android/pmd.txt ]; then
+              echo ""
+              echo "<details><summary>PMD findings</summary>"
+              echo ""
+              echo '```'
+              cat build/android/pmd.txt
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mac:
+    name: Mac Build, Lint & Profile
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version alignment
+        run: ./scripts/check-version.sh
+
+      - name: SwiftLint (--strict)
+        run: swiftlint lint --strict --config .swiftlint.yml
+
+      - name: Run Swift tests & time
+        id: test
+        run: |
+          START=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift test --package-path mac
+          END=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "test_ms=$((END - START))" >> "$GITHUB_OUTPUT"
+
+      - name: Clean Release build & profile binary
+        id: build
+        run: |
+          swift package --package-path mac clean
+          START=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build --package-path mac -c release 2>&1 | tee /tmp/swift-build.log
+          END=$(python3 -c 'import time; print(int(time.time()*1000))')
+
+          BIN="$(swift build --package-path mac -c release --show-bin-path)/AdbBle"
+          BIN_BYTES=$(stat -f%z "$BIN")
+          TEXT_BYTES=$(size "$BIN" | awk 'NR==2{print $1}')
+          DATA_BYTES=$(size "$BIN" | awk 'NR==2{print $2}')
+          WARN_COUNT=$(grep -c ': warning: ' /tmp/swift-build.log || true)
+
+          echo "build_ms=$((END - START))" >> "$GITHUB_OUTPUT"
+          echo "bin_bytes=$BIN_BYTES" >> "$GITHUB_OUTPUT"
+          echo "text_bytes=$TEXT_BYTES" >> "$GITHUB_OUTPUT"
+          echo "data_bytes=$DATA_BYTES" >> "$GITHUB_OUTPUT"
+          echo "warn_count=$WARN_COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Mac CI summary
+        if: always()
+        run: |
+          {
+            echo "### Mac CI Measurements"
+            echo "| Metric | Value |"
+            echo "|---|---|"
+            echo "| Clean release compile | ${{ steps.build.outputs.build_ms }} ms |"
+            echo "| Unit test time | ${{ steps.test.outputs.test_ms }} ms |"
+            echo "| AdbBle binary size | ${{ steps.build.outputs.bin_bytes }} bytes |"
+            echo "| __TEXT / __DATA bytes | ${{ steps.build.outputs.text_bytes }} / ${{ steps.build.outputs.data_bytes }} |"
+            echo "| Swift compiler warnings | ${{ steps.build.outputs.warn_count }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

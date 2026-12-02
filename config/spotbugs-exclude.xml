@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FindBugsFilter>
+  <!-- Generated Android resource classes -->
+  <Match>
+    <Class name="~in\.sj010\.adbble\.R(\$.*)?" />
+  </Match>
+  <!-- Android Context / Manager / service singleton references are intentional -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2,MS_EXPOSE_REP,ST_WRITE_TO_STATIC_FROM_INSTANCE_METHOD" />
+  </Match>
+</FindBugsFilter>
