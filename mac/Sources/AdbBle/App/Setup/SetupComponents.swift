@@ -178,15 +178,18 @@ struct SetupNote: View {
     }
 }
 
-/// Two live rows that mirror the menu bar: Bluetooth link and ADB.
+/// Live rows that mirror the menu bar: Bluetooth link and optionally ADB.
 struct SetupLinkCard: View {
     let link: SetupLinkStatus
+    var showAdb = true
 
     var body: some View {
         SettingCard {
             row(symbol: "antenna.radiowaves.left.and.right", title: "Bluetooth link", value: link.linkText, tone: link.linkTone)
-            SettingDivider()
-            row(symbol: "cable.connector", title: "ADB", value: link.adbText, tone: link.adbTone)
+            if showAdb {
+                SettingDivider()
+                row(symbol: "cable.connector", title: "ADB", value: link.adbText, tone: link.adbTone)
+            }
         }
     }
 
@@ -226,14 +229,31 @@ struct SetupLinkCard: View {
 struct SetupDeviceCard: View {
     let device: AdbDevice
     let isRegistered: Bool
+    var isSelected = true
+    var isSelectable = false
+    var onSelect: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 9) {
+        Group {
+            if let onSelect, isSelectable {
+                Button(action: onSelect) {
+                    cardBody
+                }
+                .buttonStyle(.plain)
+            } else {
+                cardBody
+            }
+        }
+    }
+
+    private var cardBody: some View {
+        let accent: Color = isSelected ? .green : .secondary
+        return HStack(spacing: 9) {
             Image(systemName: "iphone.gen3")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.green)
+                .foregroundStyle(accent)
                 .frame(width: 30, height: 30)
-                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(device.displayName)
@@ -249,21 +269,32 @@ struct SetupDeviceCard: View {
 
             Spacer(minLength: 6)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(isRegistered ? Color.secondary : Color.green)
                     .frame(width: 6, height: 6)
                 Text(isRegistered ? "Set up" : "Ready")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
+                if isSelectable {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
+                }
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(
+            (isSelectable && isSelected ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.045)),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+                .strokeBorder(
+                    isSelectable && isSelected ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.07),
+                    lineWidth: isSelectable && isSelected ? 1 : 0.7
+                )
         }
     }
 }

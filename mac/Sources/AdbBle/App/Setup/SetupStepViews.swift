@@ -30,8 +30,8 @@ struct SetupWelcomeStep: View {
             }
 
             SetupNote(
-                text: "The phone needs Wireless debugging on and both devices on the same Wi-Fi.",
-                symbol: "wifi",
+                text: "Connect the phone with a USB cable or Wireless debugging on the same Wi-Fi.",
+                symbol: "cable.connector",
                 tint: .accentColor
             )
 
@@ -62,7 +62,7 @@ struct SetupWelcomeStep: View {
 // MARK: - Connect
 
 struct SetupConnectStep: View {
-    let setup: SetupCoordinator
+    @Bindable var setup: SetupCoordinator
     let link: SetupLinkStatus
     let error: AppModel.ErrorPresentation?
     let onEnableADB: () -> Void
@@ -81,32 +81,35 @@ struct SetupConnectStep: View {
             }
             .padding(.top, 2)
 
-            // Same state the menu bar shows, so "Syncing…" never reads as a
-            // setup bug.
-            SetupLinkCard(link: link)
-
-            if setup.attachedDevice == nil {
-                VStack(alignment: .leading, spacing: 7) {
-                    SetupInstructionRow(index: 1, text: "On the phone, open Developer options and turn on Wireless debugging.")
-                    SetupInstructionRow(index: 2, text: "Keep the phone and this Mac on the same Wi-Fi.")
-                    SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
-                }
-                waitingCard
-            } else if let device = setup.attachedDevice {
-                SetupDeviceCard(device: device, isRegistered: setup.attachedIsRegistered)
+            if setup.intent.usesBluetoothInConnect {
+                SetupLinkCard(link: link)
             }
 
-            if let blocked = setup.blockedDevice, setup.attachedDevice == nil {
+            if setup.readyDevices.isEmpty {
+                if setup.intent.usesBluetoothInConnect {
+                    VStack(alignment: .leading, spacing: 7) {
+                        SetupInstructionRow(index: 1, text: "Keep the phone near this Mac with the ADB BLE app open.")
+                        SetupInstructionRow(index: 2, text: "Keep both devices on the same Wi-Fi for wireless ADB.")
+                    }
+                    waitingCard(hint: link.waitingHint)
+                } else {
+                    newPhoneConnectContent
+                }
+            } else {
+                deviceListSection
+            }
+
+            if let blocked = setup.blockedDevice {
                 SetupNote(
                     text: blocked.needsApproval
-                        ? "Approve the debugging prompt on the phone, then check again."
-                        : "The phone is attached but offline. Toggle Wireless debugging and retry.",
+                        ? "Approve the debugging prompt on \(blocked.displayName), then check again."
+                        : "\(blocked.displayName) is attached but offline. Reconnect debugging and retry.",
                     symbol: "exclamationmark.triangle.fill",
                     tint: .orange
                 )
             }
 
-            if setup.attachedDevice == nil, let error {
+            if setup.intent.usesBluetoothInConnect, setup.attachedDevice == nil, let error {
                 SetupNote(text: error.detail, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
 
@@ -118,8 +121,130 @@ struct SetupConnectStep: View {
         }
     }
 
+    @ViewBuilder
+    private var deviceListSection: some View {
+        let ready = setup.readyDevices
+        let selectable = ready.count > 1
+
+        VStack(alignment: .leading, spacing: 7) {
+            if selectable {
+                Text("Select a phone (\(ready.count) connected)")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 2)
+            }
+
+            ForEach(ready) { device in
+                SetupDeviceCard(
+                    device: device,
+                    isRegistered: setup.isRegistered(device),
+                    isSelected: setup.attachedDevice?.serial == device.serial,
+                    isSelectable: selectable,
+                    onSelect: { setup.selectDevice(device) }
+                )
+            }
+
+            if !setup.intent.usesBluetoothInConnect {
+                Button(setup.showAddNewConnection ? "Hide connection options" : "Connect another phone") {
+                    setup.showAddNewConnection.toggle()
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .padding(.leading, 2)
+
+                if setup.showAddNewConnection {
+                    newPhoneConnectContent
+                        .padding(.top, 2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var newPhoneConnectContent: some View {
+        Picker("", selection: $setup.connectMethod) {
+            ForEach(SetupConnectMethod.allCases) { method in
+                Text(method.rawValue).tag(method)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+
+        if setup.connectMethod == .usb {
+            VStack(alignment: .leading, spacing: 7) {
+                SetupInstructionRow(index: 1, text: "Plug the phone into this Mac with a USB cable.")
+                SetupInstructionRow(index: 2, text: "Turn on USB debugging in Developer options.")
+                SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                SetupInstructionRow(index: 1, text: "Turn on Wireless debugging on the same Wi-Fi.")
+                SetupInstructionRow(index: 2, text: "First time on this Mac? Pair with the 6-digit code, then connect.")
+            }
+            wirelessCard
+            SetupActivityLine(activity: setup.activity)
+        }
+
+        waitingCard(hint: "Scanning for a phone over ADB…")
+    }
+
+    private var wirelessCard: some View {
+        SettingCard {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Pair (first time)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                HStack(spacing: 6) {
+                    TextField("IP:port", text: $setup.wirelessPairAddress)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                    TextField("Code", text: $setup.wirelessPairCode)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(width: 68)
+                    Button("Pair") {
+                        Task { await setup.pairWireless() }
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: setup.activity.isWorking))
+                    .frame(width: 54)
+                    .disabled(setup.activity.isWorking)
+                }
+            }
+            .padding(.vertical, 8)
+
+            SettingDivider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Connect")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                HStack(spacing: 6) {
+                    TextField("IP:port", text: $setup.wirelessConnectAddress)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                        .onSubmit {
+                            Task { await setup.connectWireless() }
+                        }
+                    Button("Connect") {
+                        Task { await setup.connectWireless() }
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor, isLoading: setup.activity.isWorking))
+                    .frame(width: 66)
+                    .disabled(setup.activity.isWorking)
+                }
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
     private var emblemSymbol: String {
-        guard setup.attachedDevice != nil else { return "iphone.gen3" }
+        guard setup.attachedDevice != nil else {
+            if !setup.intent.usesBluetoothInConnect && setup.connectMethod == .usb {
+                return "cable.connector"
+            }
+            return "iphone.gen3"
+        }
         return "iphone.radiowaves.left.and.right"
     }
 
@@ -127,7 +252,7 @@ struct SetupConnectStep: View {
         setup.attachedDevice == nil ? .secondary : .green
     }
 
-    private var waitingCard: some View {
+    private func waitingCard(hint: String) -> some View {
         HStack(alignment: .top, spacing: 9) {
             ProgressView()
                 .controlSize(.small)
@@ -136,7 +261,7 @@ struct SetupConnectStep: View {
                 Text("Waiting for a phone")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.94))
-                Text(link.waitingHint)
+                Text(hint)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -174,16 +299,18 @@ struct SetupConnectStep: View {
                     isEnabled: setup.canContinueFromConnect,
                     action: setup.continueToInstall
                 )
-            } else if link.adbReady && link.gattConnected {
-                // The cached address may be stale or the phone changed networks.
-                // This re-asks the phone for its current IP and port.
-                SetupPrimaryButton(title: "Refresh ADB from phone", action: onEnableADB)
-            } else if link.canAskForADB {
-                SetupPrimaryButton(title: "Ask phone for ADB", action: onEnableADB)
-            } else if link.canReconnectLink {
-                SetupPrimaryButton(title: "Reconnect phone", action: onReconnectLink)
-            } else {
-                SetupPrimaryButton(title: "Continue", isEnabled: false, action: {})
+            } else if setup.intent.usesBluetoothInConnect {
+                if link.adbReady && link.gattConnected {
+                    // The cached address may be stale or the phone changed networks.
+                    // This re-asks the phone for its current IP and port.
+                    SetupPrimaryButton(title: "Refresh ADB from phone", action: onEnableADB)
+                } else if link.canAskForADB {
+                    SetupPrimaryButton(title: "Ask phone for ADB", action: onEnableADB)
+                } else if link.canReconnectLink {
+                    SetupPrimaryButton(title: "Reconnect phone", action: onReconnectLink)
+                } else {
+                    SetupPrimaryButton(title: "Continue", isEnabled: false, action: {})
+                }
             }
 
             SetupSecondaryButton(
@@ -246,14 +373,16 @@ struct SetupInstallStep: View {
                         installedBadge
                     }
 
-                    SettingDivider()
-                    SettingRow(
-                        title: "Bluetooth",
-                        subtitle: link.gattConnected ? "App is running" : "Not linked yet"
-                    ) {
-                        Circle()
-                            .fill(link.gattConnected ? Color.green : Color.secondary)
-                            .frame(width: 6, height: 6)
+                    if setup.intent.usesBluetoothInConnect {
+                        SettingDivider()
+                        SettingRow(
+                            title: "Bluetooth",
+                            subtitle: link.gattConnected ? "App is running" : "Not linked yet"
+                        ) {
+                            Circle()
+                                .fill(link.gattConnected ? Color.green : Color.secondary)
+                                .frame(width: 6, height: 6)
+                        }
                     }
                 }
             }
@@ -349,7 +478,7 @@ struct SetupInstallStep: View {
     private var intentNote: String {
         switch setup.intent {
         case .addPhone:
-            return "Only a build signed with this Mac's release key installs. If the app is already there and running over Bluetooth, you can skip the install."
+            return "Only a build signed with this Mac's release key installs. If the app is already installed, you can skip installing."
         case .update:
             return "Updates replace the installed build in place. The phone app keeps its data and the link token."
         case .reinstall:
@@ -511,7 +640,9 @@ struct SetupPreferencesStep: View {
 struct SetupDoneStep: View {
     let record: SetupDeviceRecord?
     let intent: SetupIntent
+    let link: SetupLinkStatus
     let activity: SetupCoordinator.Activity
+    let onReconnectLink: () -> Void
     let onFinish: () -> Void
     let onAddAnother: () -> Void
 
@@ -538,6 +669,8 @@ struct SetupDoneStep: View {
             .frame(maxWidth: .infinity, alignment: .center)
             .multilineTextAlignment(.center)
 
+            SetupLinkCard(link: link, showAdb: false)
+
             VStack(alignment: .leading, spacing: 7) {
                 doneRow("The menu bar shows the link and battery")
                 doneRow("Clipboard and images sync both ways")
@@ -556,6 +689,9 @@ struct SetupDoneStep: View {
             )
 
             VStack(spacing: 7) {
+                if link.canReconnectLink {
+                    SetupSecondaryButton(title: "Connect Bluetooth now", action: onReconnectLink)
+                }
                 SetupPrimaryButton(title: "Done", action: onFinish)
                 SetupSecondaryButton(title: "Set up another phone", action: onAddAnother)
             }

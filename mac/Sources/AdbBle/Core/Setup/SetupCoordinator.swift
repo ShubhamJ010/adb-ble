@@ -120,6 +120,18 @@ enum SetupIntent: Equatable {
         case .reinstall: return "Set up again"
         }
     }
+
+    /// Only already-paired phones can wake wireless ADB over Bluetooth during Connect.
+    var usesBluetoothInConnect: Bool {
+        self != .addPhone
+    }
+}
+
+enum SetupConnectMethod: String, CaseIterable, Identifiable {
+    case usb = "USB"
+    case wireless = "Wireless"
+
+    var id: String { rawValue }
 }
 
 /// One optional phone setting the wizard writes over ADB.
@@ -210,6 +222,12 @@ final class SetupCoordinator {
 
     var step: SetupStep = .welcome
     var intent: SetupIntent = .addPhone
+    var connectMethod: SetupConnectMethod = .usb
+    var wirelessPairAddress = ""
+    var wirelessPairCode = ""
+    var wirelessConnectAddress = ""
+    var selectedSerial: String?
+    var showAddNewConnection = false
     var isPresented = false
     var devices: [AdbDevice] = []
     var isScanning = false
@@ -257,9 +275,24 @@ final class SetupCoordinator {
 
     // MARK: Derived state
 
-    /// The first phone that accepts adb commands.
+    var readyDevices: [AdbDevice] {
+        devices.filter(\.isReady)
+    }
+
+    func isRegistered(_ device: AdbDevice) -> Bool {
+        registry.contains { $0.matches(device) }
+    }
+
+    /// Selected ready phone, or first unregistered ready phone when adding, else first ready phone.
     var attachedDevice: AdbDevice? {
-        devices.first(where: \.isReady)
+        let ready = readyDevices
+        if let selectedSerial, let match = ready.first(where: { $0.serial == selectedSerial }) {
+            return match
+        }
+        if intent == .addPhone, let unregistered = ready.first(where: { !isRegistered($0) }) {
+            return unregistered
+        }
+        return ready.first
     }
 
     /// A phone that is attached but waiting for the debugging prompt.
@@ -269,7 +302,7 @@ final class SetupCoordinator {
 
     var attachedIsRegistered: Bool {
         guard let device = attachedDevice else { return false }
-        return registry.contains { $0.matches(device) }
+        return isRegistered(device)
     }
 
     var canContinueFromConnect: Bool {
@@ -372,6 +405,13 @@ final class SetupCoordinator {
             beginScan()
         } else {
             pauseScan()
+        }
+    }
+
+    func selectDevice(_ device: AdbDevice) {
+        selectedSerial = device.serial
+        if intent == .addPhone {
+            allowsRegisteredDevice = false
         }
     }
 
@@ -487,6 +527,12 @@ final class SetupCoordinator {
     private func resetFlow() {
         step = .welcome
         intent = .addPhone
+        connectMethod = .usb
+        wirelessPairAddress = ""
+        wirelessPairCode = ""
+        wirelessConnectAddress = ""
+        selectedSerial = nil
+        showAddNewConnection = false
         activity = .idle
         needsReplace = false
         signerMatches = nil
@@ -545,6 +591,58 @@ final class SetupCoordinator {
         hardwareIds = hardwareIds.filter { activeSerials.contains($0.key) }
         devices = listed
         migrateRegistryRecords(for: listed)
+    }
+
+    @MainActor
+    func pairWireless() async {
+        guard !activity.isWorking else { return }
+        let address = wirelessPairAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = wirelessPairCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let endpoint = Endpoint(address: address), endpoint.isUsable else {
+            activity = .failure("Enter pairing IP:port from the phone's Wireless debugging screen.")
+            return
+        }
+        guard !code.isEmpty else {
+            activity = .failure("Enter the 6-digit pairing code shown on the phone.")
+            return
+        }
+        activity = .working("Pairing with \(endpoint.address)…")
+        do {
+            _ = try await adb.pair(endpoint: endpoint, code: code)
+            wirelessPairCode = ""
+            if wirelessConnectAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                wirelessConnectAddress = "\(endpoint.ip):"
+            }
+            activity = .success("Paired. Now enter the Wireless debugging IP:port below to connect.")
+        } catch {
+            activity = .failure(error.localizedDescription)
+        }
+    }
+
+    @MainActor
+    func connectWireless() async {
+        guard !activity.isWorking else { return }
+        let address = wirelessConnectAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let endpoint = Endpoint(address: address), endpoint.isUsable else {
+            activity = .failure("Enter the IP:port shown on the Wireless debugging screen.")
+            return
+        }
+        activity = .working("Connecting to \(endpoint.address)…")
+        do {
+            _ = try await adb.connect(to: endpoint)
+            await refreshDevices()
+            if let connected = readyDevices.first(where: { $0.serial == endpoint.address }) {
+                selectDevice(connected)
+                showAddNewConnection = false
+                activity = .success("Connected to \(endpoint.address).")
+            } else if attachedDevice != nil {
+                activity = .success("Connected to \(endpoint.address).")
+            } else {
+                activity = .failure("Connected, waiting for ADB authorization on the phone.")
+            }
+        } catch {
+            activity = .failure(error.localizedDescription)
+        }
     }
 
     // MARK: APK

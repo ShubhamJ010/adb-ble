@@ -655,7 +655,11 @@ final class AppModel {
 
         ble.pairToken = PairToken.bytes
         setup.onPairTokenWritten = { [weak self] in
-            self?.ble.writePairToken()
+            guard let self else { return }
+            self.ble.writePairToken()
+            if !self.isGattConnected && self.wantsLiveLink {
+                self.forceReconnectSmartLink()
+            }
         }
         ble.prepare()
 

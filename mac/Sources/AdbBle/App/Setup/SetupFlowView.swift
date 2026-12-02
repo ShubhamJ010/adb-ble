@@ -85,7 +85,10 @@ struct SetupFlowView: View {
         switch setup.step {
         case .welcome: return "One phone, one minute"
         case .connect:
-            return link.adbReady ? link.adbText : "Wireless debugging must be on"
+            if setup.intent.usesBluetoothInConnect {
+                return link.adbReady ? link.adbText : "Ask phone for ADB or plug in USB"
+            }
+            return setup.attachedDevice != nil ? "Phone attached over ADB" : "Plug in USB or connect over Wi-Fi"
         case .install:
             switch setup.intent {
             case .addPhone: return "Pinned build, installed over ADB"
@@ -121,7 +124,9 @@ struct SetupFlowView: View {
             SetupDoneStep(
                 record: setup.lastSetup,
                 intent: setup.intent,
+                link: link,
                 activity: setup.activity,
+                onReconnectLink: onReconnectLink,
                 onFinish: { setup.finish() },
                 onAddAnother: { setup.presentAddPhone() }
             )

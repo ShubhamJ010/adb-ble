@@ -3,6 +3,7 @@ import Network
 
 /// Runs `adb` transport commands (no shell telemetry polling).
 protocol AdbRunning {
+    func pair(endpoint: Endpoint, code: String) async throws -> String
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
     /// True when the transport reports `device`. An `offline` row is not usable.
@@ -45,6 +46,14 @@ struct AdbRunner: AdbRunning {
 
     init() {
         executable = Self.resolveAdb()
+    }
+
+    func pair(endpoint: Endpoint, code: String) async throws -> String {
+        let output = try await run(["pair", endpoint.address, code], timeout: 15)
+        if output.localizedCaseInsensitiveContains("failed") {
+            throw AdbError.failed(output)
+        }
+        return output
     }
 
     func connect(to endpoint: Endpoint) async throws -> String {
