@@ -17,7 +17,7 @@ extension MenuBarView {
     /// the list scrolls once it would push the popover past the screen; the
     /// status card above it never moves.
     var clipFeed: some View {
-        AdaptiveScrollView(maxHeight: feedMaxHeight) {
+        AdaptiveScrollView(maxHeight: feedMaxHeight, isScrollDisabled: model.clipFeed.isEmpty) {
             VStack(spacing: 8) {
                 if model.clipFeed.isEmpty {
                     clipFeedEmptyState
@@ -72,6 +72,7 @@ extension MenuBarView {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 38)
+        .frame(maxWidth: .infinity, minHeight: min(300, feedMaxHeight - 8))
         .background(
             Color.primary.opacity(0.03),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)

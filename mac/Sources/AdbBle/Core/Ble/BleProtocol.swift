@@ -33,6 +33,12 @@ enum BleProtocol {
     /// Device telemetry characteristic (Read, Notify).
     static let charTelemetry    = CBUUID(string: "ADBB0000-CB07-4400-8000-ADB0CB000001")
 
+    // MARK: - CB04 Opcodes
+
+    /// Mac proves it knows the pair token written over ADB during setup.
+    /// Payload is this opcode followed by the raw token bytes.
+    static let adbOpPair: UInt8 = 0x07
+
     // MARK: - CB06 Command Opcodes
 
     /// Mac sends its computer name once per GATT connection after discovery.

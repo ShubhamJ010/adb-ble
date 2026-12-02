@@ -25,6 +25,9 @@ public class BootReceiver extends BroadcastReceiver {
                 || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             Intent serviceIntent = new Intent(context, AdbPortService.class);
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                serviceIntent.putExtra(AdbPortService.EXTRA_FAST_ADVERTISE, true);
+            }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(serviceIntent);

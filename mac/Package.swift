@@ -12,5 +12,10 @@ let package = Package(
             name: "AdbBle",
             path: "Sources/AdbBle"
         ),
+        .testTarget(
+            name: "AdbBleTests",
+            dependencies: ["AdbBle"],
+            path: "Tests/AdbBleTests"
+        ),
     ]
 )

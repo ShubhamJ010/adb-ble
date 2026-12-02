@@ -7,7 +7,7 @@ extension AppModel {
     // MARK: - Image Synchronization & Management
 
     func handlePhoneImageAvailable(port: Int, size: Int, sha256: String, psm: Int = 0) {
-        guard isSyncClipboardImagesEnabled || isAutoSyncScreenshotsEnabled else { return }
+        guard isSyncClipboardImagesEnabled else { return }
         guard size > 0, size <= Self.maxImageBytes else {
             appendLog("skipped oversized image (\(size / 1024) KB)")
             return
@@ -343,8 +343,9 @@ extension AppModel {
     func uploadImageViaL2cap(_ imageData: Data, mimeType: String, psm: Int, sha256: String, isRetry: Bool = false) {
         guard psm > 0 else { return }
         let started = Date()
-        Task {
-            guard let _ = await ble.uploadViaL2cap(
+        Task { [weak self] in
+            guard let self else { return }
+            guard let _ = await self.ble.uploadViaL2cap(
                 psm: UInt16(psm),
                 path: "/clip/image",
                 mimeType: mimeType,

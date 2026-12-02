@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Delivers Mac-side clipboard and link notifications.
@@ -130,22 +131,39 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.add(request, withCompletionHandler: nil)
     }
 
-    /// Displays a rich link notification: page/domain title, origin as subtitle, URL as body.
+    /// Displays a rich link notification using the shared clipboard link preview cache.
     /// Replaces any previous link notification.
-    func notifyLink(url: URL, source: String, title: String? = nil) {
+    func notifyLink(url: URL, preview: LinkPreview? = nil) {
         guard let center else { return }
         let content = UNMutableNotificationContent()
-        let host = url.host ?? "Link"
-        if let title, !title.isEmpty {
-            content.title = title
-            content.subtitle = "\(host) · From \(source)"
-        } else {
-            content.title = host
-            content.subtitle = "From \(source)"
-        }
-        content.body = url.absoluteString
+        let host = (url.host ?? "Link").replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        let pageTitle = preview?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let siteName = preview?.siteName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.title = Self.notificationText(pageTitle, limit: 88)
+            ?? Self.notificationText(siteName, limit: 88)
+            ?? host
+        let siteLabel = siteName.flatMap { $0.isEmpty ? nil : $0 }
+        content.subtitle = pageTitle?.isEmpty == false ? (siteLabel ?? host) : host
+        let description = preview?.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.body = Self.notificationText(description, limit: 120) ?? ""
         content.categoryIdentifier = Self.linkCategoryId
         content.userInfo = ["url": url.absoluteString]
+
+        if let image = preview?.image ?? preview?.thumbnail,
+           let tiff = image.tiffRepresentation,
+           let bitmap = NSBitmapImageRep(data: tiff),
+           let png = bitmap.representation(using: .png, properties: [:]) {
+            let attachmentURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("adbble_link_preview_\(UUID().uuidString).png")
+            if (try? png.write(to: attachmentURL, options: .atomic)) != nil,
+               let attachment = try? UNNotificationAttachment(
+                    identifier: "link-preview",
+                    url: attachmentURL,
+                    options: [UNNotificationAttachmentOptionsTypeHintKey: UTType.png.identifier]
+               ) {
+                content.attachments = [attachment]
+            }
+        }
 
         let request = UNNotificationRequest(
             identifier: Self.linkNotificationId,
@@ -153,6 +171,12 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
             trigger: nil
         )
         center.add(request, withCompletionHandler: nil)
+    }
+
+    private static func notificationText(_ value: String?, limit: Int) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        guard value.count > limit else { return value }
+        return String(value.prefix(limit - 1)) + "…"
     }
 
     /// Displays a plain text clipboard notification. Replaces any previous text notification.

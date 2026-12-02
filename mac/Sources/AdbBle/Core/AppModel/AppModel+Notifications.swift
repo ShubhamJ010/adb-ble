@@ -534,6 +534,9 @@ extension AppModel {
             smartLinkPhase = .connected
             return
         }
+        // An in-flight probe owns the retry. Cancelling it here would invalidate
+        // its generation and leave the session with no scheduled probe.
+        guard !ble.isProbing else { return }
         cancelReconnect()
         backoffStep = 0
         smartLinkPhase = .reconnecting

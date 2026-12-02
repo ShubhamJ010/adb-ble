@@ -1,11 +1,26 @@
 import Foundation
+import Network
 
 /// Runs `adb` transport commands (no shell telemetry polling).
 protocol AdbRunning {
+    var hasExecutable: Bool { get }
+    func pair(endpoint: Endpoint, code: String) async throws -> String
     func connect(to endpoint: Endpoint) async throws -> String
     func disconnect(_ endpoint: Endpoint) async throws -> String
+    /// True when the transport reports `device`. An `offline` row is not usable.
+    func isReady(serial: String) async -> Bool
+    /// Stops the Mac adb daemon. Nothing restarts it until the next explicit connect.
+    func killServer() async
+    /// Quit-time variant, so app termination cannot orphan a daemon or monitor.
+    func killServerSync()
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
+    func listDevices() async -> [AdbDevice]
+    func hardwareIdentifier(serial: String) async -> String?
+    func isPackageInstalled(_ package: String, serial: String) async -> Bool
+    func installApp(atPath path: String, serial: String) async throws -> String
+    func uninstallApp(_ package: String, serial: String) async throws -> String
+    func shell(_ command: [String], serial: String) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -29,15 +44,29 @@ struct AdbRunner: AdbRunning {
     }
 
     private let executable: String?
+    var hasExecutable: Bool { executable != nil }
 
     init() {
         executable = Self.resolveAdb()
     }
 
+    func pair(endpoint: Endpoint, code: String) async throws -> String {
+        let output = try await run(["pair", endpoint.address, code], timeout: 15)
+        if output.localizedCaseInsensitiveContains("failed") {
+            throw AdbError.failed(output)
+        }
+        return output
+    }
+
     func connect(to endpoint: Endpoint) async throws -> String {
         let connected = await getConnectedEndpoints()
         if connected.contains(endpoint) {
-            return "already connected to \(endpoint.address)"
+            if await isReady(serial: endpoint.address) {
+                return "already connected to \(endpoint.address)"
+            }
+            // `adb devices` can still list a transport that went offline.
+            // Drop it so the connect below builds a fresh one.
+            _ = try? await run(["disconnect", endpoint.address])
         }
 
         for existing in connected where existing.ip == endpoint.ip && existing != endpoint {
@@ -51,25 +80,144 @@ struct AdbRunner: AdbRunning {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
-        if Self.isConnectionFailure(output) {
-            _ = try? await run(["kill-server"])
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        if output.contains("No route to host"), await Self.tcpReachable(host: endpoint.ip, port: endpoint.port) {
+            // The phone answers TCP but the adb daemon still holds a dead
+            // route. That is the daemon, not the phone. Restart it once and
+            // retry. A phone that is truly unreachable never reaches this.
+            _ = try? await run(["kill-server"], timeout: 8)
             do {
-                output = try await run(["connect", endpoint.address], timeout: 5)
+                output = try await run(["connect", endpoint.address], timeout: 8)
             } catch AdbError.timedOut {
                 throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
             }
+        }
+
+        if output.localizedCaseInsensitiveContains("Connection refused") {
+            throw AdbError.failed("Wireless ADB refused the connection")
         }
 
         if Self.isConnectionFailure(output) || output.contains("timed out") {
             throw AdbError.failed("Cannot reach \(endpoint.address) — ensure phone & Mac are on the same Wi-Fi")
         }
 
+        guard await isReady(serial: endpoint.address) else {
+            _ = try? await run(["disconnect", endpoint.address])
+            throw AdbError.failed("ADB connected to \(endpoint.address), but device is not ready")
+        }
+
         return output
+    }
+
+    func isReady(serial: String) async -> Bool {
+        guard let state = try? await run(["-s", serial, "get-state"], timeout: 3) else {
+            return false
+        }
+        return state.trimmingCharacters(in: .whitespacesAndNewlines) == "device"
+    }
+
+    /// Bounded TCP probe used to tell a stale adb route from an absent phone.
+    private static func tcpReachable(host: String, port: Int, timeout: TimeInterval = 1.5) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return false }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let latch = RunLatch()
+        let queue = DispatchQueue(label: "adb.tcp.probe")
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if latch.finish() { continuation.resume(returning: true) }
+                    connection.cancel()
+                case .failed, .cancelled:
+                    if latch.finish() { continuation.resume(returning: false) }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeout) {
+                if latch.finish() { continuation.resume(returning: false) }
+                connection.cancel()
+            }
+        }
     }
 
     func disconnect(_ endpoint: Endpoint) async throws -> String {
         try await run(["disconnect", endpoint.address])
+    }
+
+    func killServer() async {
+        _ = try? await run(["kill-server"], timeout: 8)
+    }
+
+    func killServerSync() {
+        guard let executable else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = ["kill-server"]
+        process.environment = Self.adbEnvironment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
+    }
+
+    // MARK: - Setup
+
+    func listDevices() async -> [AdbDevice] {
+        // The first call can start the adb daemon; give it room before the
+        // wizard treats an empty list as no phone.
+        guard let output = try? await run(["devices", "-l"], timeout: 8) else { return [] }
+        return AdbDevice.parse(output)
+    }
+
+    /// Reads a transport-independent identifier from the phone (`ro.serialno`,
+    /// `ro.boot.serialno`, or `android_id`) so IP/port changes don't duplicate
+    /// the phone in the registry.
+    func hardwareIdentifier(serial: String) async -> String? {
+        for prop in ["ro.serialno", "ro.boot.serialno"] {
+            if let value = try? await run(["-s", serial, "shell", "getprop", prop], timeout: 5) {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.isValidHardwareSerial(trimmed) {
+                    return trimmed
+                }
+            }
+        }
+        if let androidId = try? await run(
+            ["-s", serial, "shell", "settings", "get", "secure", "android_id"],
+            timeout: 5
+        ) {
+            let trimmed = androidId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.lowercased() != "null" {
+                return "android:\(trimmed)"
+            }
+        }
+        return nil
+    }
+
+    private static func isValidHardwareSerial(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        return lower != "unknown" && lower != "0123456789abcdef"
+    }
+
+    func isPackageInstalled(_ package: String, serial: String) async -> Bool {
+        guard let output = try? await run(["-s", serial, "shell", "pm", "path", package], timeout: 10) else {
+            return false
+        }
+        return output.contains("package:")
+    }
+
+    func installApp(atPath path: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "install", "-r", "-g", path], timeout: 180)
+    }
+
+    func uninstallApp(_ package: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "uninstall", package], timeout: 60)
+    }
+
+    func shell(_ command: [String], serial: String) async throws -> String {
+        try await run(["-s", serial, "shell"] + command, timeout: 20)
     }
 
     func getConnectedEndpoints() async -> [Endpoint] {
@@ -129,7 +277,6 @@ struct AdbRunner: AdbRunning {
     private static func isConnectionFailure(_ output: String) -> Bool {
         output.contains("failed to connect")
             || output.contains("No route to host")
-            || output.contains("Connection refused")
     }
 
     private static func parseEndpoints(from output: String) -> [Endpoint] {
@@ -252,5 +399,37 @@ struct AdbRunner: AdbRunning {
             NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb",
         ]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}
+
+extension AdbRunning {
+    /// Grants runtime permissions, usage access, and starts the phone service
+    /// with a short balanced beacon burst in a single `adb shell` roundtrip.
+    /// Returns short names of any permissions that failed.
+    func grantAppAccess(serial: String) async -> [String] {
+        var commands = SetupConfig.runtimePermissions.map { permission in
+            let short = permission.replacingOccurrences(of: "android.permission.", with: "")
+            return "pm grant \(SetupConfig.package) \(permission) >/dev/null 2>&1 || echo FAIL:\(short)"
+        }
+        commands.append(
+            "appops set \(SetupConfig.package) GET_USAGE_STATS allow >/dev/null 2>&1 || echo \"FAIL:Usage access\""
+        )
+        commands.append(
+            "if pm list packages moe.shizuku.privileged.api 2>/dev/null | grep -q moe.shizuku.privileged.api; "
+            + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
+            + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
+        )
+        let script = commands.joined(separator: "; ")
+        guard let output = try? await shell([script], serial: serial) else {
+            return SetupConfig.runtimePermissions.map {
+                $0.replacingOccurrences(of: "android.permission.", with: "")
+            } + ["Usage access"]
+        }
+        return output
+            .components(separatedBy: .newlines)
+            .compactMap { line in
+                guard line.hasPrefix("FAIL:") else { return nil }
+                return String(line.dropFirst("FAIL:".count))
+            }
     }
 }

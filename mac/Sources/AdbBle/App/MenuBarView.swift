@@ -34,14 +34,46 @@ struct MenuBarView: View {
 
     private var activeTab: AppTab { displayedTab }
 
+    /// Keep the wizard inside the display, leaving room for the header and rail.
+    private var setupContentHeight: CGFloat {
+        min(372, max(220, (screenHeight ?? 900) - 260))
+    }
+
     var body: some View {
-        menuContent
-            .padding(14)
-            .frame(width: 360)
-            .onAppear {
-                startSwipeMonitor()
+        Group {
+            if model.setup.isPresented {
+                SetupFlowView(
+                    setup: model.setup,
+                    link: SetupLinkStatus(
+                        bluetoothOn: model.bluetoothOK,
+                        gattConnected: model.isGattConnected,
+                        reconnecting: model.smartLinkPhase == .reconnecting,
+                        adbReady: model.isAdbConnected,
+                        endpoint: model.endpoint,
+                        phoneName: model.deviceName
+                    ),
+                    error: model.errorPresentation,
+                    onEnableADB: { model.enableAdb() },
+                    onReconnectLink: { model.forceReconnectSmartLink() },
+                    maxContentHeight: setupContentHeight
+                )
+                .transition(.opacity)
+            } else {
+                menuContent
             }
-            .onDisappear { stopSwipeMonitor() }
+        }
+        .padding(14)
+        .frame(width: 360)
+        .background(.ultraThinMaterial)
+        .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
+        .onAppear {
+            startSwipeMonitor()
+            Task { @MainActor in
+                model.setup.startIfNeeded()
+                model.setup.resumeScanIfNeeded()
+            }
+        }
+        .onDisappear { stopSwipeMonitor() }
     }
 
     private var menuContent: some View {
@@ -82,6 +114,10 @@ struct MenuBarView: View {
                         }
                     }
                 }
+            if model.phoneUpdateState != .idle {
+                PhoneUpdateTaskBanner(model: model)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
     }
 
@@ -96,25 +132,6 @@ struct MenuBarView: View {
                 .truncationMode(.tail)
             Spacer(minLength: 6)
             HeaderStatusControls(model: model)
-        }
-    }
-
-    // MARK: - Shared smart-link wording
-
-    @ViewBuilder
-    func smartLinkStatusLabel(fontSize: CGFloat) -> some View {
-        if model.smartLinkPhase == .reconnecting {
-            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                Text(model.smartLinkText(at: ctx.date))
-                    .font(.system(size: fontSize))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        } else {
-            Text(model.smartLinkText)
-                .font(.system(size: fontSize))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
         }
     }
 

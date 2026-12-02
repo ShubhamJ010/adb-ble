@@ -38,11 +38,13 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -72,6 +74,15 @@ public class AdbPortService extends Service {
     private static final int NOTIF_ID = 1001;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
+    /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
+    private static final byte ADB_OP_PAIR = 0x07;
+    private static final String KEY_PAIR_TOKEN = "pair_token_v1";
+    private static final String EXTRA_PAIR_TOKEN = "pair_token";
+    /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
+    private static final String EXTRA_REQUEST_SHIZUKU = "request_shizuku";
+    /** Triggers a short balanced beacon burst right after install/update. */
+    public static final String EXTRA_FAST_ADVERTISE = "fast_advertise";
+    private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
     public static final String ACTION_RESTART = "in.sj010.adbble.RESTART";
@@ -145,6 +156,9 @@ public class AdbPortService extends Service {
             if (adbPortNotifications != null) {
                 adbPortNotifications.clearPrompt();
             }
+            if (telemetryMonitor != null) {
+                ioExecutor.execute(telemetryMonitor::refreshAccess);
+            }
             refreshEndpointAsync(false, true);
         } else if (adbPortNotifications != null) {
             adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM);
@@ -155,6 +169,11 @@ public class AdbPortService extends Service {
     private volatile boolean stagedMacClipNotified = false;
     private volatile long lastMacClipReceivedAt = 0;
     private volatile boolean isMacConnected = false;
+    /** True once this connection's Mac proved the stored pair token. */
+    private volatile boolean macPaired = false;
+    private volatile String storedPairToken = null;
+    private volatile byte[] storedPairTokenBytes = null;
+    private volatile byte[] pendingPairProof = null;
     private volatile boolean isMacAdbConnected = false;
     /** Computer name the Mac advertises in its BLE probe; null until first seen. */
     private volatile String macDeviceName = null;
@@ -167,9 +186,9 @@ public class AdbPortService extends Service {
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final String SERVICE_PREFS = "adbble_prefs";
-    private static final String KEY_LEGACY_BOND_CLEANUP = "legacy_bond_cleanup_v1";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
+    private static final String KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP = "legacy_hidden_channel_cleanup_v1";
     private static final String KEY_CLIP_HISTORY_LIMIT = "clip_history_limit";
 
     private volatile byte lastPublishedStatus = -1;
@@ -214,6 +233,9 @@ public class AdbPortService extends Service {
         createSilentNotificationChannel();
         createHandoverChannel();
 
+        // The foreground notification is what keeps this process alive. Hiding
+        // the Mac card only makes its content minimal; it never removes the
+        // notification or moves it to a blocked channel.
         Notification silentNotif = buildSilentNotification();
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -232,8 +254,13 @@ public class AdbPortService extends Service {
         registerShizukuListeners();
 
         // Start BLE Clipboard GATT Server and Monitor
-        clipboardHistory.setMaxItems(getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
-                .getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
+        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
+        String savedToken = prefs.getString(KEY_PAIR_TOKEN, null);
+        if (savedToken != null && savedToken.matches(PAIR_TOKEN_PATTERN)) {
+            storedPairToken = savedToken;
+            storedPairTokenBytes = hexToBytes(savedToken);
+        }
+        clipboardHistory.setMaxItems(prefs.getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
             if (text == null || text.trim().isEmpty()) return;
@@ -256,6 +283,8 @@ public class AdbPortService extends Service {
             @Override
             public void onConnected(BluetoothDevice device) {
                 isMacConnected = true;
+                macPaired = false;
+                pendingPairProof = null;
                 String deviceName = null;
                 try {
                     deviceName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -289,6 +318,8 @@ public class AdbPortService extends Service {
             @Override
             public void onDisconnected(BluetoothDevice device) {
                 isMacConnected = false;
+                macPaired = false;
+                pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 if (telemetryMonitor != null) {
@@ -390,44 +421,6 @@ public class AdbPortService extends Service {
         clipboardMonitor.start();
         syncImageServerState();
 
-        cleanupLegacyBondedDevices();
-    }
-
-    /**
-     * Unpairs/unbonds legacy hardcoded "ADB_PROBE" pairings or stale Mac addresses
-     * to prevent Bluetooth paired device clutter on the phone.
-     */
-    private void cleanupLegacyBondedDevices() {
-        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
-        if (prefs.getBoolean(KEY_LEGACY_BOND_CLEANUP, false)) return;
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null || !adapter.isEnabled()) return;
-            Set<BluetoothDevice> bondedDevices = adapter.getBondedDevices();
-            if (bondedDevices != null) {
-                for (BluetoothDevice device : bondedDevices) {
-                    String name = null;
-                    String addr = device.getAddress();
-                    try {
-                        name = device.getName();
-                    } catch (SecurityException ignored) {}
-
-                    if ((name != null && name.contains("ADB_PROBE")) || "A0:9A:8E:57:36:DA".equalsIgnoreCase(addr)) {
-                        Log.i(TAG, "Unbonding legacy probe device: " + name + " [" + addr + "]");
-                        try {
-                            java.lang.reflect.Method m = device.getClass().getMethod("removeBond");
-                            Object res = m.invoke(device);
-                            Log.i(TAG, "removeBond result for " + addr + ": " + res);
-                        } catch (Throwable t) {
-                            Log.w(TAG, "Failed reflection removeBond on " + addr, t);
-                        }
-                    }
-                }
-            }
-            prefs.edit().putBoolean(KEY_LEGACY_BOND_CLEANUP, true).apply();
-        } catch (Throwable t) {
-            Log.w(TAG, "Error cleaning up legacy bonded devices", t);
-        }
     }
 
     private void createSilentNotificationChannel() {
@@ -456,6 +449,13 @@ public class AdbPortService extends Service {
             channel.setSound(null, null);
             channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
             notificationManager.createNotificationChannel(channel);
+
+            if (!prefs.getBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, false)) {
+                // Old builds moved the foreground card to a blocked channel,
+                // which let some OEMs kill the service. Remove it once.
+                notificationManager.deleteNotificationChannel("adb_link_channel_hidden");
+                prefs.edit().putBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, true).apply();
+            }
         }
     }
 
@@ -525,6 +525,11 @@ public class AdbPortService extends Service {
         } else {
             statusText = "Not connected";
         }
+        String warning = batteryWarningLine();
+        if (warning != null) {
+            statusText += " · " + warning;
+            priority = Notification.PRIORITY_LOW;
+        }
 
         Intent infoIntent = new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -554,6 +559,20 @@ public class AdbPortService extends Service {
         }
 
         return builder.build();
+    }
+
+    /**
+     * One warning line for the ongoing card: battery saver on and battery low.
+     * Runs only when the card is refreshed, so no receiver and no polling.
+     */
+    private String batteryWarningLine() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null || !pm.isPowerSaveMode()) return null;
+        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        if (bm == null) return null;
+        int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        if (pct < 0 || pct > 20) return null;
+        return "Battery saver · " + pct + "% left";
     }
 
     private void registerSettingsObserver() {
@@ -610,12 +629,24 @@ public class AdbPortService extends Service {
     /**
      * Triggered when the Mac writes an ADB command to GATT CB04:
      * 0x01 = enable/connect, 0x02 = refresh capability/port, 0x03 = disable,
-     * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback.
+     * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback,
+     * 0x06 = keepalive, 0x07 = pair token proof.
      */
-    public void handleAdbCommandFromMac(byte opcode) {
+    public void handleAdbCommandFromMac(byte[] payload) {
+        if (payload == null || payload.length == 0) return;
+        byte opcode = payload[0];
         if (opcode == 0x06) {
             // Keepalive ping: the GATT server already acked it. No work, no thread hop.
             Log.d(TAG, "BLE keepalive ping from Mac");
+            return;
+        }
+        if (opcode == ADB_OP_PAIR) {
+            verifyPairToken(payload);
+            return;
+        }
+        if (!isMacAuthorized()) {
+            Log.w(TAG, "Ignoring CB04 0x" + String.format("%02x", opcode)
+                    + ": this phone is paired to another Mac");
             return;
         }
         if (opcode == 0x04 || opcode == 0x05) {
@@ -636,6 +667,8 @@ public class AdbPortService extends Service {
                 return;
             }
             if (opcode == 0x03) {
+                // Explicit off: Mac disconnect and the end of an on-demand task.
+                Log.i(TAG, "ADB off requested by Mac; disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(false);
                 publishSnapshot(snap, false, false);
@@ -646,20 +679,64 @@ public class AdbPortService extends Service {
             }
 
             AdbWifi.Snapshot initial = adbWifi.resolveSnapshot(false);
+            Log.i(TAG, "ADB on-demand request: status=" + initial.status + " ip=" + initial.ip);
             if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
-                Log.w(TAG, "ADB requested, unavailable (status=" + initial.status + ")");
+                Log.w(TAG, "ADB on-demand unavailable (status=" + initial.status + ")");
                 publishSnapshot(initial, false, true);
                 return;
             }
 
-            Log.i(TAG, "ADB requested by Mac. Enabling adb_wifi via Shizuku...");
+            Log.i(TAG, "ADB on-demand: enabling adb_wifi via Shizuku");
             adbWifi.enableAdbWifiViaShizuku();
             String freshIp = adbWifi.getLocalWifiIp();
+            if ("0.0.0.0".equals(freshIp) || !adbWifi.hasActiveWifiTransport()) {
+                // adb_wifi was enabled above but Wi-Fi dropped; turn it back off so it never stays exposed.
+                Log.w(TAG, "ADB on-demand: no Wi-Fi address, disabling adb_wifi");
+                adbWifi.disableAdbWifiViaShizuku();
+                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), false, true);
+                return;
+            }
             int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
-            // TODO(cleanup): Pass triggerBurst=false; Mac is already GATT-connected when sending 0x01.
-            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true, true);
+            Log.i(TAG, "ADB on-demand endpoint " + freshIp + ":" + port + " (status=" + status + ")");
+            // The Mac sent this over GATT, so it is already connected. No burst needed.
+            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
         });
+    }
+
+    /**
+     * Only the Mac that installed this build knows the pair token. Phones set up
+     * manually have no token and keep the old open behaviour.
+     */
+    private boolean isMacAuthorized() {
+        return storedPairTokenBytes == null || macPaired;
+    }
+
+    private void verifyPairToken(byte[] payload) {
+        byte[] received = new byte[payload.length - 1];
+        System.arraycopy(payload, 1, received, 0, received.length);
+        // Remember the proof for this connection so an in-flight ADB write
+        // that lands right after 0x07 still pairs without requiring a reconnect.
+        pendingPairProof = received;
+        byte[] expected = storedPairTokenBytes;
+        if (expected == null) {
+            Log.w(TAG, "Pair proof staged: no token stored on this phone yet");
+            return;
+        }
+        macPaired = java.security.MessageDigest.isEqual(expected, received);
+        Log.i(TAG, macPaired ? "Mac paired" : "Pair token rejected");
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null || hex.length() % 2 != 0) return null;
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
     }
 
     private void requestShizukuPermissionFlow() {
@@ -684,27 +761,6 @@ public class AdbPortService extends Service {
                 Shizuku.requestPermission(SHIZUKU_PERM_REQUEST_CODE);
             } catch (Throwable t) {
                 Log.w(TAG, "Shizuku.requestPermission failed", t);
-            }
-        });
-    }
-
-    /**
-     * @deprecated TODO(cleanup): Remove soon; unused (0 callers).
-     */
-    @Deprecated
-    public void enableAdbWifiAsync(Runnable onComplete) {
-        ioExecutor.execute(() -> {
-            adbWifi.enableAdbWifiViaShizuku();
-            AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-            if (snap.status == AdbWifi.STATUS_READY) {
-                int port = adbWifi.awaitAdbPort(6, 350);
-                if (port > 0) {
-                    snap = new AdbWifi.Snapshot(AdbWifi.STATUS_ACTIVE, snap.ip, port);
-                }
-            }
-            publishSnapshot(snap, true);
-            if (onComplete != null) {
-                handler.post(onComplete);
             }
         });
     }
@@ -878,6 +934,9 @@ public class AdbPortService extends Service {
         if (nf != null) {
             nf.setForwardingEnabled(isMacConnected && notifForwardingRequested && connected);
         }
+        if (telemetryMonitor != null) {
+            ioExecutor.execute(telemetryMonitor::refreshAccess);
+        }
         broadcastNotifConfigIfSubscribed();
     }
 
@@ -1045,12 +1104,48 @@ public class AdbPortService extends Service {
                 }
             }
             if (usageTracker != null) usageTracker.refreshNow();
+            // The Mac asked for these grants; report the new access right away
+            // so the Device tab stops listing it as missing.
+            if (telemetryMonitor != null) telemetryMonitor.refreshAccess();
             broadcastNotifConfig();
         });
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean handledSetupExtra = false;
+        if (intent != null && intent.hasExtra(EXTRA_PAIR_TOKEN)) {
+            handledSetupExtra = true;
+            String token = intent.getStringExtra(EXTRA_PAIR_TOKEN);
+            if (token != null && token.matches(PAIR_TOKEN_PATTERN)) {
+                byte[] tokenBytes = hexToBytes(token);
+                boolean unchanged = token.equals(storedPairToken);
+                getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_PAIR_TOKEN, token).apply();
+                storedPairToken = token;
+                storedPairTokenBytes = tokenBytes;
+                byte[] staged = pendingPairProof;
+                if (staged != null && tokenBytes != null && java.security.MessageDigest.isEqual(tokenBytes, staged)) {
+                    macPaired = true;
+                    Log.i(TAG, "Pair token stored and matched staged CB04 proof");
+                } else if (!unchanged) {
+                    macPaired = false;
+                    Log.i(TAG, "Pair token stored, waiting for the Mac to prove it over CB04");
+                }
+            } else {
+                Log.w(TAG, "Ignoring malformed pair token from ADB");
+            }
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
+            handledSetupExtra = true;
+            requestShizukuPermissionFlow();
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_FAST_ADVERTISE, false)) {
+            handledSetupExtra = true;
+            if (!isMacConnected && bleServer != null) {
+                bleServer.burstAdvertise(5_000L);
+            }
+        }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
             Log.i(TAG, "Restart action received, force stopping and restarting...");
             forceStopAndRestart(this);
@@ -1081,7 +1176,7 @@ public class AdbPortService extends Service {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
                 syncImageServerState();
             }
-        } else if (isMacConnected) {
+        } else if (!handledSetupExtra && isMacConnected) {
             refreshEndpointAsync(false);
         }
         return START_STICKY;
@@ -1164,6 +1259,8 @@ public class AdbPortService extends Service {
             case BluetoothAdapter.STATE_OFF:
                 Log.i(TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
                 isMacConnected = false;
+                macPaired = false;
+                pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
                 NotificationForwarder nf = NotificationForwarder.getInstance();

@@ -9,6 +9,7 @@ extension MenuBarView {
     var settingsTab: some View {
         AdaptiveScrollView(maxHeight: settingsMaxHeight) {
             VStack(alignment: .leading, spacing: 16) {
+                phonesCategory
                 connectionCategory
                 alertsCategory
                 notificationAppsCategory
@@ -29,6 +30,63 @@ extension MenuBarView {
 
     // MARK: - Settings Categories
 
+    /// Registered phones plus the entry point for adding another one.
+    var phonesCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Phones", icon: "iphone.gen3")
+            SettingCard {
+                if model.setup.registry.isEmpty {
+                    Text("No phone set up yet. The wizard installs the phone app over ADB and pairs it with this Mac.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
+                } else {
+                    ForEach(model.setup.registry) { record in
+                        SettingRow(
+                            title: record.name,
+                            subtitle: phoneSubtitle(for: record)
+                        ) {
+                            Menu {
+                                Button("Update app") { model.setup.presentUpdate() }
+                                Button("Re-set up") { model.setup.presentReinstall() }
+                                Divider()
+                                Button("Forget", role: .destructive) { model.setup.forget(record) }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .disabled(model.setup.isPresented)
+                            .help("Update, re-set up, or forget this phone")
+                        }
+                        SettingDivider()
+                    }
+                }
+
+                SettingRow(
+                    title: "Add another phone",
+                    subtitle: "Needs a phone attached over ADB that is not registered"
+                ) {
+                    Button("Set up") {
+                        model.setup.presentAddPhone()
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                    .frame(width: 64)
+                }
+            }
+        }
+    }
+
+    private func phoneSubtitle(for record: SetupDeviceRecord) -> String {
+        let relative = record.pairedAt.formatted(.relative(presentation: .named))
+        return "\(record.identity) · set up \(relative)"
+    }
+
     var connectionCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "ADB", icon: "antenna.radiowaves.left.and.right")
@@ -39,6 +97,18 @@ extension MenuBarView {
                     tooltip: "Automatically run adb connect when your phone's ADB endpoint is ready."
                 ) {
                     Toggle("", isOn: $model.autoConnect)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Automatically update Android app",
+                    subtitle: "Install this Mac’s bundled version over a temporary ADB connection",
+                    tooltip: "When your phone reports an older Android app version, install the version bundled with this Mac over On-Demand ADB, then close the temporary ADB connection."
+                ) {
+                    Toggle("", isOn: $model.autoUpdatePhoneApp)
                         .labelsHidden()
                         .controlSize(.small)
                 }
@@ -294,8 +364,8 @@ extension MenuBarView {
 
                 SettingRow(
                     title: "Link Previews",
-                    subtitle: "Fetch page title, icon, and preview image",
-                    tooltip: "Fetches Open Graph metadata on this Mac for copied links and caches previews locally. Turn off to avoid network requests for copied URLs."
+                    subtitle: "Show page details and images in clipboard cards and link notifications",
+                    tooltip: "Fetches and caches link titles, descriptions, icons, and preview images on this Mac. Used in clipboard cards and link notifications. Turn off to avoid preview network requests."
                 ) {
                     Toggle(
                         "",
@@ -325,21 +395,23 @@ extension MenuBarView {
                     .controlSize(.small)
                 }
 
-                SettingDivider()
+                if model.isSyncClipboardImagesEnabled {
+                    SettingDivider()
 
-                SettingRow(
-                    title: "Auto-Sync Screenshots",
-                    tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Off by default."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isAutoSyncScreenshotsEnabled },
-                            set: { model.setAutoSyncScreenshots($0) }
+                    SettingRow(
+                        title: "Auto-Sync Screenshots",
+                        tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Requires Sync Clipboard Images."
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { model.isAutoSyncScreenshotsEnabled },
+                                set: { model.setAutoSyncScreenshots($0) }
+                            )
                         )
-                    )
-                    .labelsHidden()
-                    .controlSize(.small)
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
                 }
 
                 SettingDivider()

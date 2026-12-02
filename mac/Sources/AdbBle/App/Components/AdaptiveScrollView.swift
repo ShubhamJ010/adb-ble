@@ -4,13 +4,15 @@ import SwiftUI
 /// scrolls once the content would run past the usable screen height.
 struct AdaptiveScrollView<Content: View>: View {
     let maxHeight: CGFloat
+    let isScrollDisabled: Bool
     let content: Content
 
     @State private var contentHeight: CGFloat = 320
     @State private var fadeState = ScrollEdgeFadeState()
 
-    init(maxHeight: CGFloat, @ViewBuilder content: () -> Content) {
+    init(maxHeight: CGFloat, isScrollDisabled: Bool = false, @ViewBuilder content: () -> Content) {
         self.maxHeight = maxHeight
+        self.isScrollDisabled = isScrollDisabled
         self.content = content()
     }
 
@@ -34,6 +36,7 @@ struct AdaptiveScrollView<Content: View>: View {
                 )
         }
         .frame(height: clampedHeight)
+        .scrollDisabled(isScrollDisabled)
         .scrollIndicators(needsScrolling ? .automatic : .never)
         .scrollEdgeFade(fadeState)
         .onPreferenceChange(ContentHeightKey.self) { height in

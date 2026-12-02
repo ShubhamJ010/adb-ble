@@ -16,6 +16,43 @@ if [[ -n "$SDK_VERSION" ]]; then
   BUILD_FLAGS+=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION")
 fi
 
+# apksigner needs a real JDK; macOS ships a java stub on PATH.
+for java_home in \
+  "${JAVA_HOME:-}" \
+  /opt/homebrew/opt/openjdk \
+  /usr/local/opt/openjdk \
+  "$(/usr/libexec/java_home 2>/dev/null || true)"; do
+  if [[ -n "$java_home" && -x "$java_home/bin/java" ]]; then
+    export PATH="$java_home/bin:$PATH"
+    break
+  fi
+done
+
+resolve_apksigner() {
+  if [[ -n "${APKSIGNER:-}" ]]; then
+    echo "$APKSIGNER"
+    return
+  fi
+  local roots=(
+    "${ANDROID_HOME:-}"
+    "${ANDROID_SDK_ROOT:-}"
+    "$HOME/Library/Android/sdk"
+    /opt/homebrew/share/android-commandlinetools
+    /usr/local/share/android-commandlinetools
+  )
+  local root version
+  for root in "${roots[@]}"; do
+    [[ -n "$root" && -d "$root/build-tools" ]] || continue
+    while IFS= read -r version; do
+      if [[ -x "$root/build-tools/$version/apksigner" ]]; then
+        echo "$root/build-tools/$version/apksigner"
+        return
+      fi
+    done < <(ls -1 "$root/build-tools" | sort -Vr)
+  done
+  command -v apksigner 2>/dev/null || true
+}
+
 echo "🏗️  [1/3] swift build ($CONFIG)"
 swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}"
 
@@ -45,6 +82,69 @@ if [[ -d "$ICON_SRC" ]] && xcrun --find actool >/dev/null 2>&1; then
 elif [[ -f "$ROOT/mac/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
+
+# The release APK ships inside the bundle, so the app signature covers it.
+# Refuse any APK whose signer is not the pinned release key.
+APK_SRC="$ROOT/build/android/adb-ble.apk"
+[[ -f "$APK_SRC" ]] || {
+  echo "error: release APK missing at $APK_SRC" >&2
+  echo "       run 'make android' to build it, then 'make install'" >&2
+  exit 1
+}
+PINNED="$(sed -n 's/.*releaseSignerSHA256 = "\([0-9a-f]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift")"
+[[ -n "$PINNED" ]] || { echo "error: pinned signer digest not found in SetupConfig.swift" >&2; exit 1; }
+SIGNER_TOOL="$(resolve_apksigner)"
+[[ -n "$SIGNER_TOOL" ]] || { echo "error: apksigner not found; install Android build-tools or set APKSIGNER" >&2; exit 1; }
+APK_SIGNER="$("$SIGNER_TOOL" verify --print-certs "$APK_SRC" 2>/dev/null \
+  | sed -n 's/.*certificate SHA-256 digest: *//p' \
+  | head -n 1 | tr -d ': ' | tr 'A-F' 'a-f')"
+if [[ "$APK_SIGNER" != "$PINNED" ]]; then
+  echo "error: APK signer mismatch" >&2
+  echo "       expected $PINNED" >&2
+  echo "       got      ${APK_SIGNER:-none}" >&2
+  exit 1
+fi
+APK_VERSION="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+APK_VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+PINNED_VERSION="$(sed -n 's/.*bundledAppVersionCode = \([0-9]*\).*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
+PINNED_VERSION_NAME="$(sed -n 's/.*bundledAppVersionName = "\([^"]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
+MAC_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
+MAC_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
+
+[[ -n "$APK_VERSION" ]] || { echo "error: android:versionCode missing" >&2; exit 1; }
+if [[ "$APK_VERSION" != "$PINNED_VERSION" ]]; then
+  echo "error: bundled APK is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
+  echo "       update bundledAppVersionCode so the Mac only offers updates it ships" >&2
+  exit 1
+fi
+if [[ -z "$APK_VERSION_NAME" || "$APK_VERSION_NAME" != "$PINNED_VERSION_NAME" ]]; then
+  echo "error: Android versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  exit 1
+fi
+if [[ "$MAC_VERSION" != "$APK_VERSION_NAME" || "$MAC_BUILD" != "$APK_VERSION" ]]; then
+  echo "error: Mac app is ${MAC_VERSION:-missing} (${MAC_BUILD:-missing}) but Android is $APK_VERSION_NAME ($APK_VERSION)" >&2
+  echo "       keep Info.plist, AndroidManifest.xml, and SetupConfig on one version" >&2
+  exit 1
+fi
+cp "$APK_SRC" "$APP/Contents/Resources/adb-ble.apk"
+APK_BUILD_TAG="$(python3 - "$APK_SRC" <<'PY' 2>/dev/null || true
+import hashlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    parts = [
+        f"{i.filename}:{i.CRC}"
+        for i in sorted(zf.infolist(), key=lambda x: x.filename)
+        if i.filename in ("AndroidManifest.xml", "resources.arsc")
+        or (i.filename.startswith("classes") and i.filename.endswith(".dex"))
+    ]
+if parts:
+    print(hashlib.sha256(";".join(parts).encode()).hexdigest()[:8])
+PY
+)"
+if [[ -n "$APK_BUILD_TAG" ]]; then
+  /usr/libexec/PlistBuddy -c "Delete :AdbBleBundledApkBuild" "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :AdbBleBundledApkBuild string $APK_BUILD_TAG" "$APP/Contents/Info.plist"
+fi
+echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION) [${APK_BUILD_TAG:-none}], Mac $MAC_VERSION ($MAC_BUILD)"
 chmod +x "$APP/Contents/MacOS/AdbBle"
 
 resolve_sign_identity() {

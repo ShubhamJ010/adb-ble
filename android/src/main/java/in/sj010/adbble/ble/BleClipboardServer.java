@@ -56,7 +56,7 @@ public class BleClipboardServer {
     private OnClipReceivedListener clipReceivedListener;
 
     public interface OnAdbCommandListener {
-        void onAdbCommand(byte opcode);
+        void onAdbCommand(byte[] payload);
     }
     private OnAdbCommandListener adbCommandListener;
 
@@ -180,6 +180,15 @@ public class BleClipboardServer {
     private final Set<BluetoothDevice> subscribedNotifDevices = new HashSet<>();
     private final Set<BluetoothDevice> subscribedTelemetryDevices = new HashSet<>();
     private final Map<BluetoothDevice, Integer> deviceMtus = new HashMap<>();
+    /**
+     * The Mac pings CB04 every 12 s. When the Mac app dies without a disconnect,
+     * macOS can keep the LE link alive; the phone then keeps advertising off and
+     * the next Mac launch can never find it. Silence means the link is dead.
+     */
+    private static final long MAC_SILENCE_TIMEOUT_MS = 60_000;
+    private volatile long lastMacContact = 0;
+    private volatile BluetoothDevice connectedDevice;
+    private final Runnable staleLinkWatchdog = this::checkStaleLink;
     /** Long (prepared) writes still being assembled, per device. */
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
     private final Map<BluetoothDevice, UUID> preparedCharUuids = new HashMap<>();
@@ -405,7 +414,37 @@ public class BleClipboardServer {
             preparedBuffers.clear();
             preparedCharUuids.clear();
         }
+        handler.removeCallbacks(staleLinkWatchdog);
+        connectedDevice = null;
+        lastMacContact = 0;
         return hadServer;
+    }
+
+    private void noteMacContact(BluetoothDevice device) {
+        if (device != null) connectedDevice = device;
+        lastMacContact = System.currentTimeMillis();
+    }
+
+    private void armStaleLinkWatchdog() {
+        handler.removeCallbacks(staleLinkWatchdog);
+        handler.postDelayed(staleLinkWatchdog, MAC_SILENCE_TIMEOUT_MS);
+    }
+
+    private void checkStaleLink() {
+        BluetoothDevice device = connectedDevice;
+        BluetoothGattServer server = gattServer;
+        if (device == null || server == null) return;
+        long silence = System.currentTimeMillis() - lastMacContact;
+        if (silence < MAC_SILENCE_TIMEOUT_MS) {
+            handler.postDelayed(staleLinkWatchdog, Math.max(5_000, MAC_SILENCE_TIMEOUT_MS - silence));
+            return;
+        }
+        Log.w(TAG, "Mac link silent for " + silence + "ms, dropping " + device.getAddress());
+        try {
+            server.cancelConnection(device);
+        } catch (Exception e) {
+            Log.w(TAG, "cancelConnection failed", e);
+        }
     }
 
     public synchronized boolean hasNotifSubscribers() {
@@ -587,6 +626,8 @@ public class BleClipboardServer {
             Log.i(TAG, "onConnectionStateChange: device=" + (device != null ? device.getAddress() : "null")
                     + " status=" + status + " newState=" + newState);
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (device != null && device.equals(connectedDevice)) connectedDevice = null;
+                handler.removeCallbacks(staleLinkWatchdog);
                 boolean notifSubChanged = false;
                 synchronized (BleClipboardServer.this) {
                     subscribedClipDevices.remove(device);
@@ -607,6 +648,8 @@ public class BleClipboardServer {
                     connectionStateListener.onDisconnected(device);
                 }
             } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+                noteMacContact(device);
+                armStaleLinkWatchdog();
                 Log.i(TAG, "Device connected: " + (device != null ? device.getAddress() : "null"));
                 if (connectionStateListener != null) {
                     connectionStateListener.onConnected(device);
@@ -616,6 +659,7 @@ public class BleClipboardServer {
 
         @Override
         public void onCharacteristicReadRequest(BluetoothDevice device, int requestId, int offset, BluetoothGattCharacteristic characteristic) {
+            noteMacContact(device);
             UUID uuid = characteristic.getUuid();
             byte[] fullData = new byte[0];
 
@@ -647,6 +691,7 @@ public class BleClipboardServer {
 
         @Override
         public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
+            noteMacContact(device);
             UUID uuid = characteristic.getUuid();
             Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " preparedWrite=" + preparedWrite + " responseNeeded=" + responseNeeded + " offset=" + offset);
             if (CHAR_WRITE_UUID.equals(uuid)) {
@@ -671,7 +716,7 @@ public class BleClipboardServer {
                 if (value != null && value.length > 0 && adbCommandListener != null) {
                     Log.i(TAG, "ADB command 0x" + String.format("%02x", value[0])
                             + " received on CB04 from " + (device != null ? device.getAddress() : "unknown"));
-                    adbCommandListener.onAdbCommand(value[0]);
+                    adbCommandListener.onAdbCommand(value);
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
@@ -749,6 +794,7 @@ public class BleClipboardServer {
 
         @Override
         public void onDescriptorWriteRequest(BluetoothDevice device, int requestId, BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
+            noteMacContact(device);
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
                 Set<BluetoothDevice> targetSet = subscriptionSetFor(descriptor);
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);

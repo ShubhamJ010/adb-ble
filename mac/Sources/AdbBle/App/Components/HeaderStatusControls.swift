@@ -100,23 +100,6 @@ struct HeaderStatusControls: View {
                     value: model.deviceName ?? "Unknown phone",
                     valueColor: model.isGattConnected ? .primary : .secondary
                 )
-                gattInfoRow(
-                    label: "Link",
-                    value: model.isGattConnected ? "Connected" : "Disconnected",
-                    valueColor: model.isGattConnected ? .green : .secondary
-                )
-                if let battery = model.batteryPct {
-                    gattInfoRow(
-                        label: "Battery",
-                        value: "\(battery)%\(model.isCharging ? " · Charging" : "")",
-                        valueColor: battery <= 10 ? .red : (battery <= 20 ? .orange : .primary)
-                    )
-                }
-                gattInfoRow(
-                    label: "Radio",
-                    value: model.bluetoothText,
-                    valueColor: model.bluetoothOK ? .green : .red
-                )
                 HStack {
                     Text("Last Sync")
                         .font(.system(size: 10, weight: .medium))
@@ -139,9 +122,111 @@ struct HeaderStatusControls: View {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.07))
             )
+
+            phoneAppSection
         }
         .padding(12)
-        .frame(width: 220)
+        .frame(width: 244)
+    }
+
+    @ViewBuilder
+    private var phoneAppSection: some View {
+        if model.isGattConnected || model.phoneAppVersionCode != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "shippingbox.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    Text("Android app")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    if let name = model.phoneAppVersionName, let code = model.phoneAppVersionCode {
+                        Text("\(name) (\(code))")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(model.phoneAppBuild.map { "Build \($0)" } ?? "Android app version")
+                    } else {
+                        Text("—")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider().opacity(0.35)
+
+                HStack(spacing: 8) {
+                    phoneAppStatusLine
+
+                    if !model.phoneUpdateState.isBusy {
+                        if model.isPhoneUpdateAvailable {
+                            Button("Update") {
+                                Task { await model.updatePhoneApp() }
+                            }
+                            .font(.system(size: 10, weight: .semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .fixedSize()
+                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
+                        } else if model.phoneAppVersionCode != nil {
+                            Button("Reinstall") {
+                                Task { await model.updatePhoneApp() }
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .fixedSize()
+                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .help("Push bundled Android app \(SetupConfig.bundledAppVersionName) over On-Demand ADB")
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07))
+            )
+        }
+    }
+
+    private var phoneAppStatusLine: some View {
+        HStack(spacing: 6) {
+            if model.phoneUpdateState.isBusy {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+                Text(model.phoneUpdateState.message ?? "Updating…")
+                    .foregroundStyle(.secondary)
+            } else if case .failed(let message) = model.phoneUpdateState {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else if model.missingPhonePermissions.isEmpty {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("All access granted")
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 9.5))
     }
 
     private var gattStatusText: String {

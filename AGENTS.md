@@ -1,76 +1,81 @@
 # AGENTS.md
 
 ## What this is
-Two apps, one BLE link. Mac app in `mac` (Swift), Android app in `android` (Java). Mac is central, phone is peripheral. Clipboard, images, notifications, ADB over WiFi.
+2 apps, 1 BLE link. Mac (`mac`, Swift) = central; Android (`android`, Java) = peripheral. Clipboard, images, notifs, ADB over Wi-Fi.
 
 ## Incident
-GATT link died half-open. CoreBluetooth still said "connected". Mac never retried. App sat dead until manual retry.
+Half-open GATT link died. CoreBluetooth reported "connected". Mac never retried -> app stuck dead until manual retry.
 
 ## Rules
-- No backward compatibility. Ship both sides together. No version shims, no legacy paths.
-- Reuse existing logic. No new characteristic, no new UUID, no new service, no new timer where one exists.
-- Android stays cheap: no polling loops, no wake locks, no extra threads, no work in the BLE callback.
-- Mac owns retry and liveness. Phone answers, nothing more.
+- No backward compat. Ship both sides together. No version shims or legacy paths.
+- Reuse existing logic. No new characteristic, UUID, service, or timer where one exists.
+- Android stays cheap: no polling loops, wake locks, extra threads, or work in BLE callback.
+- Mac owns retry + liveness. Phone only answers.
 
-## Changes
+## Implemented behavior
 
-### Mac: keepalive (fixes the outage)
+### Mac: keepalive
 File: `mac/Sources/AdbBle/Core/Ble/BleHandshake.swift`
+- Reuse CB04 write char. No new channel.
+- Ping `0x06`, write with response, no payload. 12s interval, 4s deadline.
+- Ack clears miss count. 2 silent pings -> `invalidateDeadLink`.
+- Start on GATT ready; stop on disconnect + teardown. Never ping CB01 (triggers clipboard sync).
 
-- Reuse existing CB04 write characteristic. No new channel.
-- Ping opcode `0x06`, write with response. Phone already ignores unknown opcodes, so no payload.
-- Interval 12s, reply deadline 4s.
-- Ack clears miss count. Two silent pings mean the link is dead, then call the existing `invalidateDeadLink`.
-- Start on GATT ready, stop on disconnect and on teardown.
-- Do not use CB01 for the ping. A read there echoes into clipboard sync.
-
-### Mac: auto retry pending operation
+### Mac: pending-op retry
 Files: `mac/Sources/AdbBle/Core/Ble/BleHandshake.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+Clipboard.swift`
-
-- Write or push fails with timeout or disconnect, park the op in one slot.
-- GATT ready again, replay the parked op once through the normal path.
-- Second failure, drop it and show the error. No silent queue.
+- Failed write/push (timeout or disconnect) parks 1 op in single slot.
+- On GATT ready -> replay once via normal path. 2nd fail drops + shows error. No silent queue.
 
 ### Mac: recovery timing
 Files: `mac/Sources/AdbBle/Core/AppModel/AppModel.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+SmartLink.swift`
-
-- Backoff becomes 1, 2, 5, 10, 30, 60 seconds. Change the existing `backoffDelays`.
-- After the last step, stay in sleeping but keep a slow probe every 60s. Drop the wake-only exit.
-- Any success resets the step to zero. Existing `scheduleSmartReconnect` and `probeSmartLink` already own this flow.
+- `backoffDelays` = `[1, 2, 5, 10, 30, 60]s`.
+- After last step -> stay in sleeping + 60s slow probe (no wake-only exit).
+- Any success resets step = 0. Owned by `scheduleSmartReconnect` + `probeSmartLink`.
 
 ### Mac: App Nap
 File: `mac/Sources/AdbBle/Core/AppModel/AppModel+SmartLink.swift`
-
-- Hold a `ProcessInfo` user-initiated activity while the link is wanted. App Nap was delaying timers.
-- Remove the extra `connectGatt` from the discovery endpoint. Only the `didDiscover` path connects. Kills duplicate "found phone" logs.
+- Hold `ProcessInfo` user-initiated activity while link wanted (prevents timer throttle).
+- Discovery endpoint skips `connectGatt`; only `didDiscover` connects (no duplicate "found phone" logs).
 
 ### Android: ping ack
-File: `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`
-
-- Add explicit `0x06` branch in `handleAdbCommandFromMac`, before the executor.
-- Log the ping at debug level and return. No work, no thread hop, no state change.
+Files: `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`, `android/src/main/java/in/sj010/adbble/ble/BleClipboardServer.java`
+- Explicit `0x06` branch in `handleAdbCommandFromMac` before executor: debug log + return. Zero work, thread hop, or state change.
+- Exception (`BleClipboardServer.java`): 60s silence guard (`staleLinkWatchdog`) drops client only if Mac dies without disconnecting so `0xADB0` advertising resumes.
 
 ### Android: battery warning
 File: `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`
+- Reuse ongoing notif + `refreshSilentNotification`.
+- Battery saver on + battery <=20% -> append 1 warning line on existing refresh only (no new receiver/polling).
+- No connection priority call (Mac owns connection params).
 
-- Reuse the existing ongoing notification and `refreshSilentNotification`.
-- Battery saver on and battery low, add one warning line. Update on the existing refresh only. No new receiver, no polling.
-- Do not call connection priority. The GATT server cannot set it, the Mac side owns connection parameters.
+### ADB: independent transport
+Files: `mac/Sources/AdbBle/Core/Adb/AdbRunner.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+Device.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+OnDemand.swift`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`
+- BLE + ADB independent: GATT connect/drop never opens/closes ADB; launch starts no `adb` daemon.
+- `Auto ADB` opt-in = only auto-connect. When off, header cycles `Fetch Port` -> `Connect` -> `Disconnect`.
+- `Fetch Port` sends CB04 `0x01`: phone checks Shizuku, perm, Wi-Fi, `adb_wifi_enabled` -> enables wireless ADB -> returns IP + live port.
+- `Disconnect`: `adb disconnect`, `adb kill-server`, stop monitor, send CB04 `0x05` + `0x03` (wireless ADB off).
+- On-demand ADB (Android APK update): checks `adb get-state`, reuses live transport or opens temp one, runs task, closes same as `Disconnect`.
+- Stale daemon route restarts <=1x, only when `No route to host` + direct TCP probe to phone port succeeds.
+- Auto-connect ignores snapshots 5s after close. Transport drop -> stop monitor + kill daemon.
+- Contract: `spec/adb-integration.md`. Rationale: ADR-003 (BLE > mDNS), ADR-004 (Mac-owned lifecycle), ADR-005 (Shizuku).
 
-## Order
-1. Mac keepalive and pending-op retry. Ship.
-2. Mac backoff and App Nap.
-3. Android ping ack and battery line.
+### Versioning
+Both apps: `0.0.50` build `50`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
-## Test
-- Kill phone app mid-sync. Mac re-detects in about 24s and replays the op.
-- Reinstall phone app. Same recovery.
-- Screen off plus battery saver. Link survives, ping catches a real drop.
-- Phone out of range 5 min. Back on link under a minute after return.
-- Mac asleep 1h, wake. Link returns without manual click.
+## Verify
+- Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.
+- Reinstall phone app -> same recovery.
+- Screen off + battery saver -> link holds; ping catches real drop.
+- Phone out of range 5m -> reconnects <1m on return.
+- Mac sleep 1h + wake -> link returns without click.
+- Auto ADB off, fresh launch -> no `adb` process.
+- `Fetch Port` -> `Connect` -> `Disconnect` -> reaches `device`, then 0 `adb` process + phone wireless ADB off.
+- APK update: ADB off -> 1 temp session + close; ADB on -> reuses live session.
+- Quit while connected -> no orphan `adb` or `track-devices`.
 
 ## Do not
 - Add compat branches for older builds.
-- Move BLE work onto the phone's UI thread.
-- Add a second keepalive mechanism.
-- Change the CB04 opcode layout or the existing characteristic UUIDs.
+- Move BLE work onto phone UI thread.
+- Add second keepalive mechanism (beyond 60s crashed-Mac guard in `BleClipboardServer.java`).
+- Change CB04 opcode layout or characteristic UUIDs.
+- Start ADB at launch or on GATT connect.
