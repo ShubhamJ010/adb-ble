@@ -65,9 +65,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/AdbBle"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
 ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"
+ICON_ICNS="$ROOT/mac/Resources/AppIcon.icns"
+ICON_COMPILED=0
 if [[ -d "$ICON_SRC" ]] && xcrun --find actool >/dev/null 2>&1; then
   PARTIAL_PLIST="$(mktemp -t adbble-icon).plist"
-  xcrun actool "$ICON_SRC" \
+  if xcrun actool "$ICON_SRC" \
     --compile "$APP/Contents/Resources" \
     --app-icon AppIcon \
     --standalone-icon-behavior all \
@@ -77,10 +79,13 @@ if [[ -d "$ICON_SRC" ]] && xcrun --find actool >/dev/null 2>&1; then
     --output-partial-info-plist "$PARTIAL_PLIST" \
     --enable-on-demand-resources NO \
     --development-region en \
-    --errors --warnings --output-format human-readable-text >/dev/null
+    --errors --warnings --output-format human-readable-text >/dev/null 2>&1; then
+    ICON_COMPILED=1
+  fi
   rm -f "$PARTIAL_PLIST"
-elif [[ -f "$ROOT/mac/Resources/AppIcon.icns" ]]; then
-  cp "$ROOT/mac/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
+if [[ "$ICON_COMPILED" -eq 0 && -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$APP/Contents/Resources/AppIcon.icns"
 fi
 
 # The release APK ships inside the bundle, so the app signature covers it.
