@@ -138,11 +138,17 @@ jobs:
           PMD=~/.cache/adbble-lint/pmd-bin-7.30.0/bin/pmd
 
           # Report medium+ findings; fail on Scariest (rank <= 4) or any new Scary (rank <= 9) regression.
+          # Avoid -exitcode because SpotBugs exits 2 for android.jar missing JDK classes (LambdaMetafactory/Remote).
           "$SB" -textui -effort:default -medium -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs.txt
           SB_COUNT=$(wc -l < build/android/spotbugs.txt | tr -d ' ')
-          "$SB" -textui -effort:default -maxRank 4 -exitcode -exclude config/spotbugs-exclude.xml \
-            -auxclasspath "$CP" build/android/obj
+          "$SB" -textui -effort:default -maxRank 4 -exclude config/spotbugs-exclude.xml \
+            -auxclasspath "$CP" build/android/obj > build/android/spotbugs-scariest.txt
+          if [ -s build/android/spotbugs-scariest.txt ]; then
+            echo "::error::SpotBugs rank <= 4 bugs found:"
+            cat build/android/spotbugs-scariest.txt
+            exit 1
+          fi
           "$SB" -textui -effort:default -maxRank 9 -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs-scary.txt
           SB_SCARY_COUNT=$(wc -l < build/android/spotbugs-scary.txt | tr -d ' ')
