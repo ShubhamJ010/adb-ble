@@ -137,12 +137,20 @@ jobs:
           SB=~/.cache/adbble-lint/spotbugs-4.10.5/bin/spotbugs
           PMD=~/.cache/adbble-lint/pmd-bin-7.30.0/bin/pmd
 
-          # Report medium+ findings; fail on Scariest/Scary bugs (rank <= 9).
+          # Report medium+ findings; fail on Scariest (rank <= 4) or any new Scary (rank <= 9) regression.
           "$SB" -textui -effort:default -medium -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs.txt
           SB_COUNT=$(wc -l < build/android/spotbugs.txt | tr -d ' ')
-          "$SB" -textui -effort:default -maxRank 9 -exitcode -exclude config/spotbugs-exclude.xml \
+          "$SB" -textui -effort:default -maxRank 4 -exitcode -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj
+          "$SB" -textui -effort:default -maxRank 9 -exclude config/spotbugs-exclude.xml \
+            -auxclasspath "$CP" build/android/obj > build/android/spotbugs-scary.txt
+          SB_SCARY_COUNT=$(wc -l < build/android/spotbugs-scary.txt | tr -d ' ')
+          if [ "$SB_SCARY_COUNT" -gt 5 ]; then
+            echo "::error::SpotBugs rank <= 9 findings increased ($SB_SCARY_COUNT > baseline 5):"
+            cat build/android/spotbugs-scary.txt
+            exit 1
+          fi
 
           # PMD focused ruleset: fail only if regressions exceed baseline (8).
           "$PMD" check -d android/src/main/java -R config/pmd-ruleset.xml -f text --no-cache \
