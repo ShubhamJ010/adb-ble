@@ -103,6 +103,11 @@ extension AppModel {
                 self.phoneUpdateState = .updating("Restoring Android access…")
                 _ = await self.adb.grantAppAccess(serial: serial)
             }
+            if !isGattConnected && wantsLiveLink {
+                // Cancel any stale backoff/timeout probe that ran while the APK
+                // was installing and catch the freshly started phone immediately.
+                forceReconnectSmartLink()
+            }
             phoneUpdateState = .updated
             appendLog("Android app updated · \(SetupConfig.bundledAppVersionName)")
         } catch {

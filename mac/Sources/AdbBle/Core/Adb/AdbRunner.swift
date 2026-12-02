@@ -403,36 +403,33 @@ struct AdbRunner: AdbRunning {
 }
 
 extension AdbRunning {
-    /// Grants runtime permissions, usage access, and prompts Shizuku when
-    /// installed. Returns short names of permissions `pm grant` / `appops` refused.
+    /// Grants runtime permissions, usage access, and starts the phone service
+    /// with a short balanced beacon burst in a single `adb shell` roundtrip.
+    /// Returns short names of any permissions that failed.
     func grantAppAccess(serial: String) async -> [String] {
-        var failures: [String] = []
-        for permission in SetupConfig.runtimePermissions {
-            do {
-                _ = try await shell(["pm", "grant", SetupConfig.package, permission], serial: serial)
-            } catch {
-                failures.append(permission.replacingOccurrences(of: "android.permission.", with: ""))
+        var commands = SetupConfig.runtimePermissions.map { permission in
+            let short = permission.replacingOccurrences(of: "android.permission.", with: "")
+            return "pm grant \(SetupConfig.package) \(permission) >/dev/null 2>&1 || echo FAIL:\(short)"
+        }
+        commands.append(
+            "appops set \(SetupConfig.package) GET_USAGE_STATS allow >/dev/null 2>&1 || echo \"FAIL:Usage access\""
+        )
+        commands.append(
+            "if pm list packages moe.shizuku.privileged.api 2>/dev/null | grep -q moe.shizuku.privileged.api; "
+            + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
+            + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
+        )
+        let script = commands.joined(separator: "; ")
+        guard let output = try? await shell([script], serial: serial) else {
+            return SetupConfig.runtimePermissions.map {
+                $0.replacingOccurrences(of: "android.permission.", with: "")
+            } + ["Usage access"]
+        }
+        return output
+            .components(separatedBy: .newlines)
+            .compactMap { line in
+                guard line.hasPrefix("FAIL:") else { return nil }
+                return String(line.dropFirst("FAIL:".count))
             }
-        }
-        do {
-            _ = try await shell(
-                ["appops", "set", SetupConfig.package, "GET_USAGE_STATS", "allow"],
-                serial: serial
-            )
-        } catch {
-            failures.append("Usage access")
-        }
-        if let packages = try? await shell(["pm", "list", "packages", "moe.shizuku.privileged.api"], serial: serial),
-           packages.contains("moe.shizuku.privileged.api") {
-            _ = try? await shell(
-                [
-                    "am", "start-foreground-service",
-                    "-n", SetupConfig.serviceComponent,
-                    "--ez", "request_shizuku", "true",
-                ],
-                serial: serial
-            )
-        }
-        return failures
     }
 }

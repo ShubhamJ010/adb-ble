@@ -132,7 +132,7 @@ struct HeaderStatusControls: View {
     @ViewBuilder
     private var phoneAppSection: some View {
         if model.isGattConnected || model.phoneAppVersionCode != nil {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "shippingbox.fill")
                         .font(.system(size: 10, weight: .semibold))
@@ -140,41 +140,53 @@ struct HeaderStatusControls: View {
 
                     Text("Android app")
                         .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 8)
 
                     if let name = model.phoneAppVersionName, let code = model.phoneAppVersionCode {
                         Text("\(name) (\(code))")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(model.phoneAppBuild.map { "Build \($0)" } ?? "Android app version")
                     } else {
                         Text("—")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
-
-                    if model.isPhoneUpdateAvailable {
-                        Button("Update") {
-                            Task { await model.updatePhoneApp() }
-                        }
-                        .font(.system(size: 10, weight: .semibold))
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.mini)
-                        .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
-                        .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
-                    } else if model.phoneAppVersionCode != nil {
-                        Button("Reinstall") {
-                            Task { await model.updatePhoneApp() }
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
-                        .help("Push bundled Android app \(SetupConfig.bundledAppVersionName) over On-Demand ADB")
-                    }
                 }
 
-                phoneAppStatusLine
+                Divider().opacity(0.35)
+
+                HStack(spacing: 8) {
+                    phoneAppStatusLine
+
+                    if !model.phoneUpdateState.isBusy {
+                        if model.isPhoneUpdateAvailable {
+                            Button("Update") {
+                                Task { await model.updatePhoneApp() }
+                            }
+                            .font(.system(size: 10, weight: .semibold))
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .fixedSize()
+                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
+                        } else if model.phoneAppVersionCode != nil {
+                            Button("Reinstall") {
+                                Task { await model.updatePhoneApp() }
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .fixedSize()
+                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .help("Push bundled Android app \(SetupConfig.bundledAppVersionName) over On-Demand ADB")
+                        }
+                    }
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

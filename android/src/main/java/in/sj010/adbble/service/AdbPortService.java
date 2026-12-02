@@ -80,6 +80,8 @@ public class AdbPortService extends Service {
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
     /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
     private static final String EXTRA_REQUEST_SHIZUKU = "request_shizuku";
+    /** Triggers a short balanced beacon burst right after install/update. */
+    public static final String EXTRA_FAST_ADVERTISE = "fast_advertise";
     private static final String PAIR_TOKEN_PATTERN = "[0-9a-f]{16}";
 
     public static final String ACTION_FORCE_STOP_RESTART = "in.sj010.adbble.FORCE_STOP_RESTART";
@@ -1137,6 +1139,12 @@ public class AdbPortService extends Service {
         if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
             handledSetupExtra = true;
             requestShizukuPermissionFlow();
+        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_FAST_ADVERTISE, false)) {
+            handledSetupExtra = true;
+            if (!isMacConnected && bleServer != null) {
+                bleServer.burstAdvertise(5_000L);
+            }
         }
         if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
             Log.i(TAG, "Restart action received, force stopping and restarting...");
