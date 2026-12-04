@@ -15,6 +15,8 @@ protocol AdbRunning {
     func killServerSync()
     func getConnectedEndpoints() async -> [Endpoint]
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never>
+    /// Non-spawning check for whether the Mac `adb` daemon is already listening.
+    func isServerRunning() async -> Bool
     func listDevices() async -> [AdbDevice]
     func hardwareIdentifier(serial: String) async -> String?
     func isPackageInstalled(_ package: String, serial: String) async -> Bool
@@ -225,6 +227,11 @@ struct AdbRunner: AdbRunning {
         return Self.parseEndpoints(from: output)
     }
 
+    func isServerRunning() async -> Bool {
+        let port = Int(ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"] ?? "") ?? 5037
+        return await Self.tcpReachable(host: "127.0.0.1", port: port, timeout: 0.25)
+    }
+
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never> {
         let exec = executable
         return Task.detached(priority: .utility) {
@@ -403,6 +410,8 @@ struct AdbRunner: AdbRunning {
 }
 
 extension AdbRunning {
+    func isServerRunning() async -> Bool { false }
+
     /// Grants runtime permissions, usage access, and starts the phone service
     /// with a short balanced beacon burst in a single `adb shell` roundtrip.
     /// Returns short names of any permissions that failed.
@@ -415,6 +424,9 @@ extension AdbRunning {
             "appops set \(SetupConfig.package) GET_USAGE_STATS allow >/dev/null 2>&1 || echo \"FAIL:Usage access\""
         )
         commands.append(
+            "appops set \(SetupConfig.package) SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || echo \"FAIL:Display over other apps\""
+        )
+        commands.append(
             "if pm list packages moe.shizuku.privileged.api 2>/dev/null | grep -q moe.shizuku.privileged.api; "
             + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
             + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
@@ -423,7 +435,7 @@ extension AdbRunning {
         guard let output = try? await shell([script], serial: serial) else {
             return SetupConfig.runtimePermissions.map {
                 $0.replacingOccurrences(of: "android.permission.", with: "")
-            } + ["Usage access"]
+            } + ["Usage access", "Display over other apps"]
         }
         return output
             .components(separatedBy: .newlines)

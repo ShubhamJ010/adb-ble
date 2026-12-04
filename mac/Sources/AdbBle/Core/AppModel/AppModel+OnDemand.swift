@@ -118,8 +118,9 @@ extension AppModel {
 
     // MARK: - Session
 
-    /// Opens ADB over the Bluetooth link, runs `task`, and disconnects again.
-    /// If ADB was already connected before the task, it is left alone.
+    /// Opens ADB over the Bluetooth link (or reuses an already-connected Mac ADB
+    /// endpoint matching this phone's Wi-Fi IP), runs `task`, and closes only
+    /// sessions that this app opened.
     @MainActor
     func runOnDemandAdb(
         label: String,
@@ -128,8 +129,6 @@ extension AppModel {
     ) async throws {
         guard !isOnDemandAdbBusy else { throw OnDemandAdbError.busy }
         isOnDemandAdbBusy = true
-        // Only a transport that answers get-state is safe to leave open after
-        // the task. A stale "connected" flag means this session owns cleanup.
         var keepAdbAfterTask = false
         defer { isOnDemandAdbBusy = false }
 
@@ -140,6 +139,10 @@ extension AppModel {
                 ble.ensureAdaptiveLink(timeout: 12) { continuation.resume(returning: $0) }
             }
             guard linked else { throw OnDemandAdbError.linkUnavailable }
+        }
+
+        if !isAdbConnected {
+            _ = await syncExternalAdbConnection(startDaemonIfNeeded: false)
         }
 
         // An ADB link the user already keeps open is reused as-is; only a task
@@ -154,16 +157,21 @@ extension AppModel {
             if isAdbConnected, let existing = endpoint, existing.hasAdb {
                 appendLog("on-demand adb · \(label) · reused endpoint is offline")
             }
-            hasStartedAdb = true
+            var startedHere = false
             do {
-                activeEndpoint = try await openAdbTransport(label: label, onPhase: onPhase)
+                activeEndpoint = try await openAdbTransport(
+                    label: label,
+                    onPhase: onPhase,
+                    onStartedAdb: { startedHere = true }
+                )
             } catch {
-                if !isAdbConnected {
+                if startedHere, !isAdbConnected {
                     await closeAdbSession(endpoint, waitForGattSeconds: 0, logPrefix: "on-demand adb")
                 }
                 throw error
             }
         }
+
         isAdbConnected = true
         isAdbConnecting = false
         ble.reportAdbConnectionState(true)
@@ -185,10 +193,13 @@ extension AppModel {
     @MainActor
     private func openAdbTransport(
         label: String,
-        onPhase: @escaping (String) -> Void
+        onPhase: @escaping (String) -> Void,
+        onStartedAdb: () -> Void
     ) async throws -> Endpoint {
         onPhase("Opening a temporary ADB session…")
         var candidate = try await requestAdbEndpointForTask()
+        onStartedAdb()
+        hasStartedAdb = true
         endpoint = candidate
         appendLog("on-demand adb · \(label) · \(candidate.address)")
         do {
@@ -254,6 +265,7 @@ extension AppModel {
         ("notif", "Notifications"),
         ("listener", "Notification access"),
         ("usage", "Usage access"),
+        ("overlay", "Display over other apps"),
         ("shizuku", "Shizuku"),
         ("battery", "Battery unrestricted"),
         ("media", "Photos"),

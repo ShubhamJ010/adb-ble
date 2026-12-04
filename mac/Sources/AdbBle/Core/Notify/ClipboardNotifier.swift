@@ -81,26 +81,28 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if NotificationForwarder.shared.handleNotificationResponse(response) {
-            completionHandler()
-            return
-        }
-        let userInfo = response.notification.request.content.userInfo
-        if let urlStr = userInfo["url"] as? String, let url = URL(string: urlStr) {
-            NSWorkspace.shared.open(url)
-        } else if let path = userInfo["imagePath"] as? String {
-            if response.actionIdentifier == Self.saveImageActionId {
-                let source = URL(fileURLWithPath: path)
-                if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-                    let dest = downloads.appendingPathComponent(source.lastPathComponent)
-                    try? FileManager.default.copyItem(at: source, to: dest)
-                    NSSound(named: "Glass")?.play()
-                }
-            } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
-                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        DispatchQueue.main.async {
+            if NotificationForwarder.shared.handleNotificationResponse(response) {
+                completionHandler()
+                return
             }
+            let userInfo = response.notification.request.content.userInfo
+            if let urlStr = userInfo["url"] as? String, let url = URL(string: urlStr) {
+                NSWorkspace.shared.open(url)
+            } else if let path = userInfo["imagePath"] as? String {
+                if response.actionIdentifier == Self.saveImageActionId {
+                    let source = URL(fileURLWithPath: path)
+                    if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                        let dest = downloads.appendingPathComponent(source.lastPathComponent)
+                        try? FileManager.default.copyItem(at: source, to: dest)
+                        NSSound(named: "Glass")?.play()
+                    }
+                } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                }
+            }
+            completionHandler()
         }
-        completionHandler()
     }
 
     /// Displays an image received notification with preview attachment and "Save to Downloads" action.

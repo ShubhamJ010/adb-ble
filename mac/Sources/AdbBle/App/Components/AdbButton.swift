@@ -40,6 +40,12 @@ struct AdbButton: View {
         .popover(isPresented: $showInfo, arrowEdge: .bottom) {
             infoPopover
         }
+        .onChange(of: showInfo) { _, isShown in
+            guard isShown, !model.isAdbConnected else { return }
+            Task { @MainActor in
+                _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+            }
+        }
     }
 
     private var infoPopover: some View {
@@ -73,7 +79,7 @@ struct AdbButton: View {
             }
 
             VStack(alignment: .leading, spacing: 7) {
-                infoRow(label: "Address", value: model.endpoint?.ip ?? "—")
+                infoRow(label: "Address", value: addressText)
                 infoRow(label: "Transport", value: transportText)
                 infoRow(label: "State", value: stateText, valueColor: model.isAdbConnected ? .green : .primary)
             }
@@ -90,12 +96,22 @@ struct AdbButton: View {
         if model.isAdbConnected {
             return "Connected over the wireless network."
         }
+        if !model.isGattConnected && model.adbState == .unknown {
+            return "Connect phone over Bluetooth first."
+        }
         return model.adbState.statusSummary
     }
 
+    private var addressText: String {
+        if let ip = model.endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" {
+            return ip
+        }
+        return "—"
+    }
+
     private var transportText: String {
-        guard let ep = model.endpoint else { return "—" }
-        return ep.hasAdb ? ep.address : ep.ip
+        if let ep = model.endpoint, ep.hasAdb { return ep.address }
+        return "—"
     }
 
     private var stateText: String {
@@ -125,18 +141,47 @@ struct AdbButton: View {
     @ViewBuilder
     private var actionRow: some View {
         let action = model.adbNextAction
-        Button {
-            model.performAdbNextAction()
-            if action == .disconnect { showInfo = false }
-        } label: {
-            Text(action.title)
+        if model.isAdbConnected {
+            Button {
+                model.performAdbNextAction()
+                showInfo = false
+            } label: {
+                Text(action.title)
+            }
+            .buttonStyle(FlowActionButtonStyle(
+                tint: actionTint(action),
+                isLoading: action.isBusy
+            ))
+            .frame(maxWidth: .infinity)
+            .disabled(action.isBusy)
+        } else {
+            HStack(spacing: 6) {
+                Button {
+                    model.performAdbNextAction()
+                } label: {
+                    Text(action.title)
+                }
+                .buttonStyle(FlowActionButtonStyle(
+                    tint: actionTint(action),
+                    isLoading: action.isBusy
+                ))
+                .frame(maxWidth: .infinity)
+                .disabled(action.isBusy)
+
+                if action != .refresh && !model.isAdbRefreshing && model.isGattConnected {
+                    Button {
+                        model.refreshAdb()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 28)
+                    .disabled(action.isBusy)
+                    .help("Refresh ADB state & check connected devices")
+                    .accessibilityLabel("Refresh ADB")
+                }
+            }
         }
-        .buttonStyle(FlowActionButtonStyle(
-            tint: actionTint(action),
-            isLoading: action.isBusy
-        ))
-        .frame(maxWidth: .infinity)
-        .disabled(action.isBusy)
     }
 
     private func actionTint(_ action: AppModel.AdbNextAction) -> Color {

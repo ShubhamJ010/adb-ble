@@ -7,14 +7,17 @@
 #   make android-cert  create local Android release signing key
 #   make clean     remove all build output
 
-.PHONY: all android android-cert mac install cert clean
+.PHONY: all android android-release android-cert mac install cert clean
 
 all: mac
 
 android:
 	@./scripts/android-build.sh
 
-mac:
+android-release:
+	@CONFIG=release ./scripts/android-build.sh
+
+mac: android-release
 	@./scripts/mac-build.sh
 
 install: mac

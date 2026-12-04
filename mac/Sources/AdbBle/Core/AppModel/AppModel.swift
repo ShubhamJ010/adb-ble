@@ -643,8 +643,8 @@ final class AppModel {
         ble.onTelemetryReceived = { [weak self] telemetry in
             self?.applyTelemetry(telemetry)
         }
-        ble.onAdbState = { [weak self] state in
-            self?.handleAdbState(state)
+        ble.onAdbState = { [weak self] state, wifiIp in
+            self?.handleAdbState(state, wifiIp: wifiIp)
         }
 
         NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in

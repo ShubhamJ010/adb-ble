@@ -181,6 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeMenuIcon()
         observeActiveCall()
         setupDistributedNotifications()
+        // Register UNUserNotificationCenter delegate and categories on launch so
+        // native banner actions work even before any clipboard alert fires.
+        _ = ClipboardNotifier.shared
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -428,6 +431,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         dismissCallPill()
         if model.selectedTab == .alerts {
             model.clearMenuBarAlerts()
+        }
+        if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
+            Task { @MainActor [model] in
+                _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

@@ -3,6 +3,7 @@ import XCTest
 
 private final class MockAdbRunner: AdbRunning {
     var hasExecutable = true
+    var serverRunning = false
     var devicesToList: [AdbDevice] = []
     var hardwareIds: [String: String] = [:]
     var connectError: Error?
@@ -30,8 +31,11 @@ private final class MockAdbRunner: AdbRunning {
     func isReady(serial: String) async -> Bool { readySerials.contains(serial) }
     func killServer() async { killServerCount += 1 }
     func killServerSync() { killServerCount += 1 }
-    func getConnectedEndpoints() async -> [Endpoint] { [] }
+    func getConnectedEndpoints() async -> [Endpoint] {
+        readySerials.compactMap { Endpoint(address: $0) }
+    }
     func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never> { Task {} }
+    func isServerRunning() async -> Bool { serverRunning }
     func listDevices() async -> [AdbDevice] { devicesToList }
     func hardwareIdentifier(serial: String) async -> String? { hardwareIds[serial] }
     func isPackageInstalled(_ package: String, serial: String) async -> Bool {
@@ -52,6 +56,17 @@ final class AdbSetupTests: XCTestCase {
         let suite = "in.sj010.adbble.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         return (defaults, suite)
+    }
+
+    private func saveSetupIdentity(_ identity: String, serial: String, defaults: UserDefaults) {
+        let record = SetupDeviceRecord(
+            identity: identity,
+            serial: serial,
+            name: "OnePlus 8T",
+            model: "KB2001",
+            pairedAt: Date()
+        )
+        defaults.set(try! JSONEncoder().encode([record]), forKey: SetupConfig.devicesKey)
     }
 
     func testAdbDeviceParsingAndIdentity() {
@@ -230,7 +245,123 @@ final class AdbSetupTests: XCTestCase {
         let failures = await mock.grantAppAccess(serial: "192.168.1.80:40477")
         XCTAssertEqual(mock.callCount, 1)
         XCTAssertTrue(mock.lastScript.contains("fast_advertise true"))
+        XCTAssertTrue(mock.lastScript.contains("SYSTEM_ALERT_WINDOW allow"))
         XCTAssertEqual(failures, ["POST_NOTIFICATIONS", "Usage access"])
         _ = adb
+    }
+
+    @MainActor
+    func testOnDemandAdbReusesExternalMatchingIpAndDoesNotKillServerOnFailure() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        saveSetupIdentity("426bf558", serial: "192.168.1.80:39959", defaults: defaults)
+        let adb = MockAdbRunner()
+        adb.serverRunning = true
+        adb.readySerials = ["192.168.1.80:39959"]
+        adb.hardwareIds["192.168.1.80:39959"] = "426bf558"
+        adb.devicesToList = [
+            AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
+            AdbDevice(serial: "192.168.1.80:39959", model: "KB2001", state: "device"),
+        ]
+        let model = AppModel(adb: adb, defaults: defaults)
+        model.autoConnect = false
+        model.isGattConnected = true
+        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+
+        var usedSerial: String?
+        try? await model.runOnDemandAdb(label: "test update") { serial in
+            usedSerial = serial
+        }
+
+        XCTAssertEqual(usedSerial, "192.168.1.80:39959")
+        XCTAssertEqual(adb.killServerCount, 0)
+        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 39959))
+        XCTAssertEqual(model.adbNextAction, .disconnect)
+
+        model.adbDisconnect()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(model.isAdbConnected)
+
+        // When no matching IP is connected and BLE CB04 fails before touching adb,
+        // on-demand ADB must throw without killing the user's adb server.
+        adb.readySerials = []
+        adb.devicesToList = [
+            AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
+        ]
+        do {
+            try await model.runOnDemandAdb(label: "test update") { _ in
+                XCTFail("Task should not run without a matching device")
+            }
+            XCTFail("Expected on-demand ADB to throw when phone link fails")
+        } catch {
+            XCTAssertEqual(adb.killServerCount, 1) // 1 from adbDisconnect above, none from failure
+        }
+    }
+
+    @MainActor
+    func testRefreshAdbVerifiesSetupIdentityForBluetoothIp() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        saveSetupIdentity("426bf558", serial: "192.168.1.80:42131", defaults: defaults)
+        let adb = MockAdbRunner()
+        adb.serverRunning = true
+        adb.readySerials = ["192.168.1.99:5555", "192.168.1.80:42131"]
+        adb.hardwareIds["192.168.1.80:42131"] = "426bf558"
+        adb.devicesToList = [
+            AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
+            AdbDevice(serial: "192.168.1.80:42131", model: "KB2001", state: "device"),
+        ]
+        let model = AppModel(adb: adb, defaults: defaults)
+        model.autoConnect = false
+        model.isGattConnected = true
+        model.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
+        XCTAssertEqual(model.adbNextAction, .disconnect)
+
+        let mismatchModel = AppModel(adb: adb, defaults: defaults)
+        mismatchModel.autoConnect = false
+        mismatchModel.isGattConnected = true
+        mismatchModel.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        adb.hardwareIds["192.168.1.80:42131"] = "different-phone"
+        let rejected = await mismatchModel.syncExternalAdbConnection(startDaemonIfNeeded: false)
+        XCTAssertFalse(rejected)
+        XCTAssertFalse(mismatchModel.isAdbConnected)
+        adb.hardwareIds["192.168.1.80:42131"] = "426bf558"
+
+        // Tracked endpoints without this phone's IP must drop isAdbConnected
+        // instead of adopting a different device's IP.
+        model.handleTrackedAdbDevices([Endpoint(ip: "192.168.1.99", port: 5555)])
+        XCTAssertFalse(model.isAdbConnected)
+        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 0))
+
+        // Refresh adopts matching device even when Shizuku is unpermitted.
+        model.refreshAdb()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertFalse(model.isAdbRefreshing)
+        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
+
+        // Different IP on Mac must never be adopted.
+        let model2 = AppModel(adb: adb, defaults: defaults)
+        model2.autoConnect = false
+        model2.isGattConnected = true
+        adb.devicesToList = [
+            AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
+            AdbDevice(serial: "USB123", model: "Phone", state: "device"),
+        ]
+        model2.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(model2.isAdbConnected)
+        XCTAssertEqual(adb.killServerCount, 0)
+
+        let noPermPayload: [UInt8] = [0x05, 0x00, 0x00, 192, 168, 1, 80]
+        XCTAssertEqual(AdbState(controlPayload: Data(noPermPayload)), .shizukuNoPermission)
+        XCTAssertEqual(AdbState.wifiIp(controlPayload: Data(noPermPayload)), "192.168.1.80")
     }
 }

@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## Unreleased
 
+- **Tiered Android Clipboard Sync**: Added focus-based clipboard reads (`ClipboardSyncActivity`), share-sheet transfers (`ShareToMacActivity`), background Shizuku clipboard monitoring, and `ClipboardEchoGuard` echo-loop prevention.
+
 ## 0.0.50 (02 Dec 2026)
 
 - **Menu Bar Setup Wizard & On-Demand ADB**: Guided onboarding in the menu bar for USB and wireless ADB pairing, Shizuku permission batching, and APK update verification against the pinned release signer.

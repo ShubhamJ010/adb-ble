@@ -288,6 +288,10 @@ final class SetupCoordinator {
         registry.contains { $0.matches(device) }
     }
 
+    func hasHardwareIdentity(_ identity: String) -> Bool {
+        registry.contains { $0.identity == identity }
+    }
+
     /// Selected ready phone, or first unregistered ready phone when adding, else first ready phone.
     var attachedDevice: AdbDevice? {
         let ready = readyDevices
@@ -841,19 +845,6 @@ final class SetupCoordinator {
         registry.insert(record, at: 0)
         lastSetup = record
         saveRegistry()
-    }
-
-    /// Upgrades a legacy host-keyed record for an already-connected ADB phone
-    /// to its hardware ID even before the user opens the setup wizard.
-    func upgradeLegacyRecordIfNeeded(forSerial serial: String) {
-        let hostKey = AdbDevice.identity(forSerial: serial)
-        guard registry.contains(where: { $0.identity == hostKey }) else { return }
-        Task { @MainActor [weak self] in
-            guard let self, let hwId = await self.adb.hardwareIdentifier(serial: serial) else { return }
-            self.hardwareIds[serial] = hwId
-            let device = AdbDevice(serial: serial, model: nil, state: "device", hardwareId: hwId)
-            self.migrateRegistryRecords(for: [device])
-        }
     }
 
     /// Upgrades legacy host-keyed records to the phone's hardware ID once seen

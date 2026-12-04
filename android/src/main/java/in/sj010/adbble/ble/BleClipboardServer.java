@@ -22,12 +22,15 @@ import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -60,6 +63,30 @@ public class BleClipboardServer {
     }
     private OnAdbCommandListener adbCommandListener;
 
+    /**
+     * A Mac clipboard pull is a CB01 read. The callback is dispatched off the
+     * BLE binder thread and invokes {@code onCacheRefreshed} once the cache is
+     * ready to answer the parked GATT read.
+     */
+    public interface OnFreshClipRequest {
+        void onFreshClipRequested(Runnable onCacheRefreshed);
+    }
+    private OnFreshClipRequest freshClipRequest;
+    private Runnable freshClipTimeoutListener;
+    private volatile Executor responseExecutor;
+
+    public void setFreshClipRequestListener(OnFreshClipRequest listener) {
+        this.freshClipRequest = listener;
+    }
+
+    public void setFreshClipTimeoutListener(Runnable listener) {
+        this.freshClipTimeoutListener = listener;
+    }
+
+    public void setResponseExecutor(Executor executor) {
+        this.responseExecutor = executor;
+    }
+
     public void setAdbCommandListener(OnAdbCommandListener listener) {
         this.adbCommandListener = listener;
     }
@@ -84,6 +111,15 @@ public class BleClipboardServer {
 
     public void setImageSubscriptionListener(OnImageSubscriptionListener listener) {
         this.imageSubscriptionListener = listener;
+    }
+
+    public interface OnClipSubscriptionListener {
+        void onClipSubscribed(BluetoothDevice device);
+    }
+    private OnClipSubscriptionListener clipSubscriptionListener;
+
+    public void setClipSubscriptionListener(OnClipSubscriptionListener listener) {
+        this.clipSubscriptionListener = listener;
     }
 
     public interface OnScreenshotSyncToggleListener {
@@ -193,6 +229,26 @@ public class BleClipboardServer {
     private final Map<BluetoothDevice, ByteArrayOutputStream> preparedBuffers = new HashMap<>();
     private final Map<BluetoothDevice, UUID> preparedCharUuids = new HashMap<>();
     private final Object preparedLock = new Object();
+    /** Parked CB01 reads waiting on a focus-based clipboard read. */
+    private static final long FRESH_CLIP_TIMEOUT_MS = 2500L;
+    private static final class PendingClipRead {
+        final BluetoothDevice device;
+        final int requestId;
+        final int offset;
+
+        PendingClipRead(BluetoothDevice device, int requestId, int offset) {
+            this.device = device;
+            this.requestId = requestId;
+            this.offset = offset;
+        }
+    }
+    private final List<PendingClipRead> pendingClipReads = new ArrayList<>();
+    private final Runnable pendingReadTimeout = () -> {
+        if (freshClipTimeoutListener != null) {
+            freshClipTimeoutListener.run();
+        }
+        finishPendingReads();
+    };
 
     public BleClipboardServer(Context context, ClipboardHistory history) {
         this.context = context;
@@ -360,6 +416,89 @@ public class BleClipboardServer {
         }
     }
 
+    /**
+     * Slice of the cached top clip for a CB01 read, or null on a bad offset.
+     * Large clips collapse to the 1-byte marker when L2CAP can serve the rest.
+     */
+    private byte[] clipReadSlice(int offset) {
+        byte[] fullData = history.getTop().getBytes(StandardCharsets.UTF_8);
+        if (offset == 0 && fullData.length > MAX_GATT_READ_BYTES && isL2capReady()) {
+            fullData = CLIP_OVERFLOW_MARKER;
+        }
+        if (offset > fullData.length) return null;
+        return Arrays.copyOfRange(fullData, offset, fullData.length);
+    }
+
+    /** Answers parked CB01 reads from the (now fresh) cached top off the UI thread. */
+    private void finishPendingReads() {
+        List<PendingClipRead> batch;
+        synchronized (this) {
+            handler.removeCallbacks(pendingReadTimeout);
+            if (pendingClipReads.isEmpty()) return;
+            batch = new ArrayList<>(pendingClipReads);
+            pendingClipReads.clear();
+        }
+        dispatchOffUiThread(() -> answerPendingReads(batch));
+    }
+
+    private void dispatchOffUiThread(Runnable work) {
+        Executor exec = responseExecutor;
+        if (exec != null) {
+            try {
+                exec.execute(work);
+                return;
+            } catch (Throwable t) {
+                Log.w(TAG, "Response executor rejected work", t);
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            work.run();
+        } else {
+            handler.post(work);
+        }
+    }
+
+    private void answerPendingReads(List<PendingClipRead> batch) {
+        BluetoothGattServer server = gattServer;
+        if (server == null) return;
+        for (PendingClipRead read : batch) {
+            if (read.device == null || read.requestId < 0) continue;
+            byte[] payload = clipReadSlice(read.offset);
+            if (payload == null) {
+                server.sendResponse(read.device, read.requestId, BluetoothGatt.GATT_INVALID_OFFSET, read.offset, null);
+            } else {
+                server.sendResponse(read.device, read.requestId, BluetoothGatt.GATT_SUCCESS, read.offset, payload);
+            }
+        }
+    }
+
+    private boolean parkClipReadIfNeeded(BluetoothDevice device, int requestId, int offset) {
+        OnFreshClipRequest listener = freshClipRequest;
+        if (listener == null) return false;
+        PendingClipRead entry = new PendingClipRead(device, requestId, offset);
+        boolean needLaunch;
+        synchronized (this) {
+            needLaunch = pendingClipReads.isEmpty();
+            pendingClipReads.add(entry);
+        }
+        if (needLaunch) {
+            handler.postDelayed(pendingReadTimeout, FRESH_CLIP_TIMEOUT_MS);
+            dispatchOffUiThread(() -> listener.onFreshClipRequested(this::finishPendingReads));
+        }
+        return true;
+    }
+
+    private synchronized void dropPendingReads(BluetoothDevice device) {
+        if (device == null) {
+            pendingClipReads.clear();
+        } else {
+            pendingClipReads.removeIf(r -> device.equals(r.device));
+        }
+        if (pendingClipReads.isEmpty()) {
+            handler.removeCallbacks(pendingReadTimeout);
+        }
+    }
+
     private void dispatchNotifCommand(BluetoothDevice device, byte[] value) {
         if (value == null || value.length == 0 || notifCommandListener == null) return;
         byte opcode = value[0];
@@ -415,6 +554,7 @@ public class BleClipboardServer {
             preparedCharUuids.clear();
         }
         handler.removeCallbacks(staleLinkWatchdog);
+        dropPendingReads(null);
         connectedDevice = null;
         lastMacContact = 0;
         return hadServer;
@@ -449,6 +589,14 @@ public class BleClipboardServer {
 
     public synchronized boolean hasNotifSubscribers() {
         return !subscribedNotifDevices.isEmpty();
+    }
+
+    public synchronized boolean hasClipSubscribers() {
+        return !subscribedClipDevices.isEmpty();
+    }
+
+    public synchronized boolean hasImageSubscribers() {
+        return !subscribedImageDevices.isEmpty();
     }
 
     /**
@@ -628,6 +776,7 @@ public class BleClipboardServer {
             if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (device != null && device.equals(connectedDevice)) connectedDevice = null;
                 handler.removeCallbacks(staleLinkWatchdog);
+                dropPendingReads(device);
                 boolean notifSubChanged = false;
                 synchronized (BleClipboardServer.this) {
                     subscribedClipDevices.remove(device);
@@ -664,10 +813,16 @@ public class BleClipboardServer {
             byte[] fullData = new byte[0];
 
             if (CHAR_LATEST_UUID.equals(uuid)) {
-                fullData = history.getTop().getBytes(StandardCharsets.UTF_8);
-                if (offset == 0 && fullData.length > MAX_GATT_READ_BYTES && isL2capReady()) {
-                    fullData = CLIP_OVERFLOW_MARKER;
+                if (offset == 0 && parkClipReadIfNeeded(device, requestId, offset)) {
+                    return;
                 }
+                byte[] slice = clipReadSlice(offset);
+                if (slice == null) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
+                } else {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice);
+                }
+                return;
             } else if (CHAR_HISTORY_UUID.equals(uuid)) {
                 fullData = history.getFormattedHistory().getBytes(StandardCharsets.UTF_8);
             } else if (CHAR_CONTROL_UUID.equals(uuid)) {
@@ -732,13 +887,13 @@ public class BleClipboardServer {
                         boolean enabled = value[1] != 0x00;
                         Log.i(TAG, "Screenshot auto-sync toggled via CB05 -> " + enabled);
                         if (screenshotSyncToggleListener != null) {
-                            screenshotSyncToggleListener.onScreenshotSyncToggled(enabled);
+                            handler.post(() -> screenshotSyncToggleListener.onScreenshotSyncToggled(enabled));
                         }
                     } else if (value[0] == 0x05 && value.length >= 2) {
                         boolean enabled = value[1] != 0x00;
                         Log.i(TAG, "Clipboard image sync toggled via CB05 -> " + enabled);
                         if (clipboardImageSyncToggleListener != null) {
-                            clipboardImageSyncToggleListener.onClipboardImageSyncToggled(enabled);
+                            handler.post(() -> clipboardImageSyncToggleListener.onClipboardImageSyncToggled(enabled));
                         }
                     }
                 }
@@ -801,6 +956,7 @@ public class BleClipboardServer {
                 boolean notifyNotifSub = false;
                 boolean hasNotifSubsNow = false;
                 boolean notifyImageSub = false;
+                boolean notifyClipSub = false;
                 synchronized (BleClipboardServer.this) {
                     if (targetSet != null) {
                         boolean isNotif = targetSet == subscribedNotifDevices;
@@ -817,6 +973,9 @@ public class BleClipboardServer {
                         if (targetSet == subscribedImageDevices && enable) {
                             notifyImageSub = true;
                         }
+                        if (targetSet == subscribedClipDevices && enable) {
+                            notifyClipSub = true;
+                        }
                     }
                 }
                 if (notifyNotifSub && notifSubscriptionListener != null) {
@@ -825,6 +984,9 @@ public class BleClipboardServer {
                 }
                 if (notifyImageSub && imageSubscriptionListener != null) {
                     handler.post(() -> imageSubscriptionListener.onImageSubscribed(device));
+                }
+                if (notifyClipSub && clipSubscriptionListener != null) {
+                    handler.post(() -> clipSubscriptionListener.onClipSubscribed(device));
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
