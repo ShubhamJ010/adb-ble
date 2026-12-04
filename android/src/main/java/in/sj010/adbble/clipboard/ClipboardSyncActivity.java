@@ -2,6 +2,7 @@ package in.sj010.adbble.clipboard;
 
 import in.sj010.adbble.provider.ClipFileProvider;
 import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.transfer.ClipImageServer;
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -11,6 +12,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,6 +21,8 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 
@@ -369,8 +373,29 @@ public class ClipboardSyncActivity extends Activity {
 
     private InputStream openSharedImageStream(Uri uri) {
         if (!isSafeContentUri(uri)) return null;
-        try {
-            return getContentResolver().openInputStream(uri);
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                total += n;
+                if (total > ClipImageServer.MAX_IMAGE_BYTES) {
+                    Log.w(TAG, "Shared image exceeds max size: " + uri);
+                    return null;
+                }
+                baos.write(buf, 0, n);
+            }
+            byte[] bytes = baos.toByteArray();
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                Log.w(TAG, "Shared URI is not a valid image: " + uri);
+                return null;
+            }
+            return new ByteArrayInputStream(bytes);
         } catch (Throwable t) {
             Log.w(TAG, "Could not pre-open image URI: " + uri, t);
             return null;
