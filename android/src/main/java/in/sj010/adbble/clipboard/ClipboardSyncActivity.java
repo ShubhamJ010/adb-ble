@@ -7,6 +7,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -259,6 +260,11 @@ public class ClipboardSyncActivity extends Activity {
             stream = intent.getClipData().getItemAt(0).getUri();
         }
         if (stream == null) return null;
+        if (!ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(stream.getScheme())) return null;
+        String authority = stream.getAuthority();
+        if (authority == null || authority.isEmpty() || ClipFileProvider.AUTHORITY.equals(authority)) {
+            return null;
+        }
         if (type != null && type.startsWith("image/")) return stream;
         return ClipboardMonitor.resolveImageMimeIfImage(this, stream, type) != null ? stream : null;
     }
@@ -338,7 +344,9 @@ public class ClipboardSyncActivity extends Activity {
     }
 
     private void deliverManualImage(Uri uri, String mimeType, String emptyToast, boolean isShare) {
-        if (uri == null) {
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())
+                || uri.getAuthority() == null || uri.getAuthority().isEmpty()
+                || ClipFileProvider.AUTHORITY.equals(uri.getAuthority())) {
             toast(emptyToast);
             return;
         }

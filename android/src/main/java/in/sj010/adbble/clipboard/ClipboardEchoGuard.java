@@ -16,6 +16,7 @@ public final class ClipboardEchoGuard {
         return INSTANCE;
     }
 
+    private final Object lock = new Object();
     private String text;
     private long textAt;
     private String sha256;
@@ -25,22 +26,28 @@ public final class ClipboardEchoGuard {
     }
 
     /** Records a text clip written by the Mac. */
-    public synchronized void markText(String value) {
-        text = value != null ? value.trim() : null;
-        textAt = System.currentTimeMillis();
+    public void markText(String value) {
+        synchronized (lock) {
+            text = value != null ? value.trim() : null;
+            textAt = System.currentTimeMillis();
+        }
     }
 
     /** Clears the text slot if a write attempt failed before reaching the clipboard. */
-    public synchronized void clearTextIfMatches(String value) {
-        if (text != null && value != null && text.equals(value.trim())) {
-            text = null;
+    public void clearTextIfMatches(String value) {
+        synchronized (lock) {
+            if (text != null && value != null && text.equals(value.trim())) {
+                text = null;
+            }
         }
     }
 
     /** Records the hash of an image written by the Mac. */
-    public synchronized void markSha256(String value) {
-        sha256 = value;
-        shaAt = System.currentTimeMillis();
+    public void markSha256(String value) {
+        synchronized (lock) {
+            sha256 = value;
+            shaAt = System.currentTimeMillis();
+        }
     }
 
     private static boolean isExpired(long timestamp) {
@@ -48,36 +55,42 @@ public final class ClipboardEchoGuard {
     }
 
     /** True when this text is the echo of a recent Mac push. Consumes the slot. */
-    public synchronized boolean consumeTextEcho(String value) {
-        if (text == null || value == null) return false;
-        if (isExpired(textAt)) {
+    public boolean consumeTextEcho(String value) {
+        synchronized (lock) {
+            if (text == null || value == null) return false;
+            if (isExpired(textAt)) {
+                text = null;
+                return false;
+            }
+            if (!text.equals(value.trim())) return false;
             text = null;
-            return false;
+            return true;
         }
-        if (!text.equals(value.trim())) return false;
-        text = null;
-        return true;
     }
 
     /** True when this hash is the echo of a recent Mac image push. Consumes the slot. */
-    public synchronized boolean consumeShaEcho(String value) {
-        if (sha256 == null || value == null) return false;
-        if (isExpired(shaAt)) {
+    public boolean consumeShaEcho(String value) {
+        synchronized (lock) {
+            if (sha256 == null || value == null) return false;
+            if (isExpired(shaAt)) {
+                sha256 = null;
+                return false;
+            }
+            if (!sha256.equalsIgnoreCase(value)) return false;
             sha256 = null;
-            return false;
+            return true;
         }
-        if (!sha256.equalsIgnoreCase(value)) return false;
-        sha256 = null;
-        return true;
     }
 
     /** Read-only variant used where the slot must stay armed for the next reader. */
-    public synchronized boolean isRecentSha(String value) {
-        if (sha256 == null || value == null) return false;
-        if (isExpired(shaAt)) {
-            sha256 = null;
-            return false;
+    public boolean isRecentSha(String value) {
+        synchronized (lock) {
+            if (sha256 == null || value == null) return false;
+            if (isExpired(shaAt)) {
+                sha256 = null;
+                return false;
+            }
+            return sha256.equalsIgnoreCase(value);
         }
-        return sha256.equalsIgnoreCase(value);
     }
 }
