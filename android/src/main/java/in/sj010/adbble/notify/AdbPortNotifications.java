@@ -27,8 +27,6 @@ public final class AdbPortNotifications {
     private final Context context;
     private final NotificationManager manager;
 
-    private boolean showingPrompt = false;
-
     public AdbPortNotifications(Context context, NotificationManager manager) {
         this.context = context.getApplicationContext();
         this.manager = manager;
@@ -82,18 +80,15 @@ public final class AdbPortNotifications {
                 return;
         }
 
-        showingPrompt = true;
         manager.notify(NOTIF_ID, builder.build());
     }
 
     public synchronized void clearPrompt() {
         if (manager == null) return;
-        showingPrompt = false;
         manager.cancel(NOTIF_ID);
     }
 
     public synchronized void dismiss() {
-        showingPrompt = false;
         if (manager != null) {
             manager.cancel(NOTIF_ID);
         }

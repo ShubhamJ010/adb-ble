@@ -10,6 +10,7 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ProviderInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -259,14 +260,27 @@ public class ClipboardSyncActivity extends Activity {
         if (stream == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
             stream = intent.getClipData().getItemAt(0).getUri();
         }
-        if (stream == null) return null;
-        if (!ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(stream.getScheme())) return null;
-        String authority = stream.getAuthority();
-        if (authority == null || authority.isEmpty() || ClipFileProvider.AUTHORITY.equals(authority)) {
-            return null;
-        }
+        if (!isSafeContentUri(stream)) return null;
         if (type != null && type.startsWith("image/")) return stream;
         return ClipboardMonitor.resolveImageMimeIfImage(this, stream, type) != null ? stream : null;
+    }
+
+    private boolean isSafeContentUri(Uri uri) {
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            return false;
+        }
+        String authority = uri.getAuthority();
+        if (authority == null || authority.isEmpty()
+                || ClipFileProvider.AUTHORITY.equals(authority)
+                || authority.startsWith(getPackageName())) {
+            return false;
+        }
+        String path = uri.getPath();
+        if (path != null && path.contains("..")) {
+            return false;
+        }
+        ProviderInfo provider = getPackageManager().resolveContentProvider(authority, 0);
+        return provider == null || (provider.exported && !getPackageName().equals(provider.packageName));
     }
 
     private void onFocusTimeout() {
@@ -344,21 +358,23 @@ public class ClipboardSyncActivity extends Activity {
     }
 
     private void deliverManualImage(Uri uri, String mimeType, String emptyToast, boolean isShare) {
-        if (uri == null || !ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())
-                || uri.getAuthority() == null || uri.getAuthority().isEmpty()
-                || ClipFileProvider.AUTHORITY.equals(uri.getAuthority())) {
+        if (!isSafeContentUri(uri)) {
             toast(emptyToast);
             return;
         }
         // Open the input stream before this activity finishes so temporary URI
         // read grants from the share sheet or clipboard stay valid on ioExecutor.
-        InputStream opened = null;
+        AdbPortService.pushManualImage(this, openSharedImageStream(uri), uri, mimeType, isShare);
+    }
+
+    private InputStream openSharedImageStream(Uri uri) {
+        if (!isSafeContentUri(uri)) return null;
         try {
-            opened = getContentResolver().openInputStream(uri);
+            return getContentResolver().openInputStream(uri);
         } catch (Throwable t) {
             Log.w(TAG, "Could not pre-open image URI: " + uri, t);
+            return null;
         }
-        AdbPortService.pushManualImage(this, opened, uri, mimeType, isShare);
     }
 
     private void deliverManual(String text, String emptyToast, boolean isShare) {
