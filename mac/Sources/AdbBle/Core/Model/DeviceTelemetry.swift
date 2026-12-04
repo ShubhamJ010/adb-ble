@@ -139,6 +139,13 @@ enum AdbState: Equatable, Sendable {
         }
     }
 
+    static func wifiIp(controlPayload data: Data) -> String? {
+        guard data.count >= 7 else { return nil }
+        let bytes = [UInt8](data)
+        let ip = "\(bytes[3]).\(bytes[4]).\(bytes[5]).\(bytes[6])"
+        return ip == "0.0.0.0" ? nil : ip
+    }
+
     init?(controlPayload data: Data) {
         guard data.count >= 7 else { return nil }
         let bytes = [UInt8](data)

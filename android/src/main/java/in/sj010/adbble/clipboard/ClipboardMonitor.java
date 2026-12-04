@@ -9,6 +9,7 @@ import android.content.ClipboardManager;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
@@ -32,8 +33,10 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -102,97 +105,192 @@ public class ClipboardMonitor {
         this.imageListener = listener;
     }
 
-    private Object shizukuClipboardService;
-    private java.lang.reflect.Method getPrimaryClipMethod;
-    private java.lang.reflect.Method cachedSetPrimaryClipMethod;
+    private volatile Object shizukuClipboardService;
+    private volatile java.lang.reflect.Method getPrimaryClipMethod;
+    private volatile java.lang.reflect.Method cachedSetPrimaryClipMethod;
+    private final java.util.concurrent.atomic.AtomicBoolean hooking = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final AtomicInteger hookGeneration = new AtomicInteger(0);
+
+    /** True when the privileged (Shizuku) clipboard path can serve a pull. */
+    public boolean isPrivilegedReadReady() {
+        return shizukuClipboardService != null && getPrimaryClipMethod != null;
+    }
+
+    /** Clears cached Shizuku binder references so dead binders can re-hook. */
+    public void resetPrivilegedHook() {
+        hookGeneration.incrementAndGet();
+        shizukuClipboardService = null;
+        getPrimaryClipMethod = null;
+        cachedSetPrimaryClipMethod = null;
+    }
+
+    /**
+     * Synchronously refreshes the primary clip cache through Shizuku on the
+     * caller's background thread. Returns false if Shizuku is unhooked or died.
+     */
+    public boolean refreshNowSync() {
+        if (!isStarted || !isPrivilegedReadReady()) return false;
+        return checkAndReadClipboardViaShizuku(true);
+    }
+
+    /** Resolves a concrete image MIME type from clip metadata or URI, or null if not an image. */
+    public static String resolveImageMime(Context context, android.content.ClipDescription desc, Uri uri) {
+        if (desc != null && desc.hasMimeType("image/*")) {
+            for (int i = 0; i < desc.getMimeTypeCount(); i++) {
+                String m = desc.getMimeType(i);
+                if (isConcreteImageMime(m)) {
+                    return m;
+                }
+            }
+            String resolved = resolveImageMimeIfImage(context, uri, null);
+            return resolved != null ? resolved : "image/png";
+        }
+        return uri != null ? resolveImageMimeIfImage(context, uri, null) : null;
+    }
+
+    public static String resolveImageMimeIfImage(Context context, Uri uri, String hintMime) {
+        if (isConcreteImageMime(hintMime)) {
+            return hintMime;
+        }
+        if (uri == null) return null;
+        String scheme = uri.getScheme();
+        if ("content".equalsIgnoreCase(scheme) || "file".equalsIgnoreCase(scheme)) {
+            if (context != null) {
+                try {
+                    String type = context.getContentResolver().getType(uri);
+                    if (isConcreteImageMime(type)) {
+                        return type;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            String path = uri.getPath();
+            if (path != null) {
+                String lower = path.toLowerCase(Locale.US);
+                if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+                if (lower.endsWith(".png")) return "image/png";
+                if (lower.endsWith(".webp")) return "image/webp";
+            }
+        }
+        return null;
+    }
+
+    private static boolean isConcreteImageMime(String mime) {
+        return mime != null && mime.startsWith("image/") && !"image/*".equals(mime);
+    }
 
     public synchronized void start() {
         if (isStarted) return;
         isStarted = true;
-
-        new Thread(() -> {
-            if (!Shizuku.pingBinder()) {
-                Log.i(TAG, "Shizuku not running, skipping background clipboard hook");
-                return;
-            }
-            try {
-                android.os.IBinder baseBinder = rikka.shizuku.SystemServiceHelper.getSystemService("clipboard");
-                if (baseBinder == null) {
-                    Log.e(TAG, "Clipboard base binder null");
-                    return;
-                }
-
-                Class<?> stubClass = Class.forName("android.content.IClipboard$Stub", true, Context.class.getClassLoader());
-                java.lang.reflect.Method asInterface = stubClass.getMethod("asInterface", android.os.IBinder.class);
-                shizukuClipboardService = asInterface.invoke(null, new rikka.shizuku.ShizukuBinderWrapper(baseBinder));
-                Log.i(TAG, "Created shizukuClipboardService: " + shizukuClipboardService);
-
-                Class<?> iface = clipboardInterface();
-                if (iface == null) {
-                    Log.e(TAG, "IClipboard interface not found");
-                    return;
-                }
-                getPrimaryClipMethod = findMethod(iface, "getPrimaryClip");
-
-                // Register listener via Shizuku shell identity
-                Class<?> listenerIface = Class.forName("android.content.IOnPrimaryClipChangedListener", true, Context.class.getClassLoader());
-                android.os.Binder stubBinder = new android.os.Binder() {
-                    @Override
-                    protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) throws android.os.RemoteException {
-                        if (code == 1) { // TRANSACTION_dispatchPrimaryClipChanged
-                            data.enforceInterface("android.content.IOnPrimaryClipChangedListener");
-                            scheduleClipboardCheck();
-                            return true;
-                        }
-                        return super.onTransact(code, data, reply, flags);
-                    }
-                };
-
-                Object listenerProxy = java.lang.reflect.Proxy.newProxyInstance(
-                        listenerIface.getClassLoader(),
-                        new Class<?>[]{listenerIface},
-                        (proxy, method, methodArgs) -> {
-                            if ("asBinder".equals(method.getName())) {
-                                return stubBinder;
-                            }
-                            if ("dispatchPrimaryClipChanged".equals(method.getName())) {
-                                scheduleClipboardCheck();
-                                return null;
-                            }
-                            return null;
-                        }
-                );
-
-                for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
-                    if ("addPrimaryClipChangedListener".equals(m.getName())) {
-                        Class<?>[] pTypes = m.getParameterTypes();
-                        Object[] invokeArgs = new Object[pTypes.length];
-                        invokeArgs[0] = listenerProxy;
-                        if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                        if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
-                        if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
-                        if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
-                        m.invoke(shizukuClipboardService, invokeArgs);
-                        Log.i(TAG, "Registered IOnPrimaryClipChangedListener via Shizuku Shell!");
-                        break;
-                    }
-                }
-
-                // Read current initial clip off the main looper
-                scheduleClipboardCheck();
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed hooking clipboard with Shizuku", t);
-            }
-        }).start();
-
+        hookPrivileged();
         syncScreenshotObserver();
         Log.i(TAG, "Clipboard monitor started (autoSyncScreenshots=" + isAutoSyncScreenshotsEnabled() + ")");
+    }
+
+    /**
+     * (Re)binds the Shizuku clipboard service. Safe to call again: Shizuku may
+     * appear, or be granted, after the service started.
+     */
+    public void hookPrivileged() {
+        if (!isStarted || isPrivilegedReadReady() || ioExecutor.isShutdown()) return;
+        if (!hooking.compareAndSet(false, true)) return;
+        final int gen = hookGeneration.get();
+        try {
+            ioExecutor.execute(() -> {
+                try {
+                    if (!isStarted || hookGeneration.get() != gen) return;
+                    if (!isShizukuPermitted()) {
+                        Log.i(TAG, "Shizuku not ready/permitted, skipping background clipboard hook");
+                        return;
+                    }
+                    android.os.IBinder baseBinder = rikka.shizuku.SystemServiceHelper.getSystemService("clipboard");
+                    if (baseBinder == null) {
+                        Log.e(TAG, "Clipboard base binder null");
+                        return;
+                    }
+
+                    Class<?> stubClass = Class.forName("android.content.IClipboard$Stub", true, Context.class.getClassLoader());
+                    java.lang.reflect.Method asInterface = stubClass.getMethod("asInterface", android.os.IBinder.class);
+                    Object svc = asInterface.invoke(null, new rikka.shizuku.ShizukuBinderWrapper(baseBinder));
+                    Log.i(TAG, "Created shizukuClipboardService: " + svc);
+
+                    Class<?> iface = clipboardInterface(svc);
+                    if (iface == null) {
+                        Log.e(TAG, "IClipboard interface not found");
+                        return;
+                    }
+                    java.lang.reflect.Method readMethod = findMethod(iface, "getPrimaryClip");
+
+                    // Register listener via Shizuku shell identity
+                    Class<?> listenerIface = Class.forName("android.content.IOnPrimaryClipChangedListener", true, Context.class.getClassLoader());
+                    android.os.Binder stubBinder = new android.os.Binder() {
+                        @Override
+                        protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply, int flags) throws android.os.RemoteException {
+                            if (code == 1) { // TRANSACTION_dispatchPrimaryClipChanged
+                                data.enforceInterface("android.content.IOnPrimaryClipChangedListener");
+                                scheduleClipboardCheck();
+                                return true;
+                            }
+                            return super.onTransact(code, data, reply, flags);
+                        }
+                    };
+
+                    Object listenerProxy = java.lang.reflect.Proxy.newProxyInstance(
+                            listenerIface.getClassLoader(),
+                            new Class<?>[]{listenerIface},
+                            (proxy, method, methodArgs) -> {
+                                if ("asBinder".equals(method.getName())) {
+                                    return stubBinder;
+                                }
+                                if ("dispatchPrimaryClipChanged".equals(method.getName())) {
+                                    scheduleClipboardCheck();
+                                    return null;
+                                }
+                                return null;
+                            }
+                    );
+
+                    for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
+                        if ("addPrimaryClipChangedListener".equals(m.getName())) {
+                            Class<?>[] pTypes = m.getParameterTypes();
+                            Object[] invokeArgs = new Object[pTypes.length];
+                            invokeArgs[0] = listenerProxy;
+                            if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
+                            if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
+                            if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
+                            if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
+                            m.invoke(svc, invokeArgs);
+                            Log.i(TAG, "Registered IOnPrimaryClipChangedListener via Shizuku Shell!");
+                            break;
+                        }
+                    }
+
+                    if (!isStarted || hookGeneration.get() != gen || !Shizuku.pingBinder()) {
+                        Log.i(TAG, "Discarding stale Shizuku clipboard hook (died or stopped mid-hook)");
+                        return;
+                    }
+                    getPrimaryClipMethod = readMethod;
+                    shizukuClipboardService = svc;
+
+                    // Read current initial clip off the main looper
+                    scheduleClipboardCheck();
+                } catch (Throwable t) {
+                    resetPrivilegedHook();
+                    Log.e(TAG, "Failed hooking clipboard with Shizuku", t);
+                } finally {
+                    hooking.set(false);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            hooking.set(false);
+        }
     }
 
     public synchronized void stop() {
         if (!isStarted) return;
         isStarted = false;
+        resetPrivilegedHook();
         unregisterScreenshotObserver();
+        ioExecutor.shutdownNow();
         Log.i(TAG, "Clipboard monitor stopped");
     }
 
@@ -213,7 +311,11 @@ public class ClipboardMonitor {
     }
 
     private void scheduleClipboardCheck() {
-        ioExecutor.execute(this::checkAndReadClipboardViaShizuku);
+        if (!isStarted || ioExecutor.isShutdown()) return;
+        try {
+            ioExecutor.execute(() -> checkAndReadClipboardViaShizuku(false));
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 
     public boolean isAutoSyncScreenshotsEnabled() {
@@ -301,11 +403,11 @@ public class ClipboardMonitor {
         }
     }
 
-    private static final class StagedImage {
-        final File file;
-        final long sizeBytes;
-        final String sha256;
-        StagedImage(File file, long sizeBytes, String sha256) {
+    public static final class StagedImage {
+        public final File file;
+        public final long sizeBytes;
+        public final String sha256;
+        public StagedImage(File file, long sizeBytes, String sha256) {
             this.file = file;
             this.sizeBytes = sizeBytes;
             this.sha256 = sha256;
@@ -403,7 +505,7 @@ public class ClipboardMonitor {
                 continue;
             }
             recordSeenScreenshotId(cand.id);
-            if (staged.sha256.equalsIgnoreCase(lastPushedFromMacSha256) || staged.sha256.equalsIgnoreCase(lastScreenshotSha256)) {
+            if (ClipboardEchoGuard.get().isRecentSha(staged.sha256) || staged.sha256.equalsIgnoreCase(lastScreenshotSha256)) {
                 //noinspection ResultOfMethodCallIgnored
                 staged.file.delete();
                 continue;
@@ -466,22 +568,28 @@ public class ClipboardMonitor {
         return new String[]{"pictures/screenshots", "dcim/screenshots"};
     }
 
-    private volatile String lastPushedFromMac = null;
-    private volatile String lastPushedFromMacSha256 = null;
-
     public void setLastPushedFromMacSha256(String sha256) {
-        this.lastPushedFromMacSha256 = sha256;
+        ClipboardEchoGuard.get().markSha256(sha256);
     }
 
-    /** The `IClipboard` interface exposed by the Shizuku clipboard binder, if bound. */
-    private Class<?> clipboardInterface() {
-        if (shizukuClipboardService == null) return null;
-        for (Class<?> c : shizukuClipboardService.getClass().getInterfaces()) {
+    /** The `IClipboard` interface exposed by a Shizuku clipboard binder, if valid. */
+    private static Class<?> clipboardInterface(Object svc) {
+        if (svc == null) return null;
+        for (Class<?> c : svc.getClass().getInterfaces()) {
             if (c.getName().contains("IClipboard")) {
                 return c;
             }
         }
         return null;
+    }
+
+    private static boolean isShizukuPermitted() {
+        try {
+            return Shizuku.pingBinder()
+                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static java.lang.reflect.Method findMethod(Class<?> iface, String name) {
@@ -493,117 +601,121 @@ public class ClipboardMonitor {
         return null;
     }
 
-    private void checkAndReadClipboardViaShizuku() {
+    private boolean checkAndReadClipboardViaShizuku(boolean force) {
         long now = System.currentTimeMillis();
-        if (now - lastClipTime < DEBOUNCE_MS) {
-            return;
+        if (!force && now - lastClipTime < DEBOUNCE_MS) {
+            return true;
         }
         lastClipTime = now;
 
-        if (shizukuClipboardService == null || getPrimaryClipMethod == null) return;
+        Object svc = shizukuClipboardService;
+        java.lang.reflect.Method readMethod = getPrimaryClipMethod;
+        if (svc == null || readMethod == null) return false;
         try {
-            Class<?>[] pTypes = getPrimaryClipMethod.getParameterTypes();
+            Class<?>[] pTypes = readMethod.getParameterTypes();
             Object[] args = new Object[pTypes.length];
             args[0] = "com.android.shell";
             if (pTypes.length > 1) args[1] = null; // attributionTag
             if (pTypes.length > 2) args[2] = 0;    // userId
             if (pTypes.length > 3) args[3] = 0;    // deviceId
 
-            ClipData clip = (ClipData) getPrimaryClipMethod.invoke(shizukuClipboardService, args);
+            ClipData clip = (ClipData) readMethod.invoke(svc, args);
             if (clip == null || clip.getItemCount() == 0) {
                 Log.i(TAG, "Primary clip is null or empty");
-                return;
+                return true;
             }
-            if (clip != null && clip.getItemCount() > 0) {
-                android.content.ClipDescription desc = clip.getDescription();
-                ClipData.Item item = clip.getItemAt(0);
-                android.net.Uri uri = item != null ? item.getUri() : null;
-                Log.i(TAG, "Primary clip check: mimeCount=" + (desc != null ? desc.getMimeTypeCount() : 0)
-                        + (desc != null && desc.getMimeTypeCount() > 0 ? " firstMime=" + desc.getMimeType(0) : "")
-                        + " uri=" + uri + " hasText=" + (item != null && item.getText() != null));
+            android.content.ClipDescription desc = clip.getDescription();
+            ClipData.Item item = clip.getItemAt(0);
+            android.net.Uri uri = item != null ? item.getUri() : null;
+            Log.i(TAG, "Primary clip check: mimeCount=" + (desc != null ? desc.getMimeTypeCount() : 0)
+                    + (desc != null && desc.getMimeTypeCount() > 0 ? " firstMime=" + desc.getMimeType(0) : "")
+                    + " uri=" + uri + " hasText=" + (item != null && item.getText() != null));
 
-                boolean isImage = false;
-                String mimeType = "image/png";
-                if (desc != null && desc.hasMimeType("image/*")) {
-                    isImage = true;
-                    for (int i = 0; i < desc.getMimeTypeCount(); i++) {
-                        String m = desc.getMimeType(i);
-                        if (m != null && m.startsWith("image/")) {
-                            mimeType = m;
-                            break;
-                        }
-                    }
+            String mimeType = resolveImageMime(context, desc, uri);
+            if (mimeType != null && uri != null) {
+                if (!macConnected) {
+                    Log.d(TAG, "Clipboard image ignored (Mac disconnected)");
+                    return true;
                 }
-                if (!isImage && uri != null) {
-                    String scheme = uri.getScheme();
-                    if ("content".equalsIgnoreCase(scheme) || "file".equalsIgnoreCase(scheme)) {
-                        String type = null;
-                        try {
-                            type = context.getContentResolver().getType(uri);
-                        } catch (Exception ignored) {}
-                        if (type != null && type.startsWith("image/")) {
-                            isImage = true;
-                            mimeType = type;
-                        } else {
-                            String path = uri.getPath();
-                            if (path != null && (path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp"))) {
-                                isImage = true;
-                                mimeType = path.endsWith(".jpg") || path.endsWith(".jpeg") ? "image/jpeg" : "image/png";
-                            }
-                        }
-                    }
+                if (!syncClipboardImagesEnabled) {
+                    Log.i(TAG, "Clipboard image ignored (sync_clipboard_images is off)");
+                    return true;
                 }
+                StagedImage staged = streamUriToClipFile(uri, mimeType);
+                if (staged != null) {
+                    if (ClipboardEchoGuard.get().consumeShaEcho(staged.sha256)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        staged.file.delete();
+                        Log.i(TAG, "Skipping echo of image pushed from Mac (sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
+                        return true;
+                    }
+                    Log.i(TAG, "New image captured via Shizuku (" + staged.sizeBytes + " bytes, mime=" + mimeType +
+                            ", sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
+                    if (imageListener != null) {
+                        imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType, staged.sha256);
+                    }
+                    return true;
+                }
+            }
 
-                if (isImage && uri != null) {
-                    if (!macConnected) {
-                        Log.d(TAG, "Clipboard image ignored (Mac disconnected)");
-                        return;
-                    }
-                    if (!syncClipboardImagesEnabled) {
-                        Log.i(TAG, "Clipboard image ignored (sync_clipboard_images is off)");
-                        return;
-                    }
-                    StagedImage staged = streamUriToClipFile(uri, mimeType);
-                    if (staged != null) {
-                        String echo = lastPushedFromMacSha256;
-                        lastPushedFromMacSha256 = null;
-                        if (echo != null && echo.equalsIgnoreCase(staged.sha256)) {
-                            //noinspection ResultOfMethodCallIgnored
-                            staged.file.delete();
-                            Log.i(TAG, "Skipping echo of image pushed from Mac (sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
-                            return;
-                        }
-                        Log.i(TAG, "New image captured via Shizuku (" + staged.sizeBytes + " bytes, mime=" + mimeType +
-                                ", sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
-                        if (imageListener != null) {
-                            imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType, staged.sha256);
-                        }
-                        return;
-                    }
+            CharSequence text = item != null ? item.coerceToText(context) : null;
+            if (text != null && text.length() > 0) {
+                String str = text.toString();
+                // Only the change right after a Mac push can be that push's echo.
+                if (ClipboardEchoGuard.get().consumeTextEcho(str)) {
+                    Log.i(TAG, "Skipping echo of clip pushed from Mac");
+                    return true;
                 }
-
-                CharSequence text = item != null ? item.coerceToText(context) : null;
-                if (text != null && text.length() > 0) {
-                    String str = text.toString();
-                    // Only the change right after a Mac push can be that push's echo.
-                    String echo = lastPushedFromMac;
-                    lastPushedFromMac = null;
-                    if (echo != null && str.trim().equals(echo)) {
-                        Log.i(TAG, "Skipping echo of clip pushed from Mac");
-                        return;
-                    }
-                    if (history.push(str)) {
-                        Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
-                                (str.length() > 30 ? str.substring(0, 30) + "..." : str));
-                        if (listener != null) {
-                            listener.onClipboardChanged(history.getTop());
-                        }
+                if (history.push(str)) {
+                    Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
+                            (str.length() > 30 ? str.substring(0, 30) + "..." : str));
+                    if (!force && listener != null) {
+                        listener.onClipboardChanged(history.getTop());
                     }
                 }
             }
+            return true;
         } catch (Throwable t) {
+            if (isDeadBinder(t)) resetPrivilegedHook();
             Log.e(TAG, "Error reading clipboard via Shizuku", t);
+            return false;
         }
+    }
+
+    private static boolean isDeadBinder(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof android.os.DeadObjectException
+                    || cur instanceof android.os.RemoteException) {
+                return true;
+            }
+        }
+        try {
+            return !Shizuku.pingBinder();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Stages an image from an already-opened stream (while temporary URI grants
+     * were held) or falls back to reading {@code fallbackUri} via ContentResolver/Shizuku.
+     */
+    public StagedImage stageImageInput(InputStream openedStream, Uri fallbackUri, String mimeType) {
+        String effectiveMime = (mimeType != null && mimeType.startsWith("image/")) ? mimeType : "image/png";
+        if (openedStream != null) {
+            File destFile = ClipImageServer.newClipImageFile(context, "phone_clip_", effectiveMime);
+            try (InputStream is = openedStream) {
+                String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, -1, ClipImageServer.MAX_IMAGE_BYTES);
+                if (sha != null) {
+                    return new StagedImage(destFile, destFile.length(), sha);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Error streaming opened image input", t);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            destFile.delete();
+        }
+        return fallbackUri != null ? streamUriToClipFile(fallbackUri, effectiveMime) : null;
     }
 
     /** Streams an image URI directly to cache/clip_images without buffering full image in RAM. */
@@ -680,31 +792,10 @@ public class ClipboardMonitor {
         if (uri == null) return;
         final String effectiveMime = (mimeType != null) ? mimeType : "image/jpeg";
         ioExecutor.execute(() -> {
-            if (shizukuClipboardService == null) {
-                Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
-                return;
-            }
-            try {
-                if (cachedSetPrimaryClipMethod == null) {
-                    Class<?> iface = clipboardInterface();
-                    cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
-                }
-                if (cachedSetPrimaryClipMethod == null) return;
-
-                android.content.ClipDescription desc = new android.content.ClipDescription("Image", new String[]{effectiveMime});
-                ClipData clip = new ClipData(desc, new ClipData.Item(uri));
-
-                Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
-                Object[] invokeArgs = new Object[pTypes.length];
-                invokeArgs[0] = clip;
-                if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                if (pTypes.length > 2) invokeArgs[2] = null;
-                if (pTypes.length > 3) invokeArgs[3] = 0;
-                if (pTypes.length > 4) invokeArgs[4] = 0;
-                cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
+            android.content.ClipDescription desc = new android.content.ClipDescription("Image", new String[]{effectiveMime});
+            ClipData clip = new ClipData(desc, new ClipData.Item(uri));
+            if (invokeShizukuSetPrimaryClip(clip)) {
                 Log.i(TAG, "Phone clipboard successfully set with URI via Shizuku shell! (" + uri + ")");
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed setting URI clipboard via Shizuku", t);
             }
         });
     }
@@ -718,113 +809,143 @@ public class ClipboardMonitor {
             if (!file.getAbsolutePath().equals(dest.getAbsolutePath())) {
                 java.nio.file.Files.copy(file.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
-            setClipboardImage(dest, mimeType);
+            setClipboardImage(dest, mimeType, null);
         } catch (Throwable t) {
             Log.e(TAG, "Error copying file to clip_images", t);
             setClipboardUri(android.net.Uri.fromFile(file), mimeType);
         }
     }
 
-    public void setClipboardImage(java.io.File imageFile, String mimeType) {
+    /**
+     * Writes an image file to the phone clipboard via ClipFileProvider. Tries
+     * direct ClipboardManager first, then Shizuku, and runs {@code onUnavailable}
+     * when neither can apply it so the focus reader can take over.
+     */
+    public void setClipboardImage(java.io.File imageFile, String mimeType, Runnable onUnavailable) {
         if (imageFile == null || !imageFile.exists()) return;
         final String effectiveMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "image/png";
-        ioExecutor.execute(() -> {
-            android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
-            android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
-            ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
+        android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
+        android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
+        ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
+        // This app must own the clip: the clipboard service then hands the
+        // ClipFileProvider URI grant to the pasting app. A shell-owned clip
+        // leaves readers without a grant, so the image cannot be pasted.
+        applyClipWithFallback(
+                clip,
+                "image (" + contentUri + ")",
+                () -> context.grantUriPermission("com.android.shell", contentUri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                null,
+                onUnavailable);
+    }
 
-            // This app must own the clip: the clipboard service then hands the
-            // ClipFileProvider URI grant to the pasting app. A shell-owned clip
-            // leaves readers without a grant, so the image cannot be pasted.
+    /**
+     * Writes a Mac clip into the phone clipboard. Tries the app's own write
+     * first, then Shizuku, and calls {@code onUnavailable} when neither can
+     * apply it so the caller can fall back to the focus reader.
+     */
+    public void setClipboardText(String text, Runnable onUnavailable) {
+        if (text == null || text.trim().isEmpty()) return;
+        ClipData clip = ClipData.newPlainText("mac_ble_sync", text);
+        ClipboardEchoGuard.get().markText(text);
+        applyClipWithFallback(
+                clip,
+                text.length() + " chars",
+                null,
+                () -> ClipboardEchoGuard.get().clearTextIfMatches(text),
+                onUnavailable);
+    }
+
+    private void applyClipWithFallback(ClipData clip, String label, Runnable onBeforeShizuku,
+                                       Runnable onFailure, Runnable onUnavailable) {
+        ioExecutor.execute(() -> {
+            // A background write is refused unless WRITE_CLIPBOARD is allowed;
+            // when it lands the clip stays ours, so try it before Shizuku.
             if (clipboardManager != null) {
                 try {
                     clipboardManager.setPrimaryClip(clip);
-                    Log.i(TAG, "Phone clipboard set with image (" + contentUri + ")");
+                    Log.i(TAG, "Phone clipboard set directly (" + label + ")");
                     return;
                 } catch (Throwable t) {
-                    Log.w(TAG, "ClipboardManager image set failed, trying Shizuku", t);
+                    Log.d(TAG, "Direct clipboard write refused, trying Shizuku");
                 }
             }
-
-            if (shizukuClipboardService != null) {
+            if (onBeforeShizuku != null) {
                 try {
-                    context.grantUriPermission("com.android.shell", contentUri,
-                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    if (cachedSetPrimaryClipMethod == null) {
-                        Class<?> iface = clipboardInterface();
-                        cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
-                    }
-                    if (cachedSetPrimaryClipMethod != null) {
-                        Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
-                        Object[] invokeArgs = new Object[pTypes.length];
-                        invokeArgs[0] = clip;
-                        if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                        if (pTypes.length > 2) invokeArgs[2] = null;
-                        if (pTypes.length > 3) invokeArgs[3] = 0;
-                        if (pTypes.length > 4) invokeArgs[4] = 0;
-                        cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
-                        Log.i(TAG, "Phone clipboard set with image via Shizuku (" + contentUri + ")");
-                    }
+                    onBeforeShizuku.run();
                 } catch (Throwable t) {
-                    Log.e(TAG, "Failed setting image clipboard via Shizuku", t);
+                    Log.w(TAG, "Pre-Shizuku clipboard setup failed", t);
                 }
             }
+            if (invokeShizukuSetPrimaryClip(clip)) {
+                Log.i(TAG, "Phone clipboard set via Shizuku (" + label + ")");
+                return;
+            }
+            if (onFailure != null) onFailure.run();
+            if (onUnavailable != null) onUnavailable.run();
         });
     }
 
-    public void setClipboardText(String text) {
-        if (text == null || text.trim().isEmpty()) return;
-        lastPushedFromMac = text.trim();
-
-        ioExecutor.execute(() -> {
-            if (shizukuClipboardService == null) {
-                Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
-                return;
+    private boolean invokeShizukuSetPrimaryClip(ClipData clip) {
+        Object svc = shizukuClipboardService;
+        if (svc == null) {
+            Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
+            return false;
+        }
+        try {
+            if (cachedSetPrimaryClipMethod == null) {
+                Class<?> iface = clipboardInterface(svc);
+                cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
             }
-            try {
-                if (cachedSetPrimaryClipMethod == null) {
-                    Class<?> iface = clipboardInterface();
-                    cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
-                }
-
-                if (cachedSetPrimaryClipMethod == null) return;
-
-                ClipData clip = ClipData.newPlainText("mac_ble_sync", text);
-                Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
-                Object[] invokeArgs = new Object[pTypes.length];
-                invokeArgs[0] = clip;
-                if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
-                if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
-                if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
-                if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
-                cachedSetPrimaryClipMethod.invoke(shizukuClipboardService, invokeArgs);
-                Log.i(TAG, "Phone clipboard successfully set via Shizuku shell! (" + text.length() + " chars)");
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed setting clipboard via Shizuku", t);
-            }
-        });
+            if (cachedSetPrimaryClipMethod == null) return false;
+            Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
+            Object[] invokeArgs = new Object[pTypes.length];
+            invokeArgs[0] = clip;
+            if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
+            if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
+            if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
+            if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
+            cachedSetPrimaryClipMethod.invoke(svc, invokeArgs);
+            return true;
+        } catch (Throwable t) {
+            if (isDeadBinder(t)) resetPrivilegedHook();
+            Log.e(TAG, "Failed setting clipboard via Shizuku", t);
+            return false;
+        }
     }
 
     public void ensureAppOpsPermissionAsync() {
-        new Thread(() -> {
-            if (!Shizuku.pingBinder()) {
-                Log.w(TAG, "Shizuku not ready, cannot grant READ_CLIPBOARD appop yet");
-                return;
-            }
-            try {
-                IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
-                if (service == null) return;
+        if (!isStarted || ioExecutor.isShutdown()) return;
+        try {
+            ioExecutor.execute(() -> {
+                if (!isShizukuPermitted()) {
+                    Log.w(TAG, "Shizuku not ready, cannot grant READ_CLIPBOARD appop yet");
+                    return;
+                }
+                IRemoteProcess proc = null;
+                try {
+                    IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+                    if (service == null) return;
 
-                String pkg = context.getPackageName();
-                IRemoteProcess proc = service.newProcess(
-                        new String[]{"sh", "-c", "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow"},
-                        null, null
-                );
-                proc.waitFor();
-                Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
-            } catch (Throwable t) {
-                Log.w(TAG, "Failed to run appops command via Shizuku", t);
-            }
-        }).start();
+                    String pkg = context.getPackageName();
+                    proc = service.newProcess(
+                            new String[]{"sh", "-c", "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow"},
+                            null, null
+                    );
+                    if (!proc.waitForTimeout(5, TimeUnit.SECONDS.name())) {
+                        Log.w(TAG, "Shizuku appops command timed out");
+                        return;
+                    }
+                    Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to run appops command via Shizuku", t);
+                } finally {
+                    if (proc != null) {
+                        try { proc.destroy(); } catch (Throwable ignored) {}
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
     }
 }

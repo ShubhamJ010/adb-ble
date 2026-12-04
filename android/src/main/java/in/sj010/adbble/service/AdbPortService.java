@@ -4,8 +4,10 @@ import in.sj010.adbble.R;
 import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.ble.BleClipboardServer;
+import in.sj010.adbble.clipboard.ClipboardEchoGuard;
 import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.clipboard.ClipboardMonitor;
+import in.sj010.adbble.clipboard.ClipboardSyncActivity;
 import in.sj010.adbble.notify.AdbPortNotifications;
 import in.sj010.adbble.notify.HandoverNotifications;
 import in.sj010.adbble.notify.NotificationForwarder;
@@ -48,12 +50,16 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.Toast;
 
+import java.io.File;
+import java.io.InputStream;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
@@ -130,9 +136,52 @@ public class AdbPortService extends Service {
         }
     };
 
+    private static final class PendingRawImage {
+        final InputStream openedStream;
+        final Uri uri;
+        final String mimeType;
+        final boolean isShare;
+
+        PendingRawImage(InputStream openedStream, Uri uri, String mimeType, boolean isShare) {
+            this.openedStream = openedStream;
+            this.uri = uri;
+            this.mimeType = mimeType;
+            this.isShare = isShare;
+        }
+    }
+
+    private static final class PendingImage {
+        final File file;
+        final long sizeBytes;
+        final String mimeType;
+        final String sha256;
+
+        PendingImage(File file, long sizeBytes, String mimeType, String sha256) {
+            this.file = file;
+            this.sizeBytes = sizeBytes;
+            this.mimeType = mimeType;
+            this.sha256 = sha256;
+        }
+    }
+
+    private static volatile String sPendingOfflineClip = null;
+    private static final Object sPendingImageLock = new Object();
+    private static PendingRawImage sPendingImageRequest = null;
     private final ClipboardHistory clipboardHistory = new ClipboardHistory();
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
+    /** Explicit manual (tile/share) clip waiting for the Mac to come online. */
+    private volatile String pendingOfflineClip = null;
+    private volatile long offlineClipGuardUntilMs = 0L;
+    private final Object offlineImageLock = new Object();
+    private PendingImage pendingOfflineImage = null;
+    private final AtomicLong pullSeq = new AtomicLong();
+    private volatile long activePullId = 0L;
+    /** Answer for a parked CB01 read; null when no Tier 2 read is in flight. */
+    private volatile Runnable pendingPullAnswer;
+    /** One-line hint on the ongoing card when a pull had no read path. */
+    private volatile String clipSyncHint;
+    private volatile long lastClipHintAt = 0L;
     private ClipImageServer clipImageServer;
     private UsageTracker usageTracker;
     private L2capAssetServer l2capAssetServer;
@@ -140,30 +189,58 @@ public class AdbPortService extends Service {
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private final Shizuku.OnBinderReceivedListener shizukuBinderListener = () -> {
-        if (!this.isMacConnected) return;
-        Log.i(TAG, "Shizuku binder received -> refreshing ADB state");
-        refreshEndpointAsync(false);
+        Log.i(TAG, "Shizuku binder received");
+        runOnIo(() -> {
+            rehookClipboardMonitorIfNeeded();
+            if (telemetryMonitor != null) {
+                telemetryMonitor.refreshAccess();
+            }
+            if (!this.isMacConnected) return;
+            Log.i(TAG, "Shizuku binder received -> refreshing ADB state");
+            refreshEndpointAsync(false);
+        });
     };
     private final Shizuku.OnBinderDeadListener shizukuDeadListener = () -> {
-        if (!this.isMacConnected) return;
-        Log.i(TAG, "Shizuku binder dead -> refreshing ADB state");
-        refreshEndpointAsync(false);
+        Log.i(TAG, "Shizuku binder dead");
+        if (clipboardMonitor != null) {
+            clipboardMonitor.resetPrivilegedHook();
+        }
+        runOnIo(() -> {
+            if (telemetryMonitor != null) {
+                telemetryMonitor.refreshAccess();
+            }
+            if (!this.isMacConnected) return;
+            Log.i(TAG, "Shizuku binder dead -> refreshing ADB state");
+            refreshEndpointAsync(false);
+        });
     };
     private final Shizuku.OnRequestPermissionResultListener shizukuPermListener = (requestCode, grantResult) -> {
         if (requestCode != SHIZUKU_PERM_REQUEST_CODE) return;
         Log.i(TAG, "Shizuku permission result: grant=" + grantResult);
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            rehookClipboardMonitorIfNeeded();
+            if (clipboardMonitor != null) {
+                clipboardMonitor.ensureAppOpsPermissionAsync();
+            }
             if (adbPortNotifications != null) {
-                adbPortNotifications.clearPrompt();
+                handler.post(() -> adbPortNotifications.clearPrompt());
             }
             if (telemetryMonitor != null) {
-                ioExecutor.execute(telemetryMonitor::refreshAccess);
+                runOnIo(telemetryMonitor::refreshAccess);
             }
             refreshEndpointAsync(false, true);
         } else if (adbPortNotifications != null) {
-            adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM);
+            handler.post(() -> adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM));
         }
     };
+
+    private void runOnIo(Runnable task) {
+        if (ioExecutor.isShutdown()) return;
+        try {
+            ioExecutor.execute(task);
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+        }
+    }
     private volatile boolean notifForwardingRequested = false;
     private volatile String stagedMacHandoverClip = null;
     private volatile boolean stagedMacClipNotified = false;
@@ -251,7 +328,6 @@ public class AdbPortService extends Service {
         registerSettingsObserver();
         registerBluetoothReceiver();
         registerWifiMonitor();
-        registerShizukuListeners();
 
         // Start BLE Clipboard GATT Server and Monitor
         android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
@@ -261,15 +337,23 @@ public class AdbPortService extends Service {
             storedPairTokenBytes = hexToBytes(savedToken);
         }
         clipboardHistory.setMaxItems(prefs.getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
+        String bootOfflineClip = sPendingOfflineClip;
+        sPendingOfflineClip = null;
+        if (bootOfflineClip != null && !bootOfflineClip.isEmpty()) {
+            clipboardHistory.push(bootOfflineClip);
+            pendingOfflineClip = bootOfflineClip;
+        }
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
             if (text == null || text.trim().isEmpty()) return;
+            pendingOfflineClip = null;
+            offlineClipGuardUntilMs = 0L;
             stagedMacHandoverClip = text;
             stagedMacClipNotified = false;
             lastMacClipReceivedAt = System.currentTimeMillis();
             clipboardHistory.push(text);
             if (clipboardMonitor != null) {
-                clipboardMonitor.setClipboardText(text);
+                applyMacClipText(text);
             }
             Log.i(TAG, "Staged Mac handover clip (" + text.length() + " chars)");
             // A link shared while the Mac is live gets its rich notification right away.
@@ -304,6 +388,7 @@ public class AdbPortService extends Service {
                 if (clipboardMonitor != null) {
                     clipboardMonitor.setMacConnected(true);
                 }
+                rehookClipboardMonitorIfNeeded();
                 syncImageServerState();
                 refreshEndpointAsync(false, true);
                 // Mac awake & connected: clear any pending handover banners.
@@ -322,6 +407,7 @@ public class AdbPortService extends Service {
                 pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
+                offlineClipGuardUntilMs = 0L;
                 if (telemetryMonitor != null) {
                     telemetryMonitor.stop();
                 }
@@ -351,8 +437,18 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
-        bleClipboardServer.setImageSubscriptionListener(this::sendImageServerReady);
-        bleClipboardServer.setImagePushRequestedListener(this::sendImageServerReady);
+        bleClipboardServer.setResponseExecutor(ioExecutor);
+        bleClipboardServer.setFreshClipRequestListener(this::requestFreshClip);
+        bleClipboardServer.setFreshClipTimeoutListener(() -> {
+            activePullId = 0L;
+            pendingPullAnswer = null;
+        });
+        bleClipboardServer.setClipSubscriptionListener(device -> flushPendingOfflineClip());
+        bleClipboardServer.setImageSubscriptionListener(device -> runOnIo(() -> {
+            sendImageServerReady(device);
+            flushPendingOfflineImage();
+        }));
+        bleClipboardServer.setImagePushRequestedListener(device -> runOnIo(() -> sendImageServerReady(device)));
         bleClipboardServer.setScreenshotSyncToggleListener(enabled -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
@@ -363,6 +459,9 @@ public class AdbPortService extends Service {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setSyncClipboardImages(enabled);
                 syncImageServerState();
+                if (enabled) {
+                    runOnIo(this::flushPendingOfflineImage);
+                }
             }
         });
         usageTracker = new UsageTracker(this);
@@ -395,31 +494,35 @@ public class AdbPortService extends Service {
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
-                clipboardMonitor.setClipboardImage(imageFile, mimeType);
+                clipboardMonitor.setClipboardImage(imageFile, mimeType,
+                        () -> openImageWriteReader(imageFile, mimeType));
             }
             postImageNotification(imageFile, mimeType);
         });
 
         clipboardMonitor = new ClipboardMonitor(this, clipboardHistory);
         clipboardMonitor.setListener(item -> {
+            // A fresh Shizuku copy supersedes any earlier offline manual queue.
+            pendingOfflineClip = null;
+            offlineClipGuardUntilMs = 0L;
             if (bleClipboardServer != null) {
                 bleClipboardServer.notifyNewClip(item);
             }
         });
-        clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) -> {
-            if (isMacConnected && clipImageServer != null && bleClipboardServer != null) {
-                int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
-                int psm = l2capAssetServer != null
-                        ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
-                        : 0;
-                clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
-                byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
-                bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
-            }
-        });
+        clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) ->
+                sendImageToMac(imageFile, sizeBytes, mimeType, sha256));
         clipboardMonitor.setMacConnected(isMacConnected);
         clipboardMonitor.start();
+        registerShizukuListeners();
         syncImageServerState();
+        PendingRawImage bootImage;
+        synchronized (sPendingImageLock) {
+            bootImage = sPendingImageRequest;
+            sPendingImageRequest = null;
+        }
+        if (bootImage != null) {
+            processManualImage(bootImage.openedStream, bootImage.uri, bootImage.mimeType, bootImage.isShare);
+        }
 
     }
 
@@ -530,6 +633,10 @@ public class AdbPortService extends Service {
             statusText += " · " + warning;
             priority = Notification.PRIORITY_LOW;
         }
+        if (isMacConnected && clipSyncHint != null) {
+            statusText += " · " + clipSyncHint;
+            priority = Notification.PRIORITY_LOW;
+        }
 
         Intent infoIntent = new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -613,6 +720,13 @@ public class AdbPortService extends Service {
             connectivityManager.registerNetworkCallback(req, wifiCallback);
         } catch (Throwable t) {
             Log.w(TAG, "Failed registering Wi-Fi network callback", t);
+        }
+    }
+
+    /** Shizuku may appear or be granted after the clipboard monitor started. */
+    private void rehookClipboardMonitorIfNeeded() {
+        if (clipboardMonitor != null && !clipboardMonitor.isPrivilegedReadReady()) {
+            clipboardMonitor.hookPrivileged();
         }
     }
 
@@ -865,10 +979,17 @@ public class AdbPortService extends Service {
         }
     }
 
-    /** Reposts the ongoing status notification; the one place that refreshes it. */
+    /** Reposts the ongoing status notification on the main looper. */
     private void refreshSilentNotification() {
-        if (notificationManager != null) {
+        if (notificationManager == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             notificationManager.notify(NOTIF_ID, buildSilentNotification());
+        } else {
+            handler.post(() -> {
+                if (notificationManager != null) {
+                    notificationManager.notify(NOTIF_ID, buildSilentNotification());
+                }
+            });
         }
     }
 
@@ -911,6 +1032,325 @@ public class AdbPortService extends Service {
 
     public ClipboardMonitor getClipboardMonitor() {
         return clipboardMonitor;
+    }
+
+    /**
+     * Tier routing for a Mac pull (a CB01 read), invoked off the BLE binder
+     * thread. Tier 1 synchronously refreshes Shizuku; if unhooked or its binder
+     * just died, Tier 2 parks the read for the focus reader.
+     */
+    private void requestFreshClip(Runnable onCacheRefreshed) {
+        String pending = pendingOfflineClip;
+        if (pending != null) {
+            pendingOfflineClip = null;
+            offlineClipGuardUntilMs = 0L;
+            clipboardHistory.push(pending);
+            onCacheRefreshed.run();
+            return;
+        }
+        long guardUntil = offlineClipGuardUntilMs;
+        if (guardUntil > 0L) {
+            if (SystemClock.elapsedRealtime() <= guardUntil) {
+                onCacheRefreshed.run();
+                return;
+            }
+            offlineClipGuardUntilMs = 0L;
+        }
+        if (clipboardMonitor != null && clipboardMonitor.refreshNowSync()) {
+            onCacheRefreshed.run();
+            return;
+        }
+        long pullId = pullSeq.incrementAndGet();
+        activePullId = pullId;
+        pendingPullAnswer = onCacheRefreshed;
+        if (!launchClipPull(pullId)) {
+            if (activePullId == pullId) {
+                activePullId = 0L;
+                pendingPullAnswer = null;
+            }
+            onCacheRefreshed.run();
+        }
+    }
+
+    /** Re-launches a clipboard activity intent if it arrived while a singleInstance was finishing. */
+    public static void relaunchClipSyncActivity(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        Intent retry = new Intent(intent)
+                .setClass(context, ClipboardSyncActivity.class)
+                .putExtra(ClipboardSyncActivity.EXTRA_RELAUNCHED, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        AdbPortService service = sInstance;
+        if (service != null) {
+            service.handler.postDelayed(() -> {
+                try {
+                    service.startActivity(retry);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed relaunching clipboard activity", t);
+                }
+            }, 50L);
+        } else {
+            try {
+                context.startActivity(retry);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Queues a manual (tile/share) clip while offline, starting the service if needed. */
+    public static void queueOfflineClip(Context context, String text) {
+        String clean = text != null ? text.trim() : "";
+        if (clean.isEmpty()) return;
+        AdbPortService service = sInstance;
+        if (service != null) {
+            service.queueOfflineClip(clean);
+            return;
+        }
+        sPendingOfflineClip = clean;
+        Intent intent = new Intent(context, AdbPortService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    /** Records an offline manual clip as history top so the Mac receives it on reconnect. */
+    public void queueOfflineClip(String text) {
+        String clean = text != null ? text.trim() : "";
+        if (clean.isEmpty()) return;
+        if (isMacConnected) {
+            pushClipToMac(clean);
+            return;
+        }
+        clipboardHistory.push(clean);
+        pendingOfflineClip = clean;
+        offlineClipGuardUntilMs = 0L;
+        clearManualClipSyncHint();
+        Log.i(TAG, "Queued offline clip for Mac (" + clean.length() + " chars)");
+    }
+
+    private void flushPendingOfflineClip() {
+        String pending = pendingOfflineClip;
+        if (pending == null || !isMacConnected || bleClipboardServer == null) return;
+        if (!bleClipboardServer.hasClipSubscribers()) return;
+        pendingOfflineClip = null;
+        // Briefly guard reconnect CB01 pulls so Tier 2 does not replace a
+        // Share/Tile clip with whatever happens to sit on the system clipboard.
+        offlineClipGuardUntilMs = SystemClock.elapsedRealtime() + 2_500L;
+        clipboardHistory.push(pending);
+        bleClipboardServer.notifyNewClip(clipboardHistory.getTop());
+        Log.i(TAG, "Delivered queued offline clip on Mac subscribe (" + pending.length() + " chars)");
+    }
+
+    /** Pushes or queues a manual (tile/share) image, starting the service if needed. */
+    public static void pushManualImage(Context context, InputStream openedStream, Uri uri,
+                                       String mimeType, boolean isShare) {
+        if (openedStream == null && uri == null) return;
+        AdbPortService service = sInstance;
+        if (service != null) {
+            service.processManualImage(openedStream, uri, mimeType, isShare);
+            return;
+        }
+        synchronized (sPendingImageLock) {
+            if (sPendingImageRequest != null) {
+                closeQuietly(sPendingImageRequest.openedStream);
+            }
+            sPendingImageRequest = new PendingRawImage(openedStream, uri, mimeType, isShare);
+        }
+        Intent intent = new Intent(context, AdbPortService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    private void processManualImage(InputStream openedStream, Uri uri, String mimeType, boolean isShare) {
+        try {
+            ioExecutor.execute(() -> {
+                if (clipboardMonitor == null) {
+                    closeQuietly(openedStream);
+                    return;
+                }
+                String effectiveMime = (mimeType != null && mimeType.startsWith("image/")) ? mimeType : "image/png";
+                ClipboardMonitor.StagedImage staged = clipboardMonitor.stageImageInput(openedStream, uri, effectiveMime);
+                if (staged == null) {
+                    showToast("Could not read image");
+                    return;
+                }
+                if (!isShare && ClipboardEchoGuard.get().consumeShaEcho(staged.sha256)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    staged.file.delete();
+                    return;
+                }
+                if (isMacConnected) {
+                    if (!clipboardMonitor.isSyncClipboardImagesEnabled()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        staged.file.delete();
+                        showToast("Enable image sync on Mac");
+                        return;
+                    }
+                    sendImageToMac(staged.file, staged.sizeBytes, effectiveMime, staged.sha256);
+                    if (isShare) {
+                        showToast("Sent to Mac");
+                    }
+                    return;
+                }
+                synchronized (offlineImageLock) {
+                    if (pendingOfflineImage != null && pendingOfflineImage.file != null
+                            && !pendingOfflineImage.file.getAbsolutePath().equals(staged.file.getAbsolutePath())) {
+                        //noinspection ResultOfMethodCallIgnored
+                        pendingOfflineImage.file.delete();
+                    }
+                    pendingOfflineImage = new PendingImage(staged.file, staged.sizeBytes, effectiveMime, staged.sha256);
+                }
+                showToast("Saved for Mac");
+                Log.i(TAG, "Queued offline image for Mac (" + staged.sizeBytes + " bytes)");
+            });
+        } catch (Throwable t) {
+            closeQuietly(openedStream);
+        }
+    }
+
+    private void flushPendingOfflineImage() {
+        PendingImage pending;
+        synchronized (offlineImageLock) {
+            pending = pendingOfflineImage;
+            if (pending == null || !isMacConnected || bleClipboardServer == null) return;
+            if (!bleClipboardServer.hasImageSubscribers()) return;
+            if (clipboardMonitor != null && !clipboardMonitor.isSyncClipboardImagesEnabled()) return;
+            pendingOfflineImage = null;
+        }
+        if (pending.file == null || !pending.file.exists()) return;
+        sendImageToMac(pending.file, pending.sizeBytes, pending.mimeType, pending.sha256);
+        Log.i(TAG, "Delivered queued offline image on Mac subscribe (" + pending.sizeBytes + " bytes)");
+    }
+
+    private void sendImageToMac(File imageFile, long sizeBytes, String mimeType, String sha256) {
+        if (!isMacConnected || clipImageServer == null || bleClipboardServer == null) return;
+        int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+        int psm = l2capAssetServer != null
+                ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
+                : 0;
+        clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
+        byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
+        bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
+    }
+
+    private void showToast(String message) {
+        handler.post(() -> {
+            try {
+                Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static void closeQuietly(InputStream is) {
+        if (is == null) return;
+        try {
+            is.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Mac -> phone: the clip the Mac wrote. Shizuku applies it as shell; with
+     * Shizuku down the focus reader writes it while it holds the window.
+     */
+    private void applyMacClipText(String text) {
+        clipboardMonitor.setClipboardText(text, () -> openClipWriteReader(text));
+    }
+
+    private void openClipWriteReader(String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        Intent intent = new Intent(this, ClipboardSyncActivity.class)
+                .putExtra(ClipboardSyncActivity.EXTRA_SOURCE, ClipboardSyncActivity.SOURCE_PUSH)
+                .putExtra(ClipboardSyncActivity.EXTRA_PUSH_TEXT, text);
+        if (startClipSyncActivity(intent, "Mac clip not applied")) {
+            Log.i(TAG, "Mac clip handed to the focus reader");
+        }
+    }
+
+    private void openImageWriteReader(File imageFile, String mimeType) {
+        if (imageFile == null || !imageFile.exists()) return;
+        Intent intent = new Intent(this, ClipboardSyncActivity.class)
+                .putExtra(ClipboardSyncActivity.EXTRA_SOURCE, ClipboardSyncActivity.SOURCE_PUSH_IMAGE)
+                .putExtra(ClipboardSyncActivity.EXTRA_PUSH_IMAGE_NAME, imageFile.getName())
+                .putExtra(ClipboardSyncActivity.EXTRA_PUSH_IMAGE_MIME, mimeType);
+        if (startClipSyncActivity(intent, "Mac image clip not applied")) {
+            Log.i(TAG, "Mac image handed to the focus reader");
+        }
+    }
+
+    private boolean launchClipPull(long pullId) {
+        Intent intent = new Intent(this, ClipboardSyncActivity.class)
+                .putExtra(ClipboardSyncActivity.EXTRA_SOURCE, ClipboardSyncActivity.SOURCE_MAC_PULL)
+                .putExtra(ClipboardSyncActivity.EXTRA_PULL_ID, pullId);
+        return startClipSyncActivity(intent, "Clipboard pull skipped");
+    }
+
+    private boolean startClipSyncActivity(Intent intent, String failReason) {
+        if (!Settings.canDrawOverlays(this)) {
+            Log.i(TAG, failReason + ": no Shizuku and no overlay permission");
+            noteManualClipSyncHint();
+            return false;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        try {
+            startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed launching clipboard activity", t);
+            return false;
+        }
+    }
+
+    /** Called by the reader once it holds the clip, or with null when it failed. */
+    public void completeFreshClip(long pullId, String text) {
+        if (text != null) recordClipInHistory(text);
+        if (pullId != activePullId) return;
+        activePullId = 0L;
+        Runnable answer = pendingPullAnswer;
+        pendingPullAnswer = null;
+        if (answer != null) {
+            try {
+                ioExecutor.execute(answer);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Manual door (tile or share sheet): push this text over the existing CB01 notify. */
+    public boolean pushClipToMac(String text) {
+        if (!isMacConnected) return false;
+        if (!recordClipInHistory(text)) return false;
+        if (bleClipboardServer == null || !bleClipboardServer.hasClipSubscribers()) return false;
+        pendingOfflineClip = null;
+        offlineClipGuardUntilMs = 0L;
+        bleClipboardServer.notifyNewClip(clipboardHistory.getTop());
+        return true;
+    }
+
+    private boolean recordClipInHistory(String text) {
+        String clean = text != null ? text.trim() : "";
+        if (clean.isEmpty()) return false;
+        clipboardHistory.push(clean);
+        clearManualClipSyncHint();
+        return true;
+    }
+
+    /** At most one hint per 10 minutes, on the card that is already showing. */
+    private void noteManualClipSyncHint() {
+        long now = System.currentTimeMillis();
+        if (now - lastClipHintAt < 10 * 60 * 1000L) return;
+        lastClipHintAt = now;
+        clipSyncHint = "sync needs Shizuku or overlay";
+        refreshSilentNotification();
+    }
+
+    private void clearManualClipSyncHint() {
+        if (clipSyncHint == null) return;
+        clipSyncHint = null;
+        refreshSilentNotification();
     }
 
     public UsageTracker getUsageTracker() {
@@ -1079,6 +1519,7 @@ public class AdbPortService extends Service {
                         String pkg = getPackageName();
                         String comp = pkg + "/" + NotificationForwarder.class.getName();
                         String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
+                                + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
                                 + "cmd notification allow_listener " + comp + "; "
                                 + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
                                 + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
@@ -1099,6 +1540,11 @@ public class AdbPortService extends Service {
                     try { startActivity(i); } catch (Exception ignored) {}
                 } else if (!usageTracker.hasUsagePermission()) {
                     Intent i = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { startActivity(i); } catch (Exception ignored) {}
+                } else if (!Settings.canDrawOverlays(this)) {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName()));
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     try { startActivity(i); } catch (Exception ignored) {}
                 }
@@ -1263,6 +1709,7 @@ public class AdbPortService extends Service {
                 pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
+                offlineClipGuardUntilMs = 0L;
                 NotificationForwarder nf = NotificationForwarder.getInstance();
                 if (nf != null) {
                     nf.setForwardingEnabled(false);
@@ -1301,8 +1748,8 @@ public class AdbPortService extends Service {
         final String pkg = context.getPackageName();
         final String serviceClass = AdbPortService.class.getName();
 
-        if (Shizuku.pingBinder()) {
-            try {
+        try {
+            if (Shizuku.pingBinder()) {
                 IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
                 if (service != null) {
                     String cmd = "nohup sh -c 'sleep 1; am force-stop " + pkg +
@@ -1314,18 +1761,19 @@ public class AdbPortService extends Service {
                     System.exit(0);
                     return;
                 }
-            } catch (Throwable t) {
-                Log.w(TAG, "Shizuku restart launch failed", t);
             }
+        } catch (Throwable t) {
+            Log.w(TAG, "Shizuku restart launch failed", t);
         }
 
         // Fallback without Shizuku: AlarmManager + killProcess
         try {
             Intent restartIntent = new Intent(context, AdbPortService.class);
-            PendingIntent pi = PendingIntent.getService(
-                    context, 999, restartIntent,
-                    PendingIntent.FLAG_CANCEL_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
-            );
+            int flags = PendingIntent.FLAG_CANCEL_CURRENT
+                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? PendingIntent.getForegroundService(context, 999, restartIntent, flags)
+                    : PendingIntent.getService(context, 999, restartIntent, flags);
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (am != null) {
                 am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1000, pi);
@@ -1381,6 +1829,19 @@ public class AdbPortService extends Service {
         }
         if (bleServer != null) {
             bleServer.stopAll();
+        }
+        synchronized (sPendingImageLock) {
+            if (sPendingImageRequest != null) {
+                closeQuietly(sPendingImageRequest.openedStream);
+                sPendingImageRequest = null;
+            }
+        }
+        synchronized (offlineImageLock) {
+            if (pendingOfflineImage != null && pendingOfflineImage.file != null) {
+                //noinspection ResultOfMethodCallIgnored
+                pendingOfflineImage.file.delete();
+            }
+            pendingOfflineImage = null;
         }
         handoverExecutor.shutdownNow();
         ioExecutor.shutdownNow();

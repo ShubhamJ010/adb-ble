@@ -73,7 +73,7 @@ final class BleHandshake: NSObject {
     var onPhoneScreenState: ((Bool) -> Void)?
     var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
-    var onAdbState: ((AdbState) -> Void)?
+    var onAdbState: ((AdbState, String?) -> Void)?
 
     // MARK: - CoreBluetooth Objects
 
@@ -1287,7 +1287,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
-            onAdbState?(state)
+            onAdbState?(state, AdbState.wifiIp(controlPayload: data))
 
             switch state {
             case .active(let ep):

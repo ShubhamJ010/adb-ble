@@ -1,6 +1,7 @@
 package in.sj010.adbble.service;
 
 import in.sj010.adbble.R;
+import in.sj010.adbble.clipboard.ClipboardSyncActivity;
 
 import android.app.PendingIntent;
 import android.bluetooth.BluetoothAdapter;
@@ -82,21 +83,37 @@ public class AdbTileService extends TileService {
         }
 
         updateTileState();
-        Toast.makeText(this, statusText(service), Toast.LENGTH_SHORT).show();
+        // Connected sends right away; disconnected caches it in history for reconnect.
+        syncClipboardNow();
+    }
+
+    /** Opens the shared focus reader; the copy lands on the Mac in one tap. */
+    private void syncClipboardNow() {
+        Intent intent = new Intent(this, ClipboardSyncActivity.class)
+                .putExtra(ClipboardSyncActivity.EXTRA_SOURCE, ClipboardSyncActivity.SOURCE_TILE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        launchFromTile(intent, 201);
     }
 
     private void openBluetoothSettings() {
-        Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
-        btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        launchFromTile(btIntent, 0);
+    }
+
+    private void launchFromTile(Intent intent, int requestCode) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 PendingIntent pi = PendingIntent.getActivity(
-                        this, 0, btIntent, PendingIntent.FLAG_IMMUTABLE);
+                        this, requestCode, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 startActivityAndCollapse(pi);
             } else {
-                startActivityAndCollapse(btIntent);
+                startActivityAndCollapse(intent);
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed launching activity from tile", t);
+        }
     }
 
     private void updateTileState() {
@@ -113,7 +130,8 @@ public class AdbTileService extends TileService {
         }
 
         String status = statusText(service);
-        updateTile(service.isMacConnected() ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE,
+        boolean connected = service.isMacConnected();
+        updateTile(connected ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE,
                 linkLabel(service), status, service.isAdbConnected());
     }
 

@@ -149,11 +149,12 @@ A failed manual connect returns to `Fetch Port`. It does not silently refetch an
 Used when a task needs ADB and the user did not ask to keep it open. The only current task is installing the bundled Android app.
 
 1. Link over BLE if GATT is down.
-2. If ADB is connected and `adb get-state` says `device`, reuse it and keep it after the task.
+2. Reuse an existing ADB transport only when its IP matches the phone over BLE, its ADB-read hardware identity matches a phone saved during setup, and `adb get-state` says `device`.
+   The Mac reads this identity over ADB; no device identifier is sent over BLE.
 3. Otherwise open a fresh session:
    - CB04 `0x01`
    - `adb connect`
-   - On failure, ask once more and connect again
+   - On failure, ask once more and connect again (do not call `adb kill-server` if `CB04 0x01` failed before touching `adb`)
 4. Run the task.
 5. Close:
    - `adb disconnect`

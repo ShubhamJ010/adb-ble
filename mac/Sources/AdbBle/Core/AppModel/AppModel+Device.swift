@@ -106,31 +106,91 @@ extension AppModel {
         }
     }
 
+    private var phoneWifiIp: String? {
+        guard let ip = endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" else { return nil }
+        return ip
+    }
+
     func handleTrackedAdbDevices(_ endpoints: [Endpoint]) {
-        if let active = endpoints.first {
-            let changed = !isAdbConnected || endpoint != active
-            endpoint = active
-            isAdbConnected = true
-            isAdbConnecting = false
-            isAdbHeldForScreenOn = false
-            if changed {
-                ble.reportAdbConnectionState(true)
-                appendLog("adb active on \(active.address)")
-                setup.upgradeLegacyRecordIfNeeded(forSerial: active.address)
+        if let ip = phoneWifiIp, let active = endpoints.first(where: { $0.ip == ip }) {
+            guard !isAdbConnected || endpoint != active else { return }
+            Task { @MainActor [weak self] in
+                _ = await self?.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
         } else if isAdbConnected {
             isAdbConnected = false
-            endpoint = adbState.endpoint
+            endpoint = adbState.endpoint ?? phoneWifiIp.map { Endpoint(ip: $0, port: 0) }
             ble.reportAdbConnectionState(false)
             appendLog("adb disconnected")
-            // The transport went away on its own. Stop the monitor and daemon
-            // so no idle adb server is left holding memory.
+            // If this app started the adb daemon, stop it on transport drop so
+            // no idle adb server holds memory.
             stopAdbTracking()
-            Task { await adb.killServer() }
+            if hasStartedAdb {
+                hasStartedAdb = false
+                Task { await adb.killServer() }
+            }
         }
     }
 
-    func handleAdbState(_ state: AdbState) {
+    /// Adopts an existing Mac ADB connection whose IP matches the phone's
+    /// Bluetooth-reported Wi-Fi IP and monitors it with `track-devices`.
+    @MainActor
+    func adoptExternalAdbConnection(_ active: Endpoint) {
+        let changed = !isAdbConnected || endpoint != active
+        endpoint = active
+        isAdbConnected = true
+        isAdbConnecting = false
+        isAdbHeldForScreenOn = false
+        isAdbFetching = false
+        errorText = nil
+        ensureAdbTracking()
+        if changed {
+            lastSync = Date()
+            ble.reportAdbConnectionState(true)
+            appendLog("adb connected · \(active.address)")
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func syncExternalAdbConnection(startDaemonIfNeeded: Bool) async -> Bool {
+        guard let ip = phoneWifiIp else { return false }
+        let serverWasRunning = await adb.isServerRunning()
+        if !startDaemonIfNeeded && !serverWasRunning {
+            return false
+        }
+        let attached = await adb.listDevices()
+        let candidates = attached.filter { $0.isReady && Endpoint(address: $0.serial)?.ip == ip }
+        for device in candidates {
+            guard let identity = await adb.hardwareIdentifier(serial: device.serial) else {
+                errorText = "Could not verify the connected ADB device identity"
+                continue
+            }
+            guard setup.hasHardwareIdentity(identity) else {
+                errorText = "Connected ADB device doesn't match a phone saved in setup"
+                continue
+            }
+            guard let active = Endpoint(address: device.serial) else { continue }
+            adoptExternalAdbConnection(active)
+            return true
+        }
+        if startDaemonIfNeeded,
+           let nonReady = attached.first(where: { !$0.isReady && Endpoint(address: $0.serial)?.ip == ip }) {
+            appendLog("adb: \(nonReady.serial) (\(nonReady.state))")
+            if nonReady.needsApproval {
+                errorText = "Allow Wireless debugging on phone"
+            }
+        }
+        // Only tear down a cold daemon that this check itself started; never
+        // kill a user-owned adb server that was already running.
+        if !serverWasRunning && startDaemonIfNeeded && attached.isEmpty
+            && !isAdbConnected && !hasStartedAdb {
+            await adb.killServer()
+        }
+        return false
+    }
+
+    func handleAdbState(_ state: AdbState, wifiIp: String? = nil) {
         let wasRefreshing = isAdbRefreshing
         adbRefreshTimeoutWork?.cancel()
         adbRefreshTimeoutWork = nil
@@ -145,6 +205,7 @@ extension AppModel {
             if autoConnect && !isAdbConnected && !isAdbConnecting
                 && !isOnDemandAdbBusy && !isAdbAutoConnectBlocked {
                 adbConnect()
+                return
             }
         case .ready(let ip):
             if !isAdbConnected {
@@ -154,8 +215,16 @@ extension AppModel {
             if !isAdbConnected {
                 endpoint = nil
             }
+            return
         default:
-            break
+            if !isAdbConnected, let wifiIp, endpoint?.hasAdb != true {
+                endpoint = Endpoint(ip: wifiIp, port: 0)
+            }
+        }
+        if !isAdbConnected && !isAdbAutoConnectBlocked && phoneWifiIp != nil {
+            Task { @MainActor [weak self] in
+                _ = await self?.syncExternalAdbConnection(startDaemonIfNeeded: false)
+            }
         }
     }
 
@@ -239,7 +308,7 @@ extension AppModel {
         isAdbFetching = false
         errorText = nil
         let target = endpoint
-        appendLog("adb disconnect" + (target.map { " \($0.address)" } ?? ""))
+        appendLog("adb disconnect" + (target.map { $0.hasAdb ? " \($0.address)" : "" } ?? ""))
         Task { @MainActor in
             await closeAdbSession(target, waitForGattSeconds: 0, logPrefix: "adb")
         }
@@ -254,7 +323,7 @@ extension AppModel {
     ) async {
         blockAdbAutoConnect()
         stopAdbTracking()
-        if let target {
+        if let target, target.hasAdb {
             _ = try? await adb.disconnect(target)
         }
         await adb.killServer()
@@ -292,7 +361,18 @@ extension AppModel {
         }
         adbRefreshTimeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
-        ble.refreshAdbState()
+        if isGattConnected {
+            ble.refreshAdbState()
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let adopted = await self.syncExternalAdbConnection(startDaemonIfNeeded: true)
+            if adopted || !self.isGattConnected {
+                self.adbRefreshTimeoutWork?.cancel()
+                self.adbRefreshTimeoutWork = nil
+                self.isAdbRefreshing = false
+            }
+        }
     }
 
     /// Retries a screen-off-held ADB request once the phone screen wakes.

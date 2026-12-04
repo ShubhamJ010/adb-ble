@@ -213,6 +213,7 @@ public final class DeviceTelemetryMonitor {
         perms.put("media", Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || hasPermission(Manifest.permission.READ_MEDIA_IMAGES));
         perms.put("shizuku", shizukuGranted());
+        perms.put("overlay", Settings.canDrawOverlays(context));
         perms.put("listener", notificationListenerEnabled());
         perms.put("usage", usageAccessGranted());
         perms.put("battery", batteryUnrestricted());

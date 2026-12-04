@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Fixed header above the feed. Shows the live sync card when Smart Auto Sync
-/// is on, or the two large lean Pull / Push glass buttons when off.
+/// is on (plus a compact Pull button when Shizuku is unavailable on the phone),
+/// or the two large lean Pull / Push glass buttons when off.
 struct ClipStatusCard: View {
     let model: AppModel
 
@@ -11,6 +12,10 @@ struct ClipStatusCard: View {
 
     private var isHolding: Bool {
         model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
+    }
+
+    private var showManualPullInAutoSync: Bool {
+        model.phonePermissions["shizuku"] == false
     }
 
     private var tint: Color {
@@ -102,10 +107,24 @@ struct ClipStatusCard: View {
                     .foregroundStyle(isHolding ? Color.orange : tint)
                     .help(model.deviceName ?? "Phone")
             }
+
+            if showManualPullInAutoSync {
+                ClipCardIconButton(
+                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
+                    tint: .cyan,
+                    help: "Pull the newest phone clipboard to this Mac"
+                ) {
+                    model.pullClipboard()
+                }
+                .disabled(!model.bluetoothOK || model.isClipOperating)
+                .opacity(model.bluetoothOK && !model.isClipOperating ? 1 : 0.45)
+                .accessibilityLabel("Pull phone clipboard")
+            }
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: 52)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showManualPullInAutoSync)
         .background(
             Color.primary.opacity(0.04),
             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
