@@ -373,6 +373,24 @@ The setup wizard and on-demand phone updates run the matching grants and toggles
 | Clip | Pull, Push, Auto Sync, held-clip popover, image card with preview, save, copy, link cards, multiline history, pull to refresh over CB02 |
 | Settings | Phones (add, update, re-set up, forget), ADB (`Auto-connect ADB`, `Automatically update Android app`), Notification Forwarding, Apps & Sounds, Clipboard Sync, Launch at Login |
 
+## Running without Shizuku
+
+If Shizuku is disabled or stopped on the phone, core BLE features keep working while privileged shell actions degrade or stop:
+
+### Breaks without Shizuku
+
+- **Wireless ADB (`Fetch Port` / `Connect` / `Disconnect` / APK auto-update)**: `AdbWifi` cannot toggle `adb_wifi_enabled` or query the live wireless ADB port, and reports `SHIZUKU_STOPPED`.
+- **Automatic background Phone -> Mac clipboard**: Android 10+ blocks background `ClipboardManager` reads, so `ClipboardMonitor` loses its `IClipboard` listener and phone copies no longer auto-push live.
+- **Locked-screen clipboard pull/push**: Tier-2 fallback (`ClipboardSyncActivity` with `SYSTEM_ALERT_WINDOW`) requires window focus, so while locked, Mac pulls fall back to cached `ClipboardHistory` and Mac -> phone writes wait until unlock.
+- **Silent permission grant (`0x14`) & shell restart**: Permission grant falls back to opening Android Settings screens manually; service restart falls back to an `AlarmManager` relaunch.
+
+### Still works without Shizuku
+
+- **BLE link & notifications**: Phone notifications, native/in-app inline reply, mark read, dismiss, calls, and media controls.
+- **Screenshot auto-sync (Phone -> Mac)**: Uses `MediaStore` with `READ_MEDIA_IMAGES`.
+- **Unlocked clipboard (with Overlay / `SYSTEM_ALERT_WINDOW`)**: Mac pulls (`CB01`) and Mac -> phone text/image pushes via `ClipboardSyncActivity` brief focus.
+- **Manual Phone -> Mac clip/image**: Quick Settings Tile and Android Share Sheet (`ShareToMacActivity`), including offline queueing until reconnect.
+
 ## Docs
 
 - [spec/adb-integration.md](spec/adb-integration.md)
