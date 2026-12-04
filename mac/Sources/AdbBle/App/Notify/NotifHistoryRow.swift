@@ -319,8 +319,12 @@ private struct NotifCardSurface: View {
             }
 
             if isReplying {
-                NotifReplyBar(replyDraft: $replyDraft, onSendReply: onSendReply)
-                    .padding(.top, 3)
+                NotifReplyBar(
+                    replyDraft: $replyDraft,
+                    primaryColor: primaryColor,
+                    onSendReply: onSendReply
+                )
+                .padding(.top, 3)
             }
         }
         .padding(.horizontal, 12)
@@ -442,23 +446,16 @@ private struct NotifActionRow: View {
 
 private struct NotifReplyBar: View {
     @Binding var replyDraft: String
+    let primaryColor: Color
     let onSendReply: () -> Void
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             TextField("Type reply…", text: $replyDraft)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 10.5))
                 .onSubmit(onSendReply)
-            if #available(macOS 26.0, *) {
-                Button("Send", action: onSendReply)
-                    .buttonStyle(.glassProminent)
-                    .controlSize(.mini)
-            } else {
-                Button("Send", action: onSendReply)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.mini)
-            }
+            NotifActionPillButton(title: "Send", tint: primaryColor, action: onSendReply)
         }
     }
 }
