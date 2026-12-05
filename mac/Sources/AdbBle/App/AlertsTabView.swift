@@ -108,17 +108,6 @@ struct AlertsTabView: View {
                 Text("TOP \(model.topAppLimit) APPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
-                if let badge = alertsGateBadge {
-                    LiquidGlassCircleSymbolBadge(
-                        systemImage: badge.icon,
-                        tint: badge.tint,
-                        size: 20,
-                        symbolSize: 9,
-                        tintOpacity: 0.36,
-                        trigger: badge.icon
-                    )
-                    .help(badge.help)
-                }
                 Spacer()
                 Image(systemName: "arrow.down.circle")
                     .font(.system(size: 11, weight: .medium))
@@ -169,7 +158,7 @@ struct AlertsTabView: View {
 
     private var alertsGateBadge: (icon: String, tint: Color, help: String)? {
         if model.isPhoneScreenOn && model.isScreenGateEnabled {
-            return ("iphone.gen3", .orange, "Notifications paused while the phone screen is on")
+            return ("iphone.gen3", .orange, "Notifications are paused while the phone screen is ON.")
         }
         if model.isInQuietHours {
             return ("moon.zzz.fill", .indigo, "Quiet hours")
@@ -185,6 +174,17 @@ struct AlertsTabView: View {
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
+            if let badge = alertsGateBadge {
+                StatusHelpBadge(
+                    systemImage: badge.icon,
+                    tint: badge.tint,
+                    tooltip: badge.help,
+                    size: 20,
+                    symbolSize: 9,
+                    tintOpacity: 0.36,
+                    trigger: badge.icon
+                )
+            }
             if !model.notifHistory.isEmpty {
                 ClearAllIconButton {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {

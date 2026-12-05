@@ -14,7 +14,7 @@ extension MenuBarView {
     // MARK: - Device telemetry
 
     /// Big battery readout on the left, sound-profile symbols on the right,
-    /// then a code-styled notification count with the clear button beside it.
+    /// then a notification count with inbox and clear controls beside it.
     @ViewBuilder
     var telemetryCard: some View {
         if model.isGattConnected {
@@ -62,6 +62,14 @@ extension MenuBarView {
                 .padding(12)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
+                value: model.notificationCount > 0
+            )
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
+                value: notifApps.map(\.hash)
+            )
         } else {
             linkStateCard
         }
@@ -433,9 +441,13 @@ extension MenuBarView {
 
 
     private var notificationRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             notificationCountBox
-            clearNotificationsButton
+            notificationForwardingButton
+            if model.notificationCount > 0 {
+                clearNotificationsButton
+                    .liquidGlassMatchedTransition()
+            }
         }
     }
 
@@ -446,20 +458,14 @@ extension MenuBarView {
     /// Glass-styled notification counter with stacked marble app icons.
     var notificationCountBox: some View {
         let content = HStack(spacing: 7) {
-            Image(systemName: model.notificationCount > 0 ? "bell.badge.fill" : "bell")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(model.notificationCount > 0 ? Color.orange : Color.secondary)
-                .symbolReplaceTransition()
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.70),
-                    value: model.notificationCount > 0
-                )
-
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
                 .font(.system(size: 15, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.3), value: model.notificationCount)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
+                    value: model.notificationCount
+                )
                 .foregroundStyle(.primary)
 
             Text("NOTIFICATIONS")
@@ -491,12 +497,12 @@ extension MenuBarView {
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 36)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: notifApps.map(\.hash))
 
         return Group {
             if #available(macOS 26.0, *) {
                 content
                     .glassEffect(.regular, in: notificationPillShape)
+                    .glassEffectID("notifCount", in: notifRowGlass)
             } else {
                 content
                     .background(.ultraThinMaterial, in: notificationPillShape)
@@ -536,47 +542,72 @@ extension MenuBarView {
         notifOverflow > 0 ? 18 : 20
     }
 
+    /// Toggles the phone-side notification stream; CB06 unsubscribes when disabled.
+    var notificationForwardingButton: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80)) {
+                model.setNotifForwardEnabled(!model.isNotifForwardEnabled)
+            }
+        } label: {
+            Image(systemName: notificationForwardingBellSymbol)
+                .font(.system(size: 13, weight: .semibold))
+                .symbolReplaceTransition()
+                .symbolEffect(
+                    .bounce,
+                    value: reduceMotion || !model.isNotifForwardEnabled ? 0 : model.notificationCount
+                )
+                .foregroundStyle(notificationForwardingBellTint)
+                .frame(width: 32, height: 32)
+                .contentShape(notificationPillShape)
+                .liquidGlass(
+                    tint: .orange,
+                    tintOpacity: model.isNotifForwardEnabled
+                        ? (model.notificationCount > 0 ? 0.42 : 0.32)
+                        : 0.0,
+                    interactive: true,
+                    in: notificationPillShape
+                )
+                .liquidGlassID("notifBell", in: notifRowGlass)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80),
+                    value: model.isNotifForwardEnabled
+                )
+        }
+        .buttonStyle(.plain)
+        .help(model.isNotifForwardEnabled
+            ? "Pause notification forwarding on the phone"
+            : "Enable notification forwarding on the phone")
+        .accessibilityLabel(model.isNotifForwardEnabled
+            ? "Pause notification forwarding on the phone"
+            : "Enable notification forwarding on the phone")
+    }
 
-    /// Square glass clear button: dismisses every notification on the phone.
+    private var notificationForwardingBellSymbol: String {
+        guard model.isNotifForwardEnabled else { return "bell.slash.fill" }
+        return model.notificationCount > 0 ? "bell.badge.fill" : "bell.fill"
+    }
+
+    private var notificationForwardingBellTint: Color {
+        model.isNotifForwardEnabled ? .orange : .secondary
+    }
+
+
+    /// Red glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
-            let icon = Image(systemName: "bell.slash.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .symbolEffect(
-                    .pulse,
-                    options: .repeating,
-                    isActive: model.isClearingNotifications && !reduceMotion
-                )
-                .foregroundStyle(Color.orange)
-                .frame(width: 36, height: 36)
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .bold))
+                .symbolEffect(.bounce, value: reduceMotion ? false : model.isClearingNotifications)
+                .foregroundStyle(Color.red)
+                .frame(width: 32, height: 32)
                 .contentShape(notificationPillShape)
-
-            if #available(macOS 26.0, *) {
-                icon
-                    .glassEffect(
-                        .regular.tint(Color.orange.opacity(0.36)).interactive(),
-                        in: notificationPillShape
-                    )
-                    .animation(
-                        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.76),
-                        value: model.isClearingNotifications
-                    )
-            } else {
-                icon
-                    .background(.ultraThinMaterial, in: notificationPillShape)
-                    .background(Color.orange.opacity(0.10), in: notificationPillShape)
-                    .overlay(
-                        notificationPillShape.strokeBorder(
-                            LinearGradient(
-                                colors: [Color.orange.opacity(0.35), Color.orange.opacity(0.12)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
-            }
+                .liquidGlass(
+                    tint: .red,
+                    tintOpacity: 0.36,
+                    interactive: true,
+                    in: notificationPillShape
+                )
+                .liquidGlassID("notifClear", in: notifRowGlass)
         }
         .buttonStyle(.plain)
         .disabled(!model.isGattConnected || model.isClearingNotifications)

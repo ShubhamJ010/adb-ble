@@ -856,7 +856,7 @@ public class AdbPortService extends Service {
     private void requestShizukuPermissionFlow() {
         ioExecutor.execute(() -> {
             if (!Shizuku.pingBinder()) {
-                byte status = adbWifi.isShizukuInstalled()
+                byte status = adbWifi.hasRecognizedShizukuManager()
                         ? AdbWifi.STATUS_SHIZUKU_STOPPED
                         : AdbWifi.STATUS_NO_SHIZUKU_APP;
                 if (adbPortNotifications != null) {

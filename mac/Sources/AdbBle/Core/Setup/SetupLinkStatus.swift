@@ -7,6 +7,7 @@ struct SetupLinkStatus: Equatable {
     var gattConnected = false
     var reconnecting = false
     var adbReady = false
+    var shizukuReady: Bool? = nil
     var endpoint: Endpoint?
     var phoneName: String?
 

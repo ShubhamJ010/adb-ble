@@ -7,12 +7,15 @@ enum SetupConfig {
     static let releaseSignerSHA256 = "c5b3aa98be35599082ced340479c33920ef458ee811b3780d89f1f7beac5d835"
 
     static let package = "in.sj010.adbble"
+    /// Manager APKs recognized by setup and generated Android runtime checks.
+    /// Sui is module-based; detect it through the live Shizuku API instead.
+    static let shizukuManagerPackages = ["moe.shizuku.privileged.api"]
 
     /// versionCode of the APK bundled in this build. `scripts/mac-build.sh`
     /// refuses to bundle an APK whose versionCode differs, so the Mac can never
     /// offer an update to a build it does not actually ship.
-    static let bundledAppVersionCode = 51
-    static let bundledAppVersionName = "0.0.51"
+    static let bundledAppVersionCode = 53
+    static let bundledAppVersionName = "0.0.53"
     /// Build fingerprint stamped into Info.plist by `scripts/mac-build.sh`.
     static var bundledAppBuild: String? {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "AdbBleBundledApkBuild") as? String)?

@@ -240,6 +240,8 @@ final class SetupCoordinator {
     /// Whether the phone already has the app package installed. Detected over
     /// ADB on entering the install page so setup can finish without reinstalling.
     var isInstalled = false
+    /// Whether a supported Shizuku manager APK is present on the selected phone.
+    var hasShizukuManagerInstalled: Bool?
     private(set) var isCheckingInstall = false
     var skippingInstall = false
     /// Permissions `pm grant` refused, shown on the install page.
@@ -434,22 +436,31 @@ final class SetupCoordinator {
         guard canContinueFromConnect else { return }
         activity = .idle
         isInstalled = false
+        hasShizukuManagerInstalled = nil
         skippingInstall = false
         step = .install
         Task { await refreshInstalledState() }
     }
 
-    /// Reads the phone's package list so the page can say whether the app is
-    /// already there instead of always asking for an install.
+    /// Reads the phone's package list for both AdbBle and Shizuku indicators.
     @MainActor
     func refreshInstalledState() async {
         guard let device = attachedDevice else {
             isInstalled = false
+            hasShizukuManagerInstalled = nil
             return
         }
         guard !isCheckingInstall else { return }
         isCheckingInstall = true
         isInstalled = await adb.isPackageInstalled(SetupConfig.package, serial: device.serial)
+        var managerFound = false
+        for package in SetupConfig.shizukuManagerPackages {
+            if await adb.isPackageInstalled(package, serial: device.serial) {
+                managerFound = true
+                break
+            }
+        }
+        hasShizukuManagerInstalled = managerFound
         isCheckingInstall = false
     }
 
@@ -495,6 +506,7 @@ final class SetupCoordinator {
         needsReplace = false
         isInstalled = false
         isCheckingInstall = false
+        hasShizukuManagerInstalled = nil
         skippingInstall = false
         permissionFailures = []
         pairResult = .idle

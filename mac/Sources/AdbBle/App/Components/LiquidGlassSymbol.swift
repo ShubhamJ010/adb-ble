@@ -44,6 +44,26 @@ extension View {
                 .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
         }
     }
+
+    /// Attaches a `glassEffectID` on macOS 26+ for coordinated `GlassEffectContainer` transitions.
+    @ViewBuilder
+    func liquidGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
+    }
+
+    /// Uses native Liquid Glass matched-geometry morphing on macOS 26+ and a subtle scale-opacity fallback earlier.
+    @ViewBuilder
+    func liquidGlassMatchedTransition() -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffectTransition(.matchedGeometry)
+        } else {
+            self.transition(.scale(scale: 0.90, anchor: .leading).combined(with: .opacity))
+        }
+    }
 }
 
 /// Groups sibling Liquid Glass surfaces in a shared `GlassEffectContainer` on macOS 26+.

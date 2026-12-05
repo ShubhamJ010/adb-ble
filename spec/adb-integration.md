@@ -77,7 +77,7 @@ Status values:
 |-------|------|---------|
 | `0x01` | ACTIVE | Wireless debugging is on and a port is listening |
 | `0x02` | READY | Shizuku is usable, wireless debugging is off or has no port yet |
-| `0x03` | NO_SHIZUKU_APP | Shizuku is not installed |
+| `0x03` | NO_SHIZUKU_APP | No Shizuku-compatible service or recognized manager package detected |
 | `0x04` | SHIZUKU_STOPPED | Shizuku is installed but not running |
 | `0x05` | SHIZUKU_NO_PERM | Shizuku is running but AdbBle lacks permission |
 | `0x06` | NO_WIFI | No reachable Wi-Fi address |

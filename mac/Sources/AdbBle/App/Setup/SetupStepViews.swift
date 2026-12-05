@@ -35,6 +35,19 @@ struct SetupWelcomeStep: View {
                 tint: .accentColor
             )
 
+            HStack(spacing: 5) {
+                HelpTooltip(
+                    tooltip: ShizukuHelpContent.setup,
+                    title: "Shizuku setup",
+                    tint: .red
+                )
+                Text("Wireless ADB needs Shizuku or Sui running and allowed. BLE still works without it.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
             VStack(spacing: 7) {
                 SetupPrimaryButton(title: "Get started", action: onStart)
                 SetupSecondaryButton(title: "Not now", action: onSkip)
@@ -383,6 +396,11 @@ struct SetupInstallStep: View {
                         installedBadge
                     }
 
+                    SettingDivider()
+                    SettingRow(title: "Shizuku / Sui", subtitle: shizukuInstalledText) {
+                        shizukuInstalledBadge
+                    }
+
                     if setup.intent.usesBluetoothInConnect {
                         SettingDivider()
                         SettingRow(
@@ -469,6 +487,36 @@ struct SetupInstallStep: View {
     private var installedText: String {
         if setup.isCheckingInstall { return "Checking…" }
         return setup.isInstalled ? "Already installed" : "Not installed"
+    }
+
+    private var shizukuInstalledText: String {
+        if link.shizukuReady == true { return "Ready" }
+        if setup.isCheckingInstall { return "Checking…" }
+        guard let installed = setup.hasShizukuManagerInstalled else { return "Not checked" }
+        return installed ? "Installed" : "Not detected"
+    }
+
+    @ViewBuilder
+    private var shizukuInstalledBadge: some View {
+        if setup.isCheckingInstall {
+            ProgressView()
+                .controlSize(.mini)
+                .frame(width: 11, height: 11)
+        } else if link.shizukuReady == true || setup.hasShizukuManagerInstalled == true {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.green)
+        } else if setup.hasShizukuManagerInstalled == false {
+            HelpTooltip(
+                tooltip: "No supported Shizuku manager app or live Shizuku API was detected. Install and start Shizuku, or start Sui, then authorize AdbBle. Sui is module-based, so setup detects it only while its API is active.",
+                title: "Shizuku not detected",
+                tint: .red
+            )
+        } else {
+            Image(systemName: "circle.dashed")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder
@@ -680,6 +728,19 @@ struct SetupDoneStep: View {
             .multilineTextAlignment(.center)
 
             SetupLinkCard(link: link, showAdb: false)
+
+            if link.shizukuReady == false {
+                HStack(spacing: 5) {
+                    HelpTooltip(
+                        tooltip: ShizukuHelpContent.setup,
+                        title: "Shizuku setup",
+                        tint: .red
+                    )
+                    Text("Shizuku unavailable")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 7) {
                 doneRow("The menu bar shows the link and battery")

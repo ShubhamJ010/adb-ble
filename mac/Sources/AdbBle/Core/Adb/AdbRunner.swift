@@ -426,8 +426,11 @@ extension AdbRunning {
         commands.append(
             "appops set \(SetupConfig.package) SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || echo \"FAIL:Display over other apps\""
         )
+        let shizukuManagerChecks = SetupConfig.shizukuManagerPackages
+            .map { "pm list packages \($0) 2>/dev/null | grep -q \($0)" }
+            .joined(separator: " || ")
         commands.append(
-            "if pm list packages moe.shizuku.privileged.api 2>/dev/null | grep -q moe.shizuku.privileged.api; "
+            "if \(shizukuManagerChecks); "
             + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
             + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
         )
