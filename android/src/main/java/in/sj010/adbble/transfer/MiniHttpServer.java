@@ -11,7 +11,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -24,129 +23,34 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Small dependency-free HTTP/1.1 server for LAN transfer of clipboard images and
- * cached app assets. Routes are registered by method + path prefix, so one socket
- * can serve every feature instead of each feature opening its own listener.
+ * cached app assets. Routes live in the shared {@link TransferRoutes} table, so
+ * the LAN transport and the BLE L2CAP fallback answer the same paths.
  */
 public final class MiniHttpServer {
     private static final String TAG = "MiniHttpServer";
     private static final int MAX_HEADER_LINE_BYTES = 8 * 1024;
+    /** Idle/slow client guard: without it two stalled sockets pin every worker. */
+    private static final int CLIENT_READ_TIMEOUT_MS = 10_000;
 
-    public interface Handler {
-        void handle(Request request, Response response) throws Exception;
-    }
-
-    public static final class Request {
-        public final String method;
-        public final String path;
-        public final Map<String, String> headers;
-        public final InputStream body;
-        public final int contentLength;
-
-        Request(String method, String path, Map<String, String> headers,
-                InputStream body, int contentLength) {
-            this.method = method;
-            this.path = path;
-            this.headers = headers;
-            this.body = body;
-            this.contentLength = contentLength;
-        }
-
-        /** Decoded value of a query parameter, or null when absent. */
-        public String query(String name) {
-            int q = path.indexOf('?');
-            if (q < 0) return null;
-            for (String pair : path.substring(q + 1).split("&")) {
-                int eq = pair.indexOf('=');
-                if (eq <= 0) continue;
-                if (!name.equals(pair.substring(0, eq))) continue;
-                String raw = pair.substring(eq + 1);
-                try {
-                    return URLDecoder.decode(raw, StandardCharsets.UTF_8.name());
-                } catch (Exception e) {
-                    return raw;
-                }
-            }
-            return null;
-        }
-    }
-
-    /** Writes responses; every helper closes the connection afterwards. */
-    public static final class Response {
-        private final OutputStream out;
-
-        Response(OutputStream out) {
-            this.out = out;
-        }
-
-        public void send(int status, String reason, String mime, byte[] body) throws Exception {
-            Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("Content-Type", mime);
-            headers.put("Content-Length", String.valueOf(body != null ? body.length : 0));
-            writeHeaders(out, status, reason, headers);
-            if (body != null && body.length > 0) out.write(body);
-            out.flush();
-        }
-
-        public void sendText(int status, String reason, String text) throws Exception {
-            send(status, reason, "text/plain", text.getBytes(StandardCharsets.UTF_8));
-        }
-
-        public void sendJson(String json) throws Exception {
-            send(200, "OK", "application/json", json.getBytes(StandardCharsets.UTF_8));
-        }
-
-        /** Streams a known-length payload (e.g. an image) without buffering it. */
-        public void sendStream(String mime, long length, Map<String, String> extraHeaders,
-                               InputStream data) throws Exception {
-            Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("Content-Type", mime);
-            headers.put("Content-Length", String.valueOf(length));
-            if (extraHeaders != null) headers.putAll(extraHeaders);
-            writeHeaders(out, 200, "OK", headers);
-            byte[] buf = new byte[16384];
-            int read;
-            while ((read = data.read(buf)) != -1) {
-                out.write(buf, 0, read);
-            }
-            out.flush();
-        }
-    }
-
-    private static final class Route {
-        final String method;
-        final String pathPrefix;
-        final Handler handler;
-
-        Route(String method, String pathPrefix, Handler handler) {
-            this.method = method;
-            this.pathPrefix = pathPrefix;
-            this.handler = handler;
-        }
-    }
-
+    private final TransferRoutes routes;
     private final String tag;
     private final int threadCount;
-    private final List<Route> routes = new ArrayList<>();
 
     private final List<ServerSocket> sockets = new ArrayList<>();
     private final List<Thread> acceptThreads = new ArrayList<>();
     private ExecutorService pool;
     private int port = 0;
     private volatile boolean running = false;
-    /** When set, every request must carry {@link #authToken} (header or `t` query). */
+    /** When set, every request must carry {@link #authToken} in its header. */
     private volatile String authToken;
 
-    public MiniHttpServer(String tag, int threadCount) {
+    public MiniHttpServer(String tag, int threadCount, TransferRoutes routes) {
         this.tag = tag;
         this.threadCount = Math.max(1, threadCount);
+        this.routes = routes;
     }
 
-    /** Registers a handler for one method. Longer prefixes win over shorter ones. */
-    public synchronized void route(String method, String pathPrefix, Handler handler) {
-        routes.add(new Route(method, pathPrefix, handler));
-    }
-
-    /** Requires a matching `X-Phone-Token` header (or `t` query) on every request. */
+    /** Requires a matching `X-Phone-Token` header on every request. */
     public synchronized void requireToken(String token) {
         this.authToken = token;
     }
@@ -197,6 +101,7 @@ public final class MiniHttpServer {
         while (running && !listener.isClosed()) {
             try {
                 Socket client = listener.accept();
+                client.setSoTimeout(CLIENT_READ_TIMEOUT_MS);
                 ExecutorService executor = pool;
                 if (executor != null) executor.execute(() -> handleClient(client));
             } catch (Exception e) {
@@ -236,17 +141,19 @@ public final class MiniHttpServer {
                 }
             }
 
-            Request request = new Request(method, path, headers, in, contentLength);
-            Response response = new Response(out);
+            TransferRoutes.Request request =
+                    new TransferRoutes.Request(method, path, headers, in, contentLength);
+            HttpResponse response = new HttpResponse(out);
 
             String required = authToken;
-            if (required != null && !required.isEmpty() && !isAuthorized(required, request)) {
+            if (required != null && !required.isEmpty()
+                    && !HttpAuth.matches(required, headers.get(HttpAuth.HEADER))) {
                 Log.w(tag, "rejected unauthenticated " + method + " " + path);
                 response.sendText(401, "Unauthorized", "Unauthorized\n");
                 return;
             }
 
-            Handler handler = findRoute(method, path);
+            TransferRoutes.Handler handler = routes.find(method, path);
             if (handler == null) {
                 if ("GET".equalsIgnoreCase(method) || "POST".equalsIgnoreCase(method)) {
                     response.sendText(404, "Not Found", "Not Found\n");
@@ -259,24 +166,6 @@ public final class MiniHttpServer {
         } catch (Exception e) {
             Log.w(tag, "request failed: " + e.getMessage());
         }
-    }
-
-    private static boolean isAuthorized(String required, Request request) {
-        String provided = request.headers.get(HttpAuth.HEADER);
-        if (provided == null) provided = request.query(HttpAuth.QUERY);
-        return HttpAuth.matches(required, provided);
-    }
-
-    private Handler findRoute(String method, String path) {
-        Route best = null;
-        for (Route route : routes) {
-            if (!route.method.equalsIgnoreCase(method)) continue;
-            if (!path.startsWith(route.pathPrefix)) continue;
-            if (best == null || route.pathPrefix.length() > best.pathPrefix.length()) {
-                best = route;
-            }
-        }
-        return best != null ? best.handler : null;
     }
 
     private static void writeHeaders(OutputStream out, int status, String reason,
@@ -331,5 +220,41 @@ public final class MiniHttpServer {
 
     public synchronized boolean isRunning() {
         return running && !sockets.isEmpty() && !sockets.get(0).isClosed();
+    }
+
+    private final class HttpResponse implements TransferRoutes.Response {
+        private final OutputStream out;
+
+        HttpResponse(OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void send(int status, String reason, String mime, byte[] body) throws Exception {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", mime);
+            headers.put("Content-Length", String.valueOf(body != null ? body.length : 0));
+            writeHeaders(out, status, reason, headers);
+            if (body != null && body.length > 0) out.write(body);
+            out.flush();
+        }
+
+        public void sendText(int status, String reason, String text) throws Exception {
+            send(status, reason, "text/plain", text.getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public void sendStream(String mime, long length, InputStream data) throws Exception {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Content-Type", mime);
+            headers.put("Content-Length", String.valueOf(length));
+            writeHeaders(out, 200, "OK", headers);
+            byte[] buf = new byte[16384];
+            int read;
+            while ((read = data.read(buf)) != -1) {
+                out.write(buf, 0, read);
+            }
+            out.flush();
+        }
     }
 }

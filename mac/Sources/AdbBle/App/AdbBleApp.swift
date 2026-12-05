@@ -252,9 +252,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover?.performClose(nil)
             return
         }
-        let controller = callPill ?? CallPillPanelController { [weak self] in
-            self?.statusItem?.button?.window?.frame
-        }
+        let controller = callPill ?? CallPillPanelController(
+            anchor: { [weak self] in
+                self?.statusItem?.button?.window?.frame
+            },
+            onSwipe: { [weak self] in
+                self?.dismissCallPill()
+            }
+        )
         callPill = controller
         controller.show(
             call: call,
@@ -388,12 +393,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
-        // During a call the menu bar item surfaces the pill itself; there is no
-        // popover background behind it.
-        if let call = model.activeCall, call.state != "ended" {
-            refreshCallPill()
-            return
-        }
         if let popover = self.popover, popover.isShown {
             closePopover()
             return
@@ -401,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if Date().timeIntervalSince(lastCloseTime) < 0.2 {
             return
         }
+        // Opens the app and dismisses the floating call pill (showPopover does).
         showPopover()
     }
 

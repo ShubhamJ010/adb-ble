@@ -583,7 +583,7 @@ final class AppModel {
         ble.onImagePushPortReady = { [weak self] port, psm in
             guard let self else { return }
             if port > 0 { self.phoneHttpPort = port }
-            if psm > 0 { self.phoneL2capPsm = psm }
+            self.phoneL2capPsm = psm
         }
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)

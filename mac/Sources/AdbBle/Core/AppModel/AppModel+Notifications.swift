@@ -252,11 +252,12 @@ extension AppModel {
         ])
     }
 
+    /// Reads the live PSM on each call, so a restarted phone listen socket is
+    /// picked up instead of pinning a dead channel captured at subscription time.
     func makeL2capFetcher() -> ((String) async -> Data?)? {
-        guard phoneL2capPsm > 0 else { return nil }
-        let psm = UInt16(phoneL2capPsm)
         return { [weak self] path in
-            await self?.ble.fetchViaL2cap(psm: psm, path: path)
+            guard let self, let psm = await self.ble.ensureL2capPsm() else { return nil }
+            return await self.ble.fetchViaL2cap(psm: psm, path: path)
         }
     }
 

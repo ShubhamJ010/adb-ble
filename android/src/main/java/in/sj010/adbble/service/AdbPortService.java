@@ -16,6 +16,7 @@ import in.sj010.adbble.transfer.AssetStore;
 import in.sj010.adbble.transfer.ClipImageServer;
 import in.sj010.adbble.transfer.HttpAuth;
 import in.sj010.adbble.transfer.L2capAssetServer;
+import in.sj010.adbble.transfer.TransferRoutes;
 import in.sj010.adbble.usage.UsageTracker;
 
 import android.app.AlarmManager;
@@ -126,7 +127,7 @@ public class AdbPortService extends Service {
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
-            syncL2capServerState();
+            syncImageServerState();
             if (bleServer != null && !isMacConnected) {
                 bleServer.startPassiveBeacon();
             }
@@ -183,6 +184,7 @@ public class AdbPortService extends Service {
     private volatile String clipSyncHint;
     private volatile long lastClipHintAt = 0L;
     private ClipImageServer clipImageServer;
+    private final TransferRoutes transferRoutes = new TransferRoutes();
     private UsageTracker usageTracker;
     private L2capAssetServer l2capAssetServer;
     private DeviceTelemetryMonitor telemetryMonitor;
@@ -465,8 +467,10 @@ public class AdbPortService extends Service {
             }
         });
         usageTracker = new UsageTracker(this);
-        clipImageServer = new ClipImageServer(this, assetStore);
-        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer, clipboardHistory);
+        assetStore.registerRoutes(transferRoutes);
+        registerClipboardRoutes();
+        clipImageServer = new ClipImageServer(this, transferRoutes);
+        l2capAssetServer = new L2capAssetServer(this, transferRoutes);
         bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
         telemetryMonitor.setListener(payload -> {
@@ -1414,7 +1418,7 @@ public class AdbPortService extends Service {
             clipImageServer.stop();
             httpPort = clipImageServer.start();
         }
-        if (httpPort == 0 && clipImageServer != null && isMacConnected && notifForwardingRequested) {
+        if (httpPort == 0 && clipImageServer != null && isMacConnected) {
             httpPort = clipImageServer.start();
         }
         root.put("httpPort", httpPort);
@@ -1637,11 +1641,32 @@ public class AdbPortService extends Service {
         bleClipboardServer.notifyImageServerReady(device, port, psm);
     }
 
+    /** Clipboard text/history paths, shared so HTTP and L2CAP answer identically. */
+    private void registerClipboardRoutes() {
+        transferRoutes.route("GET", "/clip/history", (req, res) -> {
+            String text = clipboardHistory != null ? clipboardHistory.getFormattedHistory() : null;
+            writeTextRoute(res, text);
+        });
+        transferRoutes.route("GET", "/clip/latest", (req, res) -> {
+            String text = clipboardHistory != null ? clipboardHistory.getTop() : null;
+            writeTextRoute(res, text);
+        });
+    }
+
+    private static void writeTextRoute(TransferRoutes.Response res, String text) throws Exception {
+        if (text == null) {
+            res.send(404, "Not Found", "text/plain",
+                    "Not Found\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } else {
+            res.send(200, "OK", "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
     private void syncImageServerState() {
         if (clipImageServer == null || clipboardMonitor == null) return;
-        boolean needImageServer = isMacConnected && (clipboardMonitor.isSyncClipboardImagesEnabled()
-                || clipboardMonitor.isAutoSyncScreenshotsEnabled()
-                || notifForwardingRequested);
+        // Both transports share one lifetime (the GATT link). Otherwise the Mac
+        // sees a PSM but no HTTP port and stays on the slow BLE path with Wi-Fi up.
+        boolean needImageServer = isMacConnected;
         int portBefore = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
         if (needImageServer && !clipImageServer.isRunning()) {
             clipImageServer.start();

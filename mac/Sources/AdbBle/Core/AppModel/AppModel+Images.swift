@@ -13,9 +13,9 @@ extension AppModel {
             return
         }
         guard sha256 != lastSyncedImageSha256 else { return }
-        if port > 0 { phoneHttpPort = port }
-        if psm > 0 { phoneL2capPsm = psm }
-        let effectivePsm = psm > 0 ? psm : phoneL2capPsm
+        phoneHttpPort = port
+        phoneL2capPsm = psm
+        let effectivePsm = psm
 
         if let endpoint = self.endpoint, endpoint.isDiscovered, port > 0,
            let url = URL(string: "http://\(endpoint.ip):\(port)/clip/image") {
@@ -272,9 +272,9 @@ extension AppModel {
             guard let self else { return }
             switch result {
             case .success(let info):
-                if info.port > 0 { self.phoneHttpPort = info.port }
-                if info.psm > 0 { self.phoneL2capPsm = info.psm }
-                let effectivePsm = info.psm > 0 ? info.psm : self.phoneL2capPsm
+                self.phoneHttpPort = info.port
+                self.phoneL2capPsm = info.psm
+                let effectivePsm = info.psm
                 if let endpoint = self.endpoint, endpoint.isDiscovered, info.port > 0 {
                     self.uploadImageToPhone(
                         imageData,

@@ -89,12 +89,18 @@ public final class AssetStore {
         return null;
     }
 
-    /** HTTP adapter: writes the resolved asset or a 404 onto the response. */
-    public void serve(String path, MiniHttpServer.Request request, MiniHttpServer.Response response)
+    /** Registers the `/app/*` routes on the shared transport table. */
+    public void registerRoutes(TransferRoutes routes) {
+        routes.route("GET", "/app/", (req, res) -> serve(req.path, res));
+    }
+
+    /** Transport adapter: writes the resolved asset or a 404 onto the response. */
+    public void serve(String path, TransferRoutes.Response response)
             throws Exception {
         Asset asset = resolve(path);
         if (asset == null) {
-            response.sendText(404, "Not Found", "Not found\n");
+            response.send(404, "Not Found", "text/plain",
+                    "Not found\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
         response.send(200, "OK", asset.mimeType, asset.bytes);

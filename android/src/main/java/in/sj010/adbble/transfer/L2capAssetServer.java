@@ -8,15 +8,14 @@ import android.content.Context;
 import android.os.Build;
 import android.util.Log;
 
-import in.sj010.adbble.clipboard.ClipboardHistory;
-
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -26,27 +25,26 @@ import java.util.concurrent.TimeUnit;
  * BLE L2CAP Connection-Oriented Channel (CoC) server (Android 10+) for fetching
  * app icons, sprite bundles, notification images, contact photos, clipboard text/history,
  * and bidirectional clipboard images when Wi-Fi LAN is unavailable.
+ *
+ * Framing is transport-only; every path is answered by the shared
+ * {@link TransferRoutes} table, so the L2CAP fallback can never drift from HTTP.
  */
 public class L2capAssetServer {
     private static final String TAG = "L2capAssetServer";
     private static final int MAX_HEADER_BYTES = 4096;
+    private static final int TRANSFER_THREADS = 3;
 
     private final Context context;
-    private final AssetStore assets;
-    private final ClipImageServer clipImages;
-    private final ClipboardHistory clipboardHistory;
+    private final TransferRoutes routes;
     private BluetoothServerSocket serverSocket;
+    private Thread acceptThread;
     private ExecutorService pool;
     private volatile boolean running = false;
     private volatile int psm = 0;
 
-    /** Shares {@link AssetStore}, {@link ClipImageServer}, and {@link ClipboardHistory} state with BLE/HTTP. */
-    public L2capAssetServer(Context context, AssetStore assets, ClipImageServer clipImages,
-                            ClipboardHistory clipboardHistory) {
+    public L2capAssetServer(Context context, TransferRoutes routes) {
         this.context = context.getApplicationContext();
-        this.assets = assets;
-        this.clipImages = clipImages;
-        this.clipboardHistory = clipboardHistory;
+        this.routes = routes;
     }
 
     public synchronized int start() {
@@ -60,10 +58,14 @@ public class L2capAssetServer {
             psm = serverSocket.getPsm();
             running = true;
             ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                    4, 4, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+                    TRANSFER_THREADS, TRANSFER_THREADS, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
             exec.allowCoreThreadTimeOut(true);
             pool = exec;
-            pool.execute(this::acceptLoop);
+            // Accepting must not share the transfer pool: a blocked accept() used
+            // to starve every transfer thread and end the listen loop.
+            acceptThread = new Thread(this::acceptLoop, TAG + "-accept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
             Log.i(TAG, "L2CAP server listening on PSM=" + psm);
             return psm;
         } catch (Throwable t) {
@@ -78,15 +80,16 @@ public class L2capAssetServer {
     }
 
     private void acceptLoop() {
-        while (running && serverSocket != null) {
+        while (running) {
+            BluetoothServerSocket listener = serverSocket;
+            if (listener == null) break;
             try {
-                BluetoothSocket client = serverSocket.accept();
-                if (pool != null) {
-                    pool.execute(() -> handleSocket(client));
-                }
+                BluetoothSocket client = listener.accept();
+                ExecutorService executor = pool;
+                if (executor != null) executor.execute(() -> handleSocket(client));
             } catch (Throwable t) {
-                if (running) Log.w(TAG, "L2CAP accept ended: " + t.getMessage());
-                break;
+                if (!running || serverSocket == null) break;
+                Log.w(TAG, "L2CAP accept failed: " + t.getMessage());
             }
         }
     }
@@ -109,57 +112,54 @@ public class L2capAssetServer {
 
                 String[] lines = header.split("\n", -1);
                 if (lines.length < 2) {
-                    out.writeShort(400);
-                    out.writeInt(0);
-                    out.flush();
+                    writeEmpty(out, 400);
                     break;
                 }
-                String firstLine = lines[0];
                 final String method;
                 final String path;
-                if (firstLine.startsWith("POST ")) {
+                if (lines[0].startsWith("POST ")) {
                     method = "POST";
-                    path = firstLine.substring(5);
-                } else if (firstLine.startsWith("GET ")) {
+                    path = lines[0].substring(5);
+                } else if (lines[0].startsWith("GET ")) {
                     method = "GET";
-                    path = firstLine.substring(4);
+                    path = lines[0].substring(4);
                 } else {
-                    out.writeShort(400);
-                    out.writeInt(0);
-                    out.flush();
+                    writeEmpty(out, 400);
                     break;
                 }
 
                 if (!HttpAuth.matches(HttpAuth.token(context), lines[1])) {
                     Log.w(TAG, "Unauthorized L2CAP request rejected: " + method + " " + path);
-                    out.writeShort(401);
-                    out.writeInt(0);
-                    out.flush();
+                    writeEmpty(out, 401);
                     break;
                 }
 
-                if ("POST".equals(method) && "/clip/image".equals(path)) {
-                    String mime = lines.length > 2 && !lines[2].isEmpty() ? lines[2] : "image/png";
-                    if (!handleClipImageUpload(in, out, mime)) {
-                        out.flush();
+                Map<String, String> headers = new LinkedHashMap<>();
+                if (lines.length > 2 && !lines[2].isEmpty()) {
+                    headers.put("Content-Type", lines[2]);
+                }
+
+                int contentLength = 0;
+                if ("POST".equals(method)) {
+                    contentLength = in.readInt();
+                    if (contentLength <= 0 || contentLength > ClipImageServer.MAX_IMAGE_BYTES) {
+                        writeEmpty(out, contentLength <= 0 ? 400 : 413);
                         break;
                     }
-                } else if ("GET".equals(method) && "/clip/image".equals(path)) {
-                    handleClipImageDownload(out);
-                } else if ("GET".equals(method) && "/clip/history".equals(path)) {
-                    byte[] body = clipboardHistory != null
-                            ? clipboardHistory.getFormattedHistory().getBytes(StandardCharsets.UTF_8)
-                            : null;
-                    writeBytesResponse(out, body);
-                } else if ("GET".equals(method) && "/clip/latest".equals(path)) {
-                    byte[] body = clipboardHistory != null
-                            ? clipboardHistory.getTop().getBytes(StandardCharsets.UTF_8)
-                            : null;
-                    writeBytesResponse(out, body);
-                } else {
-                    AssetStore.Asset asset = assets.resolve(path);
-                    writeBytesResponse(out, asset != null ? asset.bytes : null);
                 }
+
+                BoundedStream body = new BoundedStream(in, contentLength);
+                TransferRoutes.Request request =
+                        new TransferRoutes.Request(method, path, headers, body, contentLength);
+                TransferRoutes.Response response = new L2capResponse(out);
+                TransferRoutes.Handler handler = routes.find(method, path);
+                if (handler == null) {
+                    response.send(404, "Not Found", "text/plain",
+                            "Not Found\n".getBytes(StandardCharsets.UTF_8));
+                } else {
+                    handler.handle(request, response);
+                }
+                body.drain();
                 out.flush();
             }
         } catch (Throwable t) {
@@ -167,72 +167,10 @@ public class L2capAssetServer {
         }
     }
 
-    private static void writeBytesResponse(DataOutputStream out, byte[] body) throws Exception {
-        if (body != null) {
-            out.writeShort(200);
-            out.writeInt(body.length);
-            out.write(body);
-        } else {
-            out.writeShort(404);
-            out.writeInt(0);
-        }
-    }
-
-    private void handleClipImageDownload(DataOutputStream out) throws Exception {
-        File file = clipImages != null ? clipImages.getLatestImageFile() : null;
-        if (file == null || !file.exists()) {
-            out.writeShort(404);
-            out.writeInt(0);
-            return;
-        }
-        long len = file.length();
-        if (len <= 0 || len > ClipImageServer.MAX_IMAGE_BYTES) {
-            out.writeShort(404);
-            out.writeInt(0);
-            return;
-        }
-        out.writeShort(200);
-        out.writeInt((int) len);
-        try (FileInputStream fis = new FileInputStream(file)) {
-            byte[] buf = new byte[16384];
-            long remaining = len;
-            while (remaining > 0) {
-                int r = fis.read(buf, 0, (int) Math.min(buf.length, remaining));
-                if (r == -1) break;
-                out.write(buf, 0, r);
-                remaining -= r;
-            }
-        }
-        Log.i(TAG, "L2CAP streamed clip image (" + len + " bytes)");
-    }
-
-    private boolean handleClipImageUpload(DataInputStream in, DataOutputStream out, String mime) throws Exception {
-        int bodyLen = in.readInt();
-        if (bodyLen <= 0 || bodyLen > ClipImageServer.MAX_IMAGE_BYTES) {
-            out.writeShort(413);
-            out.writeInt(0);
-            return false;
-        }
-        File outFile = ClipImageServer.newClipImageFile(context, "mac_clip_", mime);
-        String sha256Hex = ClipImageServer.streamBoundedToFileWithSha256(
-                in, outFile, bodyLen, ClipImageServer.MAX_IMAGE_BYTES);
-        if (sha256Hex == null || outFile.length() == 0) {
-            //noinspection ResultOfMethodCallIgnored
-            outFile.delete();
-            out.writeShort(400);
-            out.writeInt(0);
-            return false;
-        }
-        if (clipImages != null) {
-            clipImages.acceptUploadedImage(outFile, mime, sha256Hex);
-        }
-        byte[] shaBytes = sha256Hex.getBytes(StandardCharsets.UTF_8);
-        out.writeShort(200);
-        out.writeInt(shaBytes.length);
-        out.write(shaBytes);
-        Log.i(TAG, "L2CAP received clip image from Mac (" + outFile.length() + " bytes, sha="
-                + sha256Hex.substring(0, Math.min(8, sha256Hex.length())) + ")");
-        return true;
+    private static void writeEmpty(DataOutputStream out, int status) throws Exception {
+        out.writeShort(status);
+        out.writeInt(0);
+        out.flush();
     }
 
     public synchronized void stop() {
@@ -242,9 +180,73 @@ public class L2capAssetServer {
             try { serverSocket.close(); } catch (Exception ignored) {}
             serverSocket = null;
         }
+        acceptThread = null;
         if (pool != null) {
             pool.shutdownNow();
             pool = null;
+        }
+    }
+
+    /** Bounds a POST body to its declared length and lets the caller skip leftovers. */
+    private static final class BoundedStream extends InputStream {
+        private final DataInputStream in;
+        private int remaining;
+
+        BoundedStream(DataInputStream in, int length) {
+            this.in = in;
+            this.remaining = length;
+        }
+
+        @Override
+        public int read() throws java.io.IOException {
+            if (remaining <= 0) return -1;
+            int b = in.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws java.io.IOException {
+            if (remaining <= 0) return -1;
+            int n = in.read(b, off, Math.min(len, remaining));
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        /** Consumes whatever the handler did not read so the next frame stays aligned. */
+        void drain() throws java.io.IOException {
+            while (remaining > 0) {
+                int skipped = in.skipBytes(remaining);
+                if (skipped <= 0) throw new java.io.EOFException("short L2CAP body");
+                remaining -= skipped;
+            }
+        }
+    }
+
+    private static final class L2capResponse implements TransferRoutes.Response {
+        private final DataOutputStream out;
+
+        L2capResponse(DataOutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void send(int status, String reason, String mime, byte[] body) throws Exception {
+            out.writeShort(status);
+            int len = body != null ? body.length : 0;
+            out.writeInt(len);
+            if (len > 0) out.write(body);
+        }
+
+        @Override
+        public void sendStream(String mime, long length, InputStream data) throws Exception {
+            out.writeShort(200);
+            out.writeInt((int) length);
+            byte[] buf = new byte[16384];
+            int read;
+            while ((read = data.read(buf)) != -1) {
+                out.write(buf, 0, read);
+            }
         }
     }
 }
