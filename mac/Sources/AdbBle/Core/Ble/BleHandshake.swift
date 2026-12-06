@@ -1186,30 +1186,18 @@ extension BleHandshake: CBPeripheralDelegate {
         for char in chars {
             if char.uuid == BleProtocol.charClipLatest {
                 charLatest = char
-                if isLiveSyncing || isClipboardNotifySubscribed {
-                    peripheral.setNotifyValue(true, for: char)
-                }
             } else if char.uuid == BleProtocol.charClipHistory {
                 charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
             } else if char.uuid == BleProtocol.charAdbControl {
                 charControl = char
-                peripheral.setNotifyValue(true, for: char)
-                peripheral.readValue(for: char)
             } else if char.uuid == BleProtocol.charClipImage {
                 charImage = char
-                peripheral.setNotifyValue(true, for: char)
             } else if char.uuid == BleProtocol.charNotifForward {
                 charNotif = char
-                if isNotifForwardSubscribed {
-                    peripheral.setNotifyValue(true, for: char)
-                    peripheral.readValue(for: char)
-                }
             } else if char.uuid == BleProtocol.charTelemetry {
                 charTelemetry = char
-                peripheral.setNotifyValue(true, for: char)
-                peripheral.readValue(for: char)
             }
         }
 
@@ -1220,6 +1208,27 @@ extension BleHandshake: CBPeripheralDelegate {
         }
 
         cancelConnectionTimeouts()
+        // Prove possession of the pair token before any GATT reads, subscribes, or writes.
+        writePairToken()
+
+        if let char = charLatest, isLiveSyncing || isClipboardNotifySubscribed {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charControl {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
+        if let char = charImage {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charNotif, isNotifForwardSubscribed {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
+        if let char = charTelemetry {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
         if !didSendMacName, charNotif != nil {
             didSendMacName = true
             // Tell the phone which computer is on the other end so its tile and
@@ -1227,9 +1236,6 @@ extension BleHandshake: CBPeripheralDelegate {
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
         }
-        // Prove possession of the pair token before the owner sends control
-        // opcodes. Writing with response keeps it ahead of later CB04 writes.
-        writePairToken()
         startKeepalive()
         PersistentLogStore.shared.log("ble ready · notif=\(charNotif != nil) control=\(charControl != nil)")
         onGattStatusChange?(true)

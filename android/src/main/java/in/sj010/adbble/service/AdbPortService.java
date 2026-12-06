@@ -41,13 +41,11 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
-import android.os.BatteryManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -439,6 +437,7 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
+        bleClipboardServer.setAuthCheck(this::isMacAuthorized);
         bleClipboardServer.setResponseExecutor(ioExecutor);
         bleClipboardServer.setFreshClipRequestListener(this::requestFreshClip);
         bleClipboardServer.setFreshClipTimeoutListener(() -> {
@@ -632,11 +631,6 @@ public class AdbPortService extends Service {
         } else {
             statusText = "Not connected";
         }
-        String warning = batteryWarningLine();
-        if (warning != null) {
-            statusText += " · " + warning;
-            priority = Notification.PRIORITY_LOW;
-        }
         if (isMacConnected && clipSyncHint != null) {
             statusText += " · " + clipSyncHint;
             priority = Notification.PRIORITY_LOW;
@@ -670,20 +664,6 @@ public class AdbPortService extends Service {
         }
 
         return builder.build();
-    }
-
-    /**
-     * One warning line for the ongoing card: battery saver on and battery low.
-     * Runs only when the card is refreshed, so no receiver and no polling.
-     */
-    private String batteryWarningLine() {
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        if (pm == null || !pm.isPowerSaveMode()) return null;
-        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
-        if (bm == null) return null;
-        int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        if (pct < 0 || pct > 20) return null;
-        return "Battery saver · " + pct + "% left";
     }
 
     private void registerSettingsObserver() {
@@ -822,12 +802,9 @@ public class AdbPortService extends Service {
         });
     }
 
-    /**
-     * Only the Mac that installed this build knows the pair token. Phones set up
-     * manually have no token and keep the old open behaviour.
-     */
+    /** Only the Mac that wrote the pair token over ADB can access GATT. */
     private boolean isMacAuthorized() {
-        return storedPairTokenBytes == null || macPaired;
+        return macPaired;
     }
 
     private void verifyPairToken(byte[] payload) {

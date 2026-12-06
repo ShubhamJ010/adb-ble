@@ -91,6 +91,19 @@ public class BleClipboardServer {
         this.adbCommandListener = listener;
     }
 
+    public interface AuthCheck {
+        boolean isAuthorized();
+    }
+    private volatile AuthCheck authCheck;
+
+    public void setAuthCheck(AuthCheck check) {
+        this.authCheck = check;
+    }
+
+    private boolean isAuthorized() {
+        return authCheck != null && authCheck.isAuthorized();
+    }
+
     public interface TelemetryProvider {
         byte[] getTelemetryCbor();
     }
@@ -809,6 +822,10 @@ public class BleClipboardServer {
         @Override
         public void onCharacteristicReadRequest(BluetoothDevice device, int requestId, int offset, BluetoothGattCharacteristic characteristic) {
             noteMacContact(device);
+            if (!isAuthorized()) {
+                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
+                return;
+            }
             UUID uuid = characteristic.getUuid();
             byte[] fullData = new byte[0];
 
@@ -848,6 +865,15 @@ public class BleClipboardServer {
         public void onCharacteristicWriteRequest(BluetoothDevice device, int requestId, BluetoothGattCharacteristic characteristic, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             noteMacContact(device);
             UUID uuid = characteristic.getUuid();
+            boolean isPreAuthControl = CHAR_CONTROL_UUID.equals(uuid)
+                    && value != null && value.length > 0
+                    && (value[0] == 0x06 || value[0] == 0x07);
+            if (!isPreAuthControl && !isAuthorized()) {
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
+                }
+                return;
+            }
             Log.i(TAG, "onCharacteristicWriteRequest called: uuid=" + uuid + " preparedWrite=" + preparedWrite + " responseNeeded=" + responseNeeded + " offset=" + offset);
             if (CHAR_WRITE_UUID.equals(uuid)) {
                 if (preparedWrite) {
@@ -908,6 +934,11 @@ public class BleClipboardServer {
         @Override
         public void onExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
             Log.i(TAG, "onExecuteWrite called: execute=" + execute + " device=" + (device != null ? device.getAddress() : "null"));
+            if (!isAuthorized()) {
+                takePrepared(device, false, new UUID[1]);
+                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, 0, null);
+                return;
+            }
             UUID[] outUuid = new UUID[1];
             byte[] data = takePrepared(device, execute, outUuid);
             if (data != null) {
@@ -950,6 +981,12 @@ public class BleClipboardServer {
         @Override
         public void onDescriptorWriteRequest(BluetoothDevice device, int requestId, BluetoothGattDescriptor descriptor, boolean preparedWrite, boolean responseNeeded, int offset, byte[] value) {
             noteMacContact(device);
+            if (!isAuthorized()) {
+                if (responseNeeded) {
+                    gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
+                }
+                return;
+            }
             if (CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
                 Set<BluetoothDevice> targetSet = subscriptionSetFor(descriptor);
                 boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
