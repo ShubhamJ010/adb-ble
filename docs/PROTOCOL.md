@@ -2,7 +2,7 @@
 
 The contract between the apps. Sequences in [FLOWS.md](FLOWS.md), ADB lifecycle in [spec/adb-integration.md](../spec/adb-integration.md).
 
-Status: current for `0.0.53` build `53`.
+Status: current for `0.0.54` build `54`.
 
 ## Transports
 
