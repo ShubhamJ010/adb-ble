@@ -148,7 +148,7 @@ public class L2capAssetServer {
                     }
                 }
 
-                BoundedStream body = new BoundedStream(in, contentLength);
+                BoundedStream body = new BoundedStream(in, contentLength); // NOPMD - view over the socket stream, not owned
                 TransferRoutes.Request request =
                         new TransferRoutes.Request(method, path, headers, body, contentLength);
                 TransferRoutes.Response response = new L2capResponse(out);

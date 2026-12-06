@@ -27,7 +27,6 @@ import java.util.concurrent.TimeUnit;
  * the LAN transport and the BLE L2CAP fallback answer the same paths.
  */
 public final class MiniHttpServer {
-    private static final String TAG = "MiniHttpServer";
     private static final int MAX_HEADER_LINE_BYTES = 8 * 1024;
     /** Idle/slow client guard: without it two stalled sockets pin every worker. */
     private static final int CLIENT_READ_TIMEOUT_MS = 10_000;
@@ -70,7 +69,7 @@ public final class MiniHttpServer {
         for (String target : targets) {
             try {
                 // Reuse the first socket's ephemeral port for the remaining binds.
-                ServerSocket socket = new ServerSocket();
+                ServerSocket socket = new ServerSocket(); // NOPMD - long-lived listener, closed in stop()
                 socket.setReuseAddress(true);
                 socket.bind(new InetSocketAddress(resolve(target), sockets.isEmpty() ? 0 : port), 50);
                 if (sockets.isEmpty()) port = socket.getLocalPort();
@@ -100,7 +99,7 @@ public final class MiniHttpServer {
     private void acceptLoop(ServerSocket listener) {
         while (running && !listener.isClosed()) {
             try {
-                Socket client = listener.accept();
+                Socket client = listener.accept(); // NOPMD - closed by handleClient's try-with-resources
                 client.setSoTimeout(CLIENT_READ_TIMEOUT_MS);
                 ExecutorService executor = pool;
                 if (executor != null) executor.execute(() -> handleClient(client));
@@ -197,9 +196,9 @@ public final class MiniHttpServer {
 
     public synchronized void stop() {
         running = false;
-        for (ServerSocket socket : sockets) {
+        for (ServerSocket socket : sockets) { // NOPMD - this loop is the close path
             try {
-                socket.close();
+                socket.close(); // NOPMD - this loop is the close path
             } catch (Exception ignored) {
             }
         }
