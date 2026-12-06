@@ -4,6 +4,17 @@ All notable changes to ADB BLE are documented in this file.
 
 ## Unreleased
 
+- **Docs restructure**: README now covers install, setup, usage and development, with a demo GIF and architecture, flow, protocol and troubleshooting references split into `docs/`. Added a roadmap for scrcpy, storage mounting, Tasker and MacroDroid, and agent skills with MCP.
+
+## 0.0.53 (06 Dec 2026)
+
+- **Pairing Before GATT Access**: Android gates GATT operations until the Mac proves the pair token. The Mac sends the token before it subscribes or reads.
+- **Shared Transfer Routes**: HTTP and L2CAP serve clipboard, image and app asset paths from one route table, and the transfer servers stay up for the life of the GATT link.
+
+## 0.0.52 (05 Dec 2026)
+
+- **Shizuku Setup Guidance**: Setup and the Device tab explain when Shizuku or Sui is required, what keeps working without it, and how clipboard reads and writes fall back. Both apps recognize every supported Shizuku manager package from one shared list.
+
 ## 0.0.51 (04 Dec 2026)
 
 - **Tiered Android Clipboard Sync**: Added focus-based clipboard reads (`ClipboardSyncActivity`), share-sheet transfers (`ShareToMacActivity`), background Shizuku clipboard monitoring, and `ClipboardEchoGuard` echo-loop prevention.

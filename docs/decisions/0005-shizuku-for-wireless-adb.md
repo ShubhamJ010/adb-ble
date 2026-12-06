@@ -26,7 +26,7 @@ Use Shizuku as the only privilege path for wireless ADB.
 
 Shizuku commands run on the existing bounded I/O executor, off the GATT callback thread. The 0x06 keepalive returns before any executor work.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Root
 

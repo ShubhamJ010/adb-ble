@@ -1,3 +1,5 @@
+> Superseded by [spec/adb-integration.md](../../spec/adb-integration.md). Kept as history; the linked file is the contract both apps ship against.
+
 # ADB Integration Protocol (CB04 / Discovery)
 
 ## Discovery
@@ -56,4 +58,4 @@ On `0x01` (off GATT callback thread):
 8. Publish `ACTIVE` (IP + port) or `ERROR` if no port.
 
 `AdbPortResolver` rejects ports `< 1025`, excluded port `51114`, and sockets owned by other named processes (pure parse, unit-tested).
-`0x02` runs steps 1–4 + port query without enabling or toggling.
+`0x02` runs steps 1 to 4 and the port query without enabling or toggling.

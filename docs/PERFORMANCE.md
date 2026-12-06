@@ -61,11 +61,11 @@ Measured via `top` and `vmmap -summary` on `PID 85899`:
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 32 Bytes | 10 | 55.6 ms | 60.3 ms | 115.8 ms | 119.6 ms | 100% |
 | 128 Bytes | 10 | 55.1 ms | 60.7 ms | 115.9 ms | 119.2 ms | 100% |
-| 500 Bytes (max clamp) | 10 | 54.1 ms | 87.2 ms | 141.4 ms | 146.6 ms | 100% |
+| 500 Bytes | 10 | 54.1 ms | 87.2 ms | 141.4 ms | 146.6 ms | 100% |
 | Overall | 30 | 54.9 ms | 69.4 ms | 124.4 ms | 146.6 ms | 100% (30/30) |
 
 * Reconnect latency: ~3s to 9s cold and wake discovery on passive `0xADB0` (`ADVERTISE_MODE_LOW_POWER` + `TX_POWER_MEDIUM`), measured at ~4s on Mac wake (`13:47:23` to `13:47:27`, `-86` to `-77 dBm`). Quick Settings tile `BURST` switches to `ADVERTISE_MODE_LOW_LATENCY` + `TX_POWER_HIGH` for 5s.
-* GATT MTU: 517 bytes negotiated (512 byte payload). `ClipboardHistory.clampUtf8` caps text at 500 UTF-8 bytes without splitting multi-byte characters.
+* GATT MTU: 517 bytes negotiated (512 byte payload). `ClipboardHistory.clampUtf8` caps each item at 16 KiB (16384 UTF-8 bytes) without splitting multi-byte characters. A clip above 512 bytes answers a CB01 read with the 1-byte `0x00` overflow marker, and the Mac fetches `/clip/latest` over L2CAP.
 * Prepared writes: `BleClipboardServer` buffers multi-chunk GATT prepared writes per device until `onExecuteWrite`.
 
 ### LAN HTTP image transfer (`ClipImageServer` over Wi-Fi)

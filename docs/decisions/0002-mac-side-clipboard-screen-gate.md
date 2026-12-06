@@ -1,4 +1,4 @@
-# ADR-002: Mac-Side Clipboard Screen Gate
+# ADR-002: Mac-side clipboard screen gate
 
 ## Status
 Accepted
@@ -7,7 +7,7 @@ Accepted
 2026-11-27
 
 ## Context
-Every Mac clipboard change is pushed to the phone with a `CB03` GATT write, and every clipboard image is uploaded over LAN HTTP or L2CAP. When the phone screen is off, that work is wasted: Android cannot show the new clipboard to the user, the ping wakes the phone radio for nothing, and the clipboard it lands in is only seen much later (or overwritten again before the user looks). Users also asked for a clean phone clipboard on wake — the value they get should be the last clip they copied, not a stream of intermediate ones.
+Every Mac clipboard change is pushed to the phone with a `CB03` GATT write, and every clipboard image is uploaded over LAN HTTP or L2CAP. When the phone screen is off, that work is wasted: Android cannot show the new clipboard to the user, the ping wakes the phone radio for nothing, and the clipboard it lands in is only seen much later (or overwritten again before the user looks). Users also asked for a clean phone clipboard on wake. The value they get should be the last clip they copied, not a stream of intermediate ones.
 
 A first implementation put the gate on the phone (`clipGate` flag in the `CB06` `0x06` config, a screen receiver in `AdbPortService`, a held-clip slot, and a deferred image notification). That still paid for the transfer it was trying to avoid: the text write, the image port request, and the whole upload happened only to be parked on the phone's side. It also split one policy across two apps and made the phone hold state it does not need.
 
@@ -16,7 +16,7 @@ A first implementation put the gate on the phone (`clipGate` flag in the `CB06` 
 ### 1. Decide and hold on the Mac
 - **`BleHandshake`**: add `shouldHoldClipForPhone: (() -> Bool)?`. `checkMacPasteboard` asks it before `writeClip`; when true the text is handed back through `onClipHeld: ((String) -> Void)?` and nothing is written. Images are already routed through `onMacImageDetected`, so the app holds them before any port request.
 - **`AppModel`**: keep exactly one pending clip in `heldPhoneClip` (`.text(String)` or `.image(Data, mimeType)`), overwritten by newer clips. `isPhoneClipHeldNow` is `isClipScreenGateEnabled && !isPhoneScreenOn`.
-- **Gate every Mac -> phone path**, not just the pasteboard watcher: `pushClipboardText`, `pushMacClipImage` (manual `Push`, held-clip release, auto-detected images via `handleMacImageDetected`), and `handleAutoWriteFailed` when a reconnect retry lands after the screen went off.
+- **Gate every Mac -> phone path**, including the pasteboard watcher: `pushClipboardText`, `pushMacClipImage` (manual `Push`, held-clip release, auto-detected images via `handleMacImageDetected`), and `handleAutoWriteFailed` when a reconnect retry lands after the screen went off.
 - **Release on the screen-off -> on edge**: `updatePhoneScreenState(true)` flushes the slot; `setClipScreenGate(false)` also flushes, so turning the setting off is itself a release. `flushHeldPhoneClip` defers one tick if the single clipboard watchdog is busy, then re-enters.
 
 ### 2. Learn the screen state from existing telemetry
@@ -33,7 +33,7 @@ A first implementation put the gate on the phone (`clipGate` flag in the `CB06` 
 - The Auto Sync deck shows `Holding` with the shared `HelpTooltip` instead of a fake lane animation: screen-on is required for Mac -> phone clipboard, or the setting can be turned off in `Settings -> Clipboard Sync`.
 - The toggle stays in Settings (`Copy Only When Screen On`), off by default, with a tooltip describing the hold-on-Mac behavior.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Keep the gate on the phone and defer the write there
 - **Pros**: Mac stays policy-free; one place to change.

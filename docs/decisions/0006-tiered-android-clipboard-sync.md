@@ -1,4 +1,4 @@
-# ADR-006: Tiered Android Clipboard Sync and Offline Manual Queue
+# ADR-006: Tiered Android clipboard sync and offline manual queue
 
 ## Status
 Accepted
@@ -12,7 +12,7 @@ Android 10+ restricts background clipboard reads and writes to the currently foc
 At the same time, the BLE contract had to stay unchanged:
 - No new GATT characteristic, service, or `CB04` opcode.
 - No background polling loops, wake locks, or accessibility services.
-- Latest clip only on reconnect — phone `ClipboardHistory` (`CB02`) is never drained automatically.
+- Latest clip only on reconnect. Phone `ClipboardHistory` (`CB02`) is never drained automatically.
 
 ## Decision
 
@@ -29,7 +29,7 @@ Route Mac-initiated pulls (`CB01` reads) and Mac-to-phone pushes (`CB03` text, `
 
 ### 2. Zero-permission manual doors (Quick Tile and Share Sheet)
 Expose two explicit user-initiated paths for both text and images that require neither Shizuku nor `SYSTEM_ALERT_WINDOW`:
-- **Quick Settings Tile (`AdbTileService`)**: When `AdbPortService` is stopped (`null`), tapping the tile starts the service as before. Once running, tapping the tile launches `ClipboardSyncActivity` (`SOURCE_TILE`) to read the focused clipboard — text or `image/*` URI — and send or queue it.
+- **Quick Settings Tile (`AdbTileService`)**: When `AdbPortService` is stopped (`null`), tapping the tile starts the service as before. Once running, tapping the tile launches `ClipboardSyncActivity` (`SOURCE_TILE`) to read the focused clipboard, text or `image/*` URI, and send or queue it.
 - **Share Sheet (`ShareToMacActivity` alias)**: An exported `<activity-alias>` targeting unexported `ClipboardSyncActivity` accepts `ACTION_SEND` for both `text/plain` and `image/*`. For images, `ClipboardSyncActivity` opens the `InputStream` via `ContentResolver` before finishing so temporary share/clipboard URI read grants stay valid while `AdbPortService.pushManualImage(...)` stages the file on `ioExecutor`. Keeping `ClipboardSyncActivity` unexported (`android:exported="false"`) prevents external apps from spoofing internal `SOURCE_MAC_PULL`, `SOURCE_PUSH`, or `SOURCE_PUSH_IMAGE` intents.
 
 ### 3. Offline queueing for Tile and Share
@@ -43,7 +43,7 @@ Centralize loop suppression in `ClipboardEchoGuard` (one text slot + one SHA-256
 - Failed background writes call `clearTextIfMatches(text)` so a subsequent manual copy on the phone is not suppressed.
 - `refreshNowSync()` bypasses the 300ms `lastClipTime` debounce when answering an explicit Mac pull.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Accessibility service to detect copy events without Shizuku
 - **Pros**: Automatic phone-to-Mac sync without Shizuku.

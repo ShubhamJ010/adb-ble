@@ -30,7 +30,7 @@ Use the existing CB04 characteristic for ADB discovery.
 
 `AdbRunner` keeps `ADB_MDNS_OPENSCREEN=0`, so adb does not start its own mDNS advertiser for this app.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Browse mDNS with `adb mdns services`
 
