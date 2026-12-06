@@ -56,6 +56,35 @@ for aar in "$LIBS"/*.aar; do
 done
 
 echo "☕ [3/5] compile Java"
+# SetupConfig.swift is the package-ID source of truth; generate Android's
+# package-check list from it so the two apps cannot drift.
+python3 - "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" "$OUT/gen/in/sj010/adbble/adb/ShizukuPackageIndex.java" <<'PY'
+import pathlib
+import re
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text()
+match = re.search(r"static let shizukuManagerPackages\s*=\s*\[(.*?)\]", source, re.S)
+if match is None:
+    raise SystemExit("error: Shizuku manager package index missing from SetupConfig.swift")
+
+packages = re.findall(r'"([^"]+)"', match.group(1))
+if not packages or any(not re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+", p) for p in packages):
+    raise SystemExit("error: invalid Shizuku manager package index")
+
+target = pathlib.Path(sys.argv[2])
+target.parent.mkdir(parents=True, exist_ok=True)
+entries = ",\n        ".join(f'"{package}"' for package in packages)
+target.write_text(
+    "package in.sj010.adbble.adb;\n\n"
+    "public final class ShizukuPackageIndex {\n"
+    "    public static final String[] PACKAGES = {\n"
+    f"        {entries}\n"
+    "    };\n"
+    "    private ShizukuPackageIndex() {}\n"
+    "}\n"
+)
+PY
 CP="$PLATFORM:$LIBS/annotation-1.3.0.jar:$OUT/gen"
 for jar in "$OUT"/unpacked_libs/*/classes.jar; do CP="$CP:$jar"; done
 SOURCES=()
@@ -64,6 +93,7 @@ while IFS= read -r f; do
 done < <(find "$ANDROID/src/main/java" -name '*.java' | sort)
 javac --release 17 -cp "$CP" -d "$OUT/obj" \
   "$OUT/gen/in/sj010/adbble/R.java" \
+  "$OUT/gen/in/sj010/adbble/adb/ShizukuPackageIndex.java" \
   "${SOURCES[@]}"
 
 echo "📦 [4/5] dex (d8: $CONFIG)"

@@ -31,7 +31,7 @@ ADB is an independent transport with a Mac-owned lifecycle.
 8. **Cool down after close.** Ignore auto connect for 5 seconds so a late phone snapshot with the old port cannot reopen the session being shut down.
 9. **Clean up on drop and quit.** When an ADB transport disappears, stop the monitor and kill the daemon. On quit, kill the daemon synchronously if the app started tracking.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Keep the adb daemon and `track-devices` running
 

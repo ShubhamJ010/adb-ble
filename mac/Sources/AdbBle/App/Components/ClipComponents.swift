@@ -18,6 +18,13 @@ struct ClipStatusCard: View {
         model.phonePermissions["shizuku"] == false
     }
 
+    private var shizukuClipboardHelp: String {
+        if model.phonePermissions["overlay"] == true {
+            return "Without Shizuku, background clipboard watching is unavailable. Manual Pull and Push use the phone's focus fallback, so keep the phone unlocked. Quick Tile, Share, and screenshot sync can still work."
+        }
+        return "Without Shizuku, background clipboard watching is unavailable. Enable Display over other apps for manual Pull and Push fallback; otherwise Pull uses cached history and Push may not apply. Quick Tile, Share, and screenshot sync can still work."
+    }
+
     private var tint: Color {
         if isHolding { return .orange }
         guard model.isSmartAutoSync else { return .secondary }
@@ -32,7 +39,7 @@ struct ClipStatusCard: View {
         if isHolding { return "Holding" }
         guard model.isSmartAutoSync else { return "Off" }
         switch model.smartLinkPhase {
-        case .connected:    return "Live Sync"
+        case .connected:    return "Syncing"
         case .reconnecting: return "Connecting…"
         case .sleeping:     return "Standby"
         case .off:          return "Off"
@@ -78,9 +85,22 @@ struct ClipStatusCard: View {
                         .foregroundStyle(isHolding ? Color.orange : tint)
                         .lineLimit(1)
 
-                    if isHolding {
+                    if isHolding && !showManualPullInAutoSync {
+                        StatusHelpBadge(
+                            systemImage: "iphone.gen3",
+                            tint: .orange,
+                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync.",
+                            size: 20,
+                            symbolSize: 9,
+                            tintOpacity: 0.36,
+                            trigger: model.isPhoneScreenOn
+                        )
+                    }
+                    if showManualPullInAutoSync {
                         HelpTooltip(
-                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+                            tooltip: shizukuClipboardHelp,
+                            title: "Clipboard without Shizuku",
+                            tint: .red
                         )
                     }
                 }

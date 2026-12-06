@@ -116,8 +116,12 @@ final class BleHandshake: NSObject {
     private var didSendMacName = false
     /// Last time a stale system pairing was removed, to avoid thrashing.
     private var stalePairingResetAt: Date?
-    /// Pending L2CAP CoC open continuation for BLE-only asset fetch.
-    private var pendingL2capContinuations: [CheckedContinuation<CBL2CAPChannel?, Never>] = []
+    /// Pending L2CAP CoC opens, keyed by PSM so a late reply resumes its own request.
+    private struct PendingL2capOpen {
+        let psm: CBL2CAPPSM
+        let continuation: CheckedContinuation<CBL2CAPChannel?, Never>
+    }
+    private var pendingL2capOpens: [PendingL2capOpen] = []
     /// Phone's active L2CAP PSM for the current GATT connection (0 when unavailable).
     private(set) var phoneL2capPsm: Int = 0
     /// 1-byte CB01 payload sent by phone when clip text exceeds ATT MTU / 512B.
@@ -306,9 +310,7 @@ final class BleHandshake: NSObject {
         }
         activePeripheral = nil
         clearDiscoveredCharacteristics()
-        let l2capConts = pendingL2capContinuations
-        pendingL2capContinuations.removeAll()
-        l2capConts.forEach { $0.resume(returning: nil) }
+        failPendingL2capOpens()
         onGattStatusChange?(false)
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
@@ -855,7 +857,10 @@ final class BleHandshake: NSObject {
     /// Fetches `/app/...` or `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
     @MainActor
     func fetchViaL2cap(psm: UInt16, path: String, maxBytes: Int = 2 * 1024 * 1024) async -> Data? {
-        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let channel = await openL2capChannel(psm: psm) else {
+            dropL2capPsm()
+            return nil
+        }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "GET",
@@ -869,7 +874,7 @@ final class BleHandshake: NSObject {
     }
 
     @MainActor
-    private func ensureL2capPsm() async -> UInt16? {
+    func ensureL2capPsm() async -> UInt16? {
         if phoneL2capPsm > 0 { return UInt16(phoneL2capPsm) }
         let portInfo = await withCheckedContinuation { (cont: CheckedContinuation<(port: Int, psm: Int)?, Never>) in
             requestImagePushPort { result in
@@ -892,7 +897,10 @@ final class BleHandshake: NSObject {
     /// Uploads `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
     @MainActor
     func uploadViaL2cap(psm: UInt16, path: String, mimeType: String, body: Data) async -> Data? {
-        guard let channel = await openL2capChannel(psm: psm) else { return nil }
+        guard let channel = await openL2capChannel(psm: psm) else {
+            dropL2capPsm()
+            return nil
+        }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "POST",
@@ -907,12 +915,24 @@ final class BleHandshake: NSObject {
         return res.body
     }
 
+    /// Cached PSM is only valid for the current listen socket; drop it on failure.
+    private func dropL2capPsm() {
+        phoneL2capPsm = 0
+    }
+
+    private func failPendingL2capOpens() {
+        let opens = pendingL2capOpens
+        pendingL2capOpens.removeAll()
+        opens.forEach { $0.continuation.resume(returning: nil) }
+    }
+
     @MainActor
     private func openL2capChannel(psm: UInt16) async -> CBL2CAPChannel? {
         guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
+        let requested = CBL2CAPPSM(psm)
         return await withCheckedContinuation { cont in
-            self.pendingL2capContinuations.append(cont)
-            p.openL2CAPChannel(CBL2CAPPSM(psm))
+            self.pendingL2capOpens.append(PendingL2capOpen(psm: requested, continuation: cont))
+            p.openL2CAPChannel(requested)
         }
     }
 
@@ -1096,9 +1116,7 @@ extension BleHandshake: CBCentralManagerDelegate {
             activePeripheral = nil
         }
         clearDiscoveredCharacteristics()
-        let l2capConts = pendingL2capContinuations
-        pendingL2capContinuations.removeAll()
-        l2capConts.forEach { $0.resume(returning: nil) }
+        failPendingL2capOpens()
         onGattStatusChange?(false)
 
         failAllPendingQueues(with: error ?? BleError.disconnected)
@@ -1168,30 +1186,18 @@ extension BleHandshake: CBPeripheralDelegate {
         for char in chars {
             if char.uuid == BleProtocol.charClipLatest {
                 charLatest = char
-                if isLiveSyncing || isClipboardNotifySubscribed {
-                    peripheral.setNotifyValue(true, for: char)
-                }
             } else if char.uuid == BleProtocol.charClipHistory {
                 charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
             } else if char.uuid == BleProtocol.charAdbControl {
                 charControl = char
-                peripheral.setNotifyValue(true, for: char)
-                peripheral.readValue(for: char)
             } else if char.uuid == BleProtocol.charClipImage {
                 charImage = char
-                peripheral.setNotifyValue(true, for: char)
             } else if char.uuid == BleProtocol.charNotifForward {
                 charNotif = char
-                if isNotifForwardSubscribed {
-                    peripheral.setNotifyValue(true, for: char)
-                    peripheral.readValue(for: char)
-                }
             } else if char.uuid == BleProtocol.charTelemetry {
                 charTelemetry = char
-                peripheral.setNotifyValue(true, for: char)
-                peripheral.readValue(for: char)
             }
         }
 
@@ -1202,6 +1208,27 @@ extension BleHandshake: CBPeripheralDelegate {
         }
 
         cancelConnectionTimeouts()
+        // Prove possession of the pair token before any GATT reads, subscribes, or writes.
+        writePairToken()
+
+        if let char = charLatest, isLiveSyncing || isClipboardNotifySubscribed {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charControl {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
+        if let char = charImage {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charNotif, isNotifForwardSubscribed {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
+        if let char = charTelemetry {
+            peripheral.setNotifyValue(true, for: char)
+            peripheral.readValue(for: char)
+        }
         if !didSendMacName, charNotif != nil {
             didSendMacName = true
             // Tell the phone which computer is on the other end so its tile and
@@ -1209,9 +1236,6 @@ extension BleHandshake: CBPeripheralDelegate {
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
         }
-        // Prove possession of the pair token before the owner sends control
-        // opcodes. Writing with response keeps it ahead of later CB04 writes.
-        writePairToken()
         startKeepalive()
         PersistentLogStore.shared.log("ble ready · notif=\(charNotif != nil) control=\(charControl != nil)")
         onGattStatusChange?(true)
@@ -1323,12 +1347,12 @@ extension BleHandshake: CBPeripheralDelegate {
                 let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
                 let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
                 let psm = Int(bytes[39]) << 8 | Int(bytes[40])
-                if psm > 0 { phoneL2capPsm = psm }
+                phoneL2capPsm = psm
                 onPhoneImageAvailable?(port, size, shaHex, psm)
             } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
                 let port = Int(bytes[1]) << 8 | Int(bytes[2])
                 let psm = Int(bytes[3]) << 8 | Int(bytes[4])
-                if psm > 0 { phoneL2capPsm = psm }
+                phoneL2capPsm = psm
                 if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
                     PhoneHttp.setToken(token)
                 }
@@ -1374,7 +1398,7 @@ extension BleHandshake: CBPeripheralDelegate {
         // Note: CBOR map major type 5 starts with 0xA0..0xBF. Frame opcodes are 0x01..0x20.
         if bytes[0] >= 0xA0 && bytes[0] <= 0xBF {
             if let dict = (try? CborCodec.decode(data)) as? [String: Any] {
-                if let psm = (dict["psm"] as? Int64).map(Int.init), psm > 0 { phoneL2capPsm = psm }
+                if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
                 onNotifConfigReceived?(dict)
             }
             return
@@ -1412,7 +1436,7 @@ extension BleHandshake: CBPeripheralDelegate {
             }
         case 0x20:
             if let dict = decoded as? [String: Any] {
-                if let psm = (dict["psm"] as? Int64).map(Int.init), psm > 0 { phoneL2capPsm = psm }
+                if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
                 onNotifConfigReceived?(dict)
             }
         default:
@@ -1421,9 +1445,13 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
-        guard !pendingL2capContinuations.isEmpty else { return }
-        let cont = pendingL2capContinuations.removeFirst()
-        cont.resume(returning: error == nil ? channel : nil)
+        let requested = channel.map { $0.psm }
+        let index = pendingL2capOpens.firstIndex { open in
+            requested.map { $0 == open.psm } ?? false
+        } ?? pendingL2capOpens.indices.first
+        guard let index else { return }
+        let open = pendingL2capOpens.remove(at: index)
+        open.continuation.resume(returning: error == nil ? channel : nil)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

@@ -1,4 +1,4 @@
-# ADR-001: Passive BLE Beacon Discovery, Connection-Gated Services, and Lazy Asset Materialization
+# ADR-001: Passive BLE beacon discovery, connection-gated services, and lazy asset materialization
 
 ## Status
 Accepted
@@ -12,7 +12,7 @@ Profiling recorded in [PERFORMANCE.md](../PERFORMANCE.md) showed that continuous
 Three related behaviors in the Android and macOS implementations added unnecessary radio, CPU, and memory overhead:
 1. **Two-way BLE discovery**: The Mac acted as a BLE peripheral advertising `0xADB2` (`BleProtocol.probe` + `probeName`) while the phone continuously scanned via `BluetoothLeScanner` and replied with `0xADB0` endpoint beacons containing the Wi-Fi IPv4 address and ADB port.
 2. **Ungated background subsystems**: When no Mac was connected (`isMacConnected == false`), Android still ran `DeviceTelemetryMonitor`, `NotificationForwarder` system broadcast receivers and `MediaSessionManager` listeners, `ClipboardMonitor`'s screenshot `ContentObserver` and image staging, `ClipImageServer` (HTTP), and background `AdbPortService.refreshEndpointAsync` Shizuku/Wi-Fi probes, while keeping idle worker threads permanently alive in fixed thread pools.
-3. **Eager artwork encoding and caching**: `NotifAssets` decoded, scaled, and compressed notification images, contact photos, and album art to disk on every notification or media update—even if the Mac never requested them—and `AssetStore` kept an in-memory 24-entry LRU cache of rendered app icon PNGs (`iconCache`).
+3. **Eager artwork encoding and caching**: `NotifAssets` decoded, scaled, and compressed notification images, contact photos, and album art to disk on every notification or media update, even if the Mac never requested them, and `AssetStore` kept an in-memory 24-entry LRU cache of rendered app icon PNGs (`iconCache`).
 
 ## Decision
 
@@ -47,7 +47,7 @@ Three related behaviors in the Android and macOS implementations added unnecessa
   - Track bitmap ownership via `NotifAssets.BitmapResult` and recycle temporary scaled and owned bitmaps in `writeScaledImage` `finally` blocks without recycling framework-owned bitmaps from `Notification.extras` or `MediaMetadata`.
   - Remove `AssetStore.iconCache` (24-entry `AppIconData` LRU) and render/recycle app icon bitmaps on demand in `extractAppIcon`.
 
-## Alternatives Considered
+## Alternatives considered
 
 ### Keep `0xADB2` scanning on Android, paused only while GATT is connected
 - **Pros**: Preserves Mac-initiated active waking (`burstAdvertise`) and avoids raising Mac scan timeout for low-power beacons.
@@ -68,4 +68,4 @@ Three related behaviors in the Android and macOS implementations added unnecessa
 - **Discovery latency and trade-offs**: Cold discovery relies on Android's `ADVERTISE_MODE_LOW_POWER` interval when not bursting manually, which required increasing the Mac Smart Link probe timeout from `4 s` to `10 s`. Because the passive beacon payload is zeroed (`0.0.0.0:0`), the Mac learns the Wi-Fi IP and ADB port after GATT connects via `CB04` rather than from the passive advertisement packet itself.
 - **Lazy asset edge case**: If a notification is dismissed or evicted from the bounded `pending*` LRU maps (`32`/`32`/`16`) before the Mac fetches `/app/notif-image`, `/app/contact-photo`, or `/app/album-art`, materialization returns `null` rather than serving a pre-encoded file.
 - **Connection lifecycle invariant**: Android telemetry, notification forwarding, screenshot observation, HTTP/L2CAP asset servers, and unforced Shizuku/ADB refreshes are strictly coupled to `isMacConnected`; any future feature needing Android-side background work while disconnected must opt out explicitly rather than assuming these services remain running.
-- **Documentation follow-up**: [PERFORMANCE.md](../PERFORMANCE.md) still reflects the prior `0xADB2` scanning baseline (`9.14 mAh`), `ClipImageServer` thread count, and eager asset descriptions; update those measurements after profiling the new build.
+- **Documentation follow-up**: resolved. [PERFORMANCE.md](../PERFORMANCE.md) now records the passive `0xADB0` baseline, the 2-worker `ClipImageServer`, and on-demand asset encoding.

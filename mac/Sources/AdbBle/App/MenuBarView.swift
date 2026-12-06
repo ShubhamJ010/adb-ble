@@ -13,6 +13,7 @@ struct MenuBarView: View {
     @State var alertsHistoryScroll: NSScrollView?
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State var syncFlash = false
+    @Namespace var notifRowGlass
 
     /// The tab whose content is mounted. Lags `selectedTab` by one frame so the
     /// swap happens while the content is invisible.
@@ -49,6 +50,7 @@ struct MenuBarView: View {
                         gattConnected: model.isGattConnected,
                         reconnecting: model.smartLinkPhase == .reconnecting,
                         adbReady: model.isAdbConnected,
+                        shizukuReady: model.phonePermissions["shizuku"],
                         endpoint: model.endpoint,
                         phoneName: model.deviceName
                     ),

@@ -1,0 +1,151 @@
+# Architecture
+
+How the apps fit together. Payloads in [PROTOCOL.md](PROTOCOL.md), sequences in [FLOWS.md](FLOWS.md), ADB contract in [spec/adb-integration.md](../spec/adb-integration.md).
+
+## Roles
+
+| Side | Role | Owns |
+|------|------|------|
+| macOS (`AdbBle.app`, Swift) | BLE central | Scan, connect, keepalive, retry, clipboard policy, ADB lifecycle, UI |
+| Android (`in.sj010.adbble`, Java) | BLE peripheral | Advertising, GATT server, clipboard, notifications, telemetry, asset servers |
+
+The Mac always connects. The phone advertises `0xADB0` until a client attaches, then stops.
+
+## System graph
+
+```mermaid
+graph TD
+    subgraph macOS
+        UI["MenuBarView, 4 tabs"]
+        Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
+        BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
+        L2_Mac["L2capClient, HTTP over L2CAP"]
+        Notif_Mac["ClipboardNotifier, NotificationForwarder, NowPlaying"]
+        ADB_Run["AdbRunner, no shell strings"]
+
+        UI --> Model
+        Model --> BLE_Mac
+        Model --> L2_Mac
+        Model --> Notif_Mac
+        Model --> ADB_Run
+    end
+
+    subgraph Android
+        Boot["BootReceiver, RestartReceiver, AdbTileService"]
+        Service["AdbPortService, foreground service"]
+        Beacon["BleAdbServer, passive 0xADB0 and tile burst"]
+        GATT["BleClipboardServer, CB00 with CB01..CB07"]
+        HTTP["ClipImageServer, MiniHttpServer, token auth"]
+        L2_And["L2capAssetServer, BLE CoC fallback"]
+        Assets["NotifAssets, AssetStore"]
+        Monitors["ClipboardMonitor, NotificationForwarder, DeviceTelemetryMonitor"]
+
+        Boot --> Service
+        Service --> Beacon
+        Service --> GATT
+        Service --> HTTP
+        Service --> L2_And
+        Service --> Monitors
+        HTTP --> Assets
+        L2_And --> Assets
+    end
+
+    BLE_Mac <-->|"0xADB0 beacon, CB01 to CB07"| GATT
+    BLE_Mac <-->|"0xADB0 scan"| Beacon
+    Model <-->|"LAN HTTP, token auth"| HTTP
+    L2_Mac <-->|"BLE L2CAP CoC, PSM"| L2_And
+    ADB_Run -.->|"wireless ADB TCP, separate from BLE"| Android
+```
+
+## Connection gating
+
+`AdbPortService` switches all optional work on GATT state.
+
+On connect: start telemetry, mark the clipboard monitor Mac-connected, evaluate the image servers, ask for a fresh ADB endpoint when wanted. On disconnect or `BluetoothAdapter.STATE_OFF`: clear the Mac flags, stop forwarding, telemetry and L2CAP, stop HTTP through `syncImageServerState()`, and disable the clipboard monitor. Forced endpoint refreshes stop with no Mac attached.
+
+[ADR-001](decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) holds: new Android work that runs while disconnected must opt out explicitly.
+
+## Reliability and power
+
+| Component | Behavior | Why |
+|-----------|----------|-----|
+| Keepalive | CB04 `0x06` every `12s`, `4s` deadline, `2` misses | Finds a half-open link in about `24s`. Any write resets the count |
+| App Nap guard | `ProcessInfo.beginActivity(.userInitiatedAllowingIdleSystemSleep)` while a link is wanted | Keeps reconnect and keepalive timers running. Idle system sleep still allowed |
+| Single-slot retry | `pendingReconnectRetry`, 1 per drop | Parks one clipboard or image op, replays `0.8s` after GATT ready, drops it with the error on a second failure |
+| Reconnect backoff | `[1, 2, 5, 10, 30, 60]s`, then `.sleeping` with a `60s` slow probe | Fast at the desk, reachable later, no wake-only dead end |
+| Single connect path | Only `didDiscover` calls `connectPeripheral` | No duplicate connects or "found phone" logs |
+| Connection gating | Start on `onConnected`, stop on `onDisconnected`, pools idle out after `60s` | Near-zero phone work while the Mac is away |
+| Clipboard screen gate | One held clip while the gate is on and the screen is off, released on screen on or gate off | No CB03 write and no upload while the phone cannot paste |
+| ADB independence | ADB starts on Auto ADB, a manual request or an on-demand task | No idle daemon, no surprise reconnect, no half-open ADB after a BLE drop |
+| Battery warning | Battery saver on and battery at 20% or less appends one line to the ongoing notification | No receiver, no polling, no wakeup |
+
+Costs are measured in [PERFORMANCE.md](PERFORMANCE.md).
+
+## Module map
+
+### Android
+
+```text
+android/src/main/java/in/sj010/adbble/
+├── adb/          AdbPortResolver, AdbWifi
+├── ble/          BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
+├── clipboard/    ClipboardEchoGuard, ClipboardHistory, ClipboardMonitor, ClipboardSyncActivity
+├── notify/       ActiveNotifRecord, AdbPortNotifications, HandoverNotifications,
+│                 LinkPreview, NotificationForwarder, NotificationMeta
+├── protocol/     CborCodec
+├── provider/     ClipFileProvider
+├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
+├── service/      AdbPortService, AdbTileService, DeviceTelemetryMonitor
+├── transfer/     AssetStore, ClipImageServer, HttpAuth, L2capAssetServer,
+│                 LanAddress, MiniHttpServer, NotifAssets, TransferRoutes
+└── usage/        UsageTracker
+```
+
+`ClipboardSyncActivity` is unexported. The share sheet entry is the `ShareToMacActivity` alias in `AndroidManifest.xml`. The tile starts the same activity for manual transfers.
+
+### macOS
+
+```text
+mac/Sources/AdbBle/
+├── App/
+│   ├── AdbBleApp.swift, MenuBarView.swift, AlertsTabView.swift
+│   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
+│   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
+│   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
+│   │                PhoneUpdateTaskBanner, SettingsControls, shared glass,
+│   │                scroll, tooltip and symbol helpers
+│   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
+│                    NotifHistoryControls, NotifHistoryRow
+└── Core/
+    ├── Adb/         AdbDevice, AdbRunner, Endpoint
+    ├── AppModel/    AppModel plus Clipboard, Device, Images, Notifications,
+    │                OnDemand, SmartLink
+    ├── Ble/         BleHandshake, BleProtocol, L2capClient
+    ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
+    ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, NotificationForwarder
+    ├── Protocol/    CborCodec
+    ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
+    ├── Support/     LaunchAtLogin, Log
+    └── Transfer/    IconCache, LinkPreviewCache, PhoneHttp
+```
+
+## Where state lives
+
+| State | Lives in | Lifetime |
+|-------|----------|----------|
+| Pair token, phone registry, settings | Mac `UserDefaults` and the phone's `pair_token_v1` pref | Until app removal or reset |
+| Held Mac clip | `AppModel.heldPhoneClip`, one slot | Screen on, gate off, or quit |
+| Parked failed op | `AppModel.pendingReconnectRetry`, one slot | One replay after reconnect |
+| Clipboard ring | Android `ClipboardHistory`, mirrored in the Mac feed | Service lifetime. Kill or reboot clears it |
+| Offline tile or share item | `pendingOfflineClip`, `pendingOfflineImage`, newest wins, image in `cache/clip_images` | Reconnect or service death |
+| Received images | Mac `~/Library/Caches`, thumbnails downscaled | Pruned by the image cache |
+| Log | `Log.swift`, logcat tag `AdbPortService` | Per session |
+
+## Design records
+
+- [ADR-001](decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) passive beacon, connection gating
+- [ADR-002](decisions/0002-mac-side-clipboard-screen-gate.md) Mac clipboard screen gate
+- [ADR-003](decisions/0003-adb-endpoint-over-ble-not-mdns.md) ADB endpoint over BLE, not mDNS
+- [ADR-004](decisions/0004-mac-owned-adb-lifecycle.md) Mac-owned ADB lifecycle
+- [ADR-005](decisions/0005-shizuku-for-wireless-adb.md) Shizuku for wireless ADB
+- [ADR-006](decisions/0006-tiered-android-clipboard-sync.md) tiered clipboard sync, offline queue

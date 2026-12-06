@@ -218,15 +218,35 @@ struct HeaderStatusControls: View {
                 Text("All access granted")
                     .foregroundStyle(.secondary)
             } else {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .foregroundStyle(.orange)
-                Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                if model.phonePermissions["shizuku"] == false {
+                    HelpTooltip(
+                        tooltip: ShizukuHelpContent.availability,
+                        title: "Shizuku unavailable",
+                        tint: .red
+                    )
+                    Text("Shizuku missing")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if !otherMissingPhonePermissions.isEmpty {
+                        Text("Missing: \(otherMissingPhonePermissions.joined(separator: ", "))")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                } else {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             Spacer(minLength: 0)
         }
         .font(.system(size: 9.5))
+    }
+
+    private var otherMissingPhonePermissions: [String] {
+        model.missingPhonePermissions.filter { $0 != "Shizuku" }
     }
 
     private var gattStatusText: String {

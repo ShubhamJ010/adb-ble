@@ -17,7 +17,10 @@ final class CallPillPanelController {
     private var pendingHideWork: DispatchWorkItem?
     private var pendingPresentWork: DispatchWorkItem?
 
-    init(anchor: @escaping () -> NSRect?) {
+    init(
+        anchor: @escaping () -> NSRect?,
+        onSwipe: @escaping () -> Void
+    ) {
         self.anchor = anchor
 
         let initialCall = PhoneCallState(
@@ -48,6 +51,7 @@ final class CallPillPanelController {
         self.panel = panel
 
         self.hosting = CallPillHostingView(rootView: CallPillView(model: pillModel))
+        hosting.onSwipe = onSwipe
         panel.contentView = hosting
     }
 
@@ -167,6 +171,33 @@ final class CallPillPanelController {
 }
 
 /// A borderless panel swallows the first click unless the content view opts in.
+/// It also turns either direction of a two-finger trackpad swipe into dismiss.
 private final class CallPillHostingView: NSHostingView<CallPillView> {
+    var onSwipe: (() -> Void)?
+
+    private var swipeX: CGFloat = 0
+    private let swipeThreshold: CGFloat = 60
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.hasPreciseScrollingDeltas, event.momentumPhase == [] else {
+            super.scrollWheel(with: event)
+            return
+        }
+        switch event.phase {
+        case .began:
+            swipeX = 0
+        case .changed:
+            let dx = event.scrollingDeltaX
+            if abs(dx) > abs(event.scrollingDeltaY) { swipeX += dx }
+        case .ended, .cancelled:
+            if abs(swipeX) >= swipeThreshold {
+                onSwipe?()
+            }
+            swipeX = 0
+        default:
+            break
+        }
+    }
 }

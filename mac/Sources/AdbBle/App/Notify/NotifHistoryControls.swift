@@ -8,9 +8,9 @@ struct ClearAllIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "trash")
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(isHovered ? Color.red : Color.secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 20, height: 20)
                 .contentShape(Circle())
                 .liquidGlass(
                     tint: isHovered ? .red : nil,

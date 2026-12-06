@@ -53,10 +53,19 @@ struct AdbButton: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("ADB")
                     .font(.system(size: 13, weight: .bold))
-                Text(subtitleText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 5) {
+                    Text(subtitleText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let shizukuPortHelp {
+                        HelpTooltip(
+                            tooltip: shizukuPortHelp,
+                            title: "Port unavailable without Shizuku",
+                            tint: .red
+                        )
+                    }
+                }
             }
 
             if let presentation = model.errorPresentation {
@@ -90,6 +99,19 @@ struct AdbButton: View {
         }
         .padding(12)
         .frame(width: 220)
+    }
+
+    private var shizukuPortHelp: String? {
+        switch model.adbState {
+        case .noShizukuApp:
+            return "No Shizuku-compatible service is active. Install and start Shizuku, or start Sui, then authorize AdbBle."
+        case .shizukuStopped:
+            return "Start Shizuku on the phone, then refresh ADB state. Shizuku must stay running to fetch the wireless ADB port."
+        case .shizukuNoPermission:
+            return "Allow AdbBle in Shizuku on the phone, then refresh ADB state."
+        default:
+            return nil
+        }
     }
 
     private var subtitleText: String {

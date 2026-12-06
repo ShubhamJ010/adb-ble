@@ -1,12 +1,12 @@
 # ADB integration spec
 
-Status: current for `0.0.50` build `50`
+Status: current for `0.0.53` build `53`
 Owners: Mac app (`mac/`) and Android app (`android/`)
 Related: [ADR-003](../docs/decisions/0003-adb-endpoint-over-ble-not-mdns.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md), [ADR-005](../docs/decisions/0005-shizuku-for-wireless-adb.md)
 
 ## Scope
 
-This spec covers how the Mac finds, opens, uses, and closes wireless ADB on the phone.
+How the Mac finds, opens, uses and closes wireless ADB on the phone.
 
 In scope:
 
@@ -45,7 +45,7 @@ The only automatic connect is `Auto ADB`, and it runs only when the phone report
 
 ## Discovery
 
-The phone advertises the same `0xADB0` service used by the rest of the app. After GATT is ready, the Mac reads CB04 and CB07. CB04 carries ADB capability and the endpoint.
+The phone advertises `0xADB0` like the rest of the app. After GATT is ready the Mac reads CB04 and CB07. CB04 carries ADB capability and the endpoint.
 
 Passive beacon payload is `[IPv4 4B][port 2B BE]`. A zeroed payload (`0.0.0.0:0`) means the phone has no active endpoint to advertise. The Mac treats that as "no ADB yet", not as an error.
 
@@ -53,7 +53,7 @@ Passive beacon payload is `[IPv4 4B][port 2B BE]`. A zeroed payload (`0.0.0.0:0`
 
 Characteristic: `…CB04…` inside service `ADBB0000-CB00-4400-8000-ADB0CB000001`.
 
-Mac writes one opcode byte, except the pair and feature writes.
+Mac writes one opcode byte, except `0x07`, which appends the 8-byte pair token.
 
 | Opcode | Direction | Payload | Meaning |
 |--------|-----------|---------|---------|
@@ -77,7 +77,7 @@ Status values:
 |-------|------|---------|
 | `0x01` | ACTIVE | Wireless debugging is on and a port is listening |
 | `0x02` | READY | Shizuku is usable, wireless debugging is off or has no port yet |
-| `0x03` | NO_SHIZUKU_APP | Shizuku is not installed |
+| `0x03` | NO_SHIZUKU_APP | No Shizuku-compatible service or recognized manager package detected |
 | `0x04` | SHIZUKU_STOPPED | Shizuku is installed but not running |
 | `0x05` | SHIZUKU_NO_PERM | Shizuku is running but AdbBle lacks permission |
 | `0x06` | NO_WIFI | No reachable Wi-Fi address |
@@ -121,11 +121,7 @@ The header ADB control exposes exactly one next action, computed from state:
 | Phone supports ADB | `Fetch Port` |
 | Otherwise | `Refresh` |
 
-`Fetch Port` sends CB04 `0x01` and stores the returned endpoint. It does not run `adb connect`.
-
-`Connect` runs `adb connect ip:port`.
-
-`Disconnect` runs the close sequence.
+`Fetch Port` sends CB04 `0x01` and stores the endpoint. `Connect` runs `adb connect ip:port`. `Disconnect` runs the close sequence.
 
 ## Manual flow, Auto ADB off
 
@@ -195,6 +191,14 @@ An install restarts the phone app and can drop GATT before close. The Mac waits 
 
 A TCP probe is bounded at 1.5 seconds. `get-state` is bounded at 3 seconds. The daemon restart is capped at one per connect attempt.
 
+## Recovery rules
+
+- A connect failure with `Auto ADB` off shows the error and stops. No retry loop.
+- A connect failure with `Auto ADB` on lets the normal BLE probe ask for a fresh endpoint.
+- Phone out of Wi-Fi range: `adb connect` fails with a same-network message. The next manual connect or on-demand task asks again.
+- Disconnect while the BLE link is down: the local transport and daemon stop, but the phone keeps wireless debugging on because the CB04 write cannot land. The log says so.
+- Phone screen off: a manual ADB request waits for the screen, then retries once when telemetry reports it on.
+
 ## Security
 
 - Setup writes an 8-byte pair token over ADB. The Mac sends it as `0x07` on every GATT ready.
@@ -214,13 +218,13 @@ A TCP probe is bounded at 1.5 seconds. `get-state` is bounded at 3 seconds. The 
 
 ## Versioning and updates
 
-Both apps carry one version: name `0.0.50`, build `50`.
+Both apps carry one version: name `0.0.53`, build `53`.
 
 | File | Fields |
 |------|--------|
-| `android/src/main/AndroidManifest.xml` | `versionName="0.0.50"`, `versionCode="50"` |
-| `mac/Resources/Info.plist` | `CFBundleShortVersionString` `0.0.50`, `CFBundleVersion` `50` |
-| `SetupConfig` | `bundledAppVersionName` `"0.0.50"`, `bundledAppVersionCode` `50` |
+| `android/src/main/AndroidManifest.xml` | `versionName="0.0.53"`, `versionCode="53"` |
+| `mac/Resources/Info.plist` | `CFBundleShortVersionString` `0.0.53`, `CFBundleVersion` `53` |
+| `SetupConfig` | `bundledAppVersionName` `"0.0.53"`, `bundledAppVersionCode` `53` |
 
 `scripts/mac-build.sh` fails when any of these differ. The phone updates when its `versionCode` is lower than the bundled one, or when its CB07 `bld` build tag differs at the same `versionCode`.
 

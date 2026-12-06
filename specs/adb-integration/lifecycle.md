@@ -1,3 +1,5 @@
+> Superseded by [spec/adb-integration.md](../../spec/adb-integration.md). Kept as history; the linked file is the contract both apps ship against.
+
 # ADB Integration Lifecycle & State Machine
 
 ## Mac Header State Machine

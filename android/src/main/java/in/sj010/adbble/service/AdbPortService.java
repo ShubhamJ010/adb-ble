@@ -16,6 +16,7 @@ import in.sj010.adbble.transfer.AssetStore;
 import in.sj010.adbble.transfer.ClipImageServer;
 import in.sj010.adbble.transfer.HttpAuth;
 import in.sj010.adbble.transfer.L2capAssetServer;
+import in.sj010.adbble.transfer.TransferRoutes;
 import in.sj010.adbble.usage.UsageTracker;
 
 import android.app.AlarmManager;
@@ -40,13 +41,11 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
-import android.os.BatteryManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -126,7 +125,7 @@ public class AdbPortService extends Service {
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
-            syncL2capServerState();
+            syncImageServerState();
             if (bleServer != null && !isMacConnected) {
                 bleServer.startPassiveBeacon();
             }
@@ -183,6 +182,7 @@ public class AdbPortService extends Service {
     private volatile String clipSyncHint;
     private volatile long lastClipHintAt = 0L;
     private ClipImageServer clipImageServer;
+    private final TransferRoutes transferRoutes = new TransferRoutes();
     private UsageTracker usageTracker;
     private L2capAssetServer l2capAssetServer;
     private DeviceTelemetryMonitor telemetryMonitor;
@@ -437,6 +437,7 @@ public class AdbPortService extends Service {
             }
         });
         bleClipboardServer.setAdbCommandListener(this::handleAdbCommandFromMac);
+        bleClipboardServer.setAuthCheck(this::isMacAuthorized);
         bleClipboardServer.setResponseExecutor(ioExecutor);
         bleClipboardServer.setFreshClipRequestListener(this::requestFreshClip);
         bleClipboardServer.setFreshClipTimeoutListener(() -> {
@@ -465,8 +466,10 @@ public class AdbPortService extends Service {
             }
         });
         usageTracker = new UsageTracker(this);
-        clipImageServer = new ClipImageServer(this, assetStore);
-        l2capAssetServer = new L2capAssetServer(this, assetStore, clipImageServer, clipboardHistory);
+        assetStore.registerRoutes(transferRoutes);
+        registerClipboardRoutes();
+        clipImageServer = new ClipImageServer(this, transferRoutes);
+        l2capAssetServer = new L2capAssetServer(this, transferRoutes);
         bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
         telemetryMonitor.setListener(payload -> {
@@ -628,11 +631,6 @@ public class AdbPortService extends Service {
         } else {
             statusText = "Not connected";
         }
-        String warning = batteryWarningLine();
-        if (warning != null) {
-            statusText += " · " + warning;
-            priority = Notification.PRIORITY_LOW;
-        }
         if (isMacConnected && clipSyncHint != null) {
             statusText += " · " + clipSyncHint;
             priority = Notification.PRIORITY_LOW;
@@ -666,20 +664,6 @@ public class AdbPortService extends Service {
         }
 
         return builder.build();
-    }
-
-    /**
-     * One warning line for the ongoing card: battery saver on and battery low.
-     * Runs only when the card is refreshed, so no receiver and no polling.
-     */
-    private String batteryWarningLine() {
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        if (pm == null || !pm.isPowerSaveMode()) return null;
-        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
-        if (bm == null) return null;
-        int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        if (pct < 0 || pct > 20) return null;
-        return "Battery saver · " + pct + "% left";
     }
 
     private void registerSettingsObserver() {
@@ -818,12 +802,9 @@ public class AdbPortService extends Service {
         });
     }
 
-    /**
-     * Only the Mac that installed this build knows the pair token. Phones set up
-     * manually have no token and keep the old open behaviour.
-     */
+    /** Only the Mac that wrote the pair token over ADB can access GATT. */
     private boolean isMacAuthorized() {
-        return storedPairTokenBytes == null || macPaired;
+        return macPaired;
     }
 
     private void verifyPairToken(byte[] payload) {
@@ -856,7 +837,7 @@ public class AdbPortService extends Service {
     private void requestShizukuPermissionFlow() {
         ioExecutor.execute(() -> {
             if (!Shizuku.pingBinder()) {
-                byte status = adbWifi.isShizukuInstalled()
+                byte status = adbWifi.hasRecognizedShizukuManager()
                         ? AdbWifi.STATUS_SHIZUKU_STOPPED
                         : AdbWifi.STATUS_NO_SHIZUKU_APP;
                 if (adbPortNotifications != null) {
@@ -1414,7 +1395,7 @@ public class AdbPortService extends Service {
             clipImageServer.stop();
             httpPort = clipImageServer.start();
         }
-        if (httpPort == 0 && clipImageServer != null && isMacConnected && notifForwardingRequested) {
+        if (httpPort == 0 && clipImageServer != null && isMacConnected) {
             httpPort = clipImageServer.start();
         }
         root.put("httpPort", httpPort);
@@ -1637,11 +1618,32 @@ public class AdbPortService extends Service {
         bleClipboardServer.notifyImageServerReady(device, port, psm);
     }
 
+    /** Clipboard text/history paths, shared so HTTP and L2CAP answer identically. */
+    private void registerClipboardRoutes() {
+        transferRoutes.route("GET", "/clip/history", (req, res) -> {
+            String text = clipboardHistory != null ? clipboardHistory.getFormattedHistory() : null;
+            writeTextRoute(res, text);
+        });
+        transferRoutes.route("GET", "/clip/latest", (req, res) -> {
+            String text = clipboardHistory != null ? clipboardHistory.getTop() : null;
+            writeTextRoute(res, text);
+        });
+    }
+
+    private static void writeTextRoute(TransferRoutes.Response res, String text) throws Exception {
+        if (text == null) {
+            res.send(404, "Not Found", "text/plain",
+                    "Not Found\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } else {
+            res.send(200, "OK", "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
     private void syncImageServerState() {
         if (clipImageServer == null || clipboardMonitor == null) return;
-        boolean needImageServer = isMacConnected && (clipboardMonitor.isSyncClipboardImagesEnabled()
-                || clipboardMonitor.isAutoSyncScreenshotsEnabled()
-                || notifForwardingRequested);
+        // Both transports share one lifetime (the GATT link). Otherwise the Mac
+        // sees a PSM but no HTTP port and stays on the slow BLE path with Wi-Fi up.
+        boolean needImageServer = isMacConnected;
         int portBefore = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
         if (needImageServer && !clipImageServer.isRunning()) {
             clipImageServer.start();

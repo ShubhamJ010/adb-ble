@@ -24,8 +24,6 @@ import rikka.shizuku.Shizuku;
 public final class AdbWifi {
     private static final String TAG = "AdbWifi";
     private static final long SHIZUKU_CMD_TIMEOUT_SEC = 5L;
-    public static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
-
     public static final byte STATUS_ACTIVE = 0x01;
     public static final byte STATUS_READY = 0x02;
     public static final byte STATUS_NO_SHIZUKU_APP = 0x03;
@@ -56,23 +54,26 @@ public final class AdbWifi {
         this.context = context;
     }
 
-    public boolean isShizukuInstalled() {
-        try {
-            context.getPackageManager().getPackageInfo(SHIZUKU_PACKAGE, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        } catch (Throwable t) {
-            Log.w(TAG, "Shizuku package check failed", t);
-            return false;
+    public boolean hasRecognizedShizukuManager() {
+        for (String packageName : ShizukuPackageIndex.PACKAGES) {
+            try {
+                context.getPackageManager().getPackageInfo(packageName, 0);
+                return true;
+            } catch (PackageManager.NameNotFoundException ignored) {
+                // Try the next supported manager package.
+            } catch (Throwable t) {
+                Log.w(TAG, "Shizuku package check failed for " + packageName, t);
+                return false;
+            }
         }
+        return false;
     }
 
     public Snapshot resolveSnapshot(boolean queryActivePort) {
         String ip = getLocalWifiIp();
         if (!Shizuku.pingBinder()) {
             return new Snapshot(
-                    isShizukuInstalled() ? STATUS_SHIZUKU_STOPPED : STATUS_NO_SHIZUKU_APP,
+                    hasRecognizedShizukuManager() ? STATUS_SHIZUKU_STOPPED : STATUS_NO_SHIZUKU_APP,
                     ip,
                     0
             );

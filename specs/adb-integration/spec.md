@@ -1,6 +1,8 @@
+> Superseded by [spec/adb-integration.md](../../spec/adb-integration.md). Kept as history; the linked file is the contract both apps ship against.
+
 # ADB Integration Spec
 
-Status: `0.0.50` build `50`
+Status: historical snapshot at `0.0.50` build `50`
 Owners: Mac (`mac/`), Android (`android/`)
 Refs: [ADR-003](../../docs/decisions/0003-adb-endpoint-over-ble-not-mdns.md), [ADR-004](../../docs/decisions/0004-mac-owned-adb-lifecycle.md), [ADR-005](../../docs/decisions/0005-shizuku-for-wireless-adb.md)
 

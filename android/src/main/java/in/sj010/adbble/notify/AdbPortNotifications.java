@@ -62,7 +62,7 @@ public final class AdbPortNotifications {
         final Notification.Builder builder;
         switch (status) {
             case AdbWifi.STATUS_NO_SHIZUKU_APP:
-                builder = baseBuilder("No Shizuku", "Install Shizuku or Sui to enable ADB");
+                builder = baseBuilder("No Shizuku service", "Install Shizuku or start Shizuku/Sui to enable ADB");
                 break;
             case AdbWifi.STATUS_SHIZUKU_STOPPED:
                 builder = baseBuilder("No Shizuku", "Start Shizuku on phone to enable ADB");

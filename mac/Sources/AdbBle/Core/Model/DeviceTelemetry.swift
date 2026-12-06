@@ -118,7 +118,7 @@ enum AdbState: Equatable, Sendable {
         case .unknown: return "Checking ADB support…"
         case .active(let ep): return "Listening on \(ep.address)"
         case .ready: return "Ready (Shizuku active)"
-        case .noShizukuApp: return "Install Shizuku on phone to enable"
+        case .noShizukuApp: return "No Shizuku service found; start Shizuku or Sui"
         case .shizukuStopped: return "Start Shizuku on phone to enable"
         case .shizukuNoPermission: return "Authorize AdbBle in Shizuku"
         case .noWifi: return "Connect phone to Wi-Fi"
@@ -128,7 +128,7 @@ enum AdbState: Equatable, Sendable {
 
     var failureMessage: String {
         switch self {
-        case .noShizukuApp: return "Shizuku is not installed on phone"
+        case .noShizukuApp: return "No Shizuku-compatible service is active on phone"
         case .shizukuStopped: return "Shizuku is not running on phone"
         case .shizukuNoPermission: return "Authorize AdbBle in Shizuku on phone"
         case .noWifi: return "Phone is not connected to Wi-Fi"

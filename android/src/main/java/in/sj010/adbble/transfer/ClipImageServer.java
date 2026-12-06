@@ -12,11 +12,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 
 /**
- * Clipboard-image transfer over the shared {@link MiniHttpServer}.
+ * Clipboard-image transfer over the shared {@link TransferRoutes} table.
  *
- * The image payload endpoints (`/clip/image`, `/clip/meta`) live here; the
- * `/app/*` asset endpoints are served from {@link AssetStore}, so both share one
- * socket and one route table.
+ * The `/clip/image` endpoints live here; the `/app/*` asset endpoints are served
+ * from {@link AssetStore}, so the LAN HTTP server and the BLE L2CAP fallback
+ * expose exactly the same paths.
  */
 public class ClipImageServer {
     private static final String TAG = "ClipImageServer";
@@ -29,8 +29,7 @@ public class ClipImageServer {
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     private final Context context;
-    private final MiniHttpServer server = new MiniHttpServer(TAG, 2);
-    private final AssetStore assets;
+    private final MiniHttpServer server;
     private final Object imageLock = new Object();
 
     /** Wi-Fi address the listener is bound to; null when only loopback is bound. */
@@ -41,27 +40,19 @@ public class ClipImageServer {
     private OnImageReceivedListener onImageReceivedListener;
 
     /**
-     * @param assets store shared with the L2CAP transport, so icons/images are
-     *               rendered and cached once for both channels.
+     * @param routes shared table, so icons/images are served once for the LAN
+     *               HTTP transport and the BLE L2CAP fallback.
      */
-    public ClipImageServer(Context context, AssetStore assets) {
+    public ClipImageServer(Context context, TransferRoutes routes) {
         this.context = context.getApplicationContext();
-        this.assets = assets;
+        this.server = new MiniHttpServer(TAG, 2, routes);
         server.requireToken(HttpAuth.token(this.context));
-        registerRoutes();
+        registerRoutes(routes);
     }
 
-    private void registerRoutes() {
-        server.route("GET", "/clip/image", (req, res) -> serveImage(res));
-        server.route("GET", "/clip/meta", (req, res) -> {
-            String json;
-            synchronized (imageLock) {
-                json = "{\"sha256\":\"" + latestImageSha256 + "\",\"mime\":\"" + latestImageMime + "\"}";
-            }
-            res.sendJson(json);
-        });
-        server.route("POST", "/clip/image", this::receiveImage);
-        server.route("GET", "/app/", (req, res) -> assets.serve(req.path, req, res));
+    private void registerRoutes(TransferRoutes routes) {
+        routes.route("GET", "/clip/image", (req, res) -> serveImage(res));
+        routes.route("POST", "/clip/image", this::receiveImage);
     }
 
     public void setOnImageReceivedListener(OnImageReceivedListener listener) {
@@ -96,36 +87,37 @@ public class ClipImageServer {
         return server.isRunning();
     }
 
-    private void serveImage(MiniHttpServer.Response res) throws Exception {
+    private void serveImage(TransferRoutes.Response res) throws Exception {
         final File file;
         final String mime;
-        final String sha;
         synchronized (imageLock) {
             file = latestImageFile;
             mime = latestImageMime;
-            sha = latestImageSha256;
         }
         if (file == null || !file.exists()) {
-            res.sendText(404, "Not Found", "No image available\n");
+            res.send(404, "Not Found", "text/plain",
+                    "No image available\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
         long len = file.length();
         try (InputStream is = new FileInputStream(file)) {
-            res.sendStream(mime, len, java.util.Collections.singletonMap("X-SHA256", sha), is);
+            res.sendStream(mime, len, is);
         }
         Log.i(TAG, "Streamed image (" + len + " bytes) to client");
     }
 
-    private void receiveImage(MiniHttpServer.Request req, MiniHttpServer.Response res)
+    private void receiveImage(TransferRoutes.Request req, TransferRoutes.Response res)
             throws Exception {
         int length = req.contentLength;
         String mime = req.headers.getOrDefault("Content-Type", "image/png");
         if (length <= 0) {
-            res.sendText(400, "Bad Request", "Empty payload\n");
+            res.send(400, "Bad Request", "text/plain",
+                    "Empty payload\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
         if (length > MAX_IMAGE_BYTES) {
-            res.sendText(413, "Payload Too Large", "Image exceeds 12 MB limit\n");
+            res.send(413, "Payload Too Large", "text/plain",
+                    "Image exceeds 12 MB limit\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
 
@@ -134,15 +126,18 @@ public class ClipImageServer {
         if (sha256Hex == null || outFile.length() == 0) {
             //noinspection ResultOfMethodCallIgnored
             outFile.delete();
-            res.sendText(400, "Bad Request", "Failed receiving image\n");
+            res.send(400, "Bad Request", "text/plain",
+                    "Failed receiving image\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
 
         long receivedLen = outFile.length();
         acceptUploadedImage(outFile, mime, sha256Hex);
 
-        res.sendStream("text/plain", 0, java.util.Collections.singletonMap("X-SHA256", sha256Hex),
-                new java.io.ByteArrayInputStream(new byte[0]));
+        // Both transports answer with the SHA-256 hex in the body, so callers
+        // need one response parser.
+        res.send(200, "OK", "text/plain",
+                sha256Hex.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         Log.i(TAG, "Received image from Mac (" + receivedLen + " bytes, sha="
                 + sha256Hex.substring(0, Math.min(8, sha256Hex.length())) + ")");
