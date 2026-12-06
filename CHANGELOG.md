@@ -2,8 +2,9 @@
 
 All notable changes to ADB BLE are documented in this file.
 
-## Unreleased
+## 0.0.54 (07 Dec 2026)
 
+- **Repo Security Hardening**: `main` is PR-only with required checks, strict up-to-date enforcement, and no direct pushes or force-pushes. Release tags are protected, all GitHub Actions are pinned to commit SHAs with pinning enforced, the release job runs in a `release` environment limited to `v*` tags and `main`, and Dependabot opens weekly updates for Actions, Gradle and Swift.
 - **Docs restructure**: README now covers install, setup, usage and development, with a demo GIF and architecture, flow, protocol and troubleshooting references split into `docs/`. Added a roadmap for scrcpy, storage mounting, Tasker and MacroDroid, and agent skills with MCP.
 
 ## 0.0.53 (06 Dec 2026)

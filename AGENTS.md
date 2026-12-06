@@ -60,7 +60,7 @@ Files: `mac/Sources/AdbBle/Core/Adb/AdbRunner.swift`, `mac/Sources/AdbBle/Core/A
 - Contract: `spec/adb-integration.md`. Rationale: ADR-003 (BLE > mDNS), ADR-004 (Mac-owned lifecycle), ADR-005 (Shizuku).
 
 ### Versioning
-Both apps: `0.0.53` build `53`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
+Both apps: `0.0.54` build `54`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
 ## Verify
 - Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.

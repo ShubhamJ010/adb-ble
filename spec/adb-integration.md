@@ -1,6 +1,6 @@
 # ADB integration spec
 
-Status: current for `0.0.53` build `53`
+Status: current for `0.0.54` build `54`
 Owners: Mac app (`mac/`) and Android app (`android/`)
 Related: [ADR-003](../docs/decisions/0003-adb-endpoint-over-ble-not-mdns.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md), [ADR-005](../docs/decisions/0005-shizuku-for-wireless-adb.md)
 
@@ -218,13 +218,13 @@ A TCP probe is bounded at 1.5 seconds. `get-state` is bounded at 3 seconds. The 
 
 ## Versioning and updates
 
-Both apps carry one version: name `0.0.53`, build `53`.
+Both apps carry one version: name `0.0.54`, build `54`.
 
 | File | Fields |
 |------|--------|
-| `android/src/main/AndroidManifest.xml` | `versionName="0.0.53"`, `versionCode="53"` |
-| `mac/Resources/Info.plist` | `CFBundleShortVersionString` `0.0.53`, `CFBundleVersion` `53` |
-| `SetupConfig` | `bundledAppVersionName` `"0.0.53"`, `bundledAppVersionCode` `53` |
+| `android/src/main/AndroidManifest.xml` | `versionName="0.0.54"`, `versionCode="54"` |
+| `mac/Resources/Info.plist` | `CFBundleShortVersionString` `0.0.54`, `CFBundleVersion` `54` |
+| `SetupConfig` | `bundledAppVersionName` `"0.0.54"`, `bundledAppVersionCode` `54` |
 
 `scripts/mac-build.sh` fails when any of these differ. The phone updates when its `versionCode` is lower than the bundled one, or when its CB07 `bld` build tag differs at the same `versionCode`.
 

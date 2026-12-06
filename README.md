@@ -190,7 +190,7 @@ CI adds `javac -Xlint:all -Werror`, the Android unit test, SpotBugs, PMD and git
 
 ### Versioning
 
-One version for both apps. `0.0.53` build `53` in three files.
+One version for both apps. `0.0.54` build `54` in three files.
 
 | File | Fields |
 |------|--------|
