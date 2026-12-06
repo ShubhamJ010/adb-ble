@@ -1,11 +1,11 @@
 # Contributing
 
-Issues and pull requests are welcome. Both apps ship together, so a change to the wire protocol updates `mac/` and `android/` in one pull request.
+Issues and pull requests are welcome. Both apps ship together. A wire protocol change updates `mac/` and `android/` in one pull request.
 
 ## Before you start
 
 - Read [AGENTS.md](AGENTS.md). It holds the rules that keep the link cheap and recoverable.
-- Open an issue before a large change, so the approach is agreed first.
+- Open an issue before a large change. Agree the approach first.
 - Requirements and build commands are in the [README](README.md#requirements).
 
 ## Local checks
@@ -26,7 +26,7 @@ CI also runs `javac -Xlint:all -Werror`, the Android unit test, SpotBugs, PMD an
 - No backward compatibility. No new characteristic, UUID, service or timer when one exists.
 - Android stays cheap: no polling, wake locks, extra threads or work in a BLE callback.
 - The Mac owns retry and liveness. The phone answers.
-- Keep commits focused. Say why the change is needed, not only what moved.
+- Keep commits focused. Say why the change is needed.
 
 ## Security
 

@@ -25,14 +25,14 @@ In scope:
 
 Out of scope:
 
-- A Mac or phone that is already compromised.
+- A compromised Mac or phone.
 - Shizuku itself, or an adb daemon the app did not start.
 - Physical access attacks.
 
 ## Design notes
 
 - No account, cloud or analytics. Data stays on your devices.
-- Clipboard and control traffic depends on the 8-byte pair token over GATT. The app does not add its own encryption on top of BLE.
+- Clipboard and control traffic depends on the 8-byte pair token over GATT. The app adds no encryption of its own.
 - Images and screenshots use plain HTTP on your LAN with a per-install token. Use a trusted network.
 - Shell commands are fixed strings and argument arrays. Nothing from the Mac is interpolated.
 
