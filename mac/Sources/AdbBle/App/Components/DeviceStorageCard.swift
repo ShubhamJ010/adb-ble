@@ -9,31 +9,56 @@ struct DeviceStorageCard: View {
     @Bindable var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
+    @State private var finderFolderTint: Color = Self.readFinderFolderTint()
 
     private var mounted: Bool { model.isStorageMounted }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 12, style: .continuous) }
 
-    private var badgeIcon: String {
-        mounted ? "iphone.gen3" : "iphone"
-    }
-
     var body: some View {
         GlassGroup(spacing: 8) {
-            VStack(alignment: .leading, spacing: 11) {
-                header
-                if mounted || info != nil {
-                    capacity
+            if mounted {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(alignment: .top, spacing: 10) {
+                        capacity
+                        Spacer(minLength: 8)
+                        HStack(spacing: 7) {
+                            revealButton
+                                .liquidGlassMatchedTransition()
+                            mountButton
+                        }
+                    }
                     footer
                 }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04), in: shape)
+                .clipShape(shape)
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
+                    removal: .opacity
+                ))
+            } else {
+                compactMountButton
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 56)
+                    .background(Color.primary.opacity(0.04), in: shape)
+                    .clipShape(shape)
+                    .transition(.asymmetric(
+                        insertion: .opacity,
+                        removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                    ))
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: shape)
-            .clipShape(shape)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            finderFolderTint = Self.readFinderFolderTint()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            finderFolderTint = Self.readFinderFolderTint()
+        }
         .task(id: mounted) {
             // Mounting already read the facts; the refresh button covers the rest.
             guard mounted, model.storageInfoAt == nil else { return }
@@ -41,129 +66,20 @@ struct DeviceStorageCard: View {
         }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 9) {
-            LiquidGlassCircleSymbolBadge(
-                systemImage: badgeIcon,
-                tint: mounted ? Color.accentColor : .secondary,
-                size: 32,
-                symbolSize: 14,
-                tintOpacity: mounted ? 0.20 : 0.08,
-                isPulsing: model.isStorageBusy,
-                trigger: badgeIcon
-            )
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(model.storageDisplayName)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                    statusDot
-                }
-                Text(subtitle)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle((model.storageError != nil && !mounted) ? Color.orange : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .contentTransition(.interpolate)
-            }
-
-            Spacer(minLength: 6)
-
-            if mounted {
-                revealButton
-                    .liquidGlassMatchedTransition()
-            }
-            mountButton
-        }
-    }
-
-    /// Colour is the status: green mounted, amber error, grey idle.
-    private var statusDot: some View {
-        Circle()
-            .fill(statusTint)
-            .frame(width: 5, height: 5)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: statusTint)
-    }
-
-    /// The identity other apps show: what the phone is and what it runs.
-    private var subtitle: String {
-        if let error = model.storageError, !mounted { return error }
-        if let info {
-            var parts: [String] = []
-            let brand = info.brand?.trimmingCharacters(in: .whitespaces) ?? ""
-            let model = info.model?.trimmingCharacters(in: .whitespaces) ?? ""
-            if !model.isEmpty {
-                parts.append(model.lowercased().hasPrefix(brand.lowercased()) || brand.isEmpty
-                             ? model
-                             : "\(brand) \(model)")
-            }
-            if let os = info.os, !os.isEmpty { parts.append("Android \(os)") }
-            if !parts.isEmpty { return parts.joined(separator: " · ") }
-        }
-        if model.isStorageBusy { return "Mounting…" }
-        return mounted ? "Mounted in Finder" : "Not mounted"
-    }
-
-    private var statusTint: Color {
-        if model.storageError != nil, !mounted { return .orange }
-        return mounted ? .green : .secondary.opacity(0.55)
-    }
-
     // MARK: - Capacity
 
     private var capacity: some View {
-        HStack(spacing: 12) {
-            ring
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(freeText)
-                        .font(.system(size: 22, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                    Text("free")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Text(totalText)
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var ringTint: Color {
-        guard let fraction = info?.usedFraction else { return .secondary }
-        if fraction >= 0.90 { return .red }
-        if fraction >= 0.78 { return .orange }
-        return Color.accentColor
-    }
-
-    /// Free-space ring: the filled slice is used space, so "nearly full" reads
-    /// at a glance without a percentage sentence.
-    private var ring: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 5.5)
-            if let fraction = info?.usedFraction {
-                Circle()
-                    .trim(from: 0, to: max(0.02, fraction))
-                    .stroke(
-                        ringTint,
-                        style: StrokeStyle(lineWidth: 5.5, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85), value: fraction)
-            }
-            Image(systemName: "sdcard")
-                .font(.system(size: 11.5, weight: .medium))
+        VStack(alignment: .leading, spacing: 2) {
+            Text(freeText)
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: freeText)
+            Text(totalText)
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .frame(width: 44, height: 44)
     }
 
     private var freeText: String {
@@ -223,13 +139,92 @@ struct DeviceStorageCard: View {
 
     // MARK: - Glass buttons
 
+    private var compactMountButton: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(finderFolderTint.opacity(model.isStorageBusy ? 0.08 : 0.18))
+                if model.isStorageBusy {
+                    ProgressView().controlSize(.mini)
+                        .tint(finderFolderTint)
+                } else {
+                    Image(systemName: "externaldrive.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(finderFolderTint)
+                }
+            }
+            .frame(width: 40, height: 40)
+            .overlay {
+                Circle()
+                    .stroke(finderFolderTint.opacity(model.isStorageBusy ? 0.72 : 0), lineWidth: 1.5)
+                    .scaleEffect(model.isStorageBusy ? 1.28 : 1)
+                    .opacity(model.isStorageBusy ? 0 : 0.72)
+                    .animation(
+                        reduceMotion ? nil : .easeOut(duration: 1.15).repeatForever(autoreverses: false),
+                        value: model.isStorageBusy
+                    )
+            }
+            .shadow(
+                color: finderFolderTint.opacity(model.isStorageBusy ? 0.52 : 0),
+                radius: model.isStorageBusy ? 9 : 0
+            )
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: model.isStorageBusy)
+
+            Text("Mount SD Card")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .lineLimit(1)
+
+            Button {
+                model.toggleStorageMount()
+            } label: {
+                HStack(spacing: 5) {
+                    if model.isStorageBusy {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(finderFolderTint)
+                        Text("Mounting")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    } else {
+                        Image(systemName: "mount.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("Mount")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(finderFolderTint)
+                .frame(height: 34)
+                .padding(.horizontal, 9)
+                .liquidGlass(
+                    tint: finderFolderTint,
+                    tintOpacity: model.isStorageBusy ? 0.42 : 0.22,
+                    interactive: true,
+                    in: Capsule()
+                )
+                .shadow(
+                    color: finderFolderTint.opacity(model.isStorageBusy ? 0.45 : 0),
+                    radius: model.isStorageBusy ? 8 : 0
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.isGattConnected || model.isStorageBusy)
+            .opacity(model.isGattConnected ? 1 : 0.4)
+            .help("Mount phone storage in Finder")
+            .accessibilityLabel("Mount phone storage in Finder")
+        }
+        .padding(.horizontal, 8)
+    }
+
     private var mountButton: some View {
         Button {
             model.toggleStorageMount()
         } label: {
             Group {
                 if model.isStorageBusy {
-                    ProgressView().controlSize(.mini)
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Color.accentColor)
                 } else {
                     Image(systemName: mounted ? "eject.fill" : "arrow.down.to.line")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -298,6 +293,28 @@ struct DeviceStorageCard: View {
     }
 
     // MARK: - Formatting
+
+    /// macOS exposes the Icon & Widget folder tint in global preferences.
+    /// Reading it keeps this button in sync with Finder's Folder colour setting,
+    /// including custom colours, instead of using the text-highlight accent.
+    private static func readFinderFolderTint() -> Color {
+        let standard = UserDefaults.standard
+        if let raw = standard.string(forKey: "AppleIconAppearanceCustomTintColor") {
+            let components = raw
+                .split(whereSeparator: \.isWhitespace)
+                .compactMap(Double.init)
+            if components.count >= 3 {
+                let nsColor = NSColor(
+                    srgbRed: components[0],
+                    green: components[1],
+                    blue: components[2],
+                    alpha: components.count >= 4 ? components[3] : 1
+                )
+                return Color(nsColor: nsColor)
+            }
+        }
+        return Color(nsColor: .controlAccentColor)
+    }
 
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()

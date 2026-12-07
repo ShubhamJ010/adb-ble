@@ -14,7 +14,7 @@
 
 ## What it is
 
-`adb-ble` makes an Android phone behave like a Mac accessory. One Mac, one phone, one Bluetooth LE link.
+`adb-ble` makes an Android phone behave like a Mac accessory. One Mac, one phone, one Bluetooth LE link. A lightweight alternative to KDE Connect, MacDroid, OpenMTP, and Android File Transfer.
 
 The Mac app is the product. Settings, clipboard policy, link state and retries live there. The phone is a daemon: one foreground service, no UI, no polling, no wake locks. It advertises while idle, answers the Mac, then stops on disconnect, including telemetry, forwarding, screenshot sync, the HTTP and L2CAP servers and Shizuku refreshes. It keeps no policy of its own, and no background work runs while the Mac is away.
 
@@ -25,13 +25,14 @@ No account, no cloud, no analytics. Data stays on your devices.
 ## Features
 
 - Clipboard text both ways, 16 KiB per item, ring of 5 to 50 (default 10).
-- Images and screenshots over LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
+- Images and screenshot-to-clipboard over short-lived LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
+- Native Finder mount: mount `/sdcard` in Finder over local WebDAV, no MTP client.
 - Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
 - Calls and media: call pill, media widget with album art and controls.
 - Battery, charging, ringer, notification count, clear.
 - Screen gate: with `Copy Only When Screen On`, clips wait on the Mac while the phone screen is off.
 - Tile and `Send to Mac` share sheet queue the newest item while the Mac is away.
-- ADB on demand: `Fetch Port`, `Connect`, `Disconnect`, plus APK updates over a temporary session.
+- ADB on demand: `Fetch Port`, `Connect`, `Disconnect` for `scrcpy` and dev tools, plus APK updates over a temporary session.
 - Low power: passive advertising, no polling, threads exit after 60 s idle. 1.4 mAh over 11 h. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Requirements
@@ -216,7 +217,7 @@ Read [AGENTS.md](AGENTS.md) first.
 Order changes. No dates.
 
 - [ ] scrcpy from the menu bar. Mirror and control the phone over the existing ADB session, without a second tool.
-- [ ] Mount Android storage in Finder over ADB, no MTP client.
+- [x] Mount Android storage in Finder over local WebDAV, no MTP client.
 - [ ] Tasker and MacroDroid actions and events: send a clip, toggle ADB, read link and device state.
 - [ ] Skills and MCP. An MCP server plus agent skills for link state, clipboard, notifications and ADB tasks in Claude, Codex and other clients.
 
