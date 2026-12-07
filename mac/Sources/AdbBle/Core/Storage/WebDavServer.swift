@@ -235,7 +235,7 @@ final class WebDavServer {
             // webdavfs first creates the file with Content-Length: 0 and only then
             // writes the bytes (large bodies arrive with no framing at all, ended
             // by a half-close), so all three shapes have to be understood.
-            let framing: Upload.Framing
+            let framing: UploadFraming
             if chunked {
                 framing = .chunked
             } else if let declared = headers["content-length"], let length = Int64(declared) {
@@ -540,37 +540,37 @@ final class WebDavServer {
 
     // MARK: - PUT sink
 
+    private enum UploadFraming: CustomStringConvertible {
+        case fixed(Int64)
+        case chunked
+        case untilClose
+
+        var description: String {
+            switch self {
+            case .fixed(let length): return "len=\(length)"
+            case .chunked: return "chunked"
+            case .untilClose: return "until-close"
+            }
+        }
+    }
+
     /// Streams a PUT body to a temp file, then hands it to the phone.
     /// Handles both fixed-length and chunked framing without buffering the file.
     private final class Upload {
-        enum Framing: CustomStringConvertible {
-            case fixed(Int64)
-            case chunked
-            case untilClose
-
-            var description: String {
-                switch self {
-                case .fixed(let length): return "len=\(length)"
-                case .chunked: return "chunked"
-                case .untilClose: return "until-close"
-                }
-            }
-        }
-
         private let server: WebDavServer
         private let connection: NWConnection
         private let path: String
         private let file: URL
         private let handle: FileHandle
         private let chunked: Bool
-        private let framing: Framing
+        private let framing: UploadFraming
         private var remaining: Int64
         private var buffer = Data()
 
         private var chunkRemaining: Int?
         private var finished = false
 
-        init(server: WebDavServer, connection: NWConnection, path: String, framing: Framing) {
+        init(server: WebDavServer, connection: NWConnection, path: String, framing: UploadFraming) {
             self.server = server
             self.connection = connection
             self.path = path
