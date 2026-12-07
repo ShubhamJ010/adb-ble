@@ -38,6 +38,11 @@ enum BleProtocol {
     /// Mac proves it knows the pair token written over ADB during setup.
     /// Payload is this opcode followed by the raw token bytes.
     static let adbOpPair: UInt8 = 0x07
+    /// Mac asks the phone to open (or wake) its storage file server (ADR-007).
+    /// The phone answers on CB04 with the same opcode, port, IPv4 and token.
+    static let fsOpStart: UInt8 = 0x08
+    /// Mac asks the phone to close the storage file server now.
+    static let fsOpStop: UInt8 = 0x09
 
     // MARK: - CB06 Command Opcodes
 

@@ -131,6 +131,7 @@ final class BleHandshake: NSObject {
     /// Pair token written over ADB at setup. Sent on CB04 before any control
     /// write so a phone set up by this Mac ignores other machines.
     var pairToken: Data?
+    private var lastPairRetryAt: Date?
     private var liveSyncTimer: Timer?
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
@@ -148,6 +149,7 @@ final class BleHandshake: NSObject {
     private var pendingWriteQueue: [PendingOp<Void>] = []
     private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
     private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
+    private var pendingFsQueue: [PendingOp<(ip: String, port: Int, token: String)>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -279,6 +281,13 @@ final class BleHandshake: NSObject {
         let imageOps = pendingImagePortQueue
         pendingImagePortQueue.removeAll()
         imageOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
+
+        let fsOps = pendingFsQueue
+        pendingFsQueue.removeAll()
+        fsOps.forEach {
             $0.workItem.cancel()
             $0.completion(.failure(error))
         }
@@ -775,6 +784,47 @@ final class BleHandshake: NSObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
             }
         }
+    }
+
+    // MARK: - Phone storage (CB04 0x08/0x09)
+
+    /// Asks the phone to open (or wake) its file server and returns its origin.
+    func fsEndpoint() async throws -> (ip: String, port: Int, token: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            writeFsStart { continuation.resume(with: $0) }
+        }
+    }
+
+    private func writeFsStart(completion: @escaping (Result<(ip: String, port: Int, token: String), Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success:
+                guard let char = self.charControl, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingFsQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingFsQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("opening phone storage")))
+                    }
+                }
+                self.pendingFsQueue.append(PendingOp(id: opId, completion: completion, workItem: workItem))
+                p.writeValue(Data([BleProtocol.fsOpStart]), for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: workItem)
+            }
+        }
+    }
+
+    /// Phone closes its file server. Safe to send when nothing is mounted.
+    func stopFsServer() {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([BleProtocol.fsOpStop]), for: char, type: .withResponse)
     }
 
     /// Tells the phone whether to auto-sync new OEM screenshots via MediaStore observer.
@@ -1299,6 +1349,20 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
+            // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
+            if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
+                let port = Int(data[1]) << 8 | Int(data[2])
+                let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
+                let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
+                let ops = pendingFsQueue
+                pendingFsQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.success((ip: ip, port: port, token: token)))
+                }
+                return
+            }
+
             guard let data = characteristic.value,
                   let state = AdbState(controlPayload: data)
             else {
@@ -1463,6 +1527,25 @@ extension BleHandshake: CBPeripheralDelegate {
             if let error {
                 PersistentLogStore.shared.log("control write error: \(error.localizedDescription)")
                 noteKeepaliveFailure()
+                if (error as? CBATTError)?.code == .insufficientAuthentication {
+                    let now = Date()
+                    if lastPairRetryAt.map({ now.timeIntervalSince($0) >= 2 }) ?? true {
+                        lastPairRetryAt = now
+                        writePairToken()
+                    }
+                }
+                let fsOps = pendingFsQueue
+                pendingFsQueue.removeAll()
+                fsOps.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
+                let adbOps = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                adbOps.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
             }
             return
         }

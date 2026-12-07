@@ -246,14 +246,33 @@ public final class MiniHttpServer {
         public void sendStream(String mime, long length, InputStream data) throws Exception {
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Content-Type", mime);
-            headers.put("Content-Length", String.valueOf(length));
-            writeHeaders(out, 200, "OK", headers);
-            byte[] buf = new byte[16384];
-            int read;
-            while ((read = data.read(buf)) != -1) {
+            sendStream(200, headers, length, data);
+        }
+
+        /** Status + arbitrary headers (Range replies) with a fixed 64 KB copy buffer. */
+        @Override
+        public void sendStream(int status, Map<String, String> headers, long length, InputStream data)
+                throws Exception {
+            Map<String, String> outHeaders = new LinkedHashMap<>(headers);
+            outHeaders.put("Content-Length", String.valueOf(length));
+            writeHeaders(out, status, reason(status), outHeaders);
+            byte[] buf = new byte[65536];
+            long remaining = length;
+            while (remaining > 0) {
+                int read = data.read(buf, 0, (int) Math.min(buf.length, remaining));
+                if (read == -1) break;
                 out.write(buf, 0, read);
+                remaining -= read;
             }
             out.flush();
+        }
+
+        private String reason(int status) {
+            switch (status) {
+                case 200: return "OK";
+                case 206: return "Partial Content";
+                default: return "OK";
+            }
         }
     }
 }

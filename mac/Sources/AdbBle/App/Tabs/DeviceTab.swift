@@ -7,7 +7,10 @@ extension MenuBarView {
     // MARK: - Tab 1: Device
 
     var deviceTab: some View {
-        telemetryCard
+        VStack(spacing: 10) {
+            telemetryCard
+            DeviceStorageCard(model: model)
+        }
     }
 
 

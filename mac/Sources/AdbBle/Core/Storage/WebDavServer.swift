@@ -1,0 +1,956 @@
+import Foundation
+import Network
+
+/// Loopback WebDAV server that turns Finder and Terminal into calls on the
+/// phone's `/fs/*` API (ADR-007). No kext, no extension, no extra process.
+///
+/// Connections stay open between requests: WebDAVFS creates a file with one PUT
+/// and then sends the bytes on the same socket, so closing after every response
+/// kills the upload mid-body. Sockets that go quiet for `idleTimeout` are closed
+/// instead of pooling forever. The phone side is one request per connection.
+final class WebDavServer {
+    private let fs: PhoneFs
+    private let mountPrefix: String
+    private let rootDisplayName: String
+    private let queue = DispatchQueue(label: "in.sj010.adbble.webdav", qos: .userInitiated)
+    private var listener: NWListener?
+    private(set) var port: UInt16 = 0
+
+    /// How long a socket waits for its next request. WebDAVFS pools sockets, so
+    /// without this a finished mount would leak descriptors for the app's life.
+    /// A request in flight is never interrupted: the clock only runs between one
+    /// response and the next request head.
+    var idleTimeout: TimeInterval = 30
+
+    /// Fired on every request, so the mount can stay up only while in use.
+    var onActivity: (() -> Void)?
+    /// Request trace, so a failed mount says which verb macOS gave up on.
+    var onLog: ((String) -> Void)?
+
+    /// 3s listing/stat cache; every write clears it. Finder repeats PROPFIND
+    /// for the same folder while scrolling and each miss would be another trip.
+    private var cache: [String: (expiry: Date, entries: [FsEntry])] = [:]
+    private let cacheLock = NSLock()
+    /// Protects `uploads`, `idleGenerations`, and `ephemeralFiles` across
+    /// `queue`, `MainActor`, and the Swift Concurrency pool.
+    private let stateLock = NSLock()
+    /// In-memory store for macOS AppleDouble (`._*`) and `.DS_Store` files so
+    /// Finder `copyfile(3)` succeeds without polluting `/sdcard`.
+    private var ephemeralFiles: [String: (data: Data, modified: Date)] = [:]
+    private var ephemeralBytes = 0
+    private static let maxEphemeralFiles = 256
+    private static let maxEphemeralFileBytes = 512 * 1024
+    private static let maxEphemeralTotalBytes = 4 * 1024 * 1024
+    /// A live upload is only referenced by its own receive callbacks, so the
+    /// server has to hold it until the body has been stored.
+    private var uploads: [ObjectIdentifier: Upload] = [:]
+    /// Bumped per connection: a pending idle close only fires when the count
+    /// still matches, so any new request cancels it.
+    private var idleGenerations: [ObjectIdentifier: Int] = [:]
+
+    init(fs: PhoneFs, shareName: String? = nil) {
+        self.fs = fs
+        let trimmed = (shareName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.mountPrefix = trimmed.isEmpty ? "" : "/\(trimmed)"
+        self.rootDisplayName = trimmed.isEmpty ? "sdcard" : trimmed
+    }
+
+    // MARK: - Lifecycle
+
+    func start() throws {
+        guard listener == nil else { return }
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let listener = try NWListener(using: parameters)
+
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed: ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection)
+        }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + 3) != .timedOut,
+              let rawPort = listener.port?.rawValue, rawPort > 0
+        else {
+            listener.cancel()
+            throw FsError.unreachable("WebDAV listener did not start")
+        }
+        self.listener = listener
+        port = rawPort
+        onLog?("dav listening · 127.0.0.1:\(rawPort)")
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+        port = 0
+        stateLock.lock()
+        idleGenerations.removeAll()
+        uploads.removeAll()
+        ephemeralFiles.removeAll()
+        ephemeralBytes = 0
+        stateLock.unlock()
+        invalidateCache()
+    }
+
+    private func registerUpload(_ upload: Upload) {
+        stateLock.lock()
+        uploads[ObjectIdentifier(upload)] = upload
+        stateLock.unlock()
+    }
+
+    private func retire(_ upload: Upload) {
+        stateLock.lock()
+        uploads.removeValue(forKey: ObjectIdentifier(upload))
+        stateLock.unlock()
+    }
+
+    // MARK: - Idle sockets
+
+    private func armIdleClose(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        stateLock.lock()
+        let generation = (idleGenerations[key] ?? 0) + 1
+        idleGenerations[key] = generation
+        stateLock.unlock()
+        queue.asyncAfter(deadline: .now() + idleTimeout) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let expired = self.idleGenerations[key] == generation
+            if expired {
+                self.idleGenerations.removeValue(forKey: key)
+            }
+            self.stateLock.unlock()
+            guard expired else { return }
+            self.onLog?("dav idle close")
+            connection.cancel()
+        }
+    }
+
+    private func disarmIdleClose(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        stateLock.lock()
+        if let generation = idleGenerations[key] {
+            idleGenerations[key] = generation + 1
+        }
+        stateLock.unlock()
+    }
+
+    private func forgetConnection(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        stateLock.lock()
+        idleGenerations.removeValue(forKey: key)
+        stateLock.unlock()
+    }
+
+    private func invalidateCache() {
+        cacheLock.lock()
+        cache.removeAll()
+        cacheLock.unlock()
+    }
+
+    // MARK: - Connection handling
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        readHead(connection, buffer: Data())
+    }
+
+    private func readHead(_ connection: NWConnection, buffer: Data) {
+        armIdleClose(connection)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            var buffered = buffer
+            if let data { buffered.append(data) }
+            if let end = buffered.range(of: Data("\r\n\r\n".utf8)) {
+                let head = Data(buffered[..<end.lowerBound])
+                let rest = Data(buffered[end.upperBound...])
+                self.handleHead(connection, head: head, bodyPrefix: rest)
+                return
+            }
+            if error != nil || isComplete || buffered.count > 128 * 1024 {
+                self.forgetConnection(connection)
+                connection.cancel()
+                return
+            }
+            self.readHead(connection, buffer: buffered)
+        }
+    }
+
+    private func handleHead(_ connection: NWConnection, head: Data, bodyPrefix: Data) {
+        disarmIdleClose(connection)
+        guard let text = String(data: head, encoding: .utf8) else {
+            forgetConnection(connection)
+            connection.cancel()
+            return
+        }
+        let lines = text.components(separatedBy: "\r\n")
+        let requestParts = (lines.first ?? "").split(separator: " ")
+        guard requestParts.count >= 2 else {
+            forgetConnection(connection)
+            connection.cancel()
+            return
+        }
+        let method = String(requestParts[0]).uppercased()
+        let decodedPath = Self.decodePath(String(requestParts[1]))
+        if method == "OPTIONS", decodedPath == "/" {
+            respond(connection, status: 200, headers: Self.davHeaders)
+            return
+        }
+        guard let path = stripPrefix(decodedPath) else {
+            respond(connection, status: 404)
+            return
+        }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
+                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        onActivity?()
+        onLog?("dav \(method) \(path)")
+
+        if method == "PUT" {
+            if let blockedStatus = Self.blockedSystemPath(path) {
+                respond(connection, status: blockedStatus)
+                return
+            }
+            // webdavfs streams writes: it may wait for an interim 100 before the
+            // body, and it may send chunked framing instead of Content-Length.
+            if (headers["expect"] ?? "").lowercased().contains("100-continue") {
+                connection.send(content: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8),
+                                completion: .contentProcessed { _ in })
+            }
+            let chunked = (headers["transfer-encoding"] ?? "").lowercased().contains("chunked")
+            // webdavfs first creates the file with Content-Length: 0 and only then
+            // writes the bytes (large bodies arrive with no framing at all, ended
+            // by a half-close), so all three shapes have to be understood.
+            let framing: Upload.Framing
+            if chunked {
+                framing = .chunked
+            } else if let declared = headers["content-length"], let length = Int64(declared) {
+                framing = .fixed(length)
+            } else {
+                framing = .untilClose
+            }
+            onLog?("dav PUT \(path) · \(framing) · " + headers.map { "\($0)=\($1)" }.sorted().joined(separator: " "))
+            let upload = Upload(server: self, connection: connection, path: path, framing: framing)
+            registerUpload(upload)
+            upload.feed(bodyPrefix)
+            return
+        }
+        Task { await self.route(method: method, path: path, headers: headers, connection: connection) }
+    }
+
+    private func route(method: String, path: String, headers: [String: String], connection: NWConnection) async {
+        do {
+            if let blocked = Self.blockedSystemPath(path) {
+                respond(connection, status: blocked,
+                        headers: blocked == 200 ? ["Content-Type": "text/plain"] : [:])
+                return
+            }
+            if Self.isEphemeralMeta(path) {
+                handleEphemeral(method: method, path: path, headers: headers, connection: connection)
+                return
+            }
+            switch method {
+            case "OPTIONS":
+                respond(connection, status: 200, headers: Self.davHeaders)
+            case "PROPFIND":
+                try await propfind(path: path, depth: Int(headers["depth"] ?? "1") ?? 1, connection: connection)
+            case "GET", "HEAD":
+                try await get(path: path, headers: headers, head: method == "HEAD", connection: connection)
+            case "DELETE":
+                try await fs.delete(path)
+                invalidateCache()
+                respond(connection, status: 204)
+            case "MKCOL":
+                try await fs.makeCollection(path)
+                invalidateCache()
+                respond(connection, status: 201)
+            case "MOVE":
+                guard let destination = headers["destination"],
+                      let target = URL(string: destination),
+                      let targetPath = stripPrefix(Self.decodePath(target.path))
+                else {
+                    respond(connection, status: 400)
+                    return
+                }
+                try await fs.move(path, to: targetPath)
+                invalidateCache()
+                respond(connection, status: 201)
+            case "LOCK":
+                // webdavfs locks a file before its first write and treats a reply
+                // without <D:locktoken> as someone else's lock (EPERM on write).
+                let token = "opaquelocktoken:\(UUID().uuidString)"
+                let lockHref = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
+                respond(connection, status: 200,
+                        headers: ["Lock-Token": "<\(token)>", "Content-Type": "application/xml; charset=utf-8"],
+                        body: Data(Self.lockXML(href: lockHref, token: token).utf8))
+            case "UNLOCK":
+                respond(connection, status: 204)
+            case "PROPPATCH":
+                respond(connection, status: 207, headers: ["Content-Type": "application/xml"],
+                        body: Data(Self.emptyPropPatch.utf8))
+            default:
+                respond(connection, status: 405)
+            }
+        } catch {
+            let status = (error as? FsError).map { fsError in
+                switch fsError {
+                case .needsPermission: return 403
+                case .failed(let code) where (400..<600).contains(code): return code
+                default: return 500
+                }
+            } ?? 500
+            respond(connection, status: status, headers: ["Content-Type": "text/plain"],
+                    body: Data("\(error.localizedDescription)\n".utf8))
+        }
+    }
+
+    // MARK: - WebDAV verbs
+
+    private func propfind(path: String, depth: Int, connection: NWConnection) async throws {
+        var results: [(href: String, entry: FsEntry)] = []
+        if path == "/" {
+            results.append((Self.href(prefix: mountPrefix, path: "/", name: nil, isDirectory: true),
+                            FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: Date())))
+            if depth > 0 {
+                for entry in try await list("/") {
+                    results.append((Self.href(prefix: mountPrefix, path: path, name: entry.name, isDirectory: entry.isDirectory), entry))
+                }
+            }
+        } else {
+            let entry = try await stat(path)
+            results.append((Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: entry.isDirectory), entry))
+            if depth > 0, entry.isDirectory {
+                for child in try await list(path) {
+                    results.append((Self.href(prefix: mountPrefix, path: path, name: child.name, isDirectory: child.isDirectory), child))
+                }
+            }
+        }
+
+        var xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
+        for result in results {
+            xml += Self.responseXML(href: result.href, entry: result.entry)
+        }
+        xml += "</D:multistatus>\n"
+        respond(connection, status: 207, headers: ["Content-Type": "application/xml; charset=utf-8"],
+                body: Data(xml.utf8))
+    }
+
+    private func get(path: String, headers: [String: String], head: Bool, connection: NWConnection) async throws {
+        let entry = try await stat(path)
+        guard !entry.isDirectory else {
+            respond(connection, status: 405)
+            return
+        }
+        var offset: Int64 = 0
+        var length = entry.size
+        var status = 200
+        var extra = ["Content-Type": Self.mime(entry.name), "Accept-Ranges": "bytes"]
+        if let requested = headers["range"], let range = Self.parseRange(requested, size: entry.size) {
+            offset = range.lowerBound
+            length = range.upperBound - range.lowerBound + 1
+            status = 206
+            extra["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(entry.size)"
+        }
+        if head || length == 0 {
+            if head { extra["Content-Length"] = String(length) }
+            respond(connection, status: status, headers: extra)
+            return
+        }
+
+        let (chunks, response) = try await fs.stream(path, offset: offset, length: length)
+        guard response.statusCode == 200 || response.statusCode == 206 else {
+            throw FsError.failed(response.statusCode)
+        }
+        guard await sendHead(connection, status: status, headers: extra, length: length) else {
+            forgetConnection(connection)
+            connection.cancel()
+            return
+        }
+        do {
+            for try await chunk in chunks {
+                guard !chunk.isEmpty else { continue }
+                guard await send(connection, chunk) else {
+                    forgetConnection(connection)
+                    connection.cancel()
+                    return
+                }
+            }
+        } catch {
+            forgetConnection(connection)
+            connection.cancel()
+            return
+        }
+        readHead(connection, buffer: Data())
+    }
+
+    private func handleEphemeral(method: String, path: String, headers: [String: String], connection: NWConnection) {
+        switch method {
+        case "PROPFIND":
+            guard let item = getEphemeral(path) else {
+                respond(connection, status: 404)
+                return
+            }
+            let entry = FsEntry(
+                name: (path as NSString).lastPathComponent,
+                isDirectory: false,
+                size: Int64(item.data.count),
+                modified: item.modified
+            )
+            let href = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
+            let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
+                + Self.responseXML(href: href, entry: entry)
+                + "</D:multistatus>\n"
+            respond(connection, status: 207,
+                    headers: ["Content-Type": "application/xml; charset=utf-8"],
+                    body: Data(xml.utf8))
+        case "GET", "HEAD":
+            guard let item = getEphemeral(path) else {
+                respond(connection, status: 404)
+                return
+            }
+            var body = item.data
+            var status = 200
+            var extra = ["Content-Type": "application/octet-stream", "Accept-Ranges": "bytes"]
+            if let requested = headers["range"], let range = Self.parseRange(requested, size: Int64(body.count)) {
+                let lo = Int(range.lowerBound)
+                let hi = Int(range.upperBound)
+                body = Data(body[lo...hi])
+                status = 206
+                extra["Content-Range"] = "bytes \(lo)-\(hi)/\(item.data.count)"
+            }
+            if method == "HEAD" {
+                extra["Content-Length"] = String(body.count)
+                respond(connection, status: status, headers: extra)
+            } else {
+                respond(connection, status: status, headers: extra, body: body)
+            }
+        case "DELETE":
+            respond(connection, status: removeEphemeral(path) ? 204 : 404)
+        case "LOCK":
+            let token = "opaquelocktoken:\(UUID().uuidString)"
+            let lockHref = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
+            respond(connection, status: 200,
+                    headers: ["Lock-Token": "<\(token)>", "Content-Type": "application/xml; charset=utf-8"],
+                    body: Data(Self.lockXML(href: lockHref, token: token).utf8))
+        case "UNLOCK":
+            respond(connection, status: 204)
+        case "PROPPATCH":
+            respond(connection, status: 207, headers: ["Content-Type": "application/xml"],
+                    body: Data(Self.emptyPropPatch.utf8))
+        case "MOVE":
+            guard let destination = headers["destination"],
+                  let target = URL(string: destination),
+                  let targetPath = stripPrefix(Self.decodePath(target.path)),
+                  let existing = getEphemeral(path)
+            else {
+                respond(connection, status: 404)
+                return
+            }
+            if Self.isEphemeralMeta(targetPath) {
+                _ = setEphemeral(targetPath, data: existing.data)
+            }
+            _ = removeEphemeral(path)
+            respond(connection, status: 201)
+        default:
+            respond(connection, status: 404)
+        }
+    }
+
+    private func getEphemeral(_ path: String) -> (data: Data, modified: Date)? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return ephemeralFiles[path]
+    }
+
+    private func setEphemeral(_ path: String, data: Data) -> Bool {
+        guard data.count <= Self.maxEphemeralFileBytes else { return false }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = ephemeralFiles.removeValue(forKey: path) {
+            ephemeralBytes -= existing.data.count
+        }
+        while (ephemeralFiles.count >= Self.maxEphemeralFiles
+                || ephemeralBytes + data.count > Self.maxEphemeralTotalBytes),
+              let victim = ephemeralFiles.min(by: { $0.value.modified < $1.value.modified })?.key,
+              let removed = ephemeralFiles.removeValue(forKey: victim) {
+            ephemeralBytes -= removed.data.count
+        }
+        ephemeralFiles[path] = (data, Date())
+        ephemeralBytes += data.count
+        return true
+    }
+
+    private func removeEphemeral(_ path: String) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard let removed = ephemeralFiles.removeValue(forKey: path) else { return false }
+        ephemeralBytes -= removed.data.count
+        return true
+    }
+
+    // MARK: - Listings
+
+    private func list(_ path: String) async throws -> [FsEntry] {
+        if let hit = cachedEntries(path) { return hit }
+        let entries = try await fs.list(path)
+        storeEntries(path, entries)
+        return entries
+    }
+
+    // Locking stays in synchronous helpers: `NSLock.lock` is banned in async code.
+    private func cachedEntries(_ path: String) -> [FsEntry]? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let hit = cache[path], hit.expiry > Date() else { return nil }
+        return hit.entries
+    }
+
+    private func storeEntries(_ path: String, _ entries: [FsEntry]) {
+        cacheLock.lock()
+        cache[path] = (Date().addingTimeInterval(3), entries)
+        cacheLock.unlock()
+    }
+
+    private func stat(_ path: String) async throws -> FsEntry {
+        if path == "/" {
+            return FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: Date())
+        }
+        let name = (path as NSString).lastPathComponent
+        let parent = (path as NSString).deletingLastPathComponent
+        let entries = try await list(parent.isEmpty ? "/" : parent)
+        guard let entry = entries.first(where: { $0.name == name }) else {
+            throw FsError.failed(404)
+        }
+        return entry
+    }
+
+    // MARK: - PUT sink
+
+    /// Streams a PUT body to a temp file, then hands it to the phone.
+    /// Handles both fixed-length and chunked framing without buffering the file.
+    private final class Upload {
+        enum Framing: CustomStringConvertible {
+            case fixed(Int64)
+            case chunked
+            case untilClose
+
+            var description: String {
+                switch self {
+                case .fixed(let length): return "len=\(length)"
+                case .chunked: return "chunked"
+                case .untilClose: return "until-close"
+                }
+            }
+        }
+
+        private let server: WebDavServer
+        private let connection: NWConnection
+        private let path: String
+        private let file: URL
+        private let handle: FileHandle
+        private let chunked: Bool
+        private let framing: Framing
+        private var remaining: Int64
+        private var buffer = Data()
+
+        private var chunkRemaining: Int?
+        private var finished = false
+
+        init(server: WebDavServer, connection: NWConnection, path: String, framing: Framing) {
+            self.server = server
+            self.connection = connection
+            self.path = path
+            self.framing = framing
+            self.chunked = {
+                if case .chunked = framing { return true }
+                return false
+            }()
+            self.remaining = {
+                if case .fixed(let length) = framing { return length }
+                return 0
+            }()
+            file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("adbble-put-\(UUID().uuidString)")
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            handle = (try? FileHandle(forWritingTo: file)) ?? FileHandle.nullDevice
+        }
+
+        /// A stopped server or cancelled socket drops the last reference to an
+        /// upload mid-body. Without this the file handle and the partial temp
+        /// file outlive the mount.
+        deinit {
+            try? handle.close()
+            if !finished {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+
+        /// Seeds the upload with bytes that arrived alongside the head.
+        func feed(_ data: Data) {
+            guard !finished else { return }
+            if !data.isEmpty { buffer.append(data) }
+            drain()
+            guard !finished else { return }
+            if case .fixed = framing, remaining <= 0 { finish(); return }
+            pump()
+        }
+
+        /// Consumes whole frames from `buffer`, leaving a partial frame for later.
+        private func drain() {
+            while !finished {
+                if let size = chunkRemaining {
+                    let take = min(size, buffer.count)
+                    if take > 0 {
+                        if take == buffer.count {
+                            write(buffer)
+                            buffer.removeAll(keepingCapacity: true)
+                        } else {
+                            write(Data(buffer.prefix(take)))
+                            buffer.removeFirst(take)
+                        }
+                    }
+                    let left = size - take
+                    chunkRemaining = left
+                    if left > 0 { return }
+                    // Chunk data is followed by CRLF.
+                    if buffer.count < 2 { chunkRemaining = 0; return }
+                    buffer.removeFirst(2)
+                    chunkRemaining = nil
+                    continue
+                }
+
+                if chunked {
+                    guard let lineEnd = buffer.range(of: Data("\r\n".utf8)) else { return }
+                    let line = String(decoding: buffer[..<lineEnd.lowerBound], as: UTF8.self)
+                    buffer.removeSubrange(..<lineEnd.upperBound)
+                    let hex = line.split(separator: ";").first.map(String.init) ?? ""
+                    let size = Int(hex.trimmingCharacters(in: .whitespaces), radix: 16) ?? 0
+                    if size == 0 {
+                        finish()
+                        return
+                    }
+                    chunkRemaining = size
+                    continue
+                }
+
+                // Frames without a length (`untilClose`) are all body, so drain
+                // everything; otherwise count down the declared length. Either way
+                // the buffer is emptied per callback, never grown to file size.
+                if case .untilClose = framing {
+                    if !buffer.isEmpty {
+                        write(buffer)
+                        buffer.removeAll(keepingCapacity: true)
+                    }
+                    return
+                }
+                let take = min(Int(remaining), buffer.count)
+                if take > 0 {
+                    // Whole-buffer case is the norm; only the final partial frame
+                    // needs a slice, so the steady state copies nothing.
+                    if take == buffer.count {
+                        write(buffer)
+                        buffer.removeAll(keepingCapacity: true)
+                    } else {
+                        write(Data(buffer.prefix(take)))
+                        buffer.removeFirst(take)
+                    }
+                    remaining -= Int64(take)
+                }
+                return
+            }
+        }
+
+        /// Exactly one receive is in flight at a time; arming a second one on the
+        /// same connection makes Network.framework stall the stream mid-body.
+        private func pump() {
+            guard !finished else { return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
+                guard let self else { return }
+                // Network.framework hands each chunk over as a bridged object; in a
+                // tight receive loop without a pool they pile up until the queue's
+                // pool drains, which costs a whole body's worth of resident memory.
+                autoreleasepool {
+                    if let data, !data.isEmpty {
+                        self.buffer.append(data)
+                        self.drain()
+                    }
+                    if self.finished { return }
+                    if case .fixed = self.framing, self.remaining <= 0 { self.finish(); return }
+                    if error != nil { self.abort(); return }
+                    if isComplete {
+                        // EOF ends a body that was sent without any framing at all.
+                        if case .untilClose = self.framing { self.finish() } else { self.abort() }
+                        return
+                    }
+                    self.pump()
+                }
+            }
+        }
+
+        /// Raw `write(2)`: `FileHandle.write(contentsOf:)` keeps the backing store
+        /// of every slice it is handed, so streaming a body through it costs a
+        /// body's worth of resident memory (128 MB file -> +128 MB RSS). Writing
+        /// straight to the descriptor holds only the receive buffer.
+        private func write(_ data: Data) {
+            guard !data.isEmpty else { return }
+            let descriptor = handle.fileDescriptor
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var offset = 0
+                while offset < raw.count {
+                    let count = Darwin.write(descriptor, base.advanced(by: offset), raw.count - offset)
+                    if count <= 0 { break }
+                    offset += count
+                }
+            }
+        }
+
+        private func finish() {
+            guard !finished else { return }
+            finished = true
+            server.retire(self)
+            try? handle.close()
+            let connection = self.connection
+            let path = self.path
+            let file = self.file
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int64) ?? 0
+            if WebDavServer.isEphemeralMeta(path) {
+                let data = (try? Data(contentsOf: file)) ?? Data()
+                try? FileManager.default.removeItem(at: file)
+                let stored = server.setEphemeral(path, data: data)
+                server.respond(connection, status: stored ? 201 : 413)
+                return
+            }
+            Task {
+                do {
+                    try await server.fs.write(path, fromFile: file)
+                    server.invalidateCache()
+                    server.onLog?("dav PUT \(path) stored \(size) bytes")
+                    server.respond(connection, status: 201)
+                } catch {
+                    server.onLog?("dav PUT \(path) failed after \(size) bytes: \(error)")
+                    server.respond(connection, status: 500)
+                }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+
+        private func abort() {
+            guard !finished else { return }
+            finished = true
+            server.retire(self)
+            server.onLog?("dav PUT \(path) aborted at \(buffer.count) buffered bytes")
+            try? handle.close()
+            try? FileManager.default.removeItem(at: file)
+            server.respond(connection, status: 400)
+        }
+    }
+
+    // MARK: - Responses
+
+    private func respond(_ connection: NWConnection, status: Int, headers: [String: String] = [:], body: Data = Data()) {
+        var merged = headers
+        if merged["Content-Length"] == nil {
+            merged["Content-Length"] = String(body.count)
+        }
+        var data = Data(Self.headString(status: status, headers: merged, length: nil).utf8)
+        data.append(body)
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            if error != nil {
+                self.forgetConnection(connection)
+                connection.cancel()
+                return
+            }
+            self.readHead(connection, buffer: Data())
+        })
+    }
+
+    private func sendHead(_ connection: NWConnection, status: Int, headers: [String: String], length: Int64) async -> Bool {
+        await send(connection, Data(Self.headString(status: status, headers: headers, length: length).utf8))
+    }
+
+    private func send(_ connection: NWConnection, _ data: Data) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
+        }
+    }
+
+    private static func headString(status: Int, headers: [String: String], length: Int64?) -> String {
+        var lines = "HTTP/1.1 \(status) \(reason(status))\r\n"
+        var all = headers
+        if let length { all["Content-Length"] = String(length) }
+        all["Connection"] = "keep-alive"
+        all["Server"] = "AdbBle"
+        all["Date"] = httpDate(Date())
+        for (name, value) in all {
+            lines += "\(name): \(value)\r\n"
+        }
+        return lines + "\r\n"
+    }
+
+    // MARK: - Formatting
+
+    private static let davHeaders = [
+        "DAV": "1, 2",
+        "Allow": "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, LOCK, UNLOCK",
+        "MS-Author-Via": "DAV",
+        "Accept-Ranges": "bytes",
+    ]
+
+    private static func lockXML(href: String, token: String) -> String {
+        return """
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>
+        <D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>
+        <D:depth>infinity</D:depth><D:owner><D:href>AdbBle</D:href></D:owner>
+        <D:timeout>Second-3600</D:timeout>
+        <D:locktoken><D:href>\(token)</D:href></D:locktoken>
+        <D:lockroot><D:href>\(href)</D:href></D:lockroot>
+        </D:activelock></D:lockdiscovery></D:prop>
+        """
+    }
+
+    private static let emptyPropPatch = """
+    <?xml version="1.0" encoding="utf-8"?>
+    <D:multistatus xmlns:D="DAV:"><D:response><D:href>/</D:href>
+    <D:propstat><D:prop/><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>
+    </D:response></D:multistatus>
+    """
+
+    private static func responseXML(href: String, entry: FsEntry) -> String {
+        var props = "<D:displayname>\(escape(entry.name))</D:displayname>"
+        props += "<D:getlastmodified>\(httpDate(entry.modified))</D:getlastmodified>"
+        if entry.isDirectory {
+            props += "<D:resourcetype><D:collection/></D:resourcetype>"
+            props += "<D:getcontentlength>0</D:getcontentlength>"
+        } else {
+            props += "<D:resourcetype/>"
+            props += "<D:getcontentlength>\(entry.size)</D:getcontentlength>"
+            props += "<D:getetag>\"\(entry.size)-\(Int(entry.modified.timeIntervalSince1970))\"</D:getetag>"
+        }
+        return "<D:response><D:href>\(href)</D:href><D:propstat><D:prop>\(props)</D:prop>"
+            + "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+    }
+
+    private func stripPrefix(_ decodedPath: String) -> String? {
+        guard !mountPrefix.isEmpty else { return decodedPath }
+        if decodedPath == mountPrefix { return "/" }
+        if decodedPath.hasPrefix(mountPrefix + "/") {
+            return String(decodedPath.dropFirst(mountPrefix.count))
+        }
+        return nil
+    }
+
+    private static func href(prefix: String, path: String, name: String?, isDirectory: Bool) -> String {
+        let base = path == "/" ? "" : path
+        let raw = name.map { "\(base)/\($0)" } ?? base
+        let full = prefix.isEmpty ? raw : (raw.isEmpty ? prefix : prefix + raw)
+        let encoded = full.split(separator: "/", omittingEmptySubsequences: false)
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+        return isDirectory ? encoded + "/" : (encoded.isEmpty ? "/" : encoded)
+    }
+
+    private static func escape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
+    }
+
+    static func decodePath(_ target: String) -> String {
+        let raw = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+        let decoded = raw.removingPercentEncoding ?? raw
+        let trimmed = decoded.hasSuffix("/") && decoded.count > 1 ? String(decoded.dropLast()) : decoded
+        return trimmed.isEmpty ? "/" : trimmed
+    }
+
+    /// `bytes=0-99` / `bytes=100-` / `bytes=-500`.
+    static func parseRange(_ header: String, size: Int64) -> ClosedRange<Int64>? {
+        guard header.hasPrefix("bytes="), size > 0 else { return nil }
+        let spec = header.dropFirst("bytes=".count).split(separator: ",").first.map(String.init) ?? ""
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty {
+            guard let suffix = Int64(parts[1]), suffix > 0 else { return nil }
+            return max(0, size - suffix)...(size - 1)
+        }
+        guard let start = Int64(parts[0]), start < size else { return nil }
+        let end = parts[1].isEmpty ? size - 1 : min(Int64(parts[1]) ?? size - 1, size - 1)
+        guard end >= start else { return nil }
+        return start...end
+    }
+
+    private static func isEphemeralMeta(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        return name == ".DS_Store" || name == ".VolumeIcon.icns" || name.hasPrefix("._")
+    }
+
+    /// macOS indexer/trash trees that must never reach `/sdcard`; `.metadata_*`
+    /// answers 200 to silence Spotlight.
+    private static func blockedSystemPath(_ path: String) -> Int? {
+        let name = (path as NSString).lastPathComponent
+        if name.hasPrefix(".metadata_") { return 200 }
+        let blocked: Set<String> = [
+            ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
+        ]
+        if path.split(separator: "/").contains(where: { blocked.contains(String($0)) }) { return 404 }
+        return nil
+    }
+
+    private static func mime(_ name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "webp": return "image/webp"
+        case "mp4": return "video/mp4"
+        case "mp3": return "audio/mpeg"
+        case "txt": return "text/plain"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func httpDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.string(from: date)
+    }
+
+    private static func reason(_ status: Int) -> String {
+        switch status {
+        case 200: return "OK"
+        case 201: return "Created"
+        case 204: return "No Content"
+        case 206: return "Partial Content"
+        case 207: return "Multi-Status"
+        case 400: return "Bad Request"
+        case 403: return "Forbidden"
+        case 404: return "Not Found"
+        case 405: return "Method Not Allowed"
+        case 409: return "Conflict"
+        case 413: return "Payload Too Large"
+        case 500: return "Internal Server Error"
+        default: return "Status"
+        }
+    }
+}

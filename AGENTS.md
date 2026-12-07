@@ -59,8 +59,18 @@ Files: `mac/Sources/AdbBle/Core/Adb/AdbRunner.swift`, `mac/Sources/AdbBle/Core/A
 - Auto-connect ignores snapshots 5s after close. Transport drop -> stop monitor + kill daemon.
 - Contract: `spec/adb-integration.md`. Rationale: ADR-003 (BLE > mDNS), ADR-004 (Mac-owned lifecycle), ADR-005 (Shizuku).
 
+### Storage mount: `/sdcard` in Finder
+Files: `mac/Sources/AdbBle/Core/Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+Storage.swift`, `android/src/main/java/in/sj010/adbble/transfer/FsServer.java`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`
+- CB04 `0x08` start / `0x09` stop, reply `[0x08][port 2B][IPv4 4B][token UTF-8]`. Existing opcodes untouched.
+- Phone: plain verbs only (`/fs/list`, `/fs/stat`, `/fs/raw` + Range, `/fs/mkdir`, `/fs/move`) plus `/dev/info` (capacity, model, OS, uptime, RAM), sandboxed to `/sdcard`, single `Handler` idle stop at 5 min, stopped on disconnect. No wake lock.
+- Mac: owns every WebDAV verb, keep-alive, LOCK token and the `NetFSMountURLSync` mount (`guest:` creds in URL + `UIOption: NoUI`).
+- WebDAVFS shape: `PUT` with `Content-Length: 0` -> `LOCK` -> body `PUT` on the same socket, unframed for large files. Connections must stay open and live uploads must be retained, or the body stalls at ~64 KB.
+- Unmounts on quit and on Mac sleep.
+- A PUT body streams to a temp file through `write(2)` on the file descriptor. `FileHandle.write(contentsOf:)` keeps the backing store of every slice it is handed, which made a 128 MB upload cost +128 MB RSS; the socket buffer is the only copy held (256 KB cap).
+- UI is the Device tab card (`App/Components/DeviceStorageCard.swift`), not a settings row: liquid-glass mount/reveal/refresh buttons, capacity ring, and uptime/RAM/root-count pills from `/dev/info`. Finder names the volume after the loopback host, so `/Volumes/127.0.0.1` stays out of the card.
+
 ### Versioning
-Both apps: `0.0.54` build `54`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
+Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
 ## Verify
 - Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.
@@ -72,6 +82,7 @@ Both apps: `0.0.54` build `54`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - `Fetch Port` -> `Connect` -> `Disconnect` -> reaches `device`, then 0 `adb` process + phone wireless ADB off.
 - APK update: ADB off -> 1 temp session + close; ADB on -> reuses live session.
 - Quit while connected -> no orphan `adb` or `track-devices`.
+- `Mount Phone Storage` -> Finder lists real `/sdcard`; 128 MiB `dd` writes at ~10 MB/s and reads back md5-identical; quit -> no mount, phone port closed.
 
 ## Do not
 - Add compat branches for older builds.
@@ -79,3 +90,5 @@ Both apps: `0.0.54` build `54`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - Add second keepalive mechanism (beyond 60s crashed-Mac guard in `BleClipboardServer.java`).
 - Change CB04 opcode layout or characteristic UUIDs.
 - Start ADB at launch or on GATT connect.
+- Mount a WebDAV/NetFS volume in a scratch test without `trap`-based cleanup. A `swift -e` probe that crashed on a fatal error left a dead `/Volumes/TestIcon` (webdav -> 127.0.0.1:55223, no listener); every `getattrlist` on it blocked in the kernel and froze Finder plus another app's main thread. `umount -f` blocks too — kill the `webdavfs_agent` holding the dead origin. Run `scripts/mount-doctor.sh --fix` after any mount experiment.
+- Run `NetFSMountURLSync` or unbounded `umount`/`waitUntilExit` on the main thread, remove `StorageMountDoctor` launch sweep, or leave unguarded crashes/leaked listeners in storage mount/unmount paths — dead mounts freeze Finder system-wide.

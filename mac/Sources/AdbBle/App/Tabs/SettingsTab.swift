@@ -462,6 +462,8 @@ extension MenuBarView {
                     .labelsHidden()
                     .controlSize(.small)
                 }
+
+                // Phone storage lives on the Device tab now, next to its capacity.
             }
         }
     }

@@ -79,6 +79,22 @@ Measured over LAN HTTP (5 sequential transfers per test):
 | `POST /clip/image` (Mac -> Phone) | 2,018,698 B (~2.0 MB PNG) | 1.16 to 1.20 s | 1,198.5 ms | 1.16 to 1.20 s | ~1.7 MB/s end to end including flash write and thumbnail decode. |
 | `GET /clip/image` (Phone -> Mac) | 2,018,698 B (~2.0 MB PNG) | 15.4 to 26.5 ms | 334.5 ms | 241.5 to 343.2 ms | ~6.5 MB/s over Wi-Fi LAN; falls back to `adb forward tcp` if LAN unreachable. |
 
+### Loopback WebDAV storage mount (`WebDavServer` over Wi-Fi)
+
+`/sdcard` mounted into Finder (ADR-007), measured 2026-12-07 on the same OnePlus 8T over 5 GHz Wi-Fi (RSSI `-56`). Payload: 128 MiB `/dev/urandom` written with `dd bs=1m count=128` to `/Volumes/127.0.0.1/Download/adbble_speed.bin`, read back cold after an unmount/remount.
+
+| Operation | Payload | Time | Throughput | Detail |
+| :--- | :--- | :--- | :--- | :--- |
+| Write (`dd` -> `PUT`) | 128 MiB | 12.73 s | **10.5 MB/s** | Mac streams the body to a temp file, then one `PUT /fs/raw`; `md5` identical on `/sdcard` |
+| Read (cold, `GET` with `Range`) | 128 MiB | 13.10 s | **10.2 MB/s** | After remount, so no page-cache hit; `134217728 bytes` transferred |
+| Seek (`skip=64 count=1`) | 1 MiB | 8 ms | — | One `Range` request (file already warm) |
+
+ADR-007 baseline on the same Wi-Fi via wireless ADB: `adb push` 10.7 MB/s, `adb pull` 12.1 MB/s, so the mount is within ~2% of ADB for both directions.
+
+Cost of a 128 MiB write: Mac `AdbBle.app` peak **37.6%** CPU. The **281 MB** RSS seen then was the temp-file slice retention since fixed (`write(2)` instead of `FileHandle.write(contentsOf:)`, see `AGENTS.md`); in an isolated harness running the same server and upload path, a 128 MiB PUT now adds ~0 MB over the idle footprint, and the cold read peaked at **72.8%** CPU / **118 MB**. Phone `in.sj010.adbble`: **19-22%** of one core while receiving a 64 MiB write, `0.0%` within a second of finishing, no app wake lock (`DOZE_WAKE_LOCK 'dream:doze'` belongs to the system), battery `77%` and `27.1 °C` unchanged across the session. The phone file server stopped on unmount and its port closed.
+
+`StorageTests` (4 tests) cover the DAV XML, Range and 404 paths against an in-test `NWListener` stub; the numbers above come from the real Mac app and phone.
+
 ## Architecture safeguards
 
 1. Passive `0xADB0` beacon (`BleAdbServer`): phone advertises a zeroed 6-byte payload (`0.0.0.0:0`) at `ADVERTISE_MODE_LOW_POWER` + `TX_POWER_MEDIUM` only while disconnected, runs 0 BLE scans, and stops advertising on GATT connect.

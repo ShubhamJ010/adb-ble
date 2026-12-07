@@ -137,6 +137,27 @@ final class AppModel {
         )
     }
 
+    // MARK: - Published state: Phone storage mount
+
+    var isStorageMounted = false
+    var isStorageBusy = false
+    var storageMountPath: String?
+    var storageError: String?
+    var storageInfo: PhoneFs.DeviceInfo?
+    var storageRootItems: Int?
+    var storageInfoAt: Date?
+    var isStorageRefreshing = false
+    // Mount plumbing: not UI state, so it stays out of observation.
+    @ObservationIgnored var storageServer: WebDavServer?
+    @ObservationIgnored var storageHostAlias: LocalBonjourHost?
+    @ObservationIgnored var phoneFs: PhoneFs?
+    @ObservationIgnored var storageIdleTimer: Timer?
+    @ObservationIgnored var storageLastActivity = Date()
+    /// Bumped by every mount and unmount. An in-flight mount compares it after
+    /// each suspension so a replaced attempt stops its listener instead of
+    /// leaving a second mount pointing at an orphaned server.
+    @ObservationIgnored var storageEpoch = 0
+
     // MARK: - Published state: Clipboard
 
     var phoneClipboard: String = ""
@@ -681,11 +702,29 @@ final class AppModel {
 
         appendLog("ready")
 
+        // A hard kill skips the unmount, and the orphaned NetFS mount freezes
+        // every app that stats /Volumes until it is detached. One shot, off main.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let outcome = StorageMountDoctor.sweepStaleLoopbackMounts()
+            guard !outcome.cleared.isEmpty || !outcome.stuck.isEmpty else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                for path in outcome.cleared {
+                    self.appendLog("storage: dropped dead mount \(path)")
+                }
+                for path in outcome.stuck {
+                    self.appendLog("storage: dead mount stuck \(path) · reboot clears it")
+                }
+            }
+        }
+
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            // Drop the mount while the GATT link can still tell the phone to stop.
+            self?.unmountStorage()
             self?.shutdownAdbForQuit()
         }
 

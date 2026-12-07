@@ -14,6 +14,7 @@ import in.sj010.adbble.notify.NotificationForwarder;
 import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.transfer.AssetStore;
 import in.sj010.adbble.transfer.ClipImageServer;
+import in.sj010.adbble.transfer.FsServer;
 import in.sj010.adbble.transfer.HttpAuth;
 import in.sj010.adbble.transfer.L2capAssetServer;
 import in.sj010.adbble.transfer.TransferRoutes;
@@ -43,6 +44,7 @@ import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -81,6 +83,10 @@ public class AdbPortService extends Service {
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
     private static final byte ADB_OP_PAIR = 0x07;
+    /** CB04 opcodes: Mac opens (or wakes) and closes the storage file server (ADR-007). */
+    private static final byte FS_OP_START = 0x08;
+    private static final byte FS_OP_STOP = 0x09;
+    private static final int FS_NOTIF_ID = 1002;
     private static final String KEY_PAIR_TOKEN = "pair_token_v1";
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
     /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
@@ -182,6 +188,7 @@ public class AdbPortService extends Service {
     private volatile String clipSyncHint;
     private volatile long lastClipHintAt = 0L;
     private ClipImageServer clipImageServer;
+    private FsServer fsServer;
     private final TransferRoutes transferRoutes = new TransferRoutes();
     private UsageTracker usageTracker;
     private L2capAssetServer l2capAssetServer;
@@ -407,6 +414,8 @@ public class AdbPortService extends Service {
                 pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
+                // Crash guard: a dropped Mac never leaves a file port open.
+                if (fsServer != null) fsServer.stop();
                 offlineClipGuardUntilMs = 0L;
                 if (telemetryMonitor != null) {
                     telemetryMonitor.stop();
@@ -469,6 +478,13 @@ public class AdbPortService extends Service {
         assetStore.registerRoutes(transferRoutes);
         registerClipboardRoutes();
         clipImageServer = new ClipImageServer(this, transferRoutes);
+        fsServer = new FsServer(this, transferRoutes);
+        fsServer.setListener(() -> {
+            // Idle sleep closed the port: tell the Mac it must wake us again.
+            if (bleClipboardServer != null) {
+                bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+            }
+        });
         l2capAssetServer = new L2capAssetServer(this, transferRoutes);
         bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
@@ -747,6 +763,10 @@ public class AdbPortService extends Service {
                     + ": this phone is paired to another Mac");
             return;
         }
+        if (opcode == FS_OP_START || opcode == FS_OP_STOP) {
+            handleStorageCommand(opcode);
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
@@ -800,6 +820,49 @@ public class AdbPortService extends Service {
             // The Mac sent this over GATT, so it is already connected. No burst needed.
             publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
         });
+    }
+
+    /**
+     * Opens or closes the storage file server off the BLE thread. Started only
+     * on a Mac mount request, so an unmounted phone has no extra port or thread.
+     */
+    private void handleStorageCommand(byte opcode) {
+        ioExecutor.execute(() -> {
+            if (opcode == FS_OP_STOP) {
+                if (fsServer != null) fsServer.stop();
+                if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+                return;
+            }
+            if (!Environment.isExternalStorageManager()) {
+                Log.w(TAG, "storage mount requested without All files access");
+                promptFilesAccess();
+                if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+                return;
+            }
+            if (fsServer == null) return;
+            int port = fsServer.start();
+            Log.i(TAG, "storage mount request: port=" + port + " ip=" + fsServer.getIp());
+            if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(port, fsServer.getIp());
+        });
+    }
+
+    /** One tap to the system's All files access screen. No polling, no receiver. */
+    private void promptFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, 105, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification notif = new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_ble_only)
+                .setContentTitle("Phone storage")
+                .setContentText("Allow all files access so your Mac can mount storage")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_LOW)
+                .build();
+        notificationManager.notify(FS_NOTIF_ID, notif);
     }
 
     /** Only the Mac that wrote the pair token over ADB can access GATT. */

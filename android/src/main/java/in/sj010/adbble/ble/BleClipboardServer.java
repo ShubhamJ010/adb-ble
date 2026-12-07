@@ -714,6 +714,27 @@ public class BleClipboardServer {
         return payload;
     }
 
+    /**
+     * Storage endpoint reply: [0x08][port 2B BE][IPv4 4B][token UTF-8].
+     * Port 0 tells the Mac the phone could not open the file server.
+     */
+    public synchronized void notifyFsResult(int port, String ip) {
+        if (gattServer == null || charControl == null) return;
+        byte[] token = HttpAuth.token(context).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] payload = new byte[7 + token.length];
+        payload[0] = 0x08;
+        payload[1] = (byte) ((port >> 8) & 0xFF);
+        payload[2] = (byte) (port & 0xFF);
+        try {
+            byte[] addr = java.net.InetAddress.getByName(ip != null ? ip : "0.0.0.0").getAddress();
+            if (addr.length == 4) System.arraycopy(addr, 0, payload, 3, 4);
+        } catch (Exception ignored) {
+        }
+        System.arraycopy(token, 0, payload, 7, token.length);
+        notifySubscribers(subscribedControlDevices, charControl, payload);
+        Log.i(TAG, "Notified storage endpoint (port=" + port + ", ip=" + ip + ")");
+    }
+
     public synchronized boolean isAlive() {
         return gattServer != null;
     }

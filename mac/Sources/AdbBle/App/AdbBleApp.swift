@@ -203,6 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
             self?.model.refreshClipboard()
         }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.mount"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.toggleStorageMount()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -214,6 +217,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.pushClipboard()
             case "refresh":
                 model.refreshClipboard()
+            case "mount":
+                model.toggleStorageMount()
             default:
                 break
             }
