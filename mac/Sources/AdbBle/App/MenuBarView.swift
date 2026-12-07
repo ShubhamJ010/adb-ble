@@ -91,36 +91,21 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
 
-            if model.selectedTab != .device || isShadeExpanded {
-                AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
+            AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
+
+            if activeTab == .device {
+                deviceShadeContent
+                    .opacity(contentOpacity)
+                    .offset(y: contentOffset)
+                    .blur(radius: contentBlur)
+                    .scaleEffect(contentScale, anchor: .top)
+            } else {
                 tabContent
                     .id(activeTab)
                     .opacity(contentOpacity)
                     .offset(y: contentOffset)
                     .blur(radius: contentBlur)
                     .scaleEffect(contentScale, anchor: .top)
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity
-                                .combined(with: .move(edge: .bottom))
-                                .combined(with: .scale(scale: 0.985, anchor: .top)),
-                            removal: .opacity
-                                .combined(with: .move(edge: .bottom))
-                                .combined(with: .scale(scale: 0.985, anchor: .top))
-                        )
-                    )
-            } else {
-                compactShadePreview
-                    .transition(
-                        .asymmetric(
-                            insertion: .opacity
-                                .combined(with: .move(edge: .top))
-                                .combined(with: .scale(scale: 0.985, anchor: .bottom)),
-                            removal: .opacity
-                                .combined(with: .move(edge: .bottom))
-                                .combined(with: .scale(scale: 0.985, anchor: .bottom))
-                        )
-                    )
             }
 
             if model.phoneUpdateState != .idle {
@@ -128,7 +113,6 @@ struct MenuBarView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: isShadeExpanded)
         .onChange(of: model.selectedTab) { _, newTab in
             if newTab != .device, isShadeExpanded {
                 withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
@@ -267,59 +251,33 @@ struct MenuBarView: View {
         }
     }
 
-    private var compactShadePreview: some View {
-        VStack(spacing: 7) {
-            AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
-                .padding(.bottom, 2)
-
-            if activeTab == .device {
-                VStack(spacing: 10) {
-                    telemetryCard
-                    DeviceStorageCard(model: model)
-                        .frame(height: 42, alignment: .top)
-                        .clipped()
-                        .blur(radius: reduceMotion ? 0 : 1.8)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black.opacity(0.72), location: 0.34),
-                                    .init(color: .clear, location: 1),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                }
-            } else {
-                tabContent
-                    .id(activeTab)
-                    .frame(height: 118, alignment: .top)
-                    .clipped()
-                    .mask(
-                        VStack(spacing: 0) {
-                            Rectangle()
-                                .fill(Color.black)
-                                .frame(height: 64)
-                            Rectangle()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [.black, .black.opacity(0.62), .clear],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .frame(height: 54)
-                        }
+    private var deviceShadeContent: some View {
+        VStack(spacing: 10) {
+            telemetryCard
+            DeviceStorageCard(model: model)
+                .frame(maxHeight: isShadeExpanded ? nil : 42, alignment: .top)
+                .clipped()
+                .blur(radius: (isShadeExpanded || reduceMotion) ? 0 : 1.8)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(isShadeExpanded ? 1 : 0.72), location: 0.34),
+                            .init(color: .black.opacity(isShadeExpanded ? 1 : 0), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    .blur(radius: reduceMotion ? 0 : 1.4)
-            }
+                }
         }
         .overlay(alignment: .bottom) {
-            Capsule()
-                .fill(Color.primary.opacity(0.28))
-                .frame(width: 34, height: 4)
-                .padding(.bottom, 2)
+            if !isShadeExpanded {
+                Capsule()
+                    .fill(Color.primary.opacity(0.28))
+                    .frame(width: 34, height: 4)
+                    .padding(.bottom, 2)
+                    .transition(.opacity)
+            }
         }
     }
 

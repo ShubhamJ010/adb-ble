@@ -19,7 +19,7 @@ struct DeviceStorageCard: View {
 
     private var mounted: Bool { model.isStorageMounted }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 12, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The mount section borrows Finder's Folder colour: buttons read darker,
     /// text reads lighter, so the accent stays legible on the dark card.
     private var accentDeep: Color { Self.shade(finderFolderTint, toward: .black, by: 0.34) }
@@ -27,47 +27,44 @@ struct DeviceStorageCard: View {
 
     var body: some View {
         GlassGroup(spacing: 8) {
-            if mounted {
-                VStack(alignment: .leading, spacing: 11) {
-                    HStack(alignment: .top, spacing: 10) {
-                        capacity
-                        Spacer(minLength: 8)
-                        HStack(spacing: 7) {
-                            revealButton
-                                .liquidGlassMatchedTransition()
-                            mountButton
+            ZStack {
+                cardBackground
+                if mounted {
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(alignment: .top, spacing: 10) {
+                            capacity
+                            Spacer(minLength: 8)
+                            HStack(spacing: 6) {
+                                revealButton
+                                    .liquidGlassMatchedTransition()
+                                mountButton
+                            }
                         }
+                        footer
                     }
-                    footer
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background { cardBackground }
-                .clipShape(shape)
-                .onContinuousHover(coordinateSpace: .local, perform: trackHover)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
-                    removal: .opacity
-                ))
-            } else {
-                compactMountButton
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 56)
-                    .background { cardBackground }
-                    .clipShape(shape)
-                    .onContinuousHover(coordinateSpace: .local, perform: trackHover)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.asymmetric(
-                        insertion: .opacity,
-                        removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
+                        removal: .opacity
                     ))
+                } else {
+                    compactMountButton
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 56)
+                        .transition(.asymmetric(
+                            insertion: .opacity,
+                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                        ))
+                }
             }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.75))
+            .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            finderFolderTint = Self.readFinderFolderTint()
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             finderFolderTint = Self.readFinderFolderTint()
         }
@@ -81,16 +78,22 @@ struct DeviceStorageCard: View {
     // MARK: - Surface
 
     /// Neutral card wash plus the folder tint, with a soft accent glow under the
-    /// pointer so the mount section reacts before the button is hit.
+    /// pointer behind the clear glass surface so the glass refracts it.
     private var cardBackground: some View {
         GeometryReader { geo in
             ZStack {
-                Color.primary.opacity(0.04)
-                finderFolderTint.opacity(0.05)
+                LinearGradient(
+                    colors: [
+                        finderFolderTint.opacity(mounted ? 0.16 : 0.10),
+                        Color.primary.opacity(0.02)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
                 if let point = hoverPoint {
                     RadialGradient(
                         colors: [
-                            finderFolderTint.opacity(0.34),
+                            finderFolderTint.opacity(0.42),
                             finderFolderTint.opacity(0.12),
                             finderFolderTint.opacity(0)
                         ],
@@ -99,7 +102,7 @@ struct DeviceStorageCard: View {
                             y: point.y / max(geo.size.height, 1)
                         ),
                         startRadius: 0,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.9
+                        endRadius: max(geo.size.width, geo.size.height) * 0.85
                     )
                     .opacity(isHoveringCard ? 1 : 0)
                     .animation(
@@ -225,7 +228,7 @@ struct DeviceStorageCard: View {
         .fixedSize(horizontal: expandedPill == pill, vertical: false)
         .padding(.horizontal, 7)
         .frame(height: 20)
-        .background(Color.primary.opacity(0.05), in: Capsule())
+        .liquidGlass(tint: nil, in: Capsule())
         .help(help)
         .onHover { hover(in: pill, $0) }
     }
@@ -241,7 +244,7 @@ struct DeviceStorageCard: View {
             .fixedSize(horizontal: expandedPill == .speed, vertical: false)
             .padding(.horizontal, 7)
             .frame(height: 20)
-            .background(Color.primary.opacity(0.05), in: Capsule())
+            .liquidGlass(tint: nil, in: Capsule())
             .help("Best WebDAV speed on this Wi-Fi · \(Self.rateLong(model.storagePeakDown)) down · \(Self.rateLong(model.storagePeakUp)) up")
             .onHover { hover(in: .speed, $0) }
     }
@@ -261,18 +264,21 @@ struct DeviceStorageCard: View {
     private var compactMountButton: some View {
         HStack(spacing: 10) {
             ZStack {
-                Circle()
-                    .fill(finderFolderTint.opacity(model.isStorageBusy ? 0.08 : 0.18))
                 if model.isStorageBusy {
                     ProgressView().controlSize(.mini)
-                        .tint(accentDeep)
+                        .tint(accentLight)
                 } else {
                     Image(systemName: "externaldrive.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(accentDeep)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(accentLight)
                 }
             }
-            .frame(width: 40, height: 40)
+            .frame(width: 36, height: 36)
+            .liquidGlass(
+                tint: finderFolderTint,
+                tintOpacity: model.isStorageBusy ? 0.36 : 0.24,
+                in: Circle()
+            )
             .overlay {
                 Circle()
                     .stroke(finderFolderTint.opacity(model.isStorageBusy ? 0.72 : 0), lineWidth: 1.5)
@@ -289,11 +295,18 @@ struct DeviceStorageCard: View {
             )
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: model.isStorageBusy)
 
-            Text("Mount SD Card")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(accentLight)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Mount SD Card")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(accentLight)
+                    .lineLimit(1)
+                Text("/sdcard · Ready")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
 
             Button {
                 model.toggleStorageMount()
@@ -313,26 +326,19 @@ struct DeviceStorageCard: View {
                     }
                 }
                 .foregroundStyle(accentLight)
-                .frame(height: 34)
-                .padding(.horizontal, 10)
-                .background {
-                    Capsule().fill(
-                        LinearGradient(
-                            colors: [
-                                accentDeep,
-                                Self.shade(finderFolderTint, toward: .black, by: 0.5)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                }
-                .overlay {
-                    Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
-                }
+                .frame(height: 30)
+                .padding(.horizontal, 11)
+                .contentShape(Capsule())
+                .liquidGlass(
+                    tint: accentDeep,
+                    tintOpacity: model.isStorageBusy ? 0.85 : 0.60,
+                    interactive: true,
+                    in: Capsule()
+                )
+                .liquidGlassID("storageMount", in: glass)
                 .shadow(
-                    color: accentDeep.opacity(model.isStorageBusy ? 0.5 : 0.32),
-                    radius: model.isStorageBusy ? 8 : 5,
+                    color: accentDeep.opacity(model.isStorageBusy ? 0.5 : 0.28),
+                    radius: model.isStorageBusy ? 8 : 4,
                     y: 2
                 )
             }
@@ -342,32 +348,37 @@ struct DeviceStorageCard: View {
             .help("Mount phone storage in Finder")
             .accessibilityLabel("Mount phone storage in Finder")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
     }
 
     private var mountButton: some View {
         Button {
             model.toggleStorageMount()
         } label: {
-            Group {
+            HStack(spacing: 5) {
                 if model.isStorageBusy {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(accentLight)
                 } else {
-                    Image(systemName: mounted ? "eject.fill" : "arrow.down.to.line")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Image(systemName: mounted ? "eject.fill" : "mount.fill")
+                        .font(.system(size: 10, weight: .semibold))
                         .symbolReplaceTransition()
                 }
+                Text(mounted ? "Eject" : "Mount")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(accentLight)
-            .frame(width: 30, height: 30)
-            .contentShape(Circle())
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .contentShape(Capsule())
             .liquidGlass(
                 tint: accentDeep,
                 tintOpacity: mounted ? 0.55 : 0.85,
                 interactive: true,
-                in: Circle()
+                in: Capsule()
             )
             .liquidGlassID("storageMount", in: glass)
         }
@@ -383,13 +394,20 @@ struct DeviceStorageCard: View {
             guard let path = model.storageMountPath else { return }
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         } label: {
-            Image(systemName: "folder")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.primary)
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
-                .liquidGlass(tint: nil, interactive: true, in: Circle())
-                .liquidGlassID("storageReveal", in: glass)
+            HStack(spacing: 5) {
+                Image(systemName: "folder")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Finder")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .contentShape(Capsule())
+            .liquidGlass(tint: nil, interactive: true, in: Capsule())
+            .liquidGlassID("storageReveal", in: glass)
         }
         .buttonStyle(.plain)
         .disabled(!mounted)
