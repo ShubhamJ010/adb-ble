@@ -46,6 +46,12 @@ extension AppModel {
                 server.onLog = { [weak self] line in
                     DispatchQueue.main.async { self?.appendLog(line) }
                 }
+                server.onTransferSpeed = { [weak self] bytesPerSecond, download in
+                    // Runs on the WebDAV queue; AppModel state is main-thread only.
+                    Task { @MainActor in
+                        self?.recordStoragePeak(bytesPerSecond, download: download)
+                    }
+                }
                 try server.start()
                 guard epoch == storageEpoch else {
                     server.stop()
@@ -136,6 +142,9 @@ extension AppModel {
         storageInfo = nil
         storageRootItems = nil
         storageInfoAt = nil
+        storagePeakKey = nil
+        storagePeakDown = nil
+        storagePeakUp = nil
         isStorageMounted = false
         isStorageBusy = false
         if notifyPhone, isGattConnected {
@@ -144,8 +153,10 @@ extension AppModel {
         appendLog("storage unmounted")
     }
 
-    /// Capacity, hardware and root entry count for the Device card. Two cheap
-    /// calls; only ever runs while the mount is up.
+    /// Capacity, hardware and Wi-Fi rate for the Device card. Two cheap calls,
+    /// only while the mount is up; the refresh button is the only trigger, so
+    /// the phone's file server still idles out and nothing is polled.
+    @MainActor
     func refreshStorageInfo() async {
         guard isStorageMounted, let fs = phoneFs, !isStorageRefreshing else { return }
         isStorageRefreshing = true
@@ -154,6 +165,7 @@ extension AppModel {
             let info = try await fs.deviceInfo()
             storageInfo = info
             storageInfoAt = Date()
+            loadStoragePeak(info, ip: fs.ip)
             if let free = info.free, let total = info.total {
                 appendLog("storage info · \(info.model ?? "phone") · free \(free / 1_000_000) MB of \(total / 1_000_000) MB")
             }
@@ -161,6 +173,47 @@ extension AppModel {
             appendLog("storage info failed · \(error.localizedDescription)")
         }
         storageRootItems = (try? await fs.list("/"))?.count
+    }
+
+    /// Best WebDAV speed for this Wi-Fi + phone, cached in UserDefaults so the
+    /// card can show the link's ceiling before the first transfer of a session.
+    /// A different LAN IP or phone model starts from nothing rather than
+    /// borrowing another link's number.
+    private func loadStoragePeak(_ info: PhoneFs.DeviceInfo, ip: String) {
+        let key = Self.storageLinkKey(ip: ip, model: info.model)
+        guard key != storagePeakKey else { return }
+        storagePeakKey = key
+        let defaults = UserDefaults.standard
+        storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
+        storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
+    }
+
+    /// Keeps the highest measured transfer speed for the current link. Peaks
+    /// never go down, so hitting refresh cannot make the pill jump around.
+    @MainActor
+    func recordStoragePeak(_ bytesPerSecond: Double, download: Bool) {
+        guard isStorageMounted, let fs = phoneFs else { return }
+        let key = Self.storageLinkKey(ip: fs.ip, model: storageInfo?.model)
+        if key != storagePeakKey {
+            storagePeakKey = key
+            let defaults = UserDefaults.standard
+            storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
+            storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
+        }
+        let defaults = UserDefaults.standard
+        if download {
+            guard bytesPerSecond > storagePeakDown ?? 0 else { return }
+            storagePeakDown = bytesPerSecond
+            defaults.set(bytesPerSecond, forKey: "storagePeakDown.\(key)")
+        } else {
+            guard bytesPerSecond > storagePeakUp ?? 0 else { return }
+            storagePeakUp = bytesPerSecond
+            defaults.set(bytesPerSecond, forKey: "storagePeakUp.\(key)")
+        }
+    }
+
+    private static func storageLinkKey(ip: String, model: String?) -> String {
+        "\(ip)|\(model ?? "")"
     }
 
     /// Branded name for the card: Finder names the volume after the host, so the

@@ -146,11 +146,17 @@ final class AppModel {
     var storageInfo: PhoneFs.DeviceInfo?
     var storageRootItems: Int?
     var storageInfoAt: Date?
+    /// Best WebDAV throughput seen on this link, bytes/s, in the direction the
+    /// phone sees it. Nil until a transfer big enough to measure, then stable
+    /// across refreshes. Cached per Wi-Fi + phone.
+    var storagePeakDown: Double?
+    var storagePeakUp: Double?
     var isStorageRefreshing = false
     // Mount plumbing: not UI state, so it stays out of observation.
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
     @ObservationIgnored var phoneFs: PhoneFs?
+    @ObservationIgnored var storagePeakKey: String?
     @ObservationIgnored var storageIdleTimer: Timer?
     @ObservationIgnored var storageLastActivity = Date()
     /// Bumped by every mount and unmount. An in-flight mount compares it after

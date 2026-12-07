@@ -24,6 +24,10 @@ final class WebDavServer {
 
     /// Fired on every request, so the mount can stay up only while in use.
     var onActivity: (() -> Void)?
+    /// Completed transfer speed, in the direction the phone sees it: `download`
+    /// means Finder pulled a file, so the phone sent it. Only transfers big and
+    /// long enough to describe the link are reported; a 4 KB read never is.
+    var onTransferSpeed: ((_ bytesPerSecond: Double, _ download: Bool) -> Void)?
     /// Request trace, so a failed mount says which verb macOS gave up on.
     var onLog: ((String) -> Void)?
 
@@ -56,6 +60,18 @@ final class WebDavServer {
     }
 
     // MARK: - Lifecycle
+
+    /// A transfer only describes the link if it moved enough bytes over enough
+    /// time; a 4 KB read is per-request overhead, not throughput.
+    static func transferRate(bytes: Int64, seconds: TimeInterval) -> Double? {
+        guard bytes >= 512 * 1024, seconds >= 0.05 else { return nil }
+        return Double(bytes) / seconds
+    }
+
+    private func reportTransfer(bytes: Int64, since start: Date, download: Bool) {
+        guard let rate = Self.transferRate(bytes: bytes, seconds: Date().timeIntervalSince(start)) else { return }
+        onTransferSpeed?(rate, download)
+    }
 
     func start() throws {
         guard listener == nil else { return }
@@ -371,6 +387,9 @@ final class WebDavServer {
             return
         }
 
+        // Start before the stream request so a short ranged read includes its
+        // setup instead of reporting a near-instant, inflated peak.
+        let started = Date()
         let (chunks, response) = try await fs.stream(path, offset: offset, length: length)
         guard response.statusCode == 200 || response.statusCode == 206 else {
             throw FsError.failed(response.statusCode)
@@ -380,6 +399,7 @@ final class WebDavServer {
             connection.cancel()
             return
         }
+        var received: Int64 = 0
         do {
             for try await chunk in chunks {
                 guard !chunk.isEmpty else { continue }
@@ -388,12 +408,14 @@ final class WebDavServer {
                     connection.cancel()
                     return
                 }
+                received += Int64(chunk.count)
             }
         } catch {
             forgetConnection(connection)
             connection.cancel()
             return
         }
+        reportTransfer(bytes: received, since: started, download: true)
         readHead(connection, buffer: Data())
     }
 
@@ -737,7 +759,11 @@ final class WebDavServer {
             }
             Task {
                 do {
+                    let started = Date()
                     try await server.fs.write(path, fromFile: file)
+                    // Finder hands the body over the loopback socket, so only the
+                    // phone write can describe the Wi-Fi link.
+                    server.reportTransfer(bytes: size, since: started, download: false)
                     server.invalidateCache()
                     server.onLog?("dav PUT \(path) stored \(size) bytes")
                     server.respond(connection, status: 201)

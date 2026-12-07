@@ -154,7 +154,6 @@ final class PhoneFs {
         let sdk: Int?
         let abi: String?
         let cores: Int?
-        let uptime: Double?
         let ram: Int64?
         let ramFree: Int64?
         let total: Int64?

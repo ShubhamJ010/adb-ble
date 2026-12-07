@@ -62,12 +62,13 @@ Files: `mac/Sources/AdbBle/Core/Adb/AdbRunner.swift`, `mac/Sources/AdbBle/Core/A
 ### Storage mount: `/sdcard` in Finder
 Files: `mac/Sources/AdbBle/Core/Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `mac/Sources/AdbBle/Core/AppModel/AppModel+Storage.swift`, `android/src/main/java/in/sj010/adbble/transfer/FsServer.java`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`
 - CB04 `0x08` start / `0x09` stop, reply `[0x08][port 2B][IPv4 4B][token UTF-8]`. Existing opcodes untouched.
-- Phone: plain verbs only (`/fs/list`, `/fs/stat`, `/fs/raw` + Range, `/fs/mkdir`, `/fs/move`) plus `/dev/info` (capacity, model, OS, uptime, RAM), sandboxed to `/sdcard`, single `Handler` idle stop at 5 min, stopped on disconnect. No wake lock.
+- Phone: plain verbs only (`/fs/list`, `/fs/stat`, `/fs/raw` + Range, `/fs/mkdir`, `/fs/move`) plus `/dev/info` (capacity, model, OS, RAM), sandboxed to `/sdcard`, single `Handler` idle stop at 5 min, stopped on disconnect. No wake lock.
 - Mac: owns every WebDAV verb, keep-alive, LOCK token and the `NetFSMountURLSync` mount (`guest:` creds in URL + `UIOption: NoUI`).
 - WebDAVFS shape: `PUT` with `Content-Length: 0` -> `LOCK` -> body `PUT` on the same socket, unframed for large files. Connections must stay open and live uploads must be retained, or the body stalls at ~64 KB.
 - Unmounts on quit and on Mac sleep.
 - A PUT body streams to a temp file through `write(2)` on the file descriptor. `FileHandle.write(contentsOf:)` keeps the backing store of every slice it is handed, which made a 128 MB upload cost +128 MB RSS; the socket buffer is the only copy held (256 KB cap).
-- UI is the Device tab card (`App/Components/DeviceStorageCard.swift`), not a settings row: liquid-glass mount/reveal/refresh buttons, capacity ring, and uptime/RAM/root-count pills from `/dev/info`. Finder names the volume after the loopback host, so `/Volumes/127.0.0.1` stays out of the card.
+- UI is the Device tab card (`App/Components/DeviceStorageCard.swift`), not a settings row: liquid-glass mount/reveal/refresh buttons, capacity ring, and WebDAV peak/RAM/root-count pills. Finder names the volume after the loopback host, so `/Volumes/127.0.0.1` stays out of the card.
+- Wi-Fi pill: best WebDAV throughput seen on the link (`WebDavServer.transferRate`: ≥512 KB and ≥50 ms, per direction, timed around `fs.stream`/`fs.write` so loopback receive never counts), kept as a max in `UserDefaults` keyed by LAN IP + model. Refresh never re-prices it, and the phone sends no counters; nothing polls.
 
 ### Versioning
 Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).

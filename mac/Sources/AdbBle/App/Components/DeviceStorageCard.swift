@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Phone storage on the Device tab: capacity ring, hardware facts and the mount
 /// switch on one neutral card, so `/sdcard` reads as part of the device rather
@@ -10,10 +11,19 @@ struct DeviceStorageCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
     @State private var finderFolderTint: Color = Self.readFinderFolderTint()
+    /// Hover state for the footer pills: the row only fits them truncated.
+    @State private var expandedPill: FooterPill?
+    /// Pointer position inside the card, for the accent glow that follows it.
+    @State private var hoverPoint: CGPoint?
+    @State private var isHoveringCard = false
 
     private var mounted: Bool { model.isStorageMounted }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 12, style: .continuous) }
+    /// The mount section borrows Finder's Folder colour: buttons read darker,
+    /// text reads lighter, so the accent stays legible on the dark card.
+    private var accentDeep: Color { Self.shade(finderFolderTint, toward: .black, by: 0.34) }
+    private var accentLight: Color { Self.shade(finderFolderTint, toward: .white, by: 0.44) }
 
     var body: some View {
         GlassGroup(spacing: 8) {
@@ -32,8 +42,9 @@ struct DeviceStorageCard: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.04), in: shape)
+                .background { cardBackground }
                 .clipShape(shape)
+                .onContinuousHover(coordinateSpace: .local, perform: trackHover)
                 .transition(.asymmetric(
                     insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
                     removal: .opacity
@@ -42,8 +53,9 @@ struct DeviceStorageCard: View {
                 compactMountButton
                     .frame(maxWidth: .infinity)
                     .frame(height: 56)
-                    .background(Color.primary.opacity(0.04), in: shape)
+                    .background { cardBackground }
                     .clipShape(shape)
+                    .onContinuousHover(coordinateSpace: .local, perform: trackHover)
                     .transition(.asymmetric(
                         insertion: .opacity,
                         removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
@@ -60,10 +72,68 @@ struct DeviceStorageCard: View {
             finderFolderTint = Self.readFinderFolderTint()
         }
         .task(id: mounted) {
-            // Mounting already read the facts; the refresh button covers the rest.
+            // Mounting already read the facts; this covers a failed first read.
             guard mounted, model.storageInfoAt == nil else { return }
             await model.refreshStorageInfo()
         }
+    }
+
+    // MARK: - Surface
+
+    /// Neutral card wash plus the folder tint, with a soft accent glow under the
+    /// pointer so the mount section reacts before the button is hit.
+    private var cardBackground: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.primary.opacity(0.04)
+                finderFolderTint.opacity(0.05)
+                if let point = hoverPoint {
+                    RadialGradient(
+                        colors: [
+                            finderFolderTint.opacity(0.34),
+                            finderFolderTint.opacity(0.12),
+                            finderFolderTint.opacity(0)
+                        ],
+                        center: UnitPoint(
+                            x: point.x / max(geo.size.width, 1),
+                            y: point.y / max(geo.size.height, 1)
+                        ),
+                        startRadius: 0,
+                        endRadius: max(geo.size.width, geo.size.height) * 0.9
+                    )
+                    .opacity(isHoveringCard ? 1 : 0)
+                    .animation(
+                        reduceMotion ? nil : .interactiveSpring(response: 0.2, dampingFraction: 0.9),
+                        value: point
+                    )
+                }
+            }
+        }
+    }
+
+    private func trackHover(_ phase: HoverPhase) {
+        switch phase {
+        case .active(let point):
+            hoverPoint = point
+            if !isHoveringCard {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    isHoveringCard = true
+                }
+            }
+        case .ended:
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.32)) {
+                isHoveringCard = false
+            }
+            hoverPoint = nil
+        }
+    }
+
+    private static func shade(_ color: Color, toward target: NSColor, by amount: CGFloat) -> Color {
+        // Catalog colours cannot be blended; pin both to sRGB first or the
+        // blend silently fails and the button keeps the plain accent.
+        guard let base = NSColor(color).usingColorSpace(.sRGB),
+              let other = target.usingColorSpace(.sRGB) else { return color }
+        return Color(nsColor: base.blended(withFraction: amount, of: other) ?? base)
     }
 
     // MARK: - Capacity
@@ -74,6 +144,7 @@ struct DeviceStorageCard: View {
                 .font(.system(size: 22, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
+                .foregroundStyle(accentLight)
                 .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: freeText)
             Text(totalText)
                 .font(.system(size: 10, weight: .medium))
@@ -97,17 +168,31 @@ struct DeviceStorageCard: View {
 
     // MARK: - Footer
 
-    /// Symbol-only stat strip plus refresh: uptime, RAM, root entry count.
+    /// A footer pill that can be hovered to show its full text; the 260 pt row
+    /// only fits them truncated, so the hovered one gets the room and its
+    /// neighbours give way.
+    private enum FooterPill {
+        case speed
+        case ram
+        case items
+    }
+
+    /// Symbol-only stat strip plus refresh: Wi-Fi peak, RAM, root entry count.
     private var footer: some View {
         HStack(spacing: 6) {
-            if let up = Self.uptime(info?.uptime) {
-                factPill("clock", value: up, help: "Phone uptime")
-            }
+            speedPill
+                .layoutPriority(expandedPill == .speed ? 1 : 0)
             if let used = info?.ramUsed, let total = info?.ram {
-                factPill("memorychip", value: "\(Self.gigabytes(used))/\(Self.gigabytes(total)) GB", help: "Memory in use")
+                factPill(.ram, "memorychip",
+                         value: "\(Self.gigabytes(used))/\(Self.gigabytes(total)) GB",
+                         help: "Memory in use")
+                    .layoutPriority(expandedPill == .ram ? 1 : 0)
             }
             if let items = model.storageRootItems {
-                factPill("folder", value: items == 1 ? "1 item" : "\(items) items", help: "Items in /sdcard")
+                factPill(.items, "folder",
+                         value: items == 1 ? "1 item" : "\(items) items",
+                         help: "Items in /sdcard")
+                    .layoutPriority(expandedPill == .items ? 1 : 0)
             }
             Spacer(minLength: 0)
             if let at = model.storageInfoAt {
@@ -118,23 +203,57 @@ struct DeviceStorageCard: View {
             }
             refreshButton
         }
+        // Subtle spring so a pill widening pushes its neighbours over instead of
+        // snapping; the overshoot is small by design.
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.8),
+            value: expandedPill
+        )
     }
 
-    private func factPill(_ symbol: String, value: String, help: String) -> some View {
+    private func factPill(_ pill: FooterPill, _ symbol: String, value: String, help: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: symbol)
                 .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(accentDeep.opacity(0.9))
             Text(value)
                 .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.85))
+                .foregroundStyle(accentLight.opacity(0.9))
                 .monospacedDigit()
                 .lineLimit(1)
         }
+        .fixedSize(horizontal: expandedPill == pill, vertical: false)
         .padding(.horizontal, 7)
         .frame(height: 20)
         .background(Color.primary.opacity(0.05), in: Capsule())
         .help(help)
+        .onHover { hover(in: pill, $0) }
+    }
+
+    /// One pill, two directions: the best WebDAV throughput seen on this link,
+    /// so it stays put between refreshes instead of sampling idle traffic.
+    private var speedPill: some View {
+        Text("↓\(Self.rate(model.storagePeakDown))  ↑\(Self.rate(model.storagePeakUp))")
+            .font(.system(size: 9.5, weight: .medium))
+            .foregroundStyle(accentLight.opacity(0.9))
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: expandedPill == .speed, vertical: false)
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            .help("Best WebDAV speed on this Wi-Fi · \(Self.rateLong(model.storagePeakDown)) down · \(Self.rateLong(model.storagePeakUp)) up")
+            .onHover { hover(in: .speed, $0) }
+    }
+
+    /// Only the pill under the pointer expands; leaving it must not clear a pill
+    /// that another hover already claimed.
+    private func hover(in pill: FooterPill, _ inside: Bool) {
+        if inside {
+            expandedPill = pill
+        } else if expandedPill == pill {
+            expandedPill = nil
+        }
     }
 
     // MARK: - Glass buttons
@@ -146,11 +265,11 @@ struct DeviceStorageCard: View {
                     .fill(finderFolderTint.opacity(model.isStorageBusy ? 0.08 : 0.18))
                 if model.isStorageBusy {
                     ProgressView().controlSize(.mini)
-                        .tint(finderFolderTint)
+                        .tint(accentDeep)
                 } else {
                     Image(systemName: "externaldrive.fill")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(finderFolderTint)
+                        .foregroundStyle(accentDeep)
                 }
             }
             .frame(width: 40, height: 40)
@@ -172,7 +291,7 @@ struct DeviceStorageCard: View {
 
             Text("Mount SD Card")
                 .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(accentLight)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .lineLimit(1)
 
@@ -183,7 +302,7 @@ struct DeviceStorageCard: View {
                     if model.isStorageBusy {
                         ProgressView()
                             .controlSize(.mini)
-                            .tint(finderFolderTint)
+                            .tint(accentLight)
                         Text("Mounting")
                             .font(.system(size: 10.5, weight: .semibold))
                     } else {
@@ -193,18 +312,28 @@ struct DeviceStorageCard: View {
                             .font(.system(size: 10.5, weight: .semibold))
                     }
                 }
-                .foregroundStyle(finderFolderTint)
+                .foregroundStyle(accentLight)
                 .frame(height: 34)
-                .padding(.horizontal, 9)
-                .liquidGlass(
-                    tint: finderFolderTint,
-                    tintOpacity: model.isStorageBusy ? 0.42 : 0.22,
-                    interactive: true,
-                    in: Capsule()
-                )
+                .padding(.horizontal, 10)
+                .background {
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [
+                                accentDeep,
+                                Self.shade(finderFolderTint, toward: .black, by: 0.5)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                }
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
+                }
                 .shadow(
-                    color: finderFolderTint.opacity(model.isStorageBusy ? 0.45 : 0),
-                    radius: model.isStorageBusy ? 8 : 0
+                    color: accentDeep.opacity(model.isStorageBusy ? 0.5 : 0.32),
+                    radius: model.isStorageBusy ? 8 : 5,
+                    y: 2
                 )
             }
             .buttonStyle(.plain)
@@ -224,19 +353,19 @@ struct DeviceStorageCard: View {
                 if model.isStorageBusy {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(Color.accentColor)
+                        .tint(accentLight)
                 } else {
                     Image(systemName: mounted ? "eject.fill" : "arrow.down.to.line")
                         .font(.system(size: 11.5, weight: .semibold))
                         .symbolReplaceTransition()
                 }
             }
-            .foregroundStyle(mounted ? Color.primary : Color.accentColor)
+            .foregroundStyle(accentLight)
             .frame(width: 30, height: 30)
             .contentShape(Circle())
             .liquidGlass(
-                tint: mounted ? nil : Color.accentColor,
-                tintOpacity: mounted ? 0 : 0.22,
+                tint: accentDeep,
+                tintOpacity: mounted ? 0.55 : 0.85,
                 interactive: true,
                 in: Circle()
             )
@@ -294,26 +423,72 @@ struct DeviceStorageCard: View {
 
     // MARK: - Formatting
 
-    /// macOS exposes the Icon & Widget folder tint in global preferences.
-    /// Reading it keeps this button in sync with Finder's Folder colour setting,
-    /// including custom colours, instead of using the text-highlight accent.
+    /// Finder's Folder colour is a name in global preferences (`Blue`, `Purple`,
+    /// `Yellow`, …) and `Other` for a custom colour. The names map to the colours
+    /// Finder actually paints its folder icons with, so the mount button follows
+    /// the Folder colour setting instead of the text-highlight accent.
+    private static let folderTintColors: [String: NSColor] = [
+        "blue": NSColor(srgbRed: 0.21, green: 0.51, blue: 0.94, alpha: 1),
+        "purple": NSColor(srgbRed: 0.77, green: 0.36, blue: 0.79, alpha: 1),
+        "pink": NSColor(srgbRed: 0.94, green: 0.31, blue: 0.60, alpha: 1),
+        "red": NSColor(srgbRed: 0.94, green: 0.32, blue: 0.34, alpha: 1),
+        "orange": NSColor(srgbRed: 0.94, green: 0.53, blue: 0.23, alpha: 1),
+        "yellow": NSColor(srgbRed: 0.94, green: 0.75, blue: 0.25, alpha: 1),
+        "green": NSColor(srgbRed: 0.36, green: 0.79, blue: 0.19, alpha: 1),
+        "graphite": NSColor(srgbRed: 0.61, green: 0.61, blue: 0.61, alpha: 1)
+    ]
+
     private static func readFinderFolderTint() -> Color {
-        let standard = UserDefaults.standard
-        if let raw = standard.string(forKey: "AppleIconAppearanceCustomTintColor") {
-            let components = raw
-                .split(whereSeparator: \.isWhitespace)
-                .compactMap(Double.init)
-            if components.count >= 3 {
-                let nsColor = NSColor(
-                    srgbRed: components[0],
-                    green: components[1],
-                    blue: components[2],
-                    alpha: components.count >= 4 ? components[3] : 1
-                )
-                return Color(nsColor: nsColor)
+        if let name = UserDefaults.standard.string(forKey: "AppleIconAppearanceTintColor")?.lowercased(),
+           let tint = folderTintColors[name] {
+            return Color(nsColor: tint)
+        }
+        // `Other` keeps the custom colour outside the global domain, so fall back
+        // to the icon Finder draws for that colour.
+        return folderIconTint().map(Color.init(nsColor:)) ?? Color(nsColor: .controlAccentColor)
+    }
+
+    private static func folderIconTint() -> NSColor? {
+        let side = 32
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSWorkspace.shared.icon(for: .folder).draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+
+        // The icon is a coloured body plus a white sheet; averaging the opaque
+        // pixels lands on the body colour that Finder paints.
+        var sum = (r: 0.0, g: 0.0, b: 0.0, n: 0.0)
+        for y in 0..<side {
+            for x in 0..<side {
+                guard let pixel = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                      pixel.alphaComponent > 0.9 else { continue }
+                sum.r += Double(pixel.redComponent)
+                sum.g += Double(pixel.greenComponent)
+                sum.b += Double(pixel.blueComponent)
+                sum.n += 1
             }
         }
-        return Color(nsColor: .controlAccentColor)
+
+        guard sum.n > 0 else { return nil }
+        return NSColor(
+            srgbRed: sum.r / sum.n,
+            green: sum.g / sum.n,
+            blue: sum.b / sum.n,
+            alpha: 1
+        )
     }
 
     private static let byteFormatter: ByteCountFormatter = {
@@ -334,14 +509,26 @@ struct DeviceStorageCard: View {
         return gb >= 10 ? String(format: "%.0f", gb) : String(format: "%.1f", gb)
     }
 
-    private static func uptime(_ seconds: Double?) -> String? {
-        guard let seconds, seconds >= 60 else { return nil }
-        let total = Int(seconds)
-        let days = total / 86_400
-        let hours = (total % 86_400) / 3_600
-        let minutes = (total % 3_600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(minutes)m"
+    /// Compact rate for the pill: "12.3M", "840K", "—" before the first big copy.
+    private static func rate(_ bytesPerSecond: Double?) -> String {
+        guard let bytesPerSecond else { return "—" }
+        if bytesPerSecond < 1_000 { return "0" }
+        if bytesPerSecond < 1_000_000 {
+            return bytesPerSecond < 10_000
+                ? String(format: "%.1fK", bytesPerSecond / 1_000)
+                : String(format: "%.0fK", bytesPerSecond / 1_000)
+        }
+        return bytesPerSecond < 10_000_000
+            ? String(format: "%.1fM", bytesPerSecond / 1_000_000)
+            : String(format: "%.0fM", bytesPerSecond / 1_000_000)
+    }
+
+    /// Spelled out for the tooltip, where there is room for units.
+    private static func rateLong(_ bytesPerSecond: Double?) -> String {
+        guard let bytesPerSecond else { return "—" }
+        if bytesPerSecond >= 1_000_000 {
+            return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+        }
+        return String(format: "%.0f KB/s", bytesPerSecond / 1_000)
     }
 }

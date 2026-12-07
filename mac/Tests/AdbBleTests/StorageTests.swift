@@ -35,6 +35,15 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(WebDavServer.decodePath("/a%2Fb?x=1"), "/a/b")
     }
 
+    /// The Wi-Fi pill reports the best real WebDAV transfer on the link, so a
+    /// tiny file (pure per-request overhead) must never set a peak.
+    func testTransferRateNeedsARealTransfer() {
+        XCTAssertEqual(WebDavServer.transferRate(bytes: 10 * 1024 * 1024, seconds: 1) ?? 0, 10_485_760, accuracy: 1)
+        XCTAssertNil(WebDavServer.transferRate(bytes: 4 * 1024, seconds: 1))
+        XCTAssertNil(WebDavServer.transferRate(bytes: 10 * 1024 * 1024, seconds: 0.01))
+        XCTAssertNil(WebDavServer.transferRate(bytes: 0, seconds: 5))
+    }
+
     func testWebDavBridgesListAndRange() async throws {
         let stub = try StubPhoneFs()
         defer { stub.stop() }

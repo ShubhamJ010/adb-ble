@@ -8,7 +8,6 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
-import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
@@ -207,7 +206,6 @@ public final class FsServer {
                     + "\"sdk\":" + Build.VERSION.SDK_INT + ","
                     + "\"abi\":\"" + escape(Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "") + "\","
                     + "\"cores\":" + Runtime.getRuntime().availableProcessors() + ","
-                    + "\"uptime\":" + (SystemClock.elapsedRealtime() / 1000L) + ","
                     + "\"ram\":" + mem.totalMem + ","
                     + "\"ramFree\":" + mem.availMem + ","
                     + "\"total\":" + stat.getTotalBytes() + ","
