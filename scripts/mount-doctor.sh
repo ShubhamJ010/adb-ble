@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # mount-doctor.sh — find WebDAV mounts whose origin stopped listening, and
 # optionally detach them.
 #
@@ -38,19 +38,20 @@ while IFS=$'\t' read -r src mnt; do
     done
 
     if (( alive )); then
-        print "ok    $mnt  ($src)"
+        printf '%s\n' "ok    $mnt  ($src)"
         continue
     fi
 
     dead=1
-    print "DEAD  $mnt  ($src)"
+    printf '%s\n' "DEAD  $mnt  ($src)"
     (( fix )) || continue
 
     # Literal match on the origin URL: never pattern-match into an unrelated
     # helper that happens to share a prefix.
-    for pid in $(ps -axo pid=,command= | grep -F -- "$src" | grep -F 'webdavfs_agent' | awk '{print $1}'); do
-        kill -9 "$pid" 2>/dev/null && print "      killed webdavfs_agent $pid"
-    done
+    while IFS= read -r pid; do
+        [[ -n "$pid" ]] || continue
+        kill -9 "$pid" 2>/dev/null && printf '%s\n' "      killed webdavfs_agent $pid"
+    done < <(ps -axo pid=,command= | grep -F -- "$src" | grep -F 'webdavfs_agent' | awk '{print $1}')
 
     # Killing the helper usually detaches the mount on its own. If the kernel
     # still lists it, try one force unmount without letting it block us.
@@ -59,7 +60,7 @@ while IFS=$'\t' read -r src mnt; do
             /sbin/umount -f "$mnt" >/dev/null 2>&1 &
             p=$!
             sleep 5
-            kill -9 $p 2>/dev/null
+            kill -9 "$p" 2>/dev/null
         ) >/dev/null 2>&1
     fi
 
@@ -76,14 +77,14 @@ while IFS=$'\t' read -r src mnt; do
     done
 
     if (( cleared )); then
-        print "      cleared"
+        printf '%s\n' "      cleared"
     else
-        print "      STUCK — still mounted, reboot clears it"
+        printf '%s\n' "      STUCK — still mounted, reboot clears it"
     fi
 done < <(mount | sed -n 's|^\(http[^ ]*\) on \(.*\) (webdav.*$|\1\t\2|p')
 
 if (( dead )); then
     exit 1
 fi
-print "clean — no dead WebDAV mounts"
+printf '%s\n' "clean — no dead WebDAV mounts"
 exit 0
