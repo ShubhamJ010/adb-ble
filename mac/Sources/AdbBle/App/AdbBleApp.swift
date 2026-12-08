@@ -215,6 +215,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.model.shareToPhone(urls)
             }
+            drop.onDragEnter = { [weak self] urls in
+                self?.showDropHint(urls)
+            }
+            drop.onDragExit = { [weak self] in
+                self?.endDropHint()
+            }
             button.addSubview(drop)
             statusDropView = drop
         }
@@ -322,7 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return await self.model.loadCallAvatar(hash: hash)
             }
         )
-        // Keep a transfer pill clear of the call pill when both are visible.
+        // Move any active transfer pill to top-center while the call pill owns the status item.
         refreshTransferPill()
     }
 
@@ -347,18 +353,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func refreshTransferPill() {
         guard let transfer = model.transfer else {
-            dismissTransferPill()
+            // A drag hovering the icon owns the capsule until it drops or leaves.
+            if transferPill?.isShowingDropHint != true {
+                dismissTransferPill()
+            }
             return
         }
-        let controller = transferPill ?? TransferPillPanelController(
-            anchor: { [weak self] in
-                self?.statusItem?.button?.window?.frame
-            }
-        )
-        transferPill = controller
-        controller.show(
+        transferPillPanel().show(
             transfer: transfer,
-            topInset: model.activeCall == nil ? 0 : TransferPillMetrics.height + 12,
+            centered: model.activeCall != nil,
             onCancel: { [weak self] in
                 Task { @MainActor in self?.model.cancelTransfer() }
             },
@@ -371,6 +374,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onRetry: { [weak self] in
                 Task { @MainActor in self?.model.retryTransfer() }
             },
+            onShowInFinder: { [weak self] in
+                Task { @MainActor in self?.model.revealTransferInFinder() }
+            },
             onDismiss: { [weak self] in
                 Task { @MainActor in self?.model.dismissTransfer() }
             }
@@ -381,6 +387,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         transferPill?.hide { [weak self] in
             self?.transferPill = nil
         }
+    }
+
+    private func transferPillPanel() -> TransferPillPanelController {
+        if let transferPill { return transferPill }
+        let controller = TransferPillPanelController(
+            anchor: { [weak self] in
+                self?.statusItem?.button?.window?.frame
+            }
+        )
+        transferPill = controller
+        return controller
+    }
+
+    /// A Finder drag is over the status item: preview the share so the drop has
+    /// a visible destination. Letting go turns this capsule into the transfer.
+    private func showDropHint(_ urls: [URL]) {
+        guard model.transfer?.isActive != true else { return }
+        let name = urls.count == 1
+            ? (urls.first?.lastPathComponent ?? "Share")
+            : "\(urls.count) items"
+        transferPillPanel().showDropHint(
+            TransferDropHint(
+                name: name,
+                isFolder: AppModel.isFolderSend(urls),
+                itemCount: urls.count
+            ),
+            centered: model.activeCall != nil
+        )
+    }
+
+    private func endDropHint() {
+        guard transferPill?.isShowingDropHint == true else { return }
+        transferPill?.endDropHint()
+        refreshTransferPill()
     }
 
     /// Menu bar treatment:
@@ -566,6 +606,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 final class StatusDropView: NSView {
     var onOpen: (() -> Void)?
     var onFiles: (([URL]) -> Void)?
+    /// Files a drag is holding while it hovers the icon.
+    var onDragEnter: (([URL]) -> Void)?
+    var onDragExit: (() -> Void)?
     private var isDragTarget = false {
         didSet { needsDisplay = true }
     }
@@ -591,6 +634,10 @@ final class StatusDropView: NSView {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         isDragTarget = true
+        let urls = fileURLs(from: sender)
+        if !urls.isEmpty {
+            onDragEnter?(urls)
+        }
         return .copy
     }
 
@@ -599,18 +646,36 @@ final class StatusDropView: NSView {
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        isDragTarget = false
+        leaveDragTarget()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        leaveDragTarget()
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(from: sender)
+        guard !urls.isEmpty else {
+            leaveDragTarget()
+            return false
+        }
+        // No exit here: the drop hint turns into the transfer in place.
         isDragTarget = false
-        let urls = sender.draggingPasteboard.readObjects(
+        onFiles?(urls)
+        return true
+    }
+
+    private func fileURLs(from sender: NSDraggingInfo) -> [URL] {
+        sender.draggingPasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] ?? []
-        guard !urls.isEmpty else { return false }
-        onFiles?(urls)
-        return true
+    }
+
+    private func leaveDragTarget() {
+        guard isDragTarget else { return }
+        isDragTarget = false
+        onDragExit?()
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -75,16 +75,16 @@ Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.
 - ADR-008. One `ShareStore` slot on the phone; a new batch replaces and deletes the old one. Metadata in RAM, bytes on disk (`/sdcard` path is zero-copy, else app cache).
 - Phone -> Mac: CB04 `0x0A` carries only `[0x0A][count]`; the manifest is `GET /share` JSON (`batch` folder name + `live` flag) and bytes are `GET /share/<id>` on the existing `FsServer` port/token. A downloaded item is deleted on the phone.
 - Mac -> phone: wake `FsServer` (CB04 `0x08`), then `mkdir /Download` + `PUT /fs/raw`. Folders recurse. No offline queue: one error, retry from the pill.
-- Multi-item batches land in one `Shared yyyy-MM-dd HH.mm.ss` folder on either side; single files and single folders keep their own names. The phone shares the same batch name in the manifest.
+- Multi-item batches land in one `<adjective>_<noun>_<timestamp>` folder on either side (e.g. `calm_heron_20261208_143005`; lowercase snake_case, `yyyyMMdd_HHmmss`, no other punctuation); single files and single folders keep their own names. The phone shares the same batch name in the manifest. Both generators keep the same word lists (`batchFolderName` / `ShareStore.defaultBatchName`).
 - Image exception: one `image/*` <= 12 MB still uses `pushManualImage` -> clipboard. Batches and larger files use the transfer flow.
-- Mac UX is the floating transfer pill (`TransferPillView`), same glass capsule as the call pill: long pill with progress and a red Cancel while bytes move; compact file/folder pill with a green tick on success; red cross + Retry on failure. A batch shared while the Mac was off opens as accept/reject, otherwise live shares auto-accept. Drag onto the menu bar icon (`StatusDropView`) or use Finder's Share extension (`AdbBleShare.appex`, sandboxed, paths in `adbble://share?paths=<base64 JSON>`); the popover stays closed.
+- Mac UX is the floating transfer pill (`TransferPillView`), same glass capsule as the call pill: long pill with progress and a red Cancel while bytes move; a received transfer ends as a result capsule with a green tick, `Saved to Downloads` and a Finder-icon button (`revealTransferInFinder` -> `TransferState.savedURL`), while a sent one ends as a small chip of the item's own SF Symbol plus a green tick (nothing local to reveal, so no Finder button); red-tinted capsule with Retry + Dismiss on failure. No tick/cross badges on the file tile. A batch shared while the Mac was off opens as accept/reject, otherwise live shares auto-accept. Both pills place themselves through `MenuBarPillPlacement`, so the call and transfer capsules are centred on the status item with the same gap and clamping in every phase. While a Finder drag hovers the menu bar icon, the same capsule shows the held item as a `Release to send` drop hint (`TransferDropHint`) and morphs into the live transfer on drop. Drag onto the menu bar icon (`StatusDropView`) or use Finder's Share extension (`AdbBleShare.appex`, sandboxed, paths in `adbble://share?paths=<base64 JSON>`); the popover stays closed. macOS always shows a share extension's sheet, so the extension's sheet is the hand-off itself: item symbol, name, size/kind and a status line (`Sending to Android…` → `Handed to AdbBle`, or a red `Couldn't open AdbBle`), closing as soon as the app owns the transfer. The pill stays the only progress UI.
 - Android notification: the ongoing service card shows live `Sending · N%` progress with a Cancel action while the Mac pulls, instead of only "Waiting for Mac"; a multi-item batch names its folder. The same card shows `Receiving · N%` (state in the title, since SystemUI hides the text line behind a progress bar) with its own Cancel while the Mac pushes: `FsServer` counts `PUT /fs/raw` bytes (>=256 KB, 250 ms throttle) and `cancelIncoming()` aborts the body, so the Mac's pill turns into Retry.
 - Android received banner: `PUT /fs/raw` with `X-AdbBle-Share: 1` (set only by `PhoneFs.write(share: true)`) counts as a share, so a Finder mount copy never banners. After a 1.2 s quiet gap (one PUT per file), `HandoverNotifications.postReceived` posts `note.txt` / `2 files received` with `Saved to <folder>` and an Open action that targets DocumentsUI (no FileProvider, no new channel).
 - Share extension is a real `.appex` built by `scripts/mac-build.sh` (SwiftPM cannot produce one) and signed with sandbox entitlements; PlugInKit rejects it otherwise.
 - `adbble://share?paths=<base64 JSON>` is the extension hand-off; `adbble://download-shares` accepts and downloads every waiting share (same automation style as `pull`/`push`/`mount`).
 
 ### Versioning
-Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
+Both apps: `0.0.57` build `57`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
 ## Verify
 - Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.
@@ -100,7 +100,9 @@ Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - Drag a file/folder onto the menu bar icon -> transfer pill shows progress -> lands in `/sdcard/Download`, md5-identical; Cancel stops it.
 - Share from the phone Share Sheet while the Mac is live -> pill auto-accepts and shows progress -> compact tick -> file in `~/Downloads`, md5-identical, phone slot empty.
 - Share while the Mac is off, then open the Mac -> pill asks accept/reject; Reject empties the phone slot.
-- Share two or more items -> both sides name one `Shared <timestamp>` folder; no loose generated names.
+- Share two or more items -> both sides name one `<adjective>_<noun>_<timestamp>` folder; no loose generated names.
+- Finder Share menu on a file and on a folder -> `Send to Android` is listed and lands in `/sdcard/Download`.
+- Finish a transfer -> green tick capsule with a Finder button that reveals the file or batch folder.
 
 ## Do not
 - Add compat branches for older builds.

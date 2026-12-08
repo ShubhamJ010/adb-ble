@@ -17,25 +17,35 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.0.56</string>
+	<string>0.0.57</string>
 	<key>CFBundleVersion</key>
-	<string>56</string>
+	<string>57</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
+			<!-- TRUEPREDICATE is ignored by macOS Finder's Share menu: the menu
+			     filters on a real SUBQUERY over the selected attachments. Finder
+			     hands files and folders over as `public.file-url`, so this rule
+			     offers the extension for both, and for multi-item selections. -->
 			<key>NSExtensionActivationRule</key>
-			<string>TRUEPREDICATE</string>
+			<string>SUBQUERY (
+    extensionItems,
+    $extensionItem,
+    SUBQUERY (
+        $extensionItem.attachments,
+        $attachment,
+        ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.file-url"
+    ).@count == $extensionItem.attachments.@count
+).@count >= 1</string>
 			<key>NSExtensionServiceAllowsDropOnIcon</key>
 			<true/>
 			<key>NSExtensionServiceAllowsFinderPreviewItem</key>
 			<true/>
 			<key>NSExtensionServiceAllowsItems</key>
 			<true/>
-			<key>NSExtensionServiceRoleType</key>
-			<string>NSExtensionServiceRoleTypeEditor</string>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.share-services</string>

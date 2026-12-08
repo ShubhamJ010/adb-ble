@@ -27,6 +27,8 @@ struct TransferState: Equatable, Identifiable {
     var totalBytes: Int64
     var completedBytes: Int64
     var phase: Phase
+    /// What the pill's Finder button reveals once the transfer finished.
+    var savedURL: URL?
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
@@ -55,6 +57,20 @@ struct TransferState: Equatable, Identifiable {
         case .failed:
             return "Failed"
         }
+    }
+
+    /// Second line of the finished capsule: where it went.
+    var successDetail: String {
+        switch direction {
+        case .incoming: return "Saved to Downloads"
+        case .outgoing: return "Sent to Android"
+        }
+    }
+
+    /// Second line of the failed capsule: why, in the pill's one short line.
+    var failureDetail: String {
+        guard case .failed(let message) = phase, !message.isEmpty else { return "Failed" }
+        return message
     }
 }
 

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 extension AppModel {
     // MARK: - Android -> Mac
@@ -87,20 +87,7 @@ extension AppModel {
 
     @MainActor
     private func promptForShares(_ manifest: ShareManifest) {
-        let isBatch = manifest.items.count > 1
-        pendingReceive = manifest.items
-        pendingReceiveBatch = isBatch ? (manifest.batch ?? Self.batchFolderName()) : nil
-        pendingReceiveFolder = nil
-        transfer = TransferState(
-            direction: .incoming,
-            displayName: pendingReceiveBatch.map(Self.pillTitle(forBatch:))
-                ?? Self.safeFileName(manifest.items[0].name),
-            isFolder: isBatch,
-            itemCount: manifest.items.count,
-            totalBytes: manifest.items.reduce(0) { $0 + $1.size },
-            completedBytes: 0,
-            phase: .awaitingAcceptance
-        )
+        prepareIncoming(manifest.items, batch: manifest.batch, phase: .awaitingAcceptance)
         appendLog("share prompt · \(manifest.items.count) waiting from offline send")
     }
 
@@ -142,6 +129,14 @@ extension AppModel {
 
     @MainActor
     private func receiveShares(_ items: [PhoneShare], batch: String?) {
+        prepareIncoming(items, batch: batch, phase: .progress)
+        startReceive(items, batch: pendingReceiveBatch)
+    }
+
+    /// Holds an incoming batch for the pill: the prompt and the download that
+    /// follows it differ only in phase, so both build the same state here.
+    @MainActor
+    private func prepareIncoming(_ items: [PhoneShare], batch: String?, phase: TransferState.Phase) {
         let isBatch = items.count > 1
         pendingReceive = items
         pendingReceiveBatch = isBatch ? (batch ?? Self.batchFolderName()) : nil
@@ -156,9 +151,8 @@ extension AppModel {
             itemCount: items.count,
             totalBytes: items.reduce(0) { $0 + $1.size },
             completedBytes: 0,
-            phase: .progress
+            phase: phase
         )
-        startReceive(items, batch: pendingReceiveBatch)
     }
 
     /// Streams every item to `~/Downloads`; a multi-item batch lands in one
@@ -221,11 +215,13 @@ extension AppModel {
                     self.publishTransferProgress(done, run: run)
                 }
                 guard self.shareRun == run else { return }
+                // The Finder button reveals the batch folder, or the single file.
+                let reveal = folder ?? self.pendingReceiveURLs.first
                 self.pendingReceive = []
                 self.pendingReceiveBatch = nil
                 self.pendingReceiveFolder = nil
                 self.pendingReceiveURLs = []
-                self.completeTransfer(.succeeded)
+                self.completeTransfer(.succeeded, reveal: reveal)
                 let location = folder?.lastPathComponent ?? items[0].name
                 self.appendLog("saved \(location) · \(items.count) file(s) to Downloads")
             } catch {
@@ -277,10 +273,10 @@ extension AppModel {
         }
         pendingSendURLs = files
         guard isGattConnected else {
-            let name = reusingBatch ?? Self.pillName(for: files)
+            let name = reusingBatch.map(Self.pillTitle(forBatch:)) ?? Self.pillName(for: files)
             transfer = TransferState(
                 direction: .outgoing,
-                displayName: Self.pillTitle(forBatch: name),
+                displayName: name,
                 isFolder: Self.isFolderSend(files),
                 itemCount: files.count,
                 totalBytes: 0,
@@ -347,7 +343,8 @@ extension AppModel {
                 self.pendingSendURLs = []
                 self.pendingSendRoot = nil
                 self.pendingSendBatch = nil
-                self.completeTransfer(.succeeded)
+                // A sent file still exists here: reveal the source in Finder.
+                self.completeTransfer(.succeeded, reveal: urls.first)
                 let seconds = max(0.001, Date().timeIntervalSince(self.shareStartedAt))
                 self.appendLog(String(
                     format: "%@ → Android · %.1f MB in %.1fs (%.1f MB/s)",
@@ -505,11 +502,13 @@ extension AppModel {
     // MARK: - Pill state
 
     @MainActor
-    private func completeTransfer(_ phase: TransferState.Phase) {
+    private func completeTransfer(_ phase: TransferState.Phase, reveal: URL? = nil) {
         guard var state = transfer else { return }
         state.phase = phase
         if phase == .succeeded {
             state.completedBytes = state.totalBytes
+            state.savedURL = reveal
+            lastRevealURL = reveal
         }
         transfer = state
         guard phase == .succeeded else { return }
@@ -595,26 +594,48 @@ extension AppModel {
 
     /// Human-readable container name for a multi-item send, so neither side
     /// produces loose files with generated names.
-    static func batchFolderName(now: Date = Date()) -> String {
+    /// `<adjective>_<noun>_<timestamp>`: a memorable, filesystem-safe batch
+    /// folder name instead of a generic "Shared …" prefix.
+    static func batchFolderName(now: Date = Date(), words: (String, String)? = nil) -> String {
+        let picked = words ?? (
+            batchAdjectives.randomElement() ?? "calm",
+            batchNouns.randomElement() ?? "harbor"
+        )
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        return "Shared " + formatter.string(from: now)
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        return "\(picked.0)_\(picked.1)_\(formatter.string(from: now))"
     }
 
+    private static let batchAdjectives = [
+        "amber", "brisk", "calm", "clever", "coral", "crisp", "dusky", "eager",
+        "fleet", "gentle", "golden", "hazel", "ivory", "jolly", "lunar", "mellow",
+        "misty", "nimble", "opal", "placid", "quick", "quiet", "rapid", "rosy",
+        "sable", "silent", "silver", "sunny", "swift", "tidy", "velvet", "witty"
+    ]
+
+    private static let batchNouns = [
+        "atlas", "beacon", "cedar", "comet", "cove", "delta", "ember", "falcon",
+        "fern", "glade", "harbor", "heron", "island", "juniper", "kite", "lagoon",
+        "lantern", "maple", "marble", "meadow", "nebula", "otter", "pebble", "pine",
+        "quartz", "raven", "river", "sparrow", "summit", "thunder", "willow", "zephyr"
+    ]
+
+    /// The pill's one-line name for a send with no batch folder yet: the item's
+    /// own name, or two fresh batch words when several items share at once.
     static func pillName(for urls: [URL]) -> String {
         guard urls.count == 1, let url = urls.first else {
-            return batchFolderName()
+            return pillTitle(forBatch: batchFolderName())
         }
         if isFolderSend(urls) { return url.lastPathComponent }
         return safeShareName(url)
     }
 
-    /// The pill only has room for the time; the folder on disk keeps the date.
+    /// The pill only has room for the two words; the folder keeps the timestamp.
     static func pillTitle(forBatch name: String) -> String {
-        let parts = name.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-        guard parts.count == 3, parts[0] == "Shared" else { return name }
-        return "Shared " + parts[2]
+        let parts = name.split(separator: "_", omittingEmptySubsequences: true)
+        guard parts.count >= 3 else { return name }
+        return parts.prefix(2).joined(separator: "_")
     }
 
     static func isFolderSend(_ urls: [URL]) -> Bool {
@@ -662,6 +683,13 @@ extension AppModel {
         return name.replacingOccurrences(of: "/", with: "_")
     }
 
+    /// The pill's Finder button: reveal the finished file or batch folder.
+    @MainActor
+    func revealTransferInFinder() {
+        let target = transfer?.savedURL ?? lastRevealURL ?? Self.downloadsDirectory
+        NSWorkspace.shared.activateFileViewerSelecting([target])
+    }
+
     /// `~/Downloads/<name>`, suffixed when that name is taken.
     static func uniqueDownloadURL(_ rawName: String) -> URL {
         uniqueURL(in: downloadsDirectory, name: rawName)
@@ -699,7 +727,7 @@ extension AppModel {
         uniqueURL(in: folder, name: name)
     }
 
-    private static var downloadsDirectory: URL {
+    static var downloadsDirectory: URL {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     }

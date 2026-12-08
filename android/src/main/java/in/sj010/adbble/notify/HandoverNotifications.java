@@ -248,13 +248,29 @@ public final class HandoverNotifications {
                 .setStyle(new Notification.BigTextStyle().bigText(text));
         if (macName != null) builder.setSubText(macName);
 
-        Intent open = openFolderIntent(folder);
+        Intent open = count == 1 ? openFileIntent(path) : openFolderIntent(folder);
         PendingIntent pi = PendingIntent.getActivity(
-                context, 0, open,
+                context, count == 1 ? 1 : 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         builder.setContentIntent(pi);
         builder.addAction(new Notification.Action.Builder(null, "Open", pi).build());
         postBuilt(builder.build(), RECEIVED_ID, "received");
+    }
+
+    /** Content URI via {@link ClipFileProvider} so any viewer/installer can open the file. */
+    private Intent openFileIntent(String path) {
+        String relative = path.startsWith("/") ? path.substring(1) : path;
+        Uri.Builder ub = new Uri.Builder()
+                .scheme("content")
+                .authority(ClipFileProvider.AUTHORITY)
+                .appendPath("shared");
+        for (String seg : relative.split("/")) {
+            if (!seg.isEmpty()) ub.appendPath(seg);
+        }
+        String mime = ClipFileProvider.mimeTypeForName(relative, "*/*");
+        return new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(ub.build(), mime)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 
     /** DocumentsUI document URI for a folder under `/sdcard`; no FileProvider needed. */

@@ -20,9 +20,9 @@ final class StorageTests: XCTestCase {
     }
 
     func testShareManifestCarriesBatchAndLive() throws {
-        let json = #"{"batch":"Shared 2026-12-08 14.30.05","live":true,"items":[{"id":"ab12cd34","name":"clip.mov","size":2048,"mime":"video/quicktime"}]}"#
+        let json = #"{"batch":"calm_heron_20261208_143005","live":true,"items":[{"id":"ab12cd34","name":"clip.mov","size":2048,"mime":"video/quicktime"}]}"#
         let manifest = try JSONDecoder().decode(ShareManifest.self, from: Data(json.utf8))
-        XCTAssertEqual(manifest.batch, "Shared 2026-12-08 14.30.05")
+        XCTAssertEqual(manifest.batch, "calm_heron_20261208_143005")
         XCTAssertTrue(manifest.isLive)
         XCTAssertEqual(manifest.items.count, 1)
         XCTAssertEqual(manifest.items[0].name, "clip.mov")
@@ -38,9 +38,18 @@ final class StorageTests: XCTestCase {
         components.minute = 30
         components.second = 5
         let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
-        XCTAssertEqual(AppModel.batchFolderName(now: date), "Shared 2026-12-08 14.30.05")
-        XCTAssertEqual(AppModel.pillTitle(forBatch: "Shared 2026-12-08 14.30.05"), "Shared 14.30.05")
+        XCTAssertEqual(
+            AppModel.batchFolderName(now: date, words: ("calm", "heron")),
+            "calm_heron_20261208_143005"
+        )
+        XCTAssertEqual(AppModel.pillTitle(forBatch: "calm_heron_20261208_143005"), "calm_heron")
         XCTAssertEqual(AppModel.pillTitle(forBatch: "holiday.mov"), "holiday.mov")
+
+        // Generated names stay lowercase snake_case with no spaces or punctuation.
+        let generated = AppModel.batchFolderName(now: date)
+        XCTAssertEqual(generated, generated.lowercased())
+        XCTAssertNil(generated.rangeOfCharacter(from: CharacterSet(charactersIn: " .-:/")))
+        XCTAssertEqual(generated.split(separator: "_").count, 4)
         XCTAssertEqual(AppModel.safeFileName("a/b.txt"), "b.txt")
         XCTAssertEqual(AppModel.safeFileName(""), "shared_file")
     }

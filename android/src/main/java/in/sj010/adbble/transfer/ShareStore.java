@@ -313,10 +313,32 @@ public final class ShareStore {
         }
     }
 
-    /** Human-readable container name, shared with the Mac so both show one folder. */
+    /**
+     * Container name, shared with the Mac so both show one folder:
+     * `<adjective>_<noun>_<timestamp>` instead of a generic "Shared …" prefix.
+     */
     static String defaultBatchName() {
-        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US);
-        return "Shared " + format.format(new Date());
+        SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
+        return pickWord(BATCH_ADJECTIVES) + "_" + pickWord(BATCH_NOUNS)
+                + "_" + format.format(new Date());
+    }
+
+    private static final String[] BATCH_ADJECTIVES = {
+            "amber", "brisk", "calm", "clever", "coral", "crisp", "dusky", "eager",
+            "fleet", "gentle", "golden", "hazel", "ivory", "jolly", "lunar", "mellow",
+            "misty", "nimble", "opal", "placid", "quick", "quiet", "rapid", "rosy",
+            "sable", "silent", "silver", "sunny", "swift", "tidy", "velvet", "witty"
+    };
+
+    private static final String[] BATCH_NOUNS = {
+            "atlas", "beacon", "cedar", "comet", "cove", "delta", "ember", "falcon",
+            "fern", "glade", "harbor", "heron", "island", "juniper", "kite", "lagoon",
+            "lantern", "maple", "marble", "meadow", "nebula", "otter", "pebble", "pine",
+            "quartz", "raven", "river", "sparrow", "summit", "thunder", "willow", "zephyr"
+    };
+
+    private static String pickWord(String[] words) {
+        return words[(int) (Math.random() * words.length)];
     }
 
     /** Keeps the Mac-side name a single safe path component. */

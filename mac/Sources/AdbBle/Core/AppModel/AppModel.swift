@@ -188,6 +188,9 @@ final class AppModel {
     @ObservationIgnored var pendingReceiveFolder: URL?
     @ObservationIgnored var pendingReceiveURLs: [URL] = []
     @ObservationIgnored var pendingSendURLs: [URL] = []
+    /// Last finished transfer, so the pill's Finder button still resolves after
+    /// the capsule has been dismissed.
+    @ObservationIgnored var lastRevealURL: URL?
     @ObservationIgnored var shareStartedAt = Date()
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false

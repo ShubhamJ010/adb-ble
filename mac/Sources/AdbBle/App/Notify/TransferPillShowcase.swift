@@ -10,15 +10,17 @@ struct TransferPillShowcase: View {
             backdrop
 
             VStack(alignment: .leading, spacing: 18) {
+                row("DRAG ONTO ICON", hint: TransferDropHint(name: "microg-7.4.0.apk", isFolder: false, itemCount: 1))
                 row("SENDING FOLDER", state(.outgoing, .progress, total: 48_000_000, done: 29_000_000))
                 row("RECEIVING FILE", state(.incoming, .progress, total: 12_500_000, done: 4_700_000, folder: false, itemCount: 1))
                 row("OFFLINE BATCH", state(.incoming, .awaitingAcceptance, total: 22_000_000, done: 0))
                 row("SENT", state(.outgoing, .succeeded, total: 48_000_000, done: 48_000_000))
+                row("SAVED FILE", state(.incoming, .succeeded, total: 12_500_000, done: 12_500_000, folder: false, itemCount: 1))
                 row("FAILED", state(.outgoing, .failed("Connection lost"), total: 12_500_000, done: 4_700_000, folder: false, itemCount: 1))
             }
             .padding(.horizontal, 36)
         }
-        .frame(width: 520, height: 420)
+        .frame(width: 520, height: 570)
         .clipped()
         .preferredColorScheme(.dark)
     }
@@ -33,7 +35,7 @@ struct TransferPillShowcase: View {
     ) -> TransferState {
         TransferState(
             direction: direction,
-            displayName: folder ? "Shared 14.30.05" : "clip.mov",
+            displayName: folder ? "calm_heron" : "clip.mov",
             isFolder: folder,
             itemCount: itemCount,
             totalBytes: total,
@@ -76,14 +78,24 @@ struct TransferPillShowcase: View {
     }()
 
     private func row(_ caption: String, _ transfer: TransferState) -> some View {
+        row(caption) {
+            TransferPillModel(transfer: transfer)
+        }
+    }
+
+    private func row(_ caption: String, hint: TransferDropHint) -> some View {
+        row(caption) {
+            TransferPillModel(dropHint: hint)
+        }
+    }
+
+    private func row(_ caption: String, model: () -> TransferPillModel) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(caption)
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
                 .tracking(1.4)
                 .foregroundStyle(.white.opacity(0.55))
-            TransferPillView(
-                model: TransferPillModel(transfer: transfer)
-            )
+            TransferPillView(model: model())
         }
     }
 }

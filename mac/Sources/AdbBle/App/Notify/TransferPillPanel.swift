@@ -10,9 +10,6 @@ final class TransferPillPanelController {
     private let hosting: TransferPillHostingView
     private let anchor: () -> NSRect?
 
-    private let gap: CGFloat = 6
-    /// Extra room for the entrance slide and glass edge.
-    private let bleed: CGFloat = 14
     private var pendingHideWork: DispatchWorkItem?
     private var pendingPresentWork: DispatchWorkItem?
 
@@ -45,58 +42,85 @@ final class TransferPillPanelController {
 
     private static var canvasSize: CGSize {
         CGSize(
-            width: TransferPillMetrics.longWidth + TransferPillMetrics.bleed * 2,
-            height: TransferPillMetrics.height + TransferPillMetrics.bleed * 2
+            width: TransferPillMetrics.maxWidth + MenuBarPillPlacement.bleed * 2,
+            height: TransferPillMetrics.height + MenuBarPillPlacement.bleed * 2
         )
+    }
+
+    /// True while a Finder drag owns the capsule, so a finished transfer's
+    /// auto-dismiss never hides the drop target under the pointer.
+    var isShowingDropHint: Bool { pillModel.dropHint != nil }
+
+    /// Drag entered the icon: preview the share before the user lets go.
+    func showDropHint(_ hint: TransferDropHint, centered: Bool) {
+        pillModel.dropHint = hint
+        present(visibleWidth: TransferPillMetrics.hintWidth, centered: centered)
+    }
+
+    /// Drag left or was cancelled. A live transfer keeps the capsule.
+    func endDropHint() {
+        guard pillModel.dropHint != nil else { return }
+        pillModel.dropHint = nil
+        if pillModel.transfer == nil {
+            hide()
+        }
     }
 
     func show(
         transfer: TransferState,
-        topInset: CGFloat,
+        centered: Bool,
         onCancel: @escaping () -> Void,
         onAccept: @escaping () -> Void,
         onReject: @escaping () -> Void,
         onRetry: @escaping () -> Void,
+        onShowInFinder: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
+        pillModel.onCancel = onCancel
+        pillModel.onAccept = onAccept
+        pillModel.onReject = onReject
+        pillModel.onRetry = onRetry
+        pillModel.onShowInFinder = onShowInFinder
+        pillModel.onDismiss = onDismiss
+
+        // The drop landed: the hint becomes the transfer in the same capsule.
+        pillModel.dropHint = nil
+        pillModel.transfer = transfer
+        present(visibleWidth: TransferPillMetrics.width(for: transfer), centered: centered)
+    }
+
+    /// Places the canvas under the status item (or top-center during a call)
+    /// and slides a hidden pill in, or retargets one that is already on screen.
+    private func present(visibleWidth: CGFloat, centered: Bool) {
         pendingHideWork?.cancel()
         pendingHideWork = nil
         pendingPresentWork?.cancel()
         pendingPresentWork = nil
 
+        // A torn-down panel comes back with no content view.
         if panel.contentView !== hosting {
             panel.contentView = hosting
         }
 
-        pillModel.onCancel = onCancel
-        pillModel.onAccept = onAccept
-        pillModel.onReject = onReject
-        pillModel.onRetry = onRetry
-        pillModel.onDismiss = onDismiss
-
-        let wasVisible = panel.isVisible && pillModel.isPresented
-        let visibleWidth = width(for: transfer)
-        let target = targetFrame(visibleWidth: visibleWidth, topInset: topInset)
-
-        if !wasVisible {
-            pillModel.transfer = transfer
-            pillModel.isPresented = false
-            panel.alphaValue = 1
-            panel.setFrame(target, display: true)
-            panel.orderFrontRegardless()
-
-            let present = DispatchWorkItem { [weak self] in
-                self?.pillModel.isPresented = true
-            }
-            pendingPresentWork = present
-            DispatchQueue.main.async(execute: present)
-        } else {
-            pillModel.transfer = transfer
+        let target = targetFrame(visibleWidth: visibleWidth, centered: centered)
+        guard !(panel.isVisible && pillModel.isPresented) else {
             if panel.frame != target {
                 panel.setFrame(target, display: false)
             }
             panel.orderFrontRegardless()
+            return
         }
+
+        pillModel.isPresented = false
+        panel.alphaValue = 1
+        panel.setFrame(target, display: true)
+        panel.orderFrontRegardless()
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.pillModel.isPresented = true
+        }
+        pendingPresentWork = work
+        DispatchQueue.main.async(execute: work)
     }
 
     func hide(completion: (() -> Void)? = nil) {
@@ -126,10 +150,12 @@ final class TransferPillPanelController {
         pendingHideWork?.cancel()
         pendingHideWork = nil
         pillModel.transfer = nil
+        pillModel.dropHint = nil
         pillModel.onCancel = {}
         pillModel.onAccept = {}
         pillModel.onReject = {}
         pillModel.onRetry = {}
+        pillModel.onShowInFinder = {}
         pillModel.onDismiss = {}
         panel.orderOut(nil)
         panel.contentView = nil
@@ -138,37 +164,15 @@ final class TransferPillPanelController {
 
     // MARK: - Placement
 
-    private func width(for transfer: TransferState) -> CGFloat {
-        TransferPillMetrics.width(for: transfer)
-    }
-
-    private func targetFrame(visibleWidth: CGFloat, topInset: CGFloat) -> NSRect {
-        let canvas = Self.canvasSize
-        let fallback = NSScreen.main?.visibleFrame ?? .zero
-        guard let anchor = anchor() else {
-            return NSRect(
-                x: fallback.midX - canvas.width / 2,
-                y: fallback.maxY - canvas.height - gap - topInset + bleed,
-                width: canvas.width,
-                height: canvas.height
-            )
+    private func targetFrame(visibleWidth: CGFloat, centered: Bool) -> NSRect {
+        if centered {
+            return MenuBarPillPlacement.topCenter(anchor: anchor(), canvas: Self.canvasSize)
         }
-
-        let screen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? fallback
-
-        let pillLeft = min(
-            max(anchor.midX + 25 - visibleWidth / 2, visible.minX + 8),
-            visible.maxX - visibleWidth - 8
+        return MenuBarPillPlacement.frame(
+            anchor: anchor(),
+            canvas: Self.canvasSize,
+            visibleWidth: visibleWidth
         )
-        let origin = NSPoint(
-            x: pillLeft - (canvas.width - visibleWidth) / 2,
-            y: min(
-                max(anchor.minY - gap - topInset + bleed - canvas.height, visible.minY + 8),
-                visible.maxY - canvas.height - 8
-            )
-        )
-        return NSRect(origin: origin, size: canvas)
     }
 }
 
