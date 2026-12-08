@@ -88,6 +88,24 @@ if [[ "$ICON_COMPILED" -eq 0 && -f "$ICON_ICNS" ]]; then
   cp "$ICON_ICNS" "$APP/Contents/Resources/AppIcon.icns"
 fi
 
+# Share extension (ADR-008): Finder's Share menu drops paths into the app's
+# inbox file. Built with swiftc because SwiftPM cannot produce an .appex.
+SHARE_SRC="$ROOT/mac/ShareExtension"
+if [[ -f "$SHARE_SRC/ShareViewController.swift" ]]; then
+  echo "🧩 [2/3] share extension"
+  SHARE_APPEX="$APP/Contents/PlugIns/AdbBleShare.appex"
+  rm -rf "$SHARE_APPEX"
+  mkdir -p "$SHARE_APPEX/Contents/MacOS"
+  cp "$SHARE_SRC/Info.plist" "$SHARE_APPEX/Contents/Info.plist"
+  xcrun swiftc -O -parse-as-library -application-extension \
+    -target "$(uname -m)-apple-macos14.0" \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework AppKit -framework UniformTypeIdentifiers \
+    -o "$SHARE_APPEX/Contents/MacOS/AdbBleShare" \
+    "$SHARE_SRC/ShareViewController.swift"
+  chmod +x "$SHARE_APPEX/Contents/MacOS/AdbBleShare"
+fi
+
 # The release APK ships inside the bundle, so the app signature covers it.
 # Refuse any APK whose signer is not the pinned release key.
 APK_SRC="$ROOT/build/android/adb-ble.apk"
@@ -171,11 +189,19 @@ resolve_sign_identity() {
 }
 
 IDENTITY="$(resolve_sign_identity)"
+# PlugInKit refuses an appex that is not sandboxed, so it is signed on its own
+# with entitlements before the app. Do not use --deep after this: it would
+# replace the extension signature without its entitlements.
+if [[ -d "$APP/Contents/PlugIns/AdbBleShare.appex" ]]; then
+  codesign --force --sign "$IDENTITY" \
+    --entitlements "$SHARE_SRC/AdbBleShare.entitlements" \
+    "$APP/Contents/PlugIns/AdbBleShare.appex"
+fi
 if [[ "$IDENTITY" == "-" ]]; then
   echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"
 else
   echo "✍️  [3/3] sign ($IDENTITY)"
 fi
-codesign --force --deep --sign "$IDENTITY" "$APP"
+codesign --force --sign "$IDENTITY" "$APP"
 
 echo "✅ mac: $APP"

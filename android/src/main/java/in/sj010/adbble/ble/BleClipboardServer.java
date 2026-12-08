@@ -231,7 +231,7 @@ public class BleClipboardServer {
     private final Map<BluetoothDevice, Integer> deviceMtus = new HashMap<>();
     /**
      * The Mac pings CB04 every 12 s. When the Mac app dies without a disconnect,
-     * macOS can keep the LE link alive; the phone then keeps advertising off and
+     * macOS can keep the LE link alive; the Android then keeps advertising off and
      * the next Mac launch can never find it. Silence means the link is dead.
      */
     private static final long MAC_SILENCE_TIMEOUT_MS = 60_000;
@@ -716,7 +716,7 @@ public class BleClipboardServer {
 
     /**
      * Storage endpoint reply: [0x08][port 2B BE][IPv4 4B][token UTF-8].
-     * Port 0 tells the Mac the phone could not open the file server.
+     * Port 0 tells the Mac the Android could not open the file server.
      */
     public synchronized void notifyFsResult(int port, String ip) {
         if (gattServer == null || charControl == null) return;
@@ -733,6 +733,18 @@ public class BleClipboardServer {
         System.arraycopy(token, 0, payload, 7, token.length);
         notifySubscribers(subscribedControlDevices, charControl, payload);
         Log.i(TAG, "Notified storage endpoint (port=" + port + ", ip=" + ip + ")");
+    }
+
+    /**
+     * ADR-008: `[0x0A][count]` on CB04. Pushed when the slot changes and as a
+     * reply to the Mac's 0x0A request, so a reconnect learns about a waiting
+     * share without the Android polling anything.
+     */
+    public synchronized void notifyShareAvailable(int count) {
+        if (gattServer == null || charControl == null) return;
+        byte[] payload = new byte[]{0x0A, (byte) Math.max(0, Math.min(255, count))};
+        notifySubscribers(subscribedControlDevices, charControl, payload);
+        Log.i(TAG, "Notified share manifest (count=" + count + ")");
     }
 
     public synchronized boolean isAlive() {

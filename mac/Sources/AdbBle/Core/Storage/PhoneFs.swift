@@ -1,6 +1,25 @@
 import Foundation
 
-/// One entry of a phone directory listing.
+/// One file waiting in the Android's Share slot (ADR-008).
+struct PhoneShare: Decodable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let size: Int64
+    let mime: String
+}
+
+/// The phone's single Share Sheet slot. `batch` is the human-readable folder
+/// name the two sides share for multi-item sends; `live` says the Mac link was
+/// up when the batch landed, which is what lets the Mac auto-accept it.
+struct ShareManifest: Decodable {
+    let batch: String?
+    let live: Bool?
+    let items: [PhoneShare]
+
+    var isLive: Bool { live ?? false }
+}
+
+/// One entry of a Android directory listing.
 struct FsEntry {
     let name: String
     let isDirectory: Bool
@@ -16,25 +35,25 @@ enum FsError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .needsPermission:
-            return "Grant “All files access” to ADB BLE on the phone, then mount again"
+            return "Grant “All files access” to ADB BLE on the Android, then mount again"
         case .unreachable(let detail):
-            return "Phone file server did not answer — keep the phone on this Wi-Fi (\(detail))"
+            return "Android file server did not answer — keep the Android on this Wi-Fi (\(detail))"
         case .failed(let code):
-            return "Phone storage request failed (HTTP \(code))"
+            return "Android storage request failed (HTTP \(code))"
         }
     }
 }
 
-/// Client for the phone's `/fs/*` API (ADR-007).
+/// Client for the Android's `/fs/*` API (ADR-007).
 ///
-/// The phone only speaks plain file verbs; WebDAV lives on this Mac. Every call
+/// The Android only speaks plain file verbs; WebDAV lives on this Mac. Every call
 /// carries the install token learned over CB04, so a LAN neighbour cannot read
 /// `/sdcard`.
 final class PhoneFs {
     private(set) var ip: String
     private(set) var port: Int
     private(set) var token: String
-    /// Re-wakes the phone's sleeping file server; true once it answers again.
+    /// Re-wakes the Android's sleeping file server; true once it answers again.
     var onWake: (() async -> Bool)?
     /// `retarget` runs on the wake path while a retried request is already
     /// building its URL on a WebDAV queue.
@@ -55,7 +74,7 @@ final class PhoneFs {
         self.token = token
     }
 
-    /// The phone rebinds its ephemeral port every time it wakes from idle sleep.
+    /// The Android rebinds its ephemeral port every time it wakes from idle sleep.
     func retarget(ip: String, port: Int, token: String) {
         endpointLock.lock()
         defer { endpointLock.unlock() }
@@ -115,15 +134,85 @@ final class PhoneFs {
         }
     }
 
-    /// Uploads from disk so a large Finder copy never sits in RAM.
-    func write(_ path: String, fromFile file: URL) async throws {
+    /// Uploads from disk so a large Finder copy never sits in RAM. `share` marks
+    /// an app-to-app send, so the phone banners the finished files (ADR-008)
+    /// instead of every Finder copy into the mount.
+    func write(
+        _ path: String,
+        fromFile file: URL,
+        share: Bool = false,
+        onProgress: ((Int64) -> Void)? = nil
+    ) async throws {
         var request = try makeRequest("PUT", "/fs/raw", query: [.init(name: "path", value: path)])
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        if share {
+            request.setValue("1", forHTTPHeaderField: "X-AdbBle-Share")
+        }
+        let observer = onProgress.map(UploadProgressObserver.init(onProgress:))
         try await withWake {
-            let (_, response) = try await Self.session.upload(for: request, fromFile: file)
+            onProgress?(0)
+            let (_, response) = try await Self.session.upload(
+                for: request,
+                fromFile: file,
+                delegate: observer
+            )
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 || code == 201 || code == 204 else { throw FsError.failed(code) }
         }
+    }
+
+    /// Files the Android is holding for this Mac, from `GET /share`.
+    func shareManifest() async throws -> ShareManifest {
+        let (code, body) = try await call("GET", "/share", query: [])
+        guard code == 200 else { throw FsError.failed(code) }
+        return try JSONDecoder().decode(ShareManifest.self, from: body)
+    }
+
+    /// Streams one shared file straight to disk; a 256 MB share never sits in RAM.
+    func downloadShare(
+        _ id: String,
+        to destination: URL,
+        onProgress: ((Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        let request = try makeRequest("GET", "/share/\(id)", query: [])
+        return try await withWake {
+            let (stream, response) = try await ChunkedStreamTask.start(
+                request: request,
+                configuration: Self.session.configuration
+            )
+            guard response.statusCode == 200 else { throw FsError.failed(response.statusCode) }
+            try? FileManager.default.removeItem(at: destination)
+            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                throw FsError.failed(0)
+            }
+            let handle = try FileHandle(forWritingTo: destination)
+            var total: Int64 = 0
+            do {
+                for try await chunk in stream {
+                    try handle.write(contentsOf: chunk)
+                    total += Int64(chunk.count)
+                    onProgress?(total)
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: destination)
+                throw error
+            }
+            return total
+        }
+    }
+
+    /// Drops one share on the phone, used by the pill's Reject action.
+    func deleteShare(_ id: String) async throws {
+        let (code, _) = try await call("DELETE", "/share/\(id)", query: [])
+        guard code == 200 || code == 204 else { throw FsError.failed(code) }
+    }
+
+    /// Creates a directory, treating "already exists" as success (folder share).
+    func ensureCollection(_ path: String) async throws {
+        let (code, _) = try await call("POST", "/fs/mkdir", query: [.init(name: "path", value: path)])
+        guard code == 200 || code == 201 || code == 405 else { throw FsError.failed(code) }
     }
 
     func delete(_ path: String) async throws {
@@ -190,7 +279,7 @@ final class PhoneFs {
         }
     }
 
-    /// One retry after a wake: stage-1 idle sleep closes the phone's listener.
+    /// One retry after a wake: stage-1 idle sleep closes the Android's listener.
     private func withWake<T>(_ work: () async throws -> T) async throws -> T {
         do {
             return try await work()
@@ -217,6 +306,26 @@ final class PhoneFs {
         request.httpMethod = method
         request.setValue(endpoint.token, forHTTPHeaderField: "X-Phone-Token")
         return request
+    }
+}
+
+/// Reports bytes written for `PUT /fs/raw`, so the transfer pill can advance
+/// while the body streams from disk.
+private final class UploadProgressObserver: NSObject, URLSessionTaskDelegate {
+    private let onProgress: (Int64) -> Void
+
+    init(onProgress: @escaping (Int64) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        onProgress(totalBytesSent)
     }
 }
 

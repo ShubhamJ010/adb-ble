@@ -70,6 +70,19 @@ Files: `mac/Sources/AdbBle/Core/Storage/{PhoneFs,WebDavServer,StorageMount}.swif
 - UI is the Device tab card (`App/Components/DeviceStorageCard.swift`), not a settings row: liquid-glass mount/reveal/refresh buttons, capacity ring, and WebDAV peak/RAM/root-count pills. Finder names the volume after the loopback host, so `/Volumes/127.0.0.1` stays out of the card.
 - Wi-Fi pill: best WebDAV throughput seen on the link (`WebDavServer.transferRate`: ≥512 KB and ≥50 ms, per direction, timed around `fs.stream`/`fs.write` so loopback receive never counts), kept as a max in `UserDefaults` keyed by LAN IP + model. Refresh never re-prices it, and the phone sends no counters; nothing polls.
 
+### Share: files both ways
+Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.java`, `android/src/main/java/in/sj010/adbble/clipboard/ClipboardSyncActivity.java`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`, `android/src/main/java/in/sj010/adbble/ble/BleClipboardServer.java`, `mac/Sources/AdbBle/Core/AppModel/{AppModel+Share,TransferState}.swift`, `mac/Sources/AdbBle/Core/Storage/PhoneFs.swift`, `mac/Sources/AdbBle/Core/Ble/BleHandshake.swift`, `mac/Sources/AdbBle/App/Notify/{TransferPillView,TransferPillPanel}.swift`, `mac/Sources/AdbBle/App/AdbBleApp.swift`, `mac/ShareExtension/*`
+- ADR-008. One `ShareStore` slot on the phone; a new batch replaces and deletes the old one. Metadata in RAM, bytes on disk (`/sdcard` path is zero-copy, else app cache).
+- Phone -> Mac: CB04 `0x0A` carries only `[0x0A][count]`; the manifest is `GET /share` JSON (`batch` folder name + `live` flag) and bytes are `GET /share/<id>` on the existing `FsServer` port/token. A downloaded item is deleted on the phone.
+- Mac -> phone: wake `FsServer` (CB04 `0x08`), then `mkdir /Download` + `PUT /fs/raw`. Folders recurse. No offline queue: one error, retry from the pill.
+- Multi-item batches land in one `Shared yyyy-MM-dd HH.mm.ss` folder on either side; single files and single folders keep their own names. The phone shares the same batch name in the manifest.
+- Image exception: one `image/*` <= 12 MB still uses `pushManualImage` -> clipboard. Batches and larger files use the transfer flow.
+- Mac UX is the floating transfer pill (`TransferPillView`), same glass capsule as the call pill: long pill with progress and a red Cancel while bytes move; compact file/folder pill with a green tick on success; red cross + Retry on failure. A batch shared while the Mac was off opens as accept/reject, otherwise live shares auto-accept. Drag onto the menu bar icon (`StatusDropView`) or use Finder's Share extension (`AdbBleShare.appex`, sandboxed, paths in `adbble://share?paths=<base64 JSON>`); the popover stays closed.
+- Android notification: the ongoing service card shows live `Sending · N%` progress with a Cancel action while the Mac pulls, instead of only "Waiting for Mac"; a multi-item batch names its folder. The same card shows `Receiving · N%` (state in the title, since SystemUI hides the text line behind a progress bar) with its own Cancel while the Mac pushes: `FsServer` counts `PUT /fs/raw` bytes (>=256 KB, 250 ms throttle) and `cancelIncoming()` aborts the body, so the Mac's pill turns into Retry.
+- Android received banner: `PUT /fs/raw` with `X-AdbBle-Share: 1` (set only by `PhoneFs.write(share: true)`) counts as a share, so a Finder mount copy never banners. After a 1.2 s quiet gap (one PUT per file), `HandoverNotifications.postReceived` posts `note.txt` / `2 files received` with `Saved to <folder>` and an Open action that targets DocumentsUI (no FileProvider, no new channel).
+- Share extension is a real `.appex` built by `scripts/mac-build.sh` (SwiftPM cannot produce one) and signed with sandbox entitlements; PlugInKit rejects it otherwise.
+- `adbble://share?paths=<base64 JSON>` is the extension hand-off; `adbble://download-shares` accepts and downloads every waiting share (same automation style as `pull`/`push`/`mount`).
+
 ### Versioning
 Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
@@ -84,6 +97,10 @@ Both apps: `0.0.56` build `56`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - APK update: ADB off -> 1 temp session + close; ADB on -> reuses live session.
 - Quit while connected -> no orphan `adb` or `track-devices`.
 - `Mount Phone Storage` -> Finder lists real `/sdcard`; 128 MiB `dd` writes at ~10 MB/s and reads back md5-identical; quit -> no mount, phone port closed.
+- Drag a file/folder onto the menu bar icon -> transfer pill shows progress -> lands in `/sdcard/Download`, md5-identical; Cancel stops it.
+- Share from the phone Share Sheet while the Mac is live -> pill auto-accepts and shows progress -> compact tick -> file in `~/Downloads`, md5-identical, phone slot empty.
+- Share while the Mac is off, then open the Mac -> pill asks accept/reject; Reject empties the phone slot.
+- Share two or more items -> both sides name one `Shared <timestamp>` folder; no loose generated names.
 
 ## Do not
 - Add compat branches for older builds.

@@ -3,6 +3,7 @@ package in.sj010.adbble.clipboard;
 import in.sj010.adbble.provider.ClipFileProvider;
 import in.sj010.adbble.service.AdbPortService;
 import in.sj010.adbble.transfer.ClipImageServer;
+import in.sj010.adbble.transfer.ShareStore;
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -11,13 +12,16 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -25,9 +29,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * The non-privileged way to read the phone clipboard: get window focus, read,
+ * The non-privileged way to read the Android clipboard: get window focus, read,
  * finish. Android 10+ only serves the clipboard to a focused app, so this
  * transparent activity is the Tier 2 reader behind the Mac pull.
  *
@@ -129,11 +136,28 @@ public class ClipboardSyncActivity extends Activity {
             return;
         }
         // Share-sheet payloads arrive directly in the intent, independent of focus work.
+        if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+            List<Uri> uris = extractSharedUris(intent);
+            if (uris.isEmpty()) {
+                toast("Nothing to send");
+            } else {
+                // A batch is never the clipboard path: it goes to the ghost flow.
+                deliverShare(uris, intent.getType());
+            }
+            if (!hasPendingWork()) finishNow();
+            return;
+        }
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            Uri sharedImage = extractSharedImageUri(intent);
-            if (sharedImage != null) {
-                deliverManualImage(sharedImage, resolveImageMime(sharedImage, intent.getType()),
-                        "Nothing to send", true);
+            Uri shared = extractSharedUri(intent);
+            if (shared != null) {
+                String mime = resolveMime(shared, intent.getType());
+                long size = shareSize(shared);
+                // ADR-008: one image <= 12 MB keeps the clipboard fast path.
+                if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES) {
+                    deliverManualImage(shared, mime, "Nothing to send", true);
+                } else {
+                    deliverShare(Collections.singletonList(shared), intent.getType());
+                }
             } else {
                 CharSequence extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
                 deliverManual(extra != null ? extra.toString() : null, "Nothing to send", true);
@@ -250,27 +274,79 @@ public class ClipboardSyncActivity extends Activity {
         }
     }
 
-    private String resolveImageMime(Uri uri, String hintMime) {
-        String mime = ClipboardMonitor.resolveImageMimeIfImage(this, uri, hintMime);
-        return mime != null ? mime : "image/png";
-    }
-
     @SuppressWarnings("deprecation")
-    private Uri extractSharedImageUri(Intent intent) {
-        String type = intent.getType();
+    private Uri extractSharedUri(Intent intent) {
         Uri stream = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
                 : intent.getParcelableExtra(Intent.EXTRA_STREAM);
         if (stream == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
             stream = intent.getClipData().getItemAt(0).getUri();
         }
-        if (!isSafeContentUri(stream)) return null;
-        if (type != null && type.startsWith("image/")) return stream;
-        return ClipboardMonitor.resolveImageMimeIfImage(this, stream, type) != null ? stream : null;
+        // Some shell/legacy senders put the file in `data` instead of EXTRA_STREAM.
+        if (stream == null) stream = intent.getData();
+        return isSafeContentUri(stream) ? stream : null;
+    }
+
+    private List<Uri> extractSharedUris(Intent intent) {
+        List<Uri> uris = new ArrayList<>();
+        Object stream = intent.getExtras() != null
+                ? intent.getExtras().get(Intent.EXTRA_STREAM)
+                : null;
+        if (stream instanceof ArrayList<?>) {
+            for (Object item : (ArrayList<?>) stream) {
+                if (item instanceof Uri) uris.add((Uri) item);
+            }
+        } else if (stream instanceof Uri) {
+            uris.add((Uri) stream);
+        }
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            for (int i = 0; i < intent.getClipData().getItemCount(); i++) {
+                uris.add(intent.getClipData().getItemAt(i).getUri());
+            }
+        }
+        if (uris.isEmpty()) {
+            Uri single = extractSharedUri(intent);
+            if (single != null) uris.add(single);
+        }
+        uris.removeIf(uri -> !isSafeContentUri(uri));
+        return uris;
+    }
+
+    private String resolveMime(Uri uri, String hint) {
+        String image = ClipboardMonitor.resolveImageMimeIfImage(this, uri, hint);
+        if (image != null) return image;
+        if (hint != null && !hint.isEmpty() && !hint.contains("*")) return hint;
+        String resolved = getContentResolver().getType(uri);
+        return resolved != null ? resolved : "application/octet-stream";
+    }
+
+    private static boolean isImageMime(String mime) {
+        return mime != null && mime.startsWith("image/");
+    }
+
+    private long shareSize(Uri uri) {
+        try {
+            return Long.parseLong(ShareStore.describe(this, uri)[1]);
+        } catch (Throwable ignored) {
+            return -1;
+        }
     }
 
     private boolean isSafeContentUri(Uri uri) {
-        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+        if (uri == null) return false;
+        if ("file".equals(uri.getScheme())) {
+            // Only test/legacy senders hand out file URIs; never read app data.
+            String path = uri.getPath();
+            if (path == null || path.contains("..")) return false;
+            try {
+                String root = Environment.getExternalStorageDirectory().getCanonicalPath();
+                String canonical = new File(path).getCanonicalPath();
+                return canonical.startsWith(root + File.separator);
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
             return false;
         }
         String authority = uri.getAuthority();
@@ -284,7 +360,10 @@ public class ClipboardSyncActivity extends Activity {
             return false;
         }
         ProviderInfo provider = getPackageManager().resolveContentProvider(authority, 0);
-        return provider == null || (provider.exported && !getPackageName().equals(provider.packageName));
+        return provider == null || (!getPackageName().equals(provider.packageName)
+                && (provider.exported
+                || checkUriPermission(uri, Process.myPid(), Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED));
     }
 
     private void onFocusTimeout() {
@@ -317,7 +396,7 @@ public class ClipboardSyncActivity extends Activity {
                 return;
             }
             // The focused window is allowed to own the clip, and the guard keeps
-            // the phone from sending this push straight back to the Mac.
+            // the Android from sending this push straight back to the Mac.
             ClipboardEchoGuard.get().markText(text);
             cm.setPrimaryClip(ClipData.newPlainText("mac_ble_sync", text));
             Log.i(TAG, "Applied Mac clip via focus reader (" + text.length() + " chars)");
@@ -359,6 +438,42 @@ public class ClipboardSyncActivity extends Activity {
         if (service != null) {
             service.completeFreshClip(pullId, text);
         }
+    }
+
+    /**
+     * Stages a Share Sheet batch for the Mac (ADR-008). Streams are opened here,
+     * so the service keeps its read grant after this translucent activity ends.
+     */
+    private void deliverShare(List<Uri> uris, String typeHint) {
+        List<ShareStore.Input> inputs = new ArrayList<>();
+        for (Uri uri : uris) {
+            if (!isSafeContentUri(uri)) continue;
+            String[] meta = ShareStore.describe(this, uri);
+            long size;
+            try {
+                size = Long.parseLong(meta[1]);
+            } catch (NumberFormatException e) {
+                size = -1;
+            }
+            String path = ShareStore.sdcardPath(this, uri);
+            InputStream stream = null;
+            if (path == null) {
+                try {
+                    stream = getContentResolver().openInputStream(uri);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Could not open shared URI: " + uri, t);
+                    continue;
+                }
+                if (stream == null) continue;
+            }
+            inputs.add(new ShareStore.Input(meta[0], size, resolveMime(uri, typeHint), path, stream));
+        }
+        if (inputs.isEmpty()) {
+            toast("Nothing to send");
+            return;
+        }
+        AdbPortService.pushManualShare(this, inputs);
+        toast("Waiting for Mac");
     }
 
     private void deliverManualImage(Uri uri, String mimeType, String emptyToast, boolean isShare) {

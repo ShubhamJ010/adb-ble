@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## 0.0.56 (07 Dec 2026)
 
+- **Bidirectional Share (ADR-008)**: Phone Share Sheet keeps one batch in a single slot (files, multi-image, >12 MB images) in one human-readable `Shared <timestamp>` folder for multi-item sends, streamed over the existing `FsServer`/`PhoneFs` transport and CB04 `0x0A` count; Mac sends files and folders to `/sdcard/Download` by dragging onto the menu bar icon, through Finder's Share menu (`AdbBleShare.appex`), or via `adbble://share`.
+- **Transfer Pill & Notification Progress**: The Mac's ghost Download card is replaced by a floating Liquid Glass pill like the call pill — live progress with red Cancel, then a compact file/folder capsule with a green tick, or a red cross with Retry. Batches shared while the Mac is offline wait as accept/reject; live shares auto-accept. The Android ongoing notification now shows `Sending · N%` with the same Cancel action, and `Receiving · N%` with a phone-side Cancel while the Mac pushes, followed by a tappable "files received" banner that opens the destination folder.
 - **Phone Storage Mount over WebDAV**: Added BLE-authenticated phone file server (`FsServer`) and local Mac WebDAV server (`WebDavServer` / `StorageMount`) to mount `/sdcard` in Finder, with Device tab storage controls (`DeviceStorageCard`), stale-mount cleanup (`StorageMountDoctor` and `scripts/mount-doctor.sh`), and ADR-007.
 
 ## 0.0.54 (07 Dec 2026)

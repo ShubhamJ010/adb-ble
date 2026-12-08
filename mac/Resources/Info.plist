@@ -29,7 +29,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>ADB BLE uses Bluetooth to find your phone's wireless ADB endpoint.</string>
+	<string>ADB BLE uses Bluetooth to find your Android's wireless ADB endpoint.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>CFBundleURLTypes</key>

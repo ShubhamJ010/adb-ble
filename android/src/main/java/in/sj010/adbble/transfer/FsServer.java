@@ -8,6 +8,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
@@ -27,23 +28,38 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 
 /**
- * Phone storage over the shared HTTP routes (ADR-007).
+ * Android storage over the shared HTTP routes (ADR-007).
  *
  * Plain file verbs only: the Mac runs the WebDAV server and translates Finder
- * into these calls, so the phone carries no WebDAV XML and no extra thread when
+ * into these calls, so the Android carries no WebDAV XML and no extra thread when
  * nothing is mounted. Root is the whole of `/sdcard`; a MAC must hold the HTTP
  * token, which it learns over CB04.
  */
 public final class FsServer {
     private static final String TAG = "FsServer";
-    /** Invisible idle sleep: phone closes its port, the Mac mount stays up. */
+    /** Invisible idle sleep: Android closes its port, the Mac mount stays up. */
     private static final long IDLE_STOP_MS = 5 * 60_000L;
     private static final int MAX_LIST_ENTRIES = 5000;
     private static final String PERMISSION_DENIED = "All files access not granted\n";
+    /** Below this a PUT is metadata, not a transfer worth a progress line. */
+    private static final long MIN_PROGRESS_BYTES = 256 * 1024;
 
     public interface Listener {
         /** Fired after the idle timeout stopped the listener. */
         void onIdle();
+    }
+
+    /**
+     * PUT body progress for the ongoing notification, so a Mac -> phone send
+     * shows the same live percentage as a pull. Calls arrive on the server
+     * thread, already throttled to one per 250 ms.
+     */
+    public interface TransferListener {
+        void onUploadStart(String label, long total, boolean appShare);
+
+        void onUploadProgress(long received, long total);
+
+        void onUploadEnd(boolean stored, String path);
     }
 
     private final Context context;
@@ -52,16 +68,45 @@ public final class FsServer {
     private volatile int activeTransfers;
     private volatile String bindIp;
     private Listener listener;
+    private volatile TransferListener transferListener;
+    /** Set by the phone's Cancel action; aborts the PUT body the Mac is streaming. */
+    private volatile boolean incomingCancelled;
+    /** The aborted path: a retry of the same file stays cancelled, a new file does not. */
+    private volatile String cancelledPath;
 
     public FsServer(Context context, TransferRoutes routes) {
+        this(context, routes, null);
+    }
+
+    public FsServer(Context context, TransferRoutes routes, ShareStore shareStore) {
         this.context = context.getApplicationContext();
         this.server = new MiniHttpServer(TAG, 4, routes);
         this.server.requireToken(HttpAuth.token(this.context));
         registerRoutes(routes);
+        if (shareStore != null) {
+            // Same listener and token as `/fs/*`: app-to-app shares skip WebDAV
+            // entirely but need no second port (ADR-008).
+            new ShareRoutes(shareStore, this::beginShareTransfer, this::endShareTransfer).register(routes);
+        }
     }
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setTransferListener(TransferListener listener) {
+        this.transferListener = listener;
+    }
+
+    /** Phone-side Cancel: the Mac's next read sees the flag and the PUT fails there. */
+    public void cancelIncoming() {
+        incomingCancelled = true;
+    }
+
+    /** A new send starts with `mkdir`, so a manual Retry is never blocked by a cancel. */
+    private void clearIncomingCancel() {
+        incomingCancelled = false;
+        cancelledPath = null;
     }
 
     private void registerRoutes(TransferRoutes routes) {
@@ -75,7 +120,7 @@ public final class FsServer {
         routes.route("GET", "/dev/info", this::serveInfo);
     }
 
-    /** Bound to the Wi-Fi address only; 0 when the phone is not on Wi-Fi. */
+    /** Bound to the Wi-Fi address only; 0 when the Android is not on Wi-Fi. */
     public int start() {
         String wifiIp = LanAddress.wifiIpv4(context);
         bindIp = wifiIp;
@@ -288,6 +333,8 @@ public final class FsServer {
 
     private void receiveFile(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
         if (!beginTransfer(res)) return;
+        TransferListener progress = null;
+        boolean stored = false;
         try {
             File target = resolve(req.query("path"));
             if (target == null) {
@@ -304,17 +351,49 @@ public final class FsServer {
             // Write beside the target and rename, so a dropped Wi-Fi link never
             // leaves a half file under the real name.
             File temp = new File(parent, "." + target.getName() + ".part");
+            String targetPath = req.query("path");
+            if (incomingCancelled && !java.util.Objects.equals(targetPath, cancelledPath)) {
+                // Another file: a fresh transfer, not the retried cancelled one.
+                clearIncomingCancel();
+            }
+            // The Mac marks app-to-app sends, so a Finder mount copy does not
+            // raise a received banner for every file.
+            boolean appShare = "1".equals(req.headers.get("X-AdbBle-Share"));
+            // Tiny PUTs (Finder's empty files, WebDAV probes) are not a transfer
+            // worth a progress bar; shares still report their result.
+            progress = (appShare || expected >= MIN_PROGRESS_BYTES) ? transferListener : null;
+            if (progress != null) {
+                progress.onUploadStart(target.getName(), expected, appShare);
+            }
             boolean complete = false;
+            long sent = 0;
+            long lastPost = 0;
             try (OutputStream out = new FileOutputStream(temp)) {
                 byte[] buf = new byte[64 * 1024];
                 int remaining = expected;
-                while (remaining > 0) {
+                while (remaining > 0 && !incomingCancelled) {
                     int read = req.body.read(buf, 0, Math.min(buf.length, remaining));
                     if (read == -1) break;
                     out.write(buf, 0, read);
                     remaining -= read;
+                    sent += read;
+                    if (progress != null && expected >= MIN_PROGRESS_BYTES) {
+                        long now = SystemClock.uptimeMillis();
+                        if (now - lastPost >= 250) {
+                            lastPost = now;
+                            progress.onUploadProgress(sent, expected);
+                        }
+                    }
                 }
-                complete = remaining == 0;
+                complete = remaining == 0 && !incomingCancelled;
+            }
+            if (incomingCancelled) {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                cancelledPath = targetPath;
+                Log.i(TAG, "cancelled " + targetPath + " at " + sent + "/" + expected + " bytes");
+                res.send(409, "Conflict", "text/plain", "Cancelled\n".getBytes(StandardCharsets.UTF_8));
+                return;
             }
             if (!complete) {
                 //noinspection ResultOfMethodCallIgnored
@@ -340,10 +419,14 @@ public final class FsServer {
                 res.send(500, "Server Error", "text/plain", "Cannot store\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
+            stored = true;
             scan(target);
             res.send(201, "Created", "text/plain", new byte[0]);
             Log.i(TAG, "stored " + req.query("path") + " (" + req.contentLength + " bytes)");
         } finally {
+            if (progress != null) {
+                progress.onUploadEnd(stored, req.query("path"));
+            }
             endTransfer();
         }
     }
@@ -380,6 +463,8 @@ public final class FsServer {
 
     private void makeDirectory(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
         if (!beginTransfer(res)) return;
+        // Every send and every Retry starts with mkdir; a cancelled file is free again.
+        clearIncomingCancel();
         try {
             File dir = resolve(req.query("path"));
             if (dir == null) {
@@ -449,6 +534,16 @@ public final class FsServer {
     private void endTransfer() {
         activeTransfers--;
         scheduleIdleStop();
+    }
+
+    /** Share routes live in another file but share this idle window. */
+    void beginShareTransfer() {
+        activeTransfers++;
+        scheduleIdleStop();
+    }
+
+    void endShareTransfer() {
+        endTransfer();
     }
 
     private void deny(TransferRoutes.Response res) throws Exception {

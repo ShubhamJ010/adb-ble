@@ -6,7 +6,7 @@ import Observation
 
 extension String {
     /// The URL when the whole string is a single-token `http(s)` link — the only
-    /// shape the UI treats as a link (openable on the Mac, tappable on the phone).
+    /// shape the UI treats as a link (openable on the Mac, tappable on the Android).
     var singleLinkURL: URL? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.contains(" "), !trimmed.contains("\n"),
@@ -72,7 +72,7 @@ final class AppModel {
     var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
-    /// True while the manual flow is only asking for the phone's IP and port.
+    /// True while the manual flow is only asking for the Android's IP and port.
     var isAdbFetching = false
     /// Ignore auto-connect until this time. A closing session still gets one
     /// in-flight CB04 snapshot that reports the port being shut down.
@@ -105,24 +105,24 @@ final class AppModel {
             )
         }
         if lower.contains("no route to host")
-            || lower.contains("phone wi-fi ip missing")
-            || lower.contains("phone & mac")
+            || lower.contains("Android wi-fi ip missing")
+            || lower.contains("Android & mac")
             || lower.contains("cannot reach") {
             return ErrorPresentation(
-                title: "Phone is not reachable",
-                detail: "Make sure phone and Mac are on the same Wi-Fi. If the phone reconnected, ask it for its ADB port again."
+                title: "Android is not reachable",
+                detail: "Make sure Android and Mac are on the same Wi-Fi. If the Android reconnected, ask it for its ADB port again."
             )
         }
         if lower.contains("connection refused") {
             return ErrorPresentation(
                 title: "Wireless ADB refused connection",
-                detail: "Check Wireless debugging on the phone and try connecting again."
+                detail: "Check Wireless debugging on the Android and try connecting again."
             )
         }
         if lower.contains("timed out") || lower.contains("did not answer") {
             return ErrorPresentation(
-                title: "The phone did not respond",
-                detail: "Keep the phone nearby and unlocked, then retry."
+                title: "The Android did not respond",
+                detail: "Keep the Android nearby and unlocked, then retry."
             )
         }
         if lower.contains("bluetooth") {
@@ -137,7 +137,7 @@ final class AppModel {
         )
     }
 
-    // MARK: - Published state: Phone storage mount
+    // MARK: - Published state: Android storage mount
 
     var isStorageMounted = false
     var isStorageBusy = false
@@ -147,8 +147,8 @@ final class AppModel {
     var storageRootItems: Int?
     var storageInfoAt: Date?
     /// Best WebDAV throughput seen on this link, bytes/s, in the direction the
-    /// phone sees it. Nil until a transfer big enough to measure, then stable
-    /// across refreshes. Cached per Wi-Fi + phone.
+    /// Android sees it. Nil until a transfer big enough to measure, then stable
+    /// across refreshes. Cached per Wi-Fi + Android.
     var storagePeakDown: Double?
     var storagePeakUp: Double?
     var isStorageRefreshing = false
@@ -164,6 +164,35 @@ final class AppModel {
     /// leaving a second mount pointing at an orphaned server.
     @ObservationIgnored var storageEpoch = 0
 
+    // MARK: - Published state: Share (ADR-008)
+
+    /// Files the Android is holding for this Mac; empty when nothing waits.
+    var phoneShares: [PhoneShare] = []
+    /// Android's own count, so the transfer can start before the manifest lands.
+    var phoneShareCount = 0
+    var isShareRefreshing = false
+    /// The floating pill's state. Nil hides it.
+    var transfer: TransferState?
+    // Transfer plumbing: work items and retry sources, not UI state.
+    @ObservationIgnored var shareFs: PhoneFs?
+    @ObservationIgnored var shareTask: Task<Void, Never>?
+    /// Identity of the run that owns the task. A cancelled run keeps unwinding
+    /// after a new one starts, so every mutation is gated on this token.
+    @ObservationIgnored var shareRun: UUID?
+    /// Remote batch folder for an outgoing send, so a cancel can delete it.
+    @ObservationIgnored var pendingSendRoot: String?
+    /// Batch folder name kept stable across Retry, so one send never makes two.
+    @ObservationIgnored var pendingSendBatch: String?
+    @ObservationIgnored var pendingReceive: [PhoneShare] = []
+    @ObservationIgnored var pendingReceiveBatch: String?
+    @ObservationIgnored var pendingReceiveFolder: URL?
+    @ObservationIgnored var pendingReceiveURLs: [URL] = []
+    @ObservationIgnored var pendingSendURLs: [URL] = []
+    @ObservationIgnored var shareStartedAt = Date()
+    /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
+    @ObservationIgnored var shareSlotEmptied = false
+    @ObservationIgnored let transferProgressGate = TransferProgressGate()
+
     // MARK: - Published state: Clipboard
 
     var phoneClipboard: String = ""
@@ -173,11 +202,11 @@ final class AppModel {
     var clipSyncCount = 0
     var isGattConnected = false
 
-    /// How many cards the feed keeps. Mirrors the phone's clipboard ring size,
-    /// which the phone maintains even while the Mac is disconnected.
+    /// How many cards the feed keeps. Mirrors the Android's clipboard ring size,
+    /// which the Android maintains even while the Mac is disconnected.
     var clipHistoryLimit = 10
 
-    /// Images received from the phone, newest first. Text and links come from
+    /// Images received from the Android, newest first. Text and links come from
     /// `clipboardEntries`; `clipFeed` merges both into one ordered list.
     var clipFeedImages: [ClipFeedImage] = []
 
@@ -197,7 +226,7 @@ final class AppModel {
     var lastSyncedImageSha256: String?
     static let maxImageBytes = 12 * 1024 * 1024
 
-    /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and phone
+    /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and Android
     /// with intelligent standby and automatic handover on sleep and wake.
     /// Off by default: Pull / Push stay manual.
     var isSmartAutoSync: Bool {
@@ -258,7 +287,7 @@ final class AppModel {
     }
 
     /// “Sync Clipboard Images” — automatically syncs images copied to clipboard between
-    /// Mac and phone. Defaults to ON.
+    /// Mac and Android. Defaults to ON.
     var isSyncClipboardImagesEnabled: Bool {
         didSet {
             defaults.set(isSyncClipboardImagesEnabled, forKey: Keys.syncClipboardImages)
@@ -270,7 +299,7 @@ final class AppModel {
         }
     }
 
-    /// “Copy Only When Screen On” — clips from this Mac are written to the phone
+    /// “Copy Only When Screen On” — clips from this Mac are written to the Android
     /// clipboard only while its screen is on. Off by default, so a normal sync
     /// never holds a clip back.
     var isClipScreenGateEnabled: Bool {
@@ -280,25 +309,25 @@ final class AppModel {
         }
     }
 
-    /// One clip held back while the phone screen is off: text or image bytes.
+    /// One clip held back while the Android screen is off: text or image bytes.
     enum HeldPhoneClip {
         case text(String)
         case image(Data, mimeType: String)
     }
 
-    /// Newest Mac clip waiting for the phone screen to wake. One slot only.
+    /// Newest Mac clip waiting for the Android screen to wake. One slot only.
     var heldPhoneClip: HeldPhoneClip?
-    /// An ADB request waiting for the phone screen to wake.
+    /// An ADB request waiting for the Android screen to wake.
     var isAdbHeldForScreenOn = false
     /// The held request was the fetch step, not a connect. Resumes the same step.
     var isAdbHeldFetchOnly = false
 
-    /// True while Mac→phone clipboard must stay local (gate on, screen off).
+    /// True while Mac→Android clipboard must stay local (gate on, screen off).
     var isPhoneClipHeldNow: Bool {
         isClipScreenGateEnabled && !isPhoneScreenOn
     }
 
-    /// “Auto-Sync Screenshots” — watches phone OEM screenshot folders via MediaStore
+    /// “Auto-Sync Screenshots” — watches Android OEM screenshot folders via MediaStore
     /// and syncs newly captured screenshots without tapping Copy. Off by default.
     var isAutoSyncScreenshotsEnabled: Bool {
         didSet {
@@ -317,7 +346,7 @@ final class AppModel {
         isSmartAutoSync || isClipboardNotifyEnabled || isLinkNotifyEnabled || isNotifForwardEnabled || autoGattConnect
     }
 
-    // MARK: - Published state: Phone Notification Forwarding (CB06)
+    // MARK: - Published state: Android Notification Forwarding (CB06)
 
     var isNotifForwardEnabled: Bool {
         didSet {
@@ -360,7 +389,7 @@ final class AppModel {
 
     var topAppLimit: Int = 5
     var topApps: [TopAppInfo] = []
-    /// Apps switched off for forwarding. Kept locally because the phone's
+    /// Apps switched off for forwarding. Kept locally because the Android's
     /// config drops disabled packages, which would otherwise lose the entry.
     var hiddenTopApps: [TopAppInfo] = []
     var notifHistory: [NotifEntry] = []
@@ -383,19 +412,19 @@ final class AppModel {
 
     // MARK: - Published state: Device telemetry
 
-    /// Battery percentage last read from the phone, `nil` before the first read.
+    /// Battery percentage last read from the Android, `nil` before the first read.
     var batteryPct: Int?
-    /// Whether the phone is charging / plugged in.
+    /// Whether the Android is charging / plugged in.
     var isCharging = false
-    /// Current sound profile of the phone.
+    /// Current sound profile of the Android.
     var ringerMode: RingerMode?
-    /// Number of active notifications on the phone.
+    /// Number of active notifications on the Android.
     var notificationCount = 0
-    /// Phone app version reported over CB07 telemetry.
+    /// Android app version reported over CB07 telemetry.
     var phoneAppVersionCode: Int?
     var phoneAppVersionName: String?
     var phoneAppBuild: String?
-    /// Which optional access the phone app holds, keyed like `bt`, `notif`.
+    /// Which optional access the Android app holds, keyed like `bt`, `notif`.
     var phonePermissions: [String: Bool] = [:]
     /// State of the on-demand ADB update, shown on the Device tab.
     var phoneUpdateState: PhoneUpdateState = .idle
@@ -411,7 +440,7 @@ final class AppModel {
     /// True once this app spawned an `adb` command, so quit cleans up the daemon
     /// even if `track-devices` never started (e.g. setup scan only).
     var hasStartedAdb = false
-    /// Last clip announced (either side), so a phone copy isn't echoed as a Mac one.
+    /// Last clip announced (either side), so a Android copy isn't echoed as a Mac one.
     var lastNotifiedClip: String?
 
     // MARK: - Smart link state
@@ -433,12 +462,12 @@ final class AppModel {
     /// Keeps App Nap from throttling the reconnect timers while a live link is wanted.
     var activityToken: NSObjectProtocol?
 
-    /// Run `adb connect` automatically when the phone replies.
+    /// Run `adb connect` automatically when the Android replies.
     var autoConnect: Bool {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
     }
 
-    /// Update the phone app when its BLE telemetry shows a newer version ships
+    /// Update the Android app when its BLE telemetry shows a newer version ships
     /// in this Mac build. The install runs over a short, temporary ADB session.
     var autoUpdatePhoneApp: Bool {
         didSet {
@@ -450,7 +479,7 @@ final class AppModel {
         }
     }
 
-    /// Automatically connect to Phone GATT server (CB00) when discovered.
+    /// Automatically connect to Android GATT server (CB00) when discovered.
     var autoGattConnect: Bool {
         didSet {
             defaults.set(autoGattConnect, forKey: Keys.autoGattConnect)
@@ -465,12 +494,12 @@ final class AppModel {
         }
     }
 
-    /// Seconds to wait for the phone's beacon.
+    /// Seconds to wait for the Android's beacon.
     var timeout: Double {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
     }
 
-    /// Exclude clips pushed from Mac from appearing in phone clipboard history and pull.
+    /// Exclude clips pushed from Mac from appearing in Android clipboard history and pull.
     /// Defaults to true (defaults-on). Can be changed in Settings or via CLI:
     /// `defaults write in.sj010.adbble.mac filterMacPushes -bool false`
     var filterMacPushes: Bool {
@@ -502,7 +531,7 @@ final class AppModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if pushedClips.contains(trimmed) { return true }
 
-        // A push can come back clamped by the phone's byte cap. Only then is a
+        // A push can come back clamped by the Android's byte cap. Only then is a
         // prefix/contains match meaningful, and only for long enough text.
         guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
         // Strip only the trailing ellipsis, so ellipses inside the clip survive.
@@ -607,6 +636,9 @@ final class AppModel {
         ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm in
             self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256, psm: psm)
         }
+        ble.onShareManifest = { [weak self] count in
+            self?.handleShareManifest(count)
+        }
         ble.onImagePushPortReady = { [weak self] port, psm in
             guard let self else { return }
             if port > 0 { self.phoneHttpPort = port }
@@ -665,7 +697,7 @@ final class AppModel {
         ble.onPhoneBatteryAlert = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
             NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
-            self.appendLog("phone battery low: \(pct)%")
+            self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
             self?.applyTelemetry(telemetry)
@@ -729,7 +761,7 @@ final class AppModel {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            // Drop the mount while the GATT link can still tell the phone to stop.
+            // Drop the mount while the GATT link can still tell the Android to stop.
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
         }
@@ -764,7 +796,7 @@ final class AppModel {
         if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
         if isGattConnected { return "Connected" }
         if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
-        return "No phone yet"
+        return "No Android yet"
     }
 
     var bluetoothText: String {
@@ -780,7 +812,7 @@ final class AppModel {
 
     var bluetoothOK: Bool { bluetoothState == .poweredOn }
 
-    /// Clipboard list: freshest phone clip first, then de-duplicated history.
+    /// Clipboard list: freshest Android clip first, then de-duplicated history.
     var clipboardEntries: [ClipEntry] {
         var seen = Set<String>()
         var texts: [String] = []
@@ -870,7 +902,7 @@ final class AppModel {
         } else if endpoint.isDiscovered {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
         } else {
-            appendLog("found phone · \(rssi) dBm")
+            appendLog("found Android · \(rssi) dBm")
         }
         // The discovery callback owns GATT connect for every probe, so no
         // second connect is started here (it queued duplicate completions).
@@ -899,7 +931,7 @@ final class AppModel {
         ]
     }
 
-    /// Snapshot-only feed data so the Clip tab can be rendered without a phone.
+    /// Snapshot-only feed data so the Clip tab can be rendered without a Android.
     func seedMockClipboardFeed() {
         let now = Date()
         let texts = [
@@ -980,13 +1012,13 @@ final class AppModel {
         )
     }
 
-    /// Manual ADB step one: ask the phone for its wireless ADB IP and port.
+    /// Manual ADB step one: ask the Android for its wireless ADB IP and port.
     /// Leaves the transport alone so the next tap can connect.
     func fetchAdbEndpoint(isRetry: Bool = false) {
         requestAdbEndpoint(connectAfter: false, isRetry: isRetry)
     }
 
-    /// Asks the phone to enable wireless ADB, then connects in the same step.
+    /// Asks the Android to enable wireless ADB, then connects in the same step.
     /// Used by setup and the screen-on retry, which expect a live transport.
     func enableAdb(allowAdbRecovery: Bool = true, isRetry: Bool = false) {
         requestAdbEndpoint(connectAfter: true, allowAdbRecovery: allowAdbRecovery, isRetry: isRetry)
@@ -1006,7 +1038,7 @@ final class AppModel {
         isAdbHeldFetchOnly = false
         errorText = nil
         if !isRetry {
-            appendLog(connectAfter ? "requesting ADB from phone…" : "fetching ADB port from phone…")
+            appendLog(connectAfter ? "requesting ADB from Android…" : "fetching ADB port from Android…")
         }
 
         ble.requestAdbPort { [weak self] result in
@@ -1018,8 +1050,8 @@ final class AppModel {
                 guard let currentIp = resolvedIp, currentIp != "0.0.0.0", !currentIp.isEmpty else {
                     self.isAdbConnecting = false
                     self.isAdbFetching = false
-                    self.errorText = "Phone Wi-Fi IP missing — connect phone & Mac to same Wi-Fi"
-                    self.appendLog("adb endpoint failed · phone Wi-Fi IP missing")
+                    self.errorText = "Android Wi-Fi IP missing — connect Android & Mac to same Wi-Fi"
+                    self.appendLog("adb endpoint failed · Android Wi-Fi IP missing")
                     return
                 }
                 let updated = Endpoint(ip: currentIp, port: info.port)
@@ -1045,7 +1077,7 @@ final class AppModel {
                     self.isAdbHeldForScreenOn = true
                     self.isAdbHeldFetchOnly = !connectAfter
                     self.errorText = nil
-                    self.appendLog("adb waiting · phone screen off")
+                    self.appendLog("adb waiting · Android screen off")
                     return
                 }
                 if !isRetry && !isSetupError {
@@ -1063,7 +1095,7 @@ final class AppModel {
         }
     }
 
-    /// Explicitly connect GATT link to phone
+    /// Explicitly connect GATT link to Android
     func connectGatt() {
         ble.ensureAdaptiveLink(timeout: 4) { [weak self] ok in
             self?.appendLog("auto gatt: \(ok ? "connected" : "failed")")
@@ -1072,7 +1104,7 @@ final class AppModel {
 
     func handleTimeout() {
         stopProbing()
-        errorText = "Phone did not answer in \(Int(timeout))s"
+        errorText = "Android did not answer in \(Int(timeout))s"
         appendLog("timeout · no reply")
     }
 
@@ -1081,10 +1113,10 @@ final class AppModel {
         phoneClipboard = text
         recordHistoryEntry(text)
 
-        // Alert on incoming phone clipboard changes if enabled.
+        // Alert on incoming Android clipboard changes if enabled.
         if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
             lastNotifiedClip = text
-            notifyClipAlert(text, source: "Phone")
+            notifyClipAlert(text, source: "Android")
         }
         guard isSmartAutoSync else { return }
 
@@ -1092,7 +1124,7 @@ final class AppModel {
         clipSyncCount += 1
         lastSync = Date()
         let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
-        appendLog("auto-synced from phone: \"\(preview)\"")
+        appendLog("auto-synced from Android: \"\(preview)\"")
     }
 
     func stopProbing() {
@@ -1113,8 +1145,8 @@ final class AppModel {
         trimFeedCaches()
     }
 
-    /// Changes the feed size and tells the phone how many clips to keep. The
-    /// phone persists the number, so its history survives a disconnected Mac.
+    /// Changes the feed size and tells the Android how many clips to keep. The
+    /// Android persists the number, so its history survives a disconnected Mac.
     func setClipHistoryLimit(_ value: Int) {
         let clamped = min(50, max(5, value))
         guard clamped != clipHistoryLimit else { return }

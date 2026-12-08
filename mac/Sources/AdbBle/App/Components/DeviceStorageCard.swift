@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Phone storage on the Device tab: capacity ring, hardware facts and the mount
+/// Android storage on the Device tab: capacity ring, hardware facts and the mount
 /// switch on one neutral card, so `/sdcard` reads as part of the device rather
 /// than a settings row. The loopback WebDAV server mounts under the phone's
 /// share path (`/Volumes/<DeviceName>`).
@@ -345,8 +345,8 @@ struct DeviceStorageCard: View {
             .buttonStyle(.plain)
             .disabled(!model.isGattConnected || model.isStorageBusy)
             .opacity(model.isGattConnected ? 1 : 0.4)
-            .help("Mount phone storage in Finder")
-            .accessibilityLabel("Mount phone storage in Finder")
+            .help(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
+            .accessibilityLabel(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
         }
         .padding(.horizontal, 10)
     }
@@ -385,8 +385,12 @@ struct DeviceStorageCard: View {
         .buttonStyle(.plain)
         .disabled(!model.isGattConnected || model.isStorageBusy)
         .opacity(model.isGattConnected ? 1 : 0.4)
-        .help(mounted ? "Unmount phone storage" : "Mount phone storage in Finder")
-        .accessibilityLabel(mounted ? "Unmount phone storage" : "Mount phone storage in Finder")
+        .help(mounted
+            ? (model.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
+            : (model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
+        .accessibilityLabel(mounted
+            ? (model.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
+            : (model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
     }
 
     private var revealButton: some View {
@@ -412,7 +416,7 @@ struct DeviceStorageCard: View {
         .buttonStyle(.plain)
         .disabled(!mounted)
         .help("Show in Finder")
-        .accessibilityLabel("Show phone storage in Finder")
+        .accessibilityLabel(model.deviceName.map { "Show \($0) storage in Finder" } ?? "Show Android storage in Finder")
     }
 
     private var refreshButton: some View {
@@ -436,7 +440,7 @@ struct DeviceStorageCard: View {
         .buttonStyle(.plain)
         .disabled(!mounted)
         .help("Refresh capacity")
-        .accessibilityLabel("Refresh phone capacity")
+        .accessibilityLabel(model.deviceName.map { "Refresh \($0) capacity" } ?? "Refresh Android capacity")
     }
 
     // MARK: - Formatting

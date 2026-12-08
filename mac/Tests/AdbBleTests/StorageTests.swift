@@ -19,6 +19,32 @@ final class StorageTests: XCTestCase {
         XCTAssertNil(PhoneFs.parseEntry("garbage"))
     }
 
+    func testShareManifestCarriesBatchAndLive() throws {
+        let json = #"{"batch":"Shared 2026-12-08 14.30.05","live":true,"items":[{"id":"ab12cd34","name":"clip.mov","size":2048,"mime":"video/quicktime"}]}"#
+        let manifest = try JSONDecoder().decode(ShareManifest.self, from: Data(json.utf8))
+        XCTAssertEqual(manifest.batch, "Shared 2026-12-08 14.30.05")
+        XCTAssertTrue(manifest.isLive)
+        XCTAssertEqual(manifest.items.count, 1)
+        XCTAssertEqual(manifest.items[0].name, "clip.mov")
+        XCTAssertEqual(manifest.items[0].size, 2048)
+    }
+
+    func testShareBatchNameIsHumanReadable() {
+        var components = DateComponents()
+        components.year = 2026
+        components.month = 12
+        components.day = 8
+        components.hour = 14
+        components.minute = 30
+        components.second = 5
+        let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
+        XCTAssertEqual(AppModel.batchFolderName(now: date), "Shared 2026-12-08 14.30.05")
+        XCTAssertEqual(AppModel.pillTitle(forBatch: "Shared 2026-12-08 14.30.05"), "Shared 14.30.05")
+        XCTAssertEqual(AppModel.pillTitle(forBatch: "holiday.mov"), "holiday.mov")
+        XCTAssertEqual(AppModel.safeFileName("a/b.txt"), "b.txt")
+        XCTAssertEqual(AppModel.safeFileName(""), "shared_file")
+    }
+
     func testParsesRangeHeaders() {
         XCTAssertEqual(WebDavServer.parseRange("bytes=0-99", size: 1000), 0...99)
         XCTAssertEqual(WebDavServer.parseRange("bytes=900-", size: 1000), 900...999)

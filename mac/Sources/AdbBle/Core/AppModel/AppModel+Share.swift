@@ -1,0 +1,706 @@
+import Foundation
+
+extension AppModel {
+    // MARK: - Android -> Mac
+
+    /// CB04 `0x0A` landed: the Android's single slot has this many files.
+    func handleShareManifest(_ count: Int) {
+        phoneShareCount = count
+        if count == 0 {
+            phoneShares = []
+            if transfer?.phase == .awaitingAcceptance {
+                // The phone dropped the batch before we answered the prompt.
+                pendingReceive = []
+                pendingReceiveBatch = nil
+                pendingReceiveFolder = nil
+                transfer = nil
+            } else if transfer?.direction == .incoming, case .failed? = transfer?.phase {
+                // Nothing left on the phone, so the pill's Retry is dead weight.
+                Task { @MainActor [weak self] in
+                    self?.finishCancelledTransfer(.incoming)
+                }
+            } else if transfer?.direction == .incoming, transfer?.phase == .progress {
+                // The phone emptied the slot while we were still reading: a cancel
+                // on that side. The socket error that follows is not a failure.
+                shareSlotEmptied = true
+            }
+            return
+        }
+        shareSlotEmptied = false
+        guard transfer?.isActive != true,
+              transfer?.phase != .awaitingAcceptance else { return }
+        Task { @MainActor in await self.syncPendingShares() }
+    }
+
+    /// Reads `GET /share` and either auto-accepts a live batch or asks the user.
+    /// A live batch is one shared while the Mac link was up; anything shared
+    /// while the Mac was off waits for the pill's accept/reject buttons.
+    @MainActor
+    func syncPendingShares() async {
+        guard isGattConnected, !isShareRefreshing else { return }
+        isShareRefreshing = true
+        defer { isShareRefreshing = false }
+        do {
+            let fs = try await shareClient()
+            let manifest = try await fs.shareManifest()
+            phoneShares = manifest.items
+            phoneShareCount = manifest.items.count
+            guard !manifest.items.isEmpty else {
+                transfer = nil
+                return
+            }
+            appendLog("Android shares · \(manifest.items.count) waiting")
+            if manifest.isLive {
+                receiveShares(manifest.items, batch: manifest.batch)
+            } else {
+                promptForShares(manifest)
+            }
+        } catch {
+            guard phoneShareCount > 0 else { return }
+            if transfer == nil {
+                transfer = TransferState(
+                    direction: .incoming,
+                    displayName: phoneShareCount == 1 ? "Incoming share" : "\(phoneShareCount) incoming shares",
+                    isFolder: phoneShareCount > 1,
+                    itemCount: phoneShareCount,
+                    totalBytes: 0,
+                    completedBytes: 0,
+                    phase: .failed(error.localizedDescription)
+                )
+            } else {
+                failTransfer(error.localizedDescription)
+            }
+            appendLog("share manifest failed · \(error.localizedDescription)")
+        }
+    }
+
+    /// One-shot download of every waiting share, used by `adbble://download-shares`.
+    @MainActor
+    func downloadAllShares() {
+        Task { @MainActor in
+            await syncPendingShares()
+            if transfer?.phase == .awaitingAcceptance {
+                acceptPendingShares()
+            }
+        }
+    }
+
+    @MainActor
+    private func promptForShares(_ manifest: ShareManifest) {
+        let isBatch = manifest.items.count > 1
+        pendingReceive = manifest.items
+        pendingReceiveBatch = isBatch ? (manifest.batch ?? Self.batchFolderName()) : nil
+        pendingReceiveFolder = nil
+        transfer = TransferState(
+            direction: .incoming,
+            displayName: pendingReceiveBatch.map(Self.pillTitle(forBatch:))
+                ?? Self.safeFileName(manifest.items[0].name),
+            isFolder: isBatch,
+            itemCount: manifest.items.count,
+            totalBytes: manifest.items.reduce(0) { $0 + $1.size },
+            completedBytes: 0,
+            phase: .awaitingAcceptance
+        )
+        appendLog("share prompt · \(manifest.items.count) waiting from offline send")
+    }
+
+    /// The pill's green accept: download what the prompt is holding.
+    @MainActor
+    func acceptPendingShares() {
+        guard transfer?.phase == .awaitingAcceptance, !pendingReceive.isEmpty else { return }
+        transfer?.phase = .progress
+        transfer?.completedBytes = 0
+        startReceive(pendingReceive, batch: pendingReceiveBatch)
+    }
+
+    /// The pill's red reject: drop the batch on the phone and hide it here.
+    @MainActor
+    func rejectPendingShares() {
+        let items = pendingReceive
+        pendingReceive = []
+        pendingReceiveBatch = nil
+        pendingReceiveFolder = nil
+        transfer = nil
+        removeSharesOnPhone(items)
+    }
+
+    /// Fires `DELETE /share/<id>` for items the Mac is done with, off the pill's
+    /// timeline. A 404 is normal: a finished download already deleted its item.
+    @MainActor
+    func removeSharesOnPhone(_ items: [PhoneShare]) {
+        guard !items.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self, let fs = try? await self.shareClient() else { return }
+            for item in items {
+                try? await fs.deleteShare(item.id)
+            }
+            self.phoneShares.removeAll { cached in items.contains { $0.id == cached.id } }
+            self.phoneShareCount = self.phoneShares.count
+            self.appendLog("dropped \(items.count) share(s) on the phone")
+        }
+    }
+
+    @MainActor
+    private func receiveShares(_ items: [PhoneShare], batch: String?) {
+        let isBatch = items.count > 1
+        pendingReceive = items
+        pendingReceiveBatch = isBatch ? (batch ?? Self.batchFolderName()) : nil
+        pendingReceiveFolder = nil
+        pendingReceiveURLs = []
+        shareSlotEmptied = false
+        transfer = TransferState(
+            direction: .incoming,
+            displayName: pendingReceiveBatch.map(Self.pillTitle(forBatch:))
+                ?? Self.safeFileName(items[0].name),
+            isFolder: isBatch,
+            itemCount: items.count,
+            totalBytes: items.reduce(0) { $0 + $1.size },
+            completedBytes: 0,
+            phase: .progress
+        )
+        startReceive(items, batch: pendingReceiveBatch)
+    }
+
+    /// Streams every item to `~/Downloads`; a multi-item batch lands in one
+    /// human-readable folder instead of loose, hard-to-sort files.
+    @MainActor
+    private func startReceive(_ items: [PhoneShare], batch: String?) {
+        guard shareTask == nil else { return }
+        var folder: URL?
+        transferProgressGate.reset()
+        let run = UUID()
+        shareRun = run
+        shareTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.shareRun == run {
+                    self.shareRun = nil
+                    self.shareTask = nil
+                }
+            }
+            var done: Int64 = 0
+            do {
+                if let batch {
+                    if let existing = self.pendingReceiveFolder {
+                        folder = existing
+                    } else {
+                        let created = try Self.makeDownloadFolder(batch)
+                        folder = created
+                        self.pendingReceiveFolder = created
+                    }
+                }
+                let fs = try await self.shareClient()
+                guard self.shareRun == run else { return }
+                for item in items {
+                    try Task.checkCancellation()
+                    let destination = folder.map { Self.uniqueFileURL(in: $0, name: item.name) }
+                        ?? Self.uniqueDownloadURL(item.name)
+                    let base = done
+                    let bytes: Int64
+                    do {
+                        bytes = try await fs.downloadShare(item.id, to: destination) { [weak self] received in
+                            self?.publishTransferProgress(base + received, run: run)
+                        }
+                    } catch FsError.failed(let code) where code == 404 {
+                        // The phone already let this item go (cancel or an earlier
+                        // attempt that did finish): skip instead of failing the batch.
+                        guard self.shareRun == run else { return }
+                        self.pendingReceive.removeAll { $0.id == item.id }
+                        continue
+                    }
+                    guard self.shareRun == run else {
+                        // Cancelled while this item was landing: never leave it behind.
+                        try? FileManager.default.removeItem(at: destination)
+                        return
+                    }
+                    done += bytes
+                    self.pendingReceiveURLs.append(destination)
+                    self.pendingReceive.removeAll { $0.id == item.id }
+                    self.phoneShares.removeAll { $0.id == item.id }
+                    self.phoneShareCount = self.phoneShares.count
+                    self.publishTransferProgress(done, run: run)
+                }
+                guard self.shareRun == run else { return }
+                self.pendingReceive = []
+                self.pendingReceiveBatch = nil
+                self.pendingReceiveFolder = nil
+                self.pendingReceiveURLs = []
+                self.completeTransfer(.succeeded)
+                let location = folder?.lastPathComponent ?? items[0].name
+                self.appendLog("saved \(location) · \(items.count) file(s) to Downloads")
+            } catch {
+                guard self.shareRun == run else { return }
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    self.finishCancelledTransfer(.incoming)
+                    self.appendLog("share receive cancelled")
+                } else if self.shareSlotEmptied {
+                    self.finishCancelledTransfer(.incoming)
+                    self.appendLog("share cancelled on the phone")
+                } else {
+                    self.failTransfer(error.localizedDescription)
+                    self.appendLog("share download failed · \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// The idle-sleep path: same wake as the mount, retargeted on the same client.
+    @MainActor
+    func wakeShareFs() async -> Bool {
+        guard isGattConnected else { return false }
+        do {
+            let endpoint = try await ble.fsEndpoint()
+            guard endpoint.port > 0 else { return false }
+            shareFs?.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Mac -> Android
+
+    /// Drag onto the menu bar, Finder's Share menu, or the extension all end here.
+    /// No offline queue: an unreachable Android is one failed pill with Retry.
+    @MainActor
+    func shareToPhone(_ urls: [URL], reusingBatch: String? = nil) {
+        let files = urls.filter { $0.isFileURL }
+        guard !files.isEmpty else { return }
+        guard transfer?.isActive != true else { return }
+        if reusingBatch == nil, let root = pendingSendRoot {
+            // A fresh share replaces an abandoned batch; drop its half folder.
+            pendingSendRoot = nil
+            pendingSendBatch = nil
+            if let fs = shareFs {
+                Task { try? await fs.delete(root) }
+            }
+        }
+        pendingSendURLs = files
+        guard isGattConnected else {
+            let name = reusingBatch ?? Self.pillName(for: files)
+            transfer = TransferState(
+                direction: .outgoing,
+                displayName: Self.pillTitle(forBatch: name),
+                isFolder: Self.isFolderSend(files),
+                itemCount: files.count,
+                totalBytes: 0,
+                completedBytes: 0,
+                phase: .failed("Connect to the Android before sharing")
+            )
+            appendLog("share blocked · Android not connected")
+            return
+        }
+        startSend(files, batch: reusingBatch)
+    }
+
+    @MainActor
+    private func startSend(_ urls: [URL], batch existingBatch: String? = nil) {
+        let batch = urls.count > 1 ? (existingBatch ?? Self.batchFolderName()) : nil
+        pendingSendBatch = batch
+        let isFolder = Self.isFolderSend(urls)
+        transfer = TransferState(
+            direction: .outgoing,
+            displayName: batch.map(Self.pillTitle(forBatch:)) ?? Self.pillName(for: urls),
+            isFolder: isFolder,
+            itemCount: urls.count,
+            totalBytes: 0,
+            completedBytes: 0,
+            phase: .progress
+        )
+        transferProgressGate.reset()
+        shareStartedAt = Date()
+        pendingSendRoot = nil
+        let run = UUID()
+        shareRun = run
+        shareTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.shareRun == run {
+                    self.shareRun = nil
+                    self.shareTask = nil
+                }
+            }
+            do {
+                let total = await Self.totalByteCount(urls)
+                guard self.shareRun == run else { return }
+                self.transfer?.totalBytes = total
+                let fs = try await self.shareClient()
+                guard self.shareRun == run else { return }
+                try await fs.ensureCollection("/Download")
+                let root: String
+                if let batch {
+                    root = "/Download/\(Self.safeFileName(batch))"
+                    try await fs.ensureCollection(root)
+                    guard self.shareRun == run else { return }
+                    self.pendingSendRoot = root
+                } else {
+                    root = "/Download"
+                }
+                var done: Int64 = 0
+                for url in urls {
+                    try Task.checkCancellation()
+                    done += try await self.upload(url, into: root, fs: fs, base: done, run: run)
+                    guard self.shareRun == run else { return }
+                    self.publishTransferProgress(done, run: run)
+                }
+                guard self.shareRun == run else { return }
+                self.pendingSendURLs = []
+                self.pendingSendRoot = nil
+                self.pendingSendBatch = nil
+                self.completeTransfer(.succeeded)
+                let seconds = max(0.001, Date().timeIntervalSince(self.shareStartedAt))
+                self.appendLog(String(
+                    format: "%@ → Android · %.1f MB in %.1fs (%.1f MB/s)",
+                    self.transfer?.displayName ?? "share",
+                    Double(done) / 1_000_000,
+                    seconds,
+                    Double(done) / seconds / 1_000_000
+                ))
+            } catch {
+                guard self.shareRun == run else { return }
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    if let root = self.pendingSendRoot, let fs = self.shareFs {
+                        try? await fs.delete(root)
+                    }
+                    self.pendingSendRoot = nil
+                    self.finishCancelledTransfer(.outgoing)
+                    self.appendLog("share send cancelled")
+                } else {
+                    self.failTransfer(error.localizedDescription)
+                    self.appendLog("share failed · \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Files go up as one `PUT /fs/raw`; folders mirror their tree with `mkdir`
+    /// plus the same PUT, which is all `FsServer` needs (ADR-008).
+    private func upload(
+        _ url: URL,
+        into parent: String,
+        fs: PhoneFs,
+        base: Int64,
+        run: UUID
+    ) async throws -> Int64 {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        let values = try url.resourceValues(forKeys: keys)
+        let destination = "\(parent)/\(Self.safeShareName(url))"
+        if values.isDirectory == true, values.isSymbolicLink != true {
+            try await fs.ensureCollection(destination)
+            let children = try FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: Array(keys),
+                options: []
+            )
+            var total: Int64 = 0
+            for child in children {
+                total += try await upload(child, into: destination, fs: fs, base: base + total, run: run)
+            }
+            return total
+        }
+        try await fs.write(destination, fromFile: url, share: true) { [weak self] sent in
+            self?.publishTransferProgress(base + sent, run: run)
+        }
+        return Int64(values.fileSize ?? 0)
+    }
+
+    // MARK: - Pill actions
+
+    /// Red cancel while bytes move. The run token is dropped first, so the
+    /// unwinding task can no longer touch state while this cleans up.
+    @MainActor
+    func cancelTransfer() {
+        guard let current = transfer else { return }
+        shareRun = nil
+        shareTask?.cancel()
+        shareTask = nil
+        if current.direction == .outgoing, let root = pendingSendRoot, let fs = shareFs {
+            Task { try? await fs.delete(root) }
+        }
+        pendingSendRoot = nil
+        finishCancelledTransfer(current.direction)
+    }
+
+    /// Shared exit for a cancel: clear the pill, partial files and phone items.
+    @MainActor
+    private func finishCancelledTransfer(_ direction: TransferState.Direction) {
+        transferProgressGate.reset()
+        transfer = nil
+        if direction == .incoming {
+            discardReceivedFiles()
+            let items = pendingReceive
+            pendingReceive = []
+            pendingReceiveBatch = nil
+            pendingReceiveFolder = nil
+            removeSharesOnPhone(items)
+        } else {
+            pendingSendURLs = []
+            pendingSendRoot = nil
+            pendingSendBatch = nil
+        }
+    }
+
+    /// Retry the last failed push or pull without asking the user for anything.
+    @MainActor
+    func retryTransfer() {
+        guard let current = transfer, current.phase != .progress else { return }
+        switch current.direction {
+        case .outgoing:
+            let urls = pendingSendURLs
+            guard !urls.isEmpty else {
+                transfer = nil
+                return
+            }
+            let batch = pendingSendBatch
+            transfer = nil
+            shareToPhone(urls, reusingBatch: batch)
+        case .incoming:
+            let items = pendingReceive
+            guard !items.isEmpty else {
+                // The manifest never landed (or was cleared): fetch it again.
+                transfer = nil
+                Task { @MainActor [weak self] in await self?.syncPendingShares() }
+                return
+            }
+            if phoneShareCount == 0 {
+                // The phone's slot emptied while the error was in flight.
+                finishCancelledTransfer(.incoming)
+                return
+            }
+            transfer?.phase = .progress
+            transfer?.itemCount = items.count
+            transfer?.totalBytes = items.reduce(0) { $0 + $1.size }
+            transfer?.completedBytes = 0
+            startReceive(items, batch: pendingReceiveBatch)
+        }
+    }
+
+    @MainActor
+    func dismissTransfer() {
+        guard let current = transfer else { return }
+        switch current.phase {
+        case .awaitingAcceptance:
+            rejectPendingShares()
+        case .progress:
+            cancelTransfer()
+        case .succeeded:
+            transfer = nil
+        case .failed:
+            switch current.direction {
+            case .incoming:
+                // Give up on the batch: free the phone slot, keep what landed.
+                rejectPendingShares()
+            case .outgoing:
+                if let root = pendingSendRoot, let fs = shareFs {
+                    Task { try? await fs.delete(root) }
+                }
+                pendingSendRoot = nil
+                pendingSendBatch = nil
+                pendingSendURLs = []
+                transfer = nil
+            }
+        }
+    }
+
+    // MARK: - Pill state
+
+    @MainActor
+    private func completeTransfer(_ phase: TransferState.Phase) {
+        guard var state = transfer else { return }
+        state.phase = phase
+        if phase == .succeeded {
+            state.completedBytes = state.totalBytes
+        }
+        transfer = state
+        guard phase == .succeeded else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.transfer?.id == state.id,
+                  self.transfer?.phase == .succeeded else { return }
+            self.transfer = nil
+        }
+    }
+
+    @MainActor
+    private func failTransfer(_ message: String) {
+        transfer?.phase = .failed(message)
+    }
+
+    /// Called from URLSession delegate queues, so it throttles and hops to main.
+    nonisolated func publishTransferProgress(_ bytes: Int64, run: UUID) {
+        guard transferProgressGate.admits() else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.shareRun == run,
+                  var state = self.transfer, state.phase == .progress else { return }
+            state.completedBytes = max(state.completedBytes, bytes)
+            self.transfer = state
+        }
+    }
+
+    // MARK: - Client
+
+    /// Wakes `FsServer` (CB04 `0x08`) and returns the shared client. One wake
+    /// serves the manifest, the prompt and the transfer that follows it.
+    @MainActor
+    private func shareClient() async throws -> PhoneFs {
+        let endpoint = try await ble.fsEndpoint()
+        guard endpoint.port > 0 else { throw FsError.needsPermission }
+        let fs: PhoneFs
+        if let existing = shareFs {
+            existing.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            fs = existing
+        } else {
+            fs = PhoneFs(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            shareFs = fs
+        }
+        fs.onWake = { [weak self] in await self?.wakeShareFs() ?? false }
+        return fs
+    }
+
+    @MainActor
+    private func discardReceivedFiles() {
+        let files = pendingReceiveURLs
+        let folder = pendingReceiveFolder
+        pendingReceiveURLs = []
+        pendingReceiveFolder = nil
+        pendingReceiveBatch = nil
+        guard !files.isEmpty || folder != nil else { return }
+        Task.detached(priority: .utility) {
+            for file in files {
+                try? FileManager.default.removeItem(at: file)
+            }
+            if let folder {
+                try? FileManager.default.removeItem(at: folder)
+            }
+        }
+    }
+
+    /// Share extension hand-off: `adbble://share?paths=<base64 JSON [String]>`.
+    /// The extension is sandboxed, so paths travel in the URL instead of a file.
+    @MainActor
+    func ingestShareURL(_ url: URL) {
+        guard let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "paths" })?.value,
+              let data = Data(base64Encoded: raw),
+              let paths = (try? JSONSerialization.jsonObject(with: data)) as? [String]
+        else { return }
+        let urls = paths
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !urls.isEmpty else { return }
+        shareToPhone(urls)
+    }
+
+    // MARK: - Naming
+
+    /// Human-readable container name for a multi-item send, so neither side
+    /// produces loose files with generated names.
+    static func batchFolderName(now: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return "Shared " + formatter.string(from: now)
+    }
+
+    static func pillName(for urls: [URL]) -> String {
+        guard urls.count == 1, let url = urls.first else {
+            return batchFolderName()
+        }
+        if isFolderSend(urls) { return url.lastPathComponent }
+        return safeShareName(url)
+    }
+
+    /// The pill only has room for the time; the folder on disk keeps the date.
+    static func pillTitle(forBatch name: String) -> String {
+        let parts = name.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard parts.count == 3, parts[0] == "Shared" else { return name }
+        return "Shared " + parts[2]
+    }
+
+    static func isFolderSend(_ urls: [URL]) -> Bool {
+        guard urls.count == 1, let url = urls.first else { return urls.count > 1 }
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+    }
+
+    /// Sums every leaf file so the pill's progress bar has a denominator.
+    static func totalByteCount(_ urls: [URL]) async -> Int64 {
+        await Task.detached(priority: .utility) {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey]
+            var total: Int64 = 0
+            for url in urls {
+                let values = try? url.resourceValues(forKeys: keys)
+                if values?.isDirectory == true {
+                    guard let walk = FileManager.default.enumerator(
+                        at: url,
+                        includingPropertiesForKeys: Array(keys),
+                        options: []
+                    ) else { continue }
+                    while let child = walk.nextObject() as? URL {
+                        let childValues = try? child.resourceValues(forKeys: keys)
+                        if childValues?.isRegularFile == true {
+                            total += Int64(childValues?.fileSize ?? 0)
+                        }
+                    }
+                } else {
+                    total += Int64(values?.fileSize ?? 0)
+                }
+            }
+            return total
+        }.value
+    }
+
+    /// A single safe path component; never lets a share escape `/Download`.
+    static func safeShareName(_ url: URL) -> String {
+        safeFileName(url.lastPathComponent)
+    }
+
+    static func safeFileName(_ raw: String) -> String {
+        var name = (raw as NSString).lastPathComponent
+        if name.isEmpty || name == "." || name == ".." {
+            name = "shared_file"
+        }
+        return name.replacingOccurrences(of: "/", with: "_")
+    }
+
+    /// `~/Downloads/<name>`, suffixed when that name is taken.
+    static func uniqueDownloadURL(_ rawName: String) -> URL {
+        uniqueURL(in: downloadsDirectory, name: rawName)
+    }
+
+    private static func uniqueURL(in directory: URL, name: String) -> URL {
+        let safeName = safeFileName(name)
+        var candidate = directory.appendingPathComponent(safeName)
+        let ext = candidate.pathExtension
+        let stem = candidate.deletingPathExtension().lastPathComponent
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let next = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
+            candidate = directory.appendingPathComponent(next)
+            index += 1
+        }
+        return candidate
+    }
+
+    static func makeDownloadFolder(_ name: String) throws -> URL {
+        let directory = downloadsDirectory
+        let base = safeFileName(name)
+        var folder = directory.appendingPathComponent(base)
+        var index = 2
+        while FileManager.default.fileExists(atPath: folder.path) {
+            folder = directory.appendingPathComponent("\(base) (\(index))")
+            index += 1
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// A file inside a fresh batch folder; keeps duplicate names from overwriting.
+    static func uniqueFileURL(in folder: URL, name: String) -> URL {
+        uniqueURL(in: folder, name: name)
+    }
+
+    private static var downloadsDirectory: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+    }
+}
