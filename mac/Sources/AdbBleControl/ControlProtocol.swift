@@ -24,7 +24,8 @@ public enum ControlSocketConfig {
     1. Link CLI: `mkdir -p ~/.local/bin && ln -sf /Applications/AdbBle.app/Contents/Helpers/adbble ~/.local/bin/adbble`
     2. Check socket `0600`: `stat -f '%OLp' "$HOME/Library/Application Support/AdbBle/control.sock"` (if missing, ask user to toggle Local Agent Control ON in AdbBle Settings -> AI Agentic).
     3. Install global skill + symlink active agent dirs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini/antigravity): `mkdir -p ~/.agents/skills/adbble && ln -sf /Applications/AdbBle.app/Contents/Resources/SKILL.md ~/.agents/skills/adbble/SKILL.md`, then `ln -sfn ~/.agents/skills/adbble <dir>/skills/adbble` only where `<dir>` exists.
-    Use: `adbble adb connect` -> get `serial` -> `adb -s <serial> ...`. Run `adbble --help` or `adbble schema` for all commands.
+    Use: `adbble adb connect` -> get `serial` -> `adb -s <serial> ...`. Run `adbble doctor` to verify setup, `adbble --help` or `adbble schema` for all commands.
+    Download one found file: `adbble files download <phone-path> [dest]` (dest defaults to ~/Downloads). `adbble share send <path...> --wait` waits for the transfer to finish.
     """
 
     public static var directoryURL: URL {
@@ -116,6 +117,9 @@ public struct ControlRequest: Codable, Sendable {
     public let params: [String: JSONValue]
     /// Validate only (server-side); never execute the mutating action.
     public let dryRun: Bool
+    /// share.* only: server waits for the started transfer to settle and
+    /// returns its terminal phase instead of a bare `started`.
+    public let wait: Bool
     /// Retried mutating calls with the same key replay the stored response
     /// instead of executing twice.
     public let idempotencyKey: String?
@@ -127,6 +131,7 @@ public struct ControlRequest: Codable, Sendable {
         method: String,
         params: [String: JSONValue] = [:],
         dryRun: Bool = false,
+        wait: Bool = false,
         idempotencyKey: String? = nil,
         confirm: Bool = false
     ) {
@@ -134,6 +139,7 @@ public struct ControlRequest: Codable, Sendable {
         self.method = method
         self.params = params
         self.dryRun = dryRun
+        self.wait = wait
         self.idempotencyKey = idempotencyKey
         self.confirm = confirm
     }
@@ -146,17 +152,42 @@ public struct ControlError: Codable, Sendable {
     /// True when retrying the same call can succeed without user intervention
     /// (transient link/app errors); false means fix the cause first.
     public let retryable: Bool
+    /// Recovery next step for the agent, derived from `code` when not given.
+    public let hint: String?
 
     private static let retryableCodes: Set<String> = [
         "ble_disconnected", "app_unreachable", "app_terminating",
-        "fetch_port_failed", "adb_connect_failed", "mount_failed", "socket_error"
+        "fetch_port_failed", "adb_connect_failed", "mount_failed", "socket_error",
+        "transfer_timeout"
     ]
 
-    public init(code: String, message: String, exitCode: Int32 = 1, retryable: Bool? = nil) {
+    private static let hintsByCode: [String: String] = [
+        "ble_disconnected": "Run 'adbble status'; reconnect the phone in AdbBle, then retry (retryable).",
+        "disabled": "Ask the user to enable Local Agent Control in AdbBle Settings -> AI Agentic.",
+        "control_disabled": "Ask the user to launch AdbBle and enable Local Agent Control in Settings -> AI Agentic.",
+        "app_unreachable": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable).",
+        "app_terminating": "Relaunch AdbBle, then retry (retryable).",
+        "confirmation_required": "Retry with --yes to confirm this destructive command.",
+        "invalid_params": "Run 'adbble schema <method>' for typed params, fix the named param, then retry.",
+        "file_not_found": "Check the path with 'adbble files list <dir>' or 'adbble files find <name>', then retry.",
+        "file_exists": "Pick a different dest or retry with --force to overwrite.",
+        "idempotency_conflict": "Retry with a new --idempotency-key for the changed params.",
+        "wifi_ip_missing": "Connect Mac and Android to the same Wi-Fi, keep AdbBle open, then retry.",
+        "unknown_method": "Run 'adbble schema' for available methods.",
+        "unknown_command": "Run 'adbble --help' for available commands.",
+        "fs_unreachable": "Keep the Android on this Wi-Fi with AdbBle open, then retry (retryable).",
+        "fs_permission": "Ask the user to grant All files access to AdbBle on the Android.",
+        "transfer_busy": "Wait for the current transfer to settle (poll 'adbble status'), then retry (retryable).",
+        "transfer_failed": "See the transfer pill / 'adbble logs' for the cause; fix it, then retry the send.",
+        "transfer_timeout": "Poll 'adbble status' for transfer.phase; retry the command once it settles (retryable)."
+    ]
+
+    public init(code: String, message: String, exitCode: Int32 = 1, retryable: Bool? = nil, hint: String? = nil) {
         self.code = code
         self.message = message
         self.exitCode = exitCode
         self.retryable = retryable ?? Self.retryableCodes.contains(code)
+        self.hint = hint ?? Self.hintsByCode[code]
     }
 }
 
@@ -175,26 +206,31 @@ public struct ControlResponse: Codable, Sendable {
     public let ok: Bool
     public let result: [String: JSONValue]?
     public let error: ControlError?
+    /// Suggested follow-up commands for the agent's likely next step.
+    public let next: [String]?
     public let meta: ControlMeta
 
-    public init(id: String, ok: Bool, result: [String: JSONValue]?, error: ControlError?, meta: ControlMeta) {
+    public init(id: String, ok: Bool, result: [String: JSONValue]?, error: ControlError?, next: [String]? = nil, meta: ControlMeta) {
         self.id = id
         self.ok = ok
         self.result = result
         self.error = error
+        self.next = next
         self.meta = meta
     }
 
     public static func success(
         id: String,
         method: String,
-        result: [String: JSONValue]
+        result: [String: JSONValue],
+        next: [String]? = nil
     ) -> ControlResponse {
         ControlResponse(
             id: id,
             ok: true,
             result: result,
             error: nil,
+            next: next,
             meta: ControlMeta(method: method)
         )
     }
@@ -222,12 +258,25 @@ public struct ControlCommandParam: Codable, Sendable {
     public let type: String
     public let required: Bool
     public let summary: String
+    /// Machine-readable constraints (additive; nil = unconstrained/unset).
+    public let defaultValue: JSONValue?
+    public let minValue: Int?
+    public let maxValue: Int?
+    public let enumValues: [String]?
 
-    public init(name: String, type: String, required: Bool, summary: String) {
+    public init(
+        name: String, type: String, required: Bool, summary: String,
+        defaultValue: JSONValue? = nil, minValue: Int? = nil, maxValue: Int? = nil,
+        enumValues: [String]? = nil
+    ) {
         self.name = name
         self.type = type
         self.required = required
         self.summary = summary
+        self.defaultValue = defaultValue
+        self.minValue = minValue
+        self.maxValue = maxValue
+        self.enumValues = enumValues
     }
 }
 
@@ -240,6 +289,11 @@ public struct ControlCommandDescriptor: Codable, Sendable {
     public let destructive: Bool
     public let params: [ControlCommandParam]
     public let result: String
+    /// Schema version that introduced this method (additive drift signal).
+    public let since: String?
+    /// True when the phone BLE link must be up (drives the shared
+    /// `ble_disconnected` boundary check instead of per-handler copies).
+    public let requiresBle: Bool
 
     public init(
         method: String,
@@ -247,16 +301,20 @@ public struct ControlCommandDescriptor: Codable, Sendable {
         summary: String,
         mutating: Bool,
         destructive: Bool = false,
+        requiresBle: Bool = false,
         params: [ControlCommandParam] = [],
-        result: String
+        result: String,
+        since: String? = nil
     ) {
         self.method = method
         self.cli = cli
         self.summary = summary
         self.mutating = mutating
         self.destructive = destructive
+        self.requiresBle = requiresBle
         self.params = params
         self.result = result
+        self.since = since
     }
 }
 
@@ -267,13 +325,22 @@ public enum ControlCommandSchema {
             cli: "adbble status",
             summary: "Return BLE, ADB, storage mount, and pending share state",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, lastError?}"
+            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, transfer?, lastError?}"
+        ),
+        ControlCommandDescriptor(
+            method: "doctor",
+            cli: "adbble doctor",
+            summary: "Setup check: CLI verifies socket file locally, then calls this method for app/BLE/ADB state (same payload as status)",
+            mutating: false,
+            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, transfer?, lastError?}",
+            since: "0.0.58"
         ),
         ControlCommandDescriptor(
             method: "adb.fetch_port",
             cli: "adbble adb fetch-port",
             summary: "Wake wireless ADB via BLE and return phone IP and port",
             mutating: true,
+            requiresBle: true,
             result: "{ip, port, serial}"
         ),
         ControlCommandDescriptor(
@@ -281,6 +348,7 @@ public enum ControlCommandSchema {
             cli: "adbble adb connect",
             summary: "Idempotently fetch ADB port if needed and run adb connect",
             mutating: true,
+            requiresBle: true,
             result: "{ip, port, serial, alreadyConnected}"
         ),
         ControlCommandDescriptor(
@@ -296,6 +364,7 @@ public enum ControlCommandSchema {
             cli: "adbble mount",
             summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path",
             mutating: true,
+            requiresBle: true,
             result: "{mounted:true, alreadyMounted, path}"
         ),
         ControlCommandDescriptor(
@@ -311,6 +380,7 @@ public enum ControlCommandSchema {
             cli: "adbble share send <path...>",
             summary: "Send files or folders to phone /sdcard/Download (async; progress in the transfer pill)",
             mutating: true,
+            requiresBle: true,
             params: [
                 ControlCommandParam(name: "paths", type: "[string]", required: true, summary: "Local file/folder paths; must exist")
             ],
@@ -321,6 +391,7 @@ public enum ControlCommandSchema {
             cli: "adbble share download",
             summary: "Download all waiting shares from phone to ~/Downloads (async)",
             mutating: true,
+            requiresBle: true,
             result: "{started:true, pendingShares}"
         ),
         ControlCommandDescriptor(
@@ -329,7 +400,7 @@ public enum ControlCommandSchema {
             summary: "Return recent AdbBle log entries",
             mutating: false,
             params: [
-                ControlCommandParam(name: "tail", type: "int", required: false, summary: "Entries to return (default 40, max 200)")
+                ControlCommandParam(name: "tail", type: "int", required: false, summary: "Entries to return (default 40, max 200)", defaultValue: .int(40), minValue: 1, maxValue: 200)
             ],
             result: "{count, lines[]}"
         ),
@@ -338,6 +409,7 @@ public enum ControlCommandSchema {
             cli: "adbble files list <path>",
             summary: "List one phone directory (read-only; 5-min listing cache)",
             mutating: false,
+            requiresBle: true,
             params: [
                 ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone path relative to /sdcard, e.g. /Download"),
                 ControlCommandParam(name: "refresh", type: "bool", required: false, summary: "Bypass the listing cache")
@@ -349,16 +421,17 @@ public enum ControlCommandSchema {
             cli: "adbble files find [pattern] [--root P] [--ext a,b] [--type file|dir]",
             summary: "Bounded metadata search over phone storage (read-only; listings only, never file bytes)",
             mutating: false,
+            requiresBle: true,
             params: [
                 ControlCommandParam(name: "pattern", type: "string", required: false, summary: "Case-insensitive name substring; omit to match all"),
                 ControlCommandParam(name: "root", type: "string", required: false, summary: "Start directory (default /); prefer targeted roots like /Download"),
                 ControlCommandParam(name: "ext", type: "[string]", required: false, summary: "Extensions without dot, e.g. [\"jpg\",\"pdf\"]; files only"),
-                ControlCommandParam(name: "type", type: "string", required: false, summary: "file | dir | any (default any)"),
-                ControlCommandParam(name: "minSize", type: "int", required: false, summary: "Minimum size in bytes (files only)"),
+                ControlCommandParam(name: "type", type: "string", required: false, summary: "file | dir | any (default any)", defaultValue: .string("any"), enumValues: ["file", "dir", "any"]),
+                ControlCommandParam(name: "minSize", type: "int", required: false, summary: "Minimum size in bytes (files only)", minValue: 0),
                 ControlCommandParam(name: "modifiedAfter", type: "string", required: false, summary: "ISO8601 date; entries modified at/after it"),
-                ControlCommandParam(name: "maxDepth", type: "int", required: false, summary: "Descent depth from root (default 4, max 12)"),
-                ControlCommandParam(name: "maxResults", type: "int", required: false, summary: "Hit cap (default 50, max 1000); reaching it sets truncated"),
-                ControlCommandParam(name: "timeout", type: "int", required: false, summary: "Seconds budget (default 15, max 60); expiry sets truncated"),
+                ControlCommandParam(name: "maxDepth", type: "int", required: false, summary: "Descent depth from root (default 4, max 12)", defaultValue: .int(4), minValue: 1, maxValue: 12),
+                ControlCommandParam(name: "maxResults", type: "int", required: false, summary: "Hit cap (default 50, max 1000); reaching it sets truncated", defaultValue: .int(50), minValue: 1, maxValue: 1000),
+                ControlCommandParam(name: "timeout", type: "int", required: false, summary: "Seconds budget (default 15, max 60); expiry sets truncated", defaultValue: .int(15), minValue: 1, maxValue: 60),
                 ControlCommandParam(name: "refresh", type: "bool", required: false, summary: "Bypass the listing cache")
             ],
             result: "{root, count, truncated, scannedDirs, scannedEntries, elapsedMs, errors[], entries[{path,name,size,modified,isDirectory}]}"
@@ -368,18 +441,34 @@ public enum ControlCommandSchema {
             cli: "adbble files stat <path>",
             summary: "Stat one phone path (size, modified, staged .part bytes; read-only)",
             mutating: false,
+            requiresBle: true,
             params: [
                 ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone path relative to /sdcard")
             ],
             result: "{path, name, isDirectory, size, modified, partSize}"
         ),
         ControlCommandDescriptor(
+            method: "files.download",
+            cli: "adbble files download <phone-path> [dest]",
+            summary: "Download one phone file to the Mac, waiting for completion (existing PhoneFs stream; parent dirs created)",
+            mutating: true,
+            requiresBle: true,
+            params: [
+                ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone file path relative to /sdcard (directories rejected)"),
+                ControlCommandParam(name: "dest", type: "string", required: false, summary: "Local file path, or existing directory (default ~/Downloads/<name>)"),
+                ControlCommandParam(name: "overwrite", type: "bool", required: false, summary: "Overwrite an existing dest (--force); default false -> file_exists")
+            ],
+            result: "{path, name, size, bytesWritten, localPath}",
+            since: "0.0.58"
+        ),
+        ControlCommandDescriptor(
             method: "caffeinate.on",
             cli: "adbble caffeinate [--ttl N]",
             summary: "Keep Mac display awake while BLE is connected",
             mutating: true,
+            requiresBle: true,
             params: [
-                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped)")
+                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped)", defaultValue: .int(600), minValue: 1, maxValue: 1800)
             ],
             result: "{active:true, expiresAt, ttlSeconds, clamped}"
         ),
@@ -404,6 +493,16 @@ public enum ControlCommandSchema {
 
     public static func descriptor(for method: String) -> ControlCommandDescriptor? {
         all.first { $0.method == method }
+    }
+
+    /// Descriptors as a JSON array value — the one encode/decode round-trip
+    /// shared by the server `schema` method and the CLI schema/help emitters.
+    public static func jsonArray(_ commands: [ControlCommandDescriptor]) -> JSONValue {
+        guard let data = try? JSONEncoder().encode(commands),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            return .array([])
+        }
+        return value
     }
 }
 
@@ -459,11 +558,20 @@ public enum ControlSocket {
         }
     }
 
-    /// Reads until newline (not included), EOF, or `maxBytes`.
-    public static func readLine(fd: Int32, maxBytes: Int) -> Data {
+    /// Reads until newline (not included), EOF, `maxBytes`, or the deadline
+    /// passes. The deadline keeps a wedged peer from hanging the caller
+    /// forever (CLI default 600s covers the longest server op; the server
+    /// passes its 5s request-read budget; doctor passes 5s).
+    public static func readLine(fd: Int32, maxBytes: Int, timeoutSeconds: Int = 600) -> Data {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
+        let deadline = ProcessInfo.processInfo.systemUptime + Double(max(0, timeoutSeconds))
         while buffer.count < maxBytes {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { break }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let waitMs = Int32(min(remaining * 1000, Double(Int32.max)))
+            if poll(&pfd, 1, waitMs) <= 0 { break }
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n <= 0 { break }
             buffer.append(chunk, count: n)

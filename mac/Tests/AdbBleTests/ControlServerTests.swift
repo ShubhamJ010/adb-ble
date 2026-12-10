@@ -214,4 +214,101 @@ final class ControlServerTests: XCTestCase {
         XCTAssertTrue(offResp.ok)
         XCTAssertEqual(offResp.result?["active"]?.boolValue, false)
     }
+
+    @MainActor
+    func testHintsDoctorDownloadAndIdempotencyBinding() async {
+        let suiteName = "ControlServerTests-Hardening2-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(defaults: defaults)
+        defer { model.controlServer?.stop() }
+        model.aiAgentControlEnabled = true
+
+        // Errors carry a recovery hint derived from the code.
+        let bleDown = await model.handleControlRequest(ControlRequest(method: "adb.connect"), caller: "test")
+        XCTAssertFalse(bleDown.ok)
+        XCTAssertEqual(bleDown.error?.code, "ble_disconnected")
+        XCTAssertTrue(bleDown.error?.hint?.contains("adbble status") == true)
+
+        // files.download is a mutating, BLE-gated verb with a required path.
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.mutating, true)
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.name, "path")
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.required, true)
+        let downloadResp = await model.handleControlRequest(
+            ControlRequest(method: "files.download", params: ["path": .string("/Download/x.jpg")]), caller: "test")
+        XCTAssertFalse(downloadResp.ok)
+        XCTAssertEqual(downloadResp.error?.code, "ble_disconnected")
+        XCTAssertEqual(downloadResp.error?.exitCode, 3)
+
+        // Schema constraints are machine-readable now.
+        let maxResults = ControlCommandSchema.descriptor(for: "files.find")?.params.first { $0.name == "maxResults" }
+        XCTAssertEqual(maxResults?.maxValue, 1000)
+        XCTAssertEqual(maxResults?.defaultValue, .int(50))
+        let tail = ControlCommandSchema.descriptor(for: "logs")?.params.first
+        XCTAssertEqual(tail?.maxValue, 200)
+
+        // doctor: read-tier probe returning the status payload (CLI owns
+        // readiness from its socket-file checks + this answer).
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "doctor")?.mutating, false)
+        let doctorResp = await model.handleControlRequest(ControlRequest(method: "doctor"), caller: "test")
+        XCTAssertTrue(doctorResp.ok)
+        XCTAssertEqual(doctorResp.result?["bleConnected"]?.boolValue, false) // BLE is down in this test
+
+        // logs: wrong-typed tail is an error, never a silent default.
+        let badTail = await model.handleControlRequest(
+            ControlRequest(method: "logs", params: ["tail": .string("x")]), caller: "test")
+        XCTAssertFalse(badTail.ok)
+        XCTAssertEqual(badTail.error?.code, "invalid_params")
+
+        // Status omits the transfer snapshot until a transfer exists.
+        let statusResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        XCTAssertTrue(statusResp.ok)
+        XCTAssertNil(statusResp.result?["transfer"])
+
+        // Idempotency: same key + same params replays; same key + changed
+        // params conflicts instead of silently replaying.
+        model.isGattConnected = true
+        model.screenLockedProvider = { false }
+        let first = await model.handleControlRequest(
+            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
+        XCTAssertTrue(first.ok)
+        model.stopCaffeinate(reason: "test")
+        let replay = await model.handleControlRequest(
+            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
+        XCTAssertTrue(replay.ok)
+        XCTAssertFalse(model.isCaffeinateActive)
+        let conflict = await model.handleControlRequest(
+            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(300)], idempotencyKey: "bind-k"), caller: "test")
+        XCTAssertFalse(conflict.ok)
+        XCTAssertEqual(conflict.error?.code, "idempotency_conflict")
+        XCTAssertEqual(conflict.error?.retryable, false)
+        XCTAssertFalse(model.isCaffeinateActive)
+
+        // Dry-run never replays a real execution under the same key: it
+        // validates and reports dryRun instead of the stored response.
+        let dryAfterReal = await model.handleControlRequest(
+            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], dryRun: true, idempotencyKey: "bind-k"), caller: "test")
+        XCTAssertTrue(dryAfterReal.ok)
+        XCTAssertEqual(dryAfterReal.result?["dryRun"]?.boolValue, true)
+
+        // Status snapshot reflects a live transfer; share.send refuses
+        // honestly while one is active instead of claiming `started`.
+        model.transfer = TransferState(
+            direction: .outgoing, displayName: "probe.txt", isFolder: false,
+            itemCount: 1, totalBytes: 100, completedBytes: 40, phase: .progress
+        )
+        let statusWithTransfer = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        let snapshot = statusWithTransfer.result?["transfer"]?.objectValue
+        XCTAssertEqual(snapshot?["phase"]?.stringValue, "progress")
+        XCTAssertEqual(snapshot?["completedBytes"]?.intValue, 40)
+        let probeURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("adbble-busy-probe.txt")
+        try? "x".write(to: probeURL, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: probeURL) }
+        let busyResp = await model.handleControlRequest(
+            ControlRequest(method: "share.send", params: ["paths": .array([.string(probeURL.path)])]), caller: "test")
+        XCTAssertFalse(busyResp.ok)
+        XCTAssertEqual(busyResp.error?.code, "transfer_busy")
+        XCTAssertEqual(busyResp.error?.retryable, true)
+    }
 }

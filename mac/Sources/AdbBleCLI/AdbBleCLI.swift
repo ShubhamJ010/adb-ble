@@ -12,13 +12,26 @@ struct ParsedCLI {
     let format: OutputFormat
     let dryRun: Bool
     let yes: Bool
+    let wait: Bool
+    let force: Bool
     let idempotencyKey: String?
+    /// First invalid `--format` value, if any (validated in `main`).
+    let invalidFormat: String?
 }
 
 @main
 struct AdbBleCLI {
     static func main() {
         let parsed = parseGlobalFlags(Array(CommandLine.arguments.dropFirst()))
+
+        if let bad = parsed.invalidFormat {
+            failLocal(code: "invalid_params", message: "Unknown --format '\(bad)' (use json or text)", format: .json, exitCode: 1)
+        }
+
+        if let first = parsed.args.first, first == "--version" || first == "-V" || first == "version" {
+            emitVersion(format: parsed.format)
+            exit(0)
+        }
 
         guard let first = parsed.args.first else {
             printTopLevelHelp(format: parsed.format)
@@ -35,11 +48,21 @@ struct AdbBleCLI {
         }
 
         switch first {
+        case "doctor":
+            if wantsHelp(parsed.args) {
+                printSubcommandHelp("doctor", format: parsed.format)
+                exit(0)
+            }
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble doctor", format: parsed.format)
+            runDoctor(parsed: parsed)
+
         case "schema":
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble schema [method]", format: parsed.format)
             emitSchema(format: parsed.format, method: parsed.args.dropFirst().first)
             exit(0)
 
         case "prompt":
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble prompt", format: parsed.format)
             emitPrompt(format: parsed.format)
             exit(0)
 
@@ -48,6 +71,7 @@ struct AdbBleCLI {
                 printSubcommandHelp("status", format: parsed.format)
                 exit(0)
             }
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble status", format: parsed.format)
             runRequest(ControlRequest(method: "status"), parsed: parsed)
 
         case "adb":
@@ -56,12 +80,20 @@ struct AdbBleCLI {
                 printSubcommandHelp("adb", format: parsed.format)
                 exit(0)
             }
+            if wantsHelp(parsed.args), let sub {
+                let topic = ["fetch-port": "adb.fetch_port", "connect": "adb.connect", "disconnect": "adb.disconnect"][sub] ?? "adb"
+                printSubcommandHelp(topic, format: parsed.format)
+                exit(0)
+            }
             switch sub {
             case "fetch-port":
+                rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble adb fetch-port", format: parsed.format)
                 runRequest(ControlRequest(method: "adb.fetch_port"), parsed: parsed)
             case "connect":
+                rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble adb connect", format: parsed.format)
                 runRequest(ControlRequest(method: "adb.connect"), parsed: parsed)
             case "disconnect":
+                rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble adb disconnect", format: parsed.format)
                 runRequest(ControlRequest(method: "adb.disconnect"), parsed: parsed)
             default:
                 failLocal(code: "unknown_command", message: "Unknown adb subcommand '\(sub!)'", format: parsed.format, exitCode: 1)
@@ -72,6 +104,7 @@ struct AdbBleCLI {
                 printSubcommandHelp("mount", format: parsed.format)
                 exit(0)
             }
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble mount", format: parsed.format)
             runRequest(ControlRequest(method: "mount"), parsed: parsed)
 
         case "unmount":
@@ -79,12 +112,18 @@ struct AdbBleCLI {
                 printSubcommandHelp("unmount", format: parsed.format)
                 exit(0)
             }
+            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble unmount", format: parsed.format)
             runRequest(ControlRequest(method: "unmount"), parsed: parsed)
 
         case "share":
             let sub = parsed.args.dropFirst().first
             if sub == nil || sub == "--help" || sub == "-h" {
                 printSubcommandHelp("share", format: parsed.format)
+                exit(0)
+            }
+            if wantsHelp(parsed.args), let sub {
+                let topic = ["send": "share.send", "download": "share.download"][sub] ?? "share"
+                printSubcommandHelp(topic, format: parsed.format)
                 exit(0)
             }
             switch sub {
@@ -99,6 +138,7 @@ struct AdbBleCLI {
                     parsed: parsed
                 )
             case "download":
+                rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble share download [--wait]", format: parsed.format)
                 runRequest(ControlRequest(method: "share.download"), parsed: parsed)
             default:
                 failLocal(code: "unknown_command", message: "Unknown share subcommand '\(sub!)'", format: parsed.format, exitCode: 1)
@@ -111,8 +151,16 @@ struct AdbBleCLI {
             }
             var tail = 40
             let rest = Array(parsed.args.dropFirst())
-            if let idx = rest.firstIndex(of: "--tail"), idx + 1 < rest.count, let n = Int(rest[idx + 1]) {
+            var idx = 0
+            while idx < rest.count {
+                guard rest[idx] == "--tail" else {
+                    failLocal(code: "invalid_params", message: "Unexpected argument '\(rest[idx])'. Usage: adbble logs [--tail N]", format: parsed.format, exitCode: 1)
+                }
+                guard idx + 1 < rest.count, let n = Int(rest[idx + 1]), n >= 1 else {
+                    failLocal(code: "invalid_params", message: "--tail requires a positive integer value", format: parsed.format, exitCode: 1)
+                }
                 tail = n
+                idx += 2
             }
             runRequest(ControlRequest(method: "logs", params: ["tail": .int(tail)]), parsed: parsed)
 
@@ -126,11 +174,15 @@ struct AdbBleCLI {
             case "list":
                 let rest = Array(parsed.args.dropFirst(2))
                 if wantsHelp(rest) {
-                    printSubcommandHelp("files", format: parsed.format)
+                    printSubcommandHelp("files.list", format: parsed.format)
                     exit(0)
                 }
-                guard let path = rest.first(where: { !$0.hasPrefix("--") }) else {
+                let positional = filesPositionals(rest, allowedFlags: ["--refresh"], usage: "adbble files list <path> [--refresh]", format: parsed.format)
+                guard let path = positional.first else {
                     failLocal(code: "missing_path", message: "Usage: adbble files list <path>", format: parsed.format, exitCode: 1)
+                }
+                guard positional.count == 1 else {
+                    failLocal(code: "invalid_params", message: "Unexpected extra argument '\(positional[1])'. Usage: adbble files list <path> [--refresh]", format: parsed.format, exitCode: 1)
                 }
                 var params: [String: JSONValue] = ["path": .string(path)]
                 if rest.contains("--refresh") { params["refresh"] = .bool(true) }
@@ -138,13 +190,36 @@ struct AdbBleCLI {
             case "stat":
                 let rest = Array(parsed.args.dropFirst(2))
                 if wantsHelp(rest) {
-                    printSubcommandHelp("files", format: parsed.format)
+                    printSubcommandHelp("files.stat", format: parsed.format)
                     exit(0)
                 }
-                guard let path = rest.first(where: { !$0.hasPrefix("--") }) else {
+                let positional = filesPositionals(rest, allowedFlags: [], usage: "adbble files stat <path>", format: parsed.format)
+                guard let path = positional.first else {
                     failLocal(code: "missing_path", message: "Usage: adbble files stat <path>", format: parsed.format, exitCode: 1)
                 }
+                guard positional.count == 1 else {
+                    failLocal(code: "invalid_params", message: "Unexpected extra argument '\(positional[1])'. Usage: adbble files stat <path>", format: parsed.format, exitCode: 1)
+                }
                 runRequest(ControlRequest(method: "files.stat", params: ["path": .string(path)]), parsed: parsed)
+            case "download":
+                let rest = Array(parsed.args.dropFirst(2))
+                if wantsHelp(rest) {
+                    printSubcommandHelp("files.download", format: parsed.format)
+                    exit(0)
+                }
+                let positional = filesPositionals(rest, allowedFlags: [], usage: "adbble files download <phone-path> [dest] [--force]", format: parsed.format)
+                guard let path = positional.first else {
+                    failLocal(code: "missing_path", message: "Usage: adbble files download <phone-path> [dest] [--force]", format: parsed.format, exitCode: 1)
+                }
+                guard positional.count <= 2 else {
+                    failLocal(code: "invalid_params", message: "Unexpected extra argument '\(positional[2])'. Usage: adbble files download <phone-path> [dest] [--force]", format: parsed.format, exitCode: 1)
+                }
+                var params: [String: JSONValue] = ["path": .string(path)]
+                if positional.count == 2 {
+                    params["dest"] = .string((positional[1] as NSString).expandingTildeInPath)
+                }
+                if parsed.force { params["overwrite"] = .bool(true) }
+                runRequest(ControlRequest(method: "files.download", params: params), parsed: parsed)
             case "find":
                 runFilesFind(Array(parsed.args.dropFirst(2)), parsed: parsed)
             default:
@@ -162,8 +237,8 @@ struct AdbBleCLI {
             }
             var params: [String: JSONValue] = [:]
             if let idx = rest.firstIndex(of: "--ttl") {
-                guard idx + 1 < rest.count, let ttl = Int(rest[idx + 1]), ttl > 0 else {
-                    failLocal(code: "invalid_params", message: "--ttl requires a positive integer (seconds, max 1800)", format: parsed.format, exitCode: 1)
+                guard idx == 0, rest.count == 2, let ttl = Int(rest[1]), ttl > 0 else {
+                    failLocal(code: "invalid_params", message: "--ttl requires a positive integer (seconds, max 1800) and no other arguments", format: parsed.format, exitCode: 1)
                 }
                 params["ttl"] = .int(ttl)
             } else if let extra = rest.first {
@@ -180,12 +255,31 @@ struct AdbBleCLI {
         args.contains("--help") || args.contains("-h")
     }
 
+    /// No-arg commands reject stray positionals instead of ignoring them.
+    private static func rejectUnexpectedArgs(_ extra: [String], usage: String, format: OutputFormat) {
+        guard let first = extra.first else { return }
+        failLocal(code: "invalid_params", message: "Unexpected argument '\(first)'. Usage: \(usage)", format: format, exitCode: 1)
+    }
+
+    /// files.* positional extraction: unknown --flags are errors, not drops.
+    private static func filesPositionals(
+        _ rest: [String], allowedFlags: Set<String>, usage: String, format: OutputFormat
+    ) -> [String] {
+        for token in rest where token.hasPrefix("--") && !allowedFlags.contains(token) {
+            failLocal(code: "invalid_params", message: "Unknown flag '\(token)'. Usage: \(usage)", format: format, exitCode: 1)
+        }
+        return rest.filter { !$0.hasPrefix("--") }
+    }
+
     // MARK: - Flag Parsing
 
     private static func parseGlobalFlags(_ raw: [String]) -> ParsedCLI {
         var format: OutputFormat = isatty(STDOUT_FILENO) == 0 ? .json : .text
         var dryRun = false
         var yes = false
+        var wait = false
+        var force = false
+        var invalidFormat: String?
         var idempotencyKey: String?
         var remaining: [String] = []
         var i = 0
@@ -194,12 +288,31 @@ struct AdbBleCLI {
             if arg == "--json" {
                 format = .json
             } else if arg == "--format", i + 1 < raw.count {
-                format = raw[i + 1] == "text" ? .text : .json
+                if raw[i + 1] == "text" {
+                    format = .text
+                } else if raw[i + 1] == "json" {
+                    format = .json
+                } else if invalidFormat == nil {
+                    invalidFormat = raw[i + 1]
+                }
                 i += 1
+            } else if arg.hasPrefix("--format=") {
+                let value = String(arg.dropFirst("--format=".count))
+                if value == "text" {
+                    format = .text
+                } else if value == "json" {
+                    format = .json
+                } else if invalidFormat == nil {
+                    invalidFormat = value
+                }
             } else if arg == "--dry-run" {
                 dryRun = true
             } else if arg == "--yes" || arg == "--confirm" {
                 yes = true
+            } else if arg == "--wait" {
+                wait = true
+            } else if arg == "--force" {
+                force = true
             } else if arg == "--idempotency-key", i + 1 < raw.count {
                 idempotencyKey = raw[i + 1]
                 i += 1
@@ -210,7 +323,10 @@ struct AdbBleCLI {
             }
             i += 1
         }
-        return ParsedCLI(args: remaining, format: format, dryRun: dryRun, yes: yes, idempotencyKey: idempotencyKey)
+        return ParsedCLI(
+            args: remaining, format: format, dryRun: dryRun, yes: yes,
+            wait: wait, force: force, idempotencyKey: idempotencyKey, invalidFormat: invalidFormat
+        )
     }
 
     // MARK: - Socket Transport
@@ -229,43 +345,23 @@ struct AdbBleCLI {
             )
         }
 
+        // `--wait` is server-side for share.*: the handler captures the
+        // transfer identity at start (so a stale pill state can never latch
+        // the wait) and returns its terminal phase. The read
+        // deadline must outlast the server's 1800s settle cap.
+        let waits = parsed.wait && !parsed.dryRun
+            && (base.method == "share.send" || base.method == "share.download")
         let request = ControlRequest(
             id: base.id,
             method: base.method,
             params: base.params,
             dryRun: parsed.dryRun,
+            wait: waits,
             idempotencyKey: parsed.idempotencyKey,
             confirm: parsed.yes
         )
 
-        let sockPath = ControlSocketConfig.socketURL.path
-        guard FileManager.default.fileExists(atPath: sockPath) else {
-            failLocal(
-                code: "control_disabled",
-                message: "Control socket missing at \(sockPath). Launch AdbBle and enable 'Local Agent Control' in Settings -> AI Agentic.",
-                format: parsed.format,
-                exitCode: 2
-            )
-        }
-
-        let fd = ControlSocket.connect(path: sockPath)
-        guard fd >= 0 else {
-            failLocal(code: "app_unreachable", message: "Cannot connect to AdbBle control socket (errno \(errno)). Ensure AdbBle is running.", format: parsed.format, exitCode: 2)
-        }
-        defer { close(fd) }
-
-        guard var payload = try? JSONEncoder().encode(request) else {
-            failLocal(code: "encode_error", message: "Failed to encode request", format: parsed.format, exitCode: 1)
-        }
-        payload.append(0x0A)
-        guard ControlSocket.writeAll(fd: fd, data: payload) else {
-            failLocal(code: "write_error", message: "Failed to write request to socket", format: parsed.format, exitCode: 2)
-        }
-
-        let line = ControlSocket.readLine(fd: fd, maxBytes: 1024 * 1024)
-        guard let response = try? JSONDecoder().decode(ControlResponse.self, from: line) else {
-            failLocal(code: "invalid_response", message: "Malformed response from AdbBle", format: parsed.format, exitCode: 1)
-        }
+        let response = exchange(request, format: parsed.format, timeoutSeconds: waits ? 1830 : 600)
 
         if parsed.format == .json {
             printJSON(response)
@@ -280,11 +376,46 @@ struct AdbBleCLI {
         }
     }
 
+    /// One socket round-trip. Transport failures exit locally with the same
+    /// codes as before; a wedged app hits the read deadline instead of
+    /// hanging forever.
+    private static func exchange(_ request: ControlRequest, format: OutputFormat, timeoutSeconds: Int = 600) -> ControlResponse {
+        let sockPath = ControlSocketConfig.socketURL.path
+        guard FileManager.default.fileExists(atPath: sockPath) else {
+            failLocal(
+                code: "control_disabled",
+                message: "Control socket missing at \(sockPath). Launch AdbBle and enable 'Local Agent Control' in Settings -> AI Agentic.",
+                format: format,
+                exitCode: 2
+            )
+        }
+
+        let fd = ControlSocket.connect(path: sockPath)
+        guard fd >= 0 else {
+            failLocal(code: "app_unreachable", message: "Cannot connect to AdbBle control socket (errno \(errno)). Ensure AdbBle is running.", format: format, exitCode: 2)
+        }
+        defer { close(fd) }
+
+        guard var payload = try? JSONEncoder().encode(request) else {
+            failLocal(code: "encode_error", message: "Failed to encode request", format: format, exitCode: 1)
+        }
+        payload.append(0x0A)
+        guard ControlSocket.writeAll(fd: fd, data: payload) else {
+            failLocal(code: "write_error", message: "Failed to write request to socket", format: format, exitCode: 2)
+        }
+
+        let line = ControlSocket.readLine(fd: fd, maxBytes: 1024 * 1024, timeoutSeconds: timeoutSeconds)
+        guard let response = try? JSONDecoder().decode(ControlResponse.self, from: line) else {
+            failLocal(code: "invalid_response", message: "Malformed response from AdbBle (or read timed out after \(timeoutSeconds)s)", format: format, exitCode: 2)
+        }
+        return response
+    }
+
     /// `files find` flag parsing — boundary validation for the typed params;
     /// the server re-validates ranges for raw socket callers.
     private static func runFilesFind(_ args: [String], parsed: ParsedCLI) {
         if wantsHelp(args) {
-            printSubcommandHelp("files", format: parsed.format)
+            printSubcommandHelp("files.find", format: parsed.format)
             exit(0)
         }
         var params: [String: JSONValue] = [:]
@@ -327,7 +458,11 @@ struct AdbBleCLI {
                 if arg.hasPrefix("--") {
                     failLocal(code: "invalid_params", message: "Unknown flag '\(arg)'. Run 'adbble files --help'.", format: parsed.format, exitCode: 1)
                 }
-                if pattern == nil { pattern = arg }
+                if pattern == nil {
+                    pattern = arg
+                } else {
+                    failLocal(code: "invalid_params", message: "Unexpected extra argument '\(arg)'. Usage: adbble files find [pattern] [options]", format: parsed.format, exitCode: 1)
+                }
             }
             i += 1
         }
@@ -338,12 +473,10 @@ struct AdbBleCLI {
     private static func parseByteSize(_ raw: String) -> Int64? {
         var text = raw.trimmingCharacters(in: .whitespaces).uppercased()
         var multiplier: Int64 = 1
-        for (suffix, factor) in [("GB", 1024 * 1024 * 1024), ("MB", 1024 * 1024), ("KB", 1024)] {
-            if text.hasSuffix(suffix) {
-                multiplier = Int64(factor)
-                text = String(text.dropLast(suffix.count))
-                break
-            }
+        for (suffix, factor) in [("GB", 1024 * 1024 * 1024), ("MB", 1024 * 1024), ("KB", 1024)] where text.hasSuffix(suffix) {
+            multiplier = Int64(factor)
+            text = String(text.dropLast(suffix.count))
+            break
         }
         guard let n = Int64(text), n >= 0 else { return nil }
         return n * multiplier
@@ -430,6 +563,106 @@ struct AdbBleCLI {
         exit(exitCode)
     }
 
+    private static func emitVersion(format: OutputFormat) {
+        let result: [String: JSONValue] = [
+            "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+            "cliVersion": .string(ControlSocketConfig.schemaVersion)
+        ]
+        if format == .json {
+            printJSON(cliSuccess(method: "version", result: result))
+        } else {
+            print("adbble \(ControlSocketConfig.schemaVersion) (schema \(ControlSocketConfig.schemaVersion))")
+        }
+    }
+
+    /// `doctor`: socket-file checks run locally (works with the app down);
+    /// reachability/BLE/ADB come from one short-deadline `status` call when
+    /// the socket answers. Exit 0 iff ready (socket present+0600+answered).
+    private static func runDoctor(parsed: ParsedCLI) {
+        struct Check { var name: String; var ok: Bool; var detail: String }
+        var checks: [Check] = []
+        let sockURL = ControlSocketConfig.socketURL
+        let dirURL = ControlSocketConfig.directoryURL
+
+        func perms(of url: URL) -> Int? {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let number = attrs[.posixPermissions] as? NSNumber else { return nil }
+            return number.intValue
+        }
+
+        let socketExists = FileManager.default.fileExists(atPath: sockURL.path)
+        checks.append(Check(
+            name: "socketExists", ok: socketExists,
+            detail: socketExists ? sockURL.path : "missing at \(sockURL.path) — launch AdbBle"
+        ))
+        let socketPerms = perms(of: sockURL)
+        checks.append(Check(
+            name: "socketPerms0600", ok: socketPerms == 0o600,
+            detail: socketPerms.map { String(format: "%04o", $0) } ?? "unreadable"
+        ))
+        let dirPerms = perms(of: dirURL)
+        checks.append(Check(
+            name: "dirPerms0700", ok: dirPerms == 0o700,
+            detail: dirPerms.map { String(format: "%04o", $0) } ?? "unreadable"
+        ))
+
+        var statusResult: [String: JSONValue]?
+        if socketExists {
+            if let fd = Optional(ControlSocket.connect(path: sockURL.path)), fd >= 0 {
+                defer { close(fd) }
+                if var payload = try? JSONEncoder().encode(ControlRequest(method: "doctor")) {
+                    payload.append(0x0A)
+                    if ControlSocket.writeAll(fd: fd, data: payload) {
+                        let line = ControlSocket.readLine(fd: fd, maxBytes: 1024 * 1024, timeoutSeconds: 5)
+                        statusResult = (try? JSONDecoder().decode(ControlResponse.self, from: line))?.result
+                    }
+                }
+            }
+        }
+        let reachable = statusResult != nil
+        checks.append(Check(
+            name: "appReachable", ok: reachable,
+            detail: reachable ? "AdbBle answered doctor" : "no answer within 5s — app down or Local Agent Control off"
+        ))
+        let bleConnected = statusResult?["bleConnected"]?.boolValue ?? false
+        checks.append(Check(
+            name: "bleConnected", ok: bleConnected,
+            detail: reachable ? (bleConnected ? "phone BLE link up" : "phone BLE link down") : "unknown (app unreachable)"
+        ))
+        let adbConnected = statusResult?["adbConnected"]?.boolValue ?? false
+        checks.append(Check(
+            name: "adbConnected", ok: adbConnected,
+            detail: reachable ? (adbConnected ? "wireless ADB connected" : "ADB idle (use 'adbble adb connect')") : "unknown (app unreachable)"
+        ))
+
+        let ready = socketExists && socketPerms == 0o600 && dirPerms == 0o700 && reachable
+        var result: [String: JSONValue] = [
+            "ready": .bool(ready),
+            "controlEnabled": .bool(reachable),
+            "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+            "socketPath": .string(sockURL.path),
+            "bleConnected": .bool(bleConnected),
+            "adbConnected": .bool(adbConnected),
+            "storageMounted": .bool(statusResult?["storageMounted"]?.boolValue ?? false),
+            "checks": .array(checks.map {
+                .object(["name": .string($0.name), "ok": .bool($0.ok), "detail": .string($0.detail)])
+            })
+        ]
+        if let serial = statusResult?["serial"]?.stringValue {
+            result["serial"] = .string(serial)
+        }
+        let response = ControlResponse.success(
+            id: "cli", method: "doctor", result: result,
+            next: ready ? nil : ["Ask the user to launch AdbBle and enable Local Agent Control (Settings -> AI Agentic), then re-run 'adbble doctor'"]
+        )
+        if parsed.format == .json {
+            printJSON(response)
+        } else {
+            printHumanResponse(response)
+        }
+        exit(ready ? 0 : 2)
+    }
+
     private static func emitPrompt(format: OutputFormat) {
         if format == .json {
             printJSON(cliSuccess(method: "prompt", result: ["prompt": .string(ControlSocketConfig.cavemanPrompt)]))
@@ -452,22 +685,18 @@ struct AdbBleCLI {
         }
 
         if format == .json {
-            let encoder = JSONEncoder()
-            if let data = try? encoder.encode(selected),
-               let items = try? JSONDecoder().decode(JSONValue.self, from: data) {
-                var result: [String: JSONValue] = [
-                    "schemaVersion": .string(ControlSocketConfig.schemaVersion),
-                    "commands": items
-                ]
-                if method == nil {
-                    var codes: [String: JSONValue] = [:]
-                    for (code, name) in ControlSocketConfig.exitCodes {
-                        codes["\(code)"] = .string(name)
-                    }
-                    result["exitCodes"] = .object(codes)
+            var result: [String: JSONValue] = [
+                "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+                "commands": ControlCommandSchema.jsonArray(selected)
+            ]
+            if method == nil {
+                var codes: [String: JSONValue] = [:]
+                for (code, name) in ControlSocketConfig.exitCodes {
+                    codes["\(code)"] = .string(name)
                 }
-                printJSON(cliSuccess(method: "schema", result: result))
+                result["exitCodes"] = .object(codes)
             }
+            printJSON(cliSuccess(method: "schema", result: result))
             return
         }
         for cmd in selected {
@@ -483,9 +712,27 @@ struct AdbBleCLI {
         }
     }
 
+    /// Piped `--help`: command index only (method/cli/summary/tier). The
+    /// full typed schema stays one `adbble schema` call away, so agents do
+    /// not pay the whole schema on every discovery call.
+    private static func emitHelpIndex() {
+        let index = ControlCommandSchema.all.map { cmd -> JSONValue in
+            .object([
+                "method": .string(cmd.method),
+                "cli": .string(cmd.cli),
+                "summary": .string(cmd.summary),
+                "tier": .string(cmd.destructive ? "destructive" : (cmd.mutating ? "mutating" : "read"))
+            ])
+        }
+        printJSON(cliSuccess(method: "help", result: [
+            "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+            "commands": .array(index)
+        ]))
+    }
+
     private static func printTopLevelHelp(format: OutputFormat) {
         if format == .json {
-            emitSchema(format: .json)
+            emitHelpIndex()
             return
         }
         print("""
@@ -499,19 +746,23 @@ struct AdbBleCLI {
           adb             Manage wireless ADB (fetch-port, connect, disconnect)
           mount           Mount phone /sdcard in Finder (waits, returns path)
           unmount         Unmount phone storage (destructive: --yes)
-          share           Send or download files (send, download)
-          files           List, search, and stat phone storage (list, find, stat)
+          share           Send or download files (send, download; --wait to await completion)
+          files           List, search, stat, download phone storage (list, find, stat, download)
           logs            Read recent AdbBle logs (--tail N)
           caffeinate      Keep display awake while BLE connected ([--ttl N] | off)
+          doctor          Check socket/app/BLE/ADB readiness (works with the app down)
+          version         Print CLI + schema version
           schema          Print machine-readable command schema (schema <method> for one)
           prompt          Print terse setup/usage prompt for AI agents
 
         GLOBAL FLAGS:
           --json                  Force JSON output (auto-enabled when stdout is not a TTY)
-          --format text           Force human-readable output
+          --format text|json      Force human-readable or JSON output
           --dry-run               Validate on the server without executing (mutating commands)
           --yes                   Confirm destructive commands (adb disconnect, unmount)
-          --idempotency-key KEY   Replay-safe retries: same key returns the first result
+          --wait                  share send/download: poll status until the transfer settles
+          --force                 files download: overwrite an existing dest
+          --idempotency-key KEY   Replay-safe retries: same key+params returns the first result
           --help                  Show help
 
         EXIT CODES:
@@ -521,13 +772,22 @@ struct AdbBleCLI {
     }
 
     private static func printSubcommandHelp(_ group: String, format: OutputFormat) {
+        if group == "version" {
+            emitVersion(format: format)
+            return
+        }
         if format == .json {
             if group == "prompt" {
                 emitPrompt(format: .json)
                 return
             }
             let filtered: [ControlCommandDescriptor]
+            if group.contains(".") {
+                filtered = ControlCommandSchema.all.filter { $0.method == group }
+            } else {
             switch group {
+            case "doctor":
+                filtered = ControlCommandSchema.all.filter { $0.method == "doctor" }
             case "adb":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("adb.") }
             case "share":
@@ -541,20 +801,45 @@ struct AdbBleCLI {
             default:
                 filtered = []
             }
+            }
             guard !filtered.isEmpty else {
                 failLocal(code: "unknown_command", message: "Unknown help topic '\(group)'. Run 'adbble --help'.", format: format, exitCode: 1)
             }
-            let encoder = JSONEncoder()
-            if let data = try? encoder.encode(filtered),
-               let items = try? JSONDecoder().decode(JSONValue.self, from: data) {
-                printJSON(cliSuccess(method: "schema", result: [
-                    "schemaVersion": .string(ControlSocketConfig.schemaVersion),
-                    "commands": items
-                ]))
-            }
+            printJSON(cliSuccess(method: "schema", result: [
+                "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+                "commands": ControlCommandSchema.jsonArray(filtered)
+            ]))
             return
         }
         switch group {
+        case "doctor":
+            print("""
+            USAGE:
+              adbble doctor   Check socket file/perms locally, then app reachability, BLE, and ADB (exit 0 iff ready)
+            """)
+        case "adb.fetch_port":
+            print("USAGE:\n  adbble adb fetch-port   Wake wireless ADB via BLE and return {ip, port, serial}")
+        case "adb.connect":
+            print("USAGE:\n  adbble adb connect      Fetch port if needed and run adb connect (idempotent); result.next shows the adb -s command")
+        case "adb.disconnect":
+            print("USAGE:\n  adbble adb disconnect [--yes]   Disconnect ADB, stop daemon, disable phone wireless ADB (destructive)")
+        case "share.send":
+            print("USAGE:\n  adbble share send <path...> [--wait]   Send files/folders to /sdcard/Download; --wait waits server-side until the transfer settles")
+        case "share.download":
+            print("USAGE:\n  adbble share download [--wait]   Download all waiting phone shares to ~/Downloads; --wait waits server-side until settled")
+        case "files.list":
+            print("USAGE:\n  adbble files list <path> [--refresh]   List one phone directory (read-only, 5-min cache)")
+        case "files.find":
+            print("""
+            USAGE:
+              adbble files find [pattern] [options]     Metadata search (listings only, no file bytes)
+                --root P --ext jpg,pdf --type file|dir|any --min-size N[KB|MB|GB]
+                --modified-after ISO --depth N --max-results N --timeout SECS --refresh
+            """)
+        case "files.stat":
+            print("USAGE:\n  adbble files stat <path>   Stat one phone path (size, modified, staged .part bytes)")
+        case "files.download":
+            print("USAGE:\n  adbble files download <phone-path> [dest] [--force]   Download one phone file (default ~/Downloads/<name>; --force overwrites)")
         case "adb":
             print("""
             USAGE:
@@ -565,8 +850,8 @@ struct AdbBleCLI {
         case "share":
             print("""
             USAGE:
-              adbble share send <path...>   Send files or folders to /sdcard/Download (async)
-              adbble share download         Download all waiting phone shares to ~/Downloads (async)
+              adbble share send <path...>   Send files or folders to /sdcard/Download (async; --wait to await)
+              adbble share download         Download all waiting phone shares to ~/Downloads (async; --wait to await)
             """)
         case "caffeinate":
             print("""
@@ -578,6 +863,7 @@ struct AdbBleCLI {
             print("""
             USAGE:
               adbble files list <path> [--refresh]      List one phone directory
+              adbble files download <path> [dest]       Download one phone file to the Mac (--force overwrites)
               adbble files stat <path>                  Stat one phone path
               adbble files find [pattern] [options]     Metadata search (listings only, no file bytes)
                 --root P --ext jpg,pdf --type file|dir|any --min-size N[KB|MB|GB]

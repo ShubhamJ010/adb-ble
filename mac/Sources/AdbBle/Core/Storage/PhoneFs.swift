@@ -175,6 +175,12 @@ final class PhoneFs {
         }
     }
 
+    /// Joins a directory and entry name into a phone path. The one join used
+    /// by the find walk and the CLI listing handler.
+    static func childPath(_ dir: String, _ name: String) -> String {
+        (dir == "/" || dir.isEmpty) ? "/\(name)" : "\(dir)/\(name)"
+    }
+
     /// Size and staged `.part` bytes for one path (`GET /fs/stat`).
     func stat(_ path: String) async throws -> FsStat {
         let (code, body) = try await call("GET", "/fs/stat", query: [.init(name: "path", value: path)])
@@ -286,15 +292,11 @@ final class PhoneFs {
             if let after = query.modifiedAfter, entry.modified < after { return false }
             return true
         }
-        func childPath(_ dir: String, _ name: String) -> String {
-            (dir == "/" || dir.isEmpty) ? "/\(name)" : "\(dir)/\(name)"
-        }
-
         var pending: [(path: String, depth: Int)] = []
         func absorb(_ entries: [FsEntry], dir: String, depth: Int) {
             result.scannedEntries += entries.count
             for entry in entries {
-                let path = childPath(dir, entry.name)
+                let path = Self.childPath(dir, entry.name)
                 if result.hits.count < query.maxResults, matches(entry) {
                     result.hits.append(Hit(path: path, name: entry.name,
                                            isDirectory: entry.isDirectory,
@@ -484,25 +486,74 @@ final class PhoneFs {
                 configuration: Self.session.configuration
             )
             guard response.statusCode == 200 else { throw FsError.failed(response.statusCode) }
-            try? FileManager.default.removeItem(at: destination)
-            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-                throw FsError.failed(0)
-            }
-            let handle = try FileHandle(forWritingTo: destination)
-            var total: Int64 = 0
-            do {
-                for try await chunk in stream {
-                    try handle.write(contentsOf: chunk)
-                    total += Int64(chunk.count)
-                    onProgress?(total)
+            return try await Self.writeStream(stream, to: destination, onProgress: onProgress)
+        }
+    }
+
+    /// Streams network chunks straight to a dest file via `write(2)` (never
+    /// `FileHandle.write(contentsOf:)`, which retains each slice's backing
+    /// store). A failed transfer deletes the partial dest. Shared by
+    /// `downloadShare` and `download`.
+    private static func writeStream(
+        _ stream: AsyncThrowingStream<Data, Error>,
+        to destination: URL,
+        onProgress: ((Int64) -> Void)? = nil
+    ) async throws -> Int64 {
+        try? FileManager.default.removeItem(at: destination)
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+            throw FsError.failed(0)
+        }
+        let handle = try FileHandle(forWritingTo: destination)
+        let descriptor = handle.fileDescriptor
+        var total: Int64 = 0
+        do {
+            for try await chunk in stream {
+                var failure = false
+                chunk.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var written = 0
+                    while written < raw.count {
+                        let count = Darwin.write(descriptor, base.advanced(by: written), raw.count - written)
+                        if count <= 0 { failure = true; return }
+                        written += count
+                    }
                 }
-                try handle.close()
-            } catch {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: destination)
-                throw error
+                if failure { throw FsError.failed(0) }
+                total += Int64(chunk.count)
+                onProgress?(total)
             }
-            return total
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return total
+    }
+
+    /// Streams one phone file (`GET /fs/raw` via `stream`) straight to a
+    /// local dest file for an arbitrary path (the CLI `files.download`
+    /// verb), sharing `writeStream` with `downloadShare`.
+    func download(_ path: String, to destination: URL) async throws -> Int64 {
+        let stat = try await stat(path)
+        guard !stat.isDirectory else { throw FsError.failed(400) }
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        return try await withWake {
+            if stat.size == 0 {
+                try? FileManager.default.removeItem(at: destination)
+                guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                    throw FsError.failed(0)
+                }
+                return Int64(0)
+            }
+            let (stream, response) = try await stream(path, offset: 0, length: stat.size)
+            guard response.statusCode == 200 || response.statusCode == 206 else {
+                throw FsError.failed(response.statusCode)
+            }
+            return try await Self.writeStream(stream, to: destination)
         }
     }
 

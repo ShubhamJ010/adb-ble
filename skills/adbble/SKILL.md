@@ -49,17 +49,28 @@ Never use `sudo`. Never modify `AdbBle.app` internals.
 | `adbble adb connect` | Idempotently fetch port if needed and run `adb connect` |
 | `adbble adb disconnect` | Disconnect ADB, stop daemon, disable phone wireless ADB (destructive: `--yes`) |
 | `adbble mount` / `unmount` | Mount (waits, returns `path`) or unmount phone `/sdcard` in Finder (`unmount` needs `--yes`) |
-| `adbble share send <path...>` | Send files/folders to `/sdcard/Download` |
-| `adbble share download` | Download waiting phone shares to `~/Downloads` |
+| `adbble share send <path...>` | Send files/folders to `/sdcard/Download` (`--wait` awaits completion) |
+| `adbble share download` | Download waiting phone shares to `~/Downloads` (`--wait` awaits completion) |
+| `adbble doctor` | Setup check: socket file/perms locally, then app reachability, BLE, ADB (exit 0 iff ready) |
+| `adbble --version` | CLI + schema version |
 | `adbble files list <path> [--refresh]` | List one phone directory (read-only, 5-min cache) |
 | `adbble files find [pattern] [flags]` | Metadata search: `--root`, `--ext jpg,pdf`, `--type file\|dir`, `--min-size 1MB`, `--modified-after 2026-01-01`, `--depth`, `--max-results`, `--timeout N` |
 | `adbble files stat <path>` | Stat one phone path (size, modified, staged bytes) |
+| `adbble files download <phone-path> [dest]` | Download one phone file, waiting for completion (default `~/Downloads/<name>`; `--force` overwrites) |
 | `adbble logs [--tail N]` | Read recent `AdbBle` logs (default 40, max 200) |
 | `adbble caffeinate [--ttl N]` | Keep display awake while BLE connected (default 600s, max 1800s) |
 | `adbble caffeinate off` | Release display-awake assertion |
 | `adbble schema [method]` | Print machine-readable command schema (one method, e.g. `adbble schema adb.connect`) |
 
-Use `--dry-run` on mutating commands to validate on the server (params, BLE, paths) without executing. Use `--idempotency-key KEY` on mutating calls you may retry — the same key replays the first result instead of duplicating work. Errors carry `code`/`message`/`exitCode`/`retryable`: retry only when `retryable` is true.
+Use `--dry-run` on mutating commands to validate on the server (params, BLE, paths) without executing. Use `--idempotency-key KEY` on mutating calls you may retry — the same key+params replays the first result instead of duplicating work (same key with different params is an `idempotency_conflict`). Errors carry `code`/`message`/`exitCode`/`retryable`/`hint`: retry only when `retryable` is true, and follow `hint`/`next` when present. Piped `--help` returns a lightweight command index; `adbble schema [method]` returns the full typed schema.
+
+One-shot chain (ADB initially disconnected):
+
+```bash
+SERIAL=$(adbble adb connect | python3 -c "import sys,json; print(json.load(sys.stdin)['result']['serial'])")
+HIT=$(adbble files find pan --ext jpg,pdf)
+adbble files download "/Pictures/<name from HIT>"   # or: adb -s "$SERIAL" pull /sdcard/<path> ~/Downloads/
+```
 
 ## Finding Files On The Phone
 

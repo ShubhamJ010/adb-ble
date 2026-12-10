@@ -203,8 +203,9 @@ final class AppModel {
     @ObservationIgnored var shareSlotEmptied = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
-    /// Idempotency replay store: `method␟key` -> last terminal response.
-    @ObservationIgnored var controlIdempotencyCache: [String: ControlResponse] = [:]
+    /// Idempotency replay store: `method␟key` -> last terminal response,
+    /// bound to a hash of its params (same key + diff params = conflict).
+    @ObservationIgnored var controlIdempotencyCache: [String: ControlIdempotencyEntry] = [:]
     @ObservationIgnored var caffeinateAssertionID: UInt32 = 0
     @ObservationIgnored var caffeinateTimerWork: DispatchWorkItem?
     @ObservationIgnored var screenLockedProvider: () -> Bool = AppModel.defaultScreenLockedCheck

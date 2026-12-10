@@ -177,7 +177,7 @@ final class ControlServer: @unchecked Sendable {
             var noSigPipe: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
-            let lineData = ControlSocket.readLine(fd: clientFD, maxBytes: ControlSocketConfig.maxPayloadBytes)
+            let lineData = ControlSocket.readLine(fd: clientFD, maxBytes: ControlSocketConfig.maxPayloadBytes, timeoutSeconds: 5)
             let request: ControlRequest
             do {
                 request = try JSONDecoder().decode(ControlRequest.self, from: lineData)
