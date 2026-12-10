@@ -134,6 +134,9 @@ final class BleHandshake: NSObject {
     /// write so a Android set up by this Mac ignores other machines.
     var pairToken: Data?
     private var lastPairRetryAt: Date?
+    /// True between issuing a pair-token write and its ATT callback. On
+    /// success, subscriptions are re-asserted (see reassertSubscriptionsAfterPair).
+    private var pairWriteInFlight = false
     private var liveSyncTimer: Timer?
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
@@ -296,6 +299,7 @@ final class BleHandshake: NSObject {
     }
 
     private func clearDiscoveredCharacteristics() {
+        pairWriteInFlight = false
         charLatest = nil
         charHistory = nil
         charWrite = nil
@@ -711,7 +715,51 @@ final class BleHandshake: NSObject {
         else { return }
         var payload = Data([BleProtocol.adbOpPair])
         payload.append(token)
+        pairWriteInFlight = true
         peripheral.writeValue(payload, for: char, type: .withResponse)
+    }
+
+    /// ATT insufficient-authentication check that does not depend on Swift
+    /// error-enum bridging of the NSError CoreBluetooth delivers.
+    static func isInsufficientAuthError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == CBATTErrorDomain
+            && ns.code == CBATTError.insufficientAuthentication.rawValue
+    }
+
+    /// Throttled pair-token re-send for auth-rejection recovery paths.
+    private func retryPairToken() {
+        let now = Date()
+        if lastPairRetryAt.map({ now.timeIntervalSince($0) >= 2 }) ?? true {
+            lastPairRetryAt = now
+            writePairToken()
+        }
+    }
+
+    /// After a successful pair-token write the Android accepts CCCD
+    /// subscribes, so re-assert every subscription discovery made. A
+    /// subscribe issued before the proof landed was rejected phone-side
+    /// and CoreBluetooth never retries it; without this, CB04 replies
+    /// (storage endpoint, ADB snapshot, share manifest) are sent to an
+    /// empty subscriber set on the Android and vanish, hanging every
+    /// control op until its timeout while pre-auth keepalive pings keep
+    /// the link looking alive.
+    private func reassertSubscriptionsAfterPair(_ peripheral: CBPeripheral) {
+        if let char = charControl {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charLatest, isLiveSyncing || isClipboardNotifySubscribed {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charImage {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charTelemetry {
+            peripheral.setNotifyValue(true, for: char)
+        }
+        if let char = charNotif, isNotifForwardSubscribed {
+            peripheral.setNotifyValue(true, for: char)
+        }
     }
 
     func refreshAdbState() {
@@ -1542,14 +1590,11 @@ extension BleHandshake: CBPeripheralDelegate {
         }
         if characteristic.uuid == BleProtocol.charAdbControl {
             if let error {
+                pairWriteInFlight = false
                 PersistentLogStore.shared.log("control write error: \(error.localizedDescription)")
                 noteKeepaliveFailure()
-                if (error as? CBATTError)?.code == .insufficientAuthentication {
-                    let now = Date()
-                    if lastPairRetryAt.map({ now.timeIntervalSince($0) >= 2 }) ?? true {
-                        lastPairRetryAt = now
-                        writePairToken()
-                    }
+                if Self.isInsufficientAuthError(error) {
+                    retryPairToken()
                 }
                 let fsOps = pendingFsQueue
                 pendingFsQueue.removeAll()
@@ -1563,6 +1608,9 @@ extension BleHandshake: CBPeripheralDelegate {
                     $0.workItem.cancel()
                     $0.completion(.failure(error))
                 }
+            } else if pairWriteInFlight {
+                pairWriteInFlight = false
+                reassertSubscriptionsAfterPair(peripheral)
             }
             return
         }
@@ -1585,8 +1633,22 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            // A subscribe that lands before the pair proof is rejected
+            // phone-side and the device never joins the notify set, so
+            // replies on this characteristic vanish silently. Re-prove
+            // the token, then re-subscribe: the pair write queues ahead
+            // of the CCCD write on the ATT bearer.
+            if Self.isInsufficientAuthError(error) {
+                PersistentLogStore.shared.log("subscribe auth rejected (\(characteristic.uuid.uuidString)) · re-pairing")
+                retryPairToken()
+                peripheral.setNotifyValue(true, for: characteristic)
+            } else {
+                PersistentLogStore.shared.log("subscribe error (\(characteristic.uuid.uuidString)): \(error.localizedDescription)")
+            }
+            return
+        }
         guard characteristic.uuid == BleProtocol.charNotifForward,
-              error == nil,
               characteristic.isNotifying
         else { return }
         writeNotifCommand(opcode: 0x16)
