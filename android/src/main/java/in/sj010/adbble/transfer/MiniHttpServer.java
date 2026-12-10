@@ -124,7 +124,7 @@ public final class MiniHttpServer {
             String path = parts[1];
 
             Map<String, String> headers = new LinkedHashMap<>();
-            int contentLength = 0;
+            long contentLength = 0;
             String headerLine;
             while ((headerLine = readLine(in)) != null && !headerLine.isEmpty()) {
                 int colon = headerLine.indexOf(':');
@@ -134,7 +134,7 @@ public final class MiniHttpServer {
                 headers.put(name, value);
                 if ("Content-Length".equalsIgnoreCase(name)) {
                     try {
-                        contentLength = Integer.parseInt(value);
+                        contentLength = Long.parseLong(value);
                     } catch (NumberFormatException ignored) {
                     }
                 }

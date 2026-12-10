@@ -342,7 +342,7 @@ public final class FsServer {
                 return;
             }
             // A zero-length PUT is how Finder creates an empty file; it must succeed.
-            int expected = Math.max(0, req.contentLength);
+            long expected = Math.max(0L, req.contentLength);
             File parent = target.getParentFile();
             if (parent == null || !parent.isDirectory()) {
                 res.send(409, "Conflict", "text/plain", "Missing parent\n".getBytes(StandardCharsets.UTF_8));
@@ -370,9 +370,9 @@ public final class FsServer {
             long lastPost = 0;
             try (OutputStream out = new FileOutputStream(temp)) {
                 byte[] buf = new byte[64 * 1024];
-                int remaining = expected;
+                long remaining = expected;
                 while (remaining > 0 && !incomingCancelled) {
-                    int read = req.body.read(buf, 0, Math.min(buf.length, remaining));
+                    int read = req.body.read(buf, 0, (int) Math.min(buf.length, remaining));
                     if (read == -1) break;
                     out.write(buf, 0, read);
                     remaining -= read;
@@ -450,11 +450,12 @@ public final class FsServer {
                     return;
                 }
             }
+            boolean wasFile = file.isFile();
             if (!file.delete()) {
                 res.send(403, "Forbidden", "text/plain", "Cannot delete\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            scan(file);
+            if (wasFile) scanPath(file);
             res.send(204, "No Content", "text/plain", new byte[0]);
         } finally {
             endTransfer();
@@ -575,6 +576,12 @@ public final class FsServer {
     /** Makes a new file show up in Gallery/MediaStore right away. */
     private void scan(File file) {
         if (file == null || !file.isFile()) return;
+        scanPath(file);
+    }
+
+    /** Notifies MediaStore of an add, move, or delete at {@code file}. */
+    private void scanPath(File file) {
+        if (file == null) return;
         try {
             MediaScannerConnection.scanFile(context, new String[]{file.getAbsolutePath()}, null, null);
         } catch (Throwable t) {

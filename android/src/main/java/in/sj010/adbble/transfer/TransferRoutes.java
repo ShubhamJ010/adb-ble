@@ -39,10 +39,10 @@ public final class TransferRoutes {
         public final String path;
         public final Map<String, String> headers;
         public final InputStream body;
-        public final int contentLength;
+        public final long contentLength;
 
         public Request(String method, String path, Map<String, String> headers,
-                       InputStream body, int contentLength) {
+                       InputStream body, long contentLength) {
             this.method = method;
             this.path = path;
             this.headers = headers != null ? headers : new LinkedHashMap<>();
