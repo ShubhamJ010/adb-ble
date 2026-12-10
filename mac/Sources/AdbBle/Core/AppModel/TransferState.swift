@@ -29,6 +29,8 @@ struct TransferState: Equatable, Identifiable {
     var phase: Phase
     /// What the pill's Finder button reveals once the transfer finished.
     var savedURL: URL?
+    /// A sent `.apk` waiting for the pill's one-tap Install action.
+    var installURL: URL?
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }

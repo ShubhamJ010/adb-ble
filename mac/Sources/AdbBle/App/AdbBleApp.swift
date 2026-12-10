@@ -377,6 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onShowInFinder: { [weak self] in
                 Task { @MainActor in self?.model.revealTransferInFinder() }
             },
+            onInstall: { [weak self] in
+                Task { @MainActor in self?.model.installSharedAPK() }
+            },
             onDismiss: { [weak self] in
                 Task { @MainActor in self?.model.dismissTransfer() }
             }

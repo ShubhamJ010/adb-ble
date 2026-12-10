@@ -258,6 +258,9 @@ extension AppModel {
             smartLinkPhase = .connected
             if !wasConnected {
                 runPendingReconnectRetry()
+                if isAutoMountStorageEnabled, !isStorageMounted, !isStorageBusy {
+                    mountStorage()
+                }
             }
         } else if wasConnected, smartLinkPhase == .connected {
             // The link dropped: start the back-off chain here, because a failed

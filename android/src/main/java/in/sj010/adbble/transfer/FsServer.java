@@ -221,7 +221,11 @@ public final class FsServer {
         if (!beginTransfer(res)) return;
         try {
             File file = resolve(req.query("path"));
-            if (file == null || !file.exists()) {
+            if (file == null) {
+                deny(res);
+                return;
+            }
+            if (!file.exists() && partSize(file) == 0) {
                 res.send(404, "Not Found", "text/plain", "Not Found\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
@@ -267,11 +271,42 @@ public final class FsServer {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    /**
+     * `f|size|mtime|name|part` where `part` is how many bytes already sit in the
+     * resumable `.<name>.part` file (0 when none), so the Mac can continue an
+     * interrupted upload from byte N instead of byte 0.
+     */
     private static String describe(File file) {
         String name = URLEncoder.encode(file.getName(), StandardCharsets.UTF_8);
-        return file.isDirectory()
-                ? "d|" + file.lastModified() + "|" + name + "\n"
-                : "f|" + file.length() + "|" + file.lastModified() + "|" + name + "\n";
+        if (file.isDirectory()) {
+            return "d|" + file.lastModified() + "|" + name + "\n";
+        }
+        return "f|" + file.length() + "|" + file.lastModified() + "|" + name
+                + "|" + partSize(file) + "\n";
+    }
+
+    /** Bytes already staged beside this file for a resume; 0 when nothing waits. */
+    static long partSize(File file) {
+        File parent = file.getParentFile();
+        if (parent == null) return 0;
+        File part = new File(parent, "." + file.getName() + ".part");
+        return part.isFile() ? part.length() : 0;
+    }
+
+    /** Start offset of a resume request, or 0 for a normal upload from byte 0. */
+    private static long resumeOffset(TransferRoutes.Request req) {
+        String range = req.headers.get("Range");
+        if (range == null || !range.startsWith("bytes=")) return 0;
+        String spec = range.substring("bytes=".length()).split(",")[0].trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return 0;
+        String from = spec.substring(0, dash).trim();
+        if (from.isEmpty()) return 0;
+        try {
+            return Math.max(0, Long.parseLong(from));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private void serveFile(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
@@ -356,19 +391,29 @@ public final class FsServer {
                 // Another file: a fresh transfer, not the retried cancelled one.
                 clearIncomingCancel();
             }
+            // A `Range: bytes=N-` PUT continues the staged `.part` file when the
+            // byte count still matches; anything else starts from zero.
+            long resumeAt = resumeOffset(req);
+            long staged = temp.isFile() ? temp.length() : 0;
+            boolean resume = resumeAt > 0 && resumeAt == staged;
+            if (!resume) resumeAt = 0;
+            long total = resumeAt + expected;
             // The Mac marks app-to-app sends, so a Finder mount copy does not
             // raise a received banner for every file.
             boolean appShare = "1".equals(req.headers.get("X-AdbBle-Share"));
             // Tiny PUTs (Finder's empty files, WebDAV probes) are not a transfer
             // worth a progress bar; shares still report their result.
-            progress = (appShare || expected >= MIN_PROGRESS_BYTES) ? transferListener : null;
+            progress = (appShare || total >= MIN_PROGRESS_BYTES) ? transferListener : null;
             if (progress != null) {
-                progress.onUploadStart(target.getName(), expected, appShare);
+                progress.onUploadStart(target.getName(), total, appShare);
+            }
+            if (resumeAt > 0) {
+                Log.i(TAG, "resuming " + targetPath + " at " + resumeAt + " bytes");
             }
             boolean complete = false;
-            long sent = 0;
+            long written = resumeAt;
             long lastPost = 0;
-            try (OutputStream out = new FileOutputStream(temp)) {
+            try (OutputStream out = new FileOutputStream(temp, resume)) {
                 byte[] buf = new byte[64 * 1024];
                 long remaining = expected;
                 while (remaining > 0 && !incomingCancelled) {
@@ -376,12 +421,12 @@ public final class FsServer {
                     if (read == -1) break;
                     out.write(buf, 0, read);
                     remaining -= read;
-                    sent += read;
-                    if (progress != null && expected >= MIN_PROGRESS_BYTES) {
+                    written += read;
+                    if (progress != null && total >= MIN_PROGRESS_BYTES) {
                         long now = SystemClock.uptimeMillis();
                         if (now - lastPost >= 250) {
                             lastPost = now;
-                            progress.onUploadProgress(sent, expected);
+                            progress.onUploadProgress(written, total);
                         }
                     }
                 }
@@ -391,13 +436,14 @@ public final class FsServer {
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();
                 cancelledPath = targetPath;
-                Log.i(TAG, "cancelled " + targetPath + " at " + sent + "/" + expected + " bytes");
+                Log.i(TAG, "cancelled " + targetPath + " at " + written + "/" + total + " bytes");
                 res.send(409, "Conflict", "text/plain", "Cancelled\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
             if (!complete) {
-                //noinspection ResultOfMethodCallIgnored
-                temp.delete();
+                // Keep the staged `.part` bytes: the Mac's retry asks for
+                // `/fs/stat`, sees `partSize`, and continues from there.
+                Log.i(TAG, "short body " + targetPath + " at " + written + "/" + total + " bytes · kept for resume");
                 res.send(400, "Bad Request", "text/plain", "Short body\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }

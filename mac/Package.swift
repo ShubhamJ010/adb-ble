@@ -11,7 +11,7 @@ let package = Package(
         .executableTarget(
             name: "AdbBle",
             path: "Sources/AdbBle",
-            linkerSettings: [.linkedFramework("NetFS")]
+            linkerSettings: [.linkedFramework("NetFS"), .linkedFramework("QuickLookUI")]
         ),
         .testTarget(
             name: "AdbBleTests",

@@ -18,6 +18,8 @@ enum TransferPillMetrics {
     static let chipTile: CGFloat = 30
     static let chipTick: CGFloat = 26
     static let chipWidth: CGFloat = horizontalPadding * 2 + chipTile + buttonGap + chipTick
+    /// A sent `.apk` adds an Install gem beside the tick.
+    static let chipInstallWidth: CGFloat = chipWidth + buttonGap + button
     /// Finder drag hovering the menu bar icon, before the drop.
     static let hintWidth: CGFloat = 240
 
@@ -29,7 +31,9 @@ enum TransferPillMetrics {
         switch transfer.phase {
         case .progress: return longWidth
         case .awaitingAcceptance: return promptWidth
-        case .succeeded: return transfer.isIncoming ? successWidth : chipWidth
+        case .succeeded:
+            if transfer.isIncoming { return successWidth }
+            return transfer.installURL == nil ? chipWidth : chipInstallWidth
         case .failed: return failureWidth
         }
     }
@@ -60,6 +64,7 @@ final class TransferPillModel {
     var onReject: () -> Void
     var onRetry: () -> Void
     var onShowInFinder: () -> Void
+    var onInstall: () -> Void
     var onDismiss: () -> Void
 
     init(
@@ -71,6 +76,7 @@ final class TransferPillModel {
         onReject: @escaping () -> Void = {},
         onRetry: @escaping () -> Void = {},
         onShowInFinder: @escaping () -> Void = {},
+        onInstall: @escaping () -> Void = {},
         onDismiss: @escaping () -> Void = {}
     ) {
         self.transfer = transfer
@@ -81,6 +87,7 @@ final class TransferPillModel {
         self.onReject = onReject
         self.onRetry = onRetry
         self.onShowInFinder = onShowInFinder
+        self.onInstall = onInstall
         self.onDismiss = onDismiss
     }
 }
@@ -313,9 +320,17 @@ struct TransferPillView: View {
                 size: TransferPillMetrics.chipTile
             )
             TransferPillCheck(size: TransferPillMetrics.chipTick)
+            if transfer.installURL != nil {
+                TransferPillGem(
+                    symbol: "arrow.down.app",
+                    tint: Color(nsColor: .systemGreen),
+                    help: "Install on Android",
+                    action: model.onInstall
+                )
+            }
         }
         .frame(maxWidth: .infinity)
-        .help(transfer.successDetail)
+        .help(transfer.installURL == nil ? transfer.successDetail : "Sent · tap to install")
     }
 
     private func hintRow(_ hint: TransferDropHint) -> some View {

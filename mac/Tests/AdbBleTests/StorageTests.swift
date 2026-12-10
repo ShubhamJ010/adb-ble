@@ -419,6 +419,58 @@ final class StorageTests: XCTestCase {
         let outcome = StorageMountDoctor.sweepStaleLoopbackMounts()
         XCTAssertTrue(outcome.cleared.contains(path), "cleared=\(outcome.cleared) stuck=\(outcome.stuck)")
     }
+
+    func testParsesPhoneStat() throws {
+        let withPart = try PhoneFs.parseStat("f|1024|1700000000000|clip.mov|512")
+        XCTAssertFalse(withPart.isDirectory)
+        XCTAssertEqual(withPart.size, 1024)
+        XCTAssertEqual(withPart.partSize, 512)
+
+        // A staged `.part` file whose final target does not exist yet still
+        // reports size=0 and its staged byte count.
+        let stagedOnly = try PhoneFs.parseStat("f|0|0|clip.mov|262144")
+        XCTAssertFalse(stagedOnly.isDirectory)
+        XCTAssertEqual(stagedOnly.size, 0)
+        XCTAssertEqual(stagedOnly.partSize, 262_144)
+
+        let legacy = try PhoneFs.parseStat("f|42|1700000000000|old.txt")
+        XCTAssertEqual(legacy.size, 42)
+        XCTAssertEqual(legacy.partSize, 0)
+
+        let dir = try PhoneFs.parseStat("d|1700000000000|DCIM")
+        XCTAssertTrue(dir.isDirectory)
+        XCTAssertEqual(dir.partSize, 0)
+
+        XCTAssertThrowsError(try PhoneFs.parseStat("garbage"))
+    }
+
+    func testResumedUploadSendsOnlyTailAndReportsTotalProgress() async throws {
+        let stub = try StubPhoneFs()
+        defer { stub.stop() }
+
+        let totalSize = 600_000
+        let resumeAt = 200_000
+        var bytes = Data(count: totalSize)
+        for i in 0..<totalSize {
+            bytes[i] = UInt8(truncatingIfNeeded: i &* 31 &+ 7)
+        }
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbble-resume-unit-\(UUID().uuidString).bin")
+        try bytes.write(to: temp)
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let fs = PhoneFs(ip: "127.0.0.1", port: Int(stub.port), token: "test-token")
+        var seenProgress: [Int64] = []
+        try await fs.write("/Download/resume.bin", fromFile: temp, share: true, resumeFrom: Int64(resumeAt)) { sent in
+            seenProgress.append(sent)
+        }
+
+        XCTAssertEqual(stub.putCount, 1)
+        XCTAssertEqual(stub.lastRangeHeader, "bytes=\(resumeAt)-")
+        XCTAssertEqual(stub.lastUploadedData, bytes.dropFirst(resumeAt))
+        XCTAssertEqual(seenProgress.first, Int64(resumeAt))
+        XCTAssertEqual(seenProgress.last, Int64(totalSize))
+    }
 }
 
 /// Minimal stand-in for the phone's `/fs/*` endpoints, one directory deep.
@@ -426,6 +478,7 @@ private final class StubPhoneFs {
     private(set) var port: UInt16 = 0
     private(set) var putCount = 0
     private(set) var lastUploadedData = Data()
+    private(set) var lastRangeHeader: String?
     private let listener: NWListener
     private let queue = DispatchQueue(label: "stub.phone.fs")
     private let largeSize: Int
@@ -477,6 +530,10 @@ private final class StubPhoneFs {
                     if method == "PUT" {
                         self.putCount += 1
                         self.lastUploadedData = Data(body.prefix(contentLen))
+                        self.lastRangeHeader = headText.components(separatedBy: "\r\n").dropFirst()
+                            .first { $0.lowercased().hasPrefix("range:") }?
+                            .split(separator: ":", maxSplits: 1).last?
+                            .trimmingCharacters(in: .whitespaces)
                     }
                     self.respond(connection, status: status, method: method, target: target)
                     return

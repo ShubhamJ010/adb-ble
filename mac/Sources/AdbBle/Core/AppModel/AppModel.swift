@@ -51,6 +51,11 @@ final class AppModel {
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
         static let hiddenTopApps = "hiddenTopApps"
+        static let autoAcceptShares = "autoAcceptShares"
+        static let autoMountStorage = "autoMountStorage"
+        static let installSharedApks = "installSharedApks"
+        static let copyReceivedImages = "copyReceivedImages"
+        static let previewReceivedPDFs = "previewReceivedPDFs"
     }
 
     // MARK: - Navigation
@@ -195,6 +200,32 @@ final class AppModel {
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
+
+    /// Automatically download files shared while the phone link is up, instead
+    /// of asking Accept/Reject in the pill first.
+    var isAutoAcceptSharesEnabled: Bool {
+        didSet { defaults.set(isAutoAcceptSharesEnabled, forKey: Keys.autoAcceptShares) }
+    }
+
+    /// Mount the phone's `/sdcard` in Finder automatically when BLE connects.
+    var isAutoMountStorageEnabled: Bool {
+        didSet { defaults.set(isAutoMountStorageEnabled, forKey: Keys.autoMountStorage) }
+    }
+
+    /// Offer a one-tap install after sending an `.apk` to the phone.
+    var isInstallSharedApksEnabled: Bool {
+        didSet { defaults.set(isInstallSharedApksEnabled, forKey: Keys.installSharedApks) }
+    }
+
+    /// Put a shared image on this Mac's clipboard when it lands.
+    var isCopyReceivedImagesEnabled: Bool {
+        didSet { defaults.set(isCopyReceivedImagesEnabled, forKey: Keys.copyReceivedImages) }
+    }
+
+    /// Open a shared PDF in Quick Look when it lands.
+    var isPreviewReceivedPDFsEnabled: Bool {
+        didSet { defaults.set(isPreviewReceivedPDFsEnabled, forKey: Keys.previewReceivedPDFs) }
+    }
 
     // MARK: - Published state: Clipboard
 
@@ -563,7 +594,12 @@ final class AppModel {
             Keys.syncClipboardImages: true,
             Keys.autoGattConnect: true,
             Keys.autoConnect: false,
-            Keys.autoUpdatePhoneApp: true
+            Keys.autoUpdatePhoneApp: true,
+            Keys.autoAcceptShares: true,
+            Keys.autoMountStorage: false,
+            Keys.installSharedApks: true,
+            Keys.copyReceivedImages: true,
+            Keys.previewReceivedPDFs: true
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
@@ -583,6 +619,11 @@ final class AppModel {
             && defaults.bool(forKey: Keys.autoSyncScreenshots)
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
         filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
+        isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
+        isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
+        isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
+        isCopyReceivedImagesEnabled = defaults.object(forKey: Keys.copyReceivedImages) as? Bool ?? true
+        isPreviewReceivedPDFsEnabled = defaults.object(forKey: Keys.previewReceivedPDFs) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 extension AppModel {
     // MARK: - Android -> Mac
@@ -50,7 +51,7 @@ extension AppModel {
                 return
             }
             appendLog("Android shares · \(manifest.items.count) waiting")
-            if manifest.isLive {
+            if manifest.isLive && isAutoAcceptSharesEnabled {
                 receiveShares(manifest.items, batch: manifest.batch)
             } else {
                 promptForShares(manifest)
@@ -217,11 +218,13 @@ extension AppModel {
                 guard self.shareRun == run else { return }
                 // The Finder button reveals the batch folder, or the single file.
                 let reveal = folder ?? self.pendingReceiveURLs.first
+                let saved = self.pendingReceiveURLs
                 self.pendingReceive = []
                 self.pendingReceiveBatch = nil
                 self.pendingReceiveFolder = nil
                 self.pendingReceiveURLs = []
                 self.completeTransfer(.succeeded, reveal: reveal)
+                self.applyReceiveIntent(saved, folder: folder)
                 let location = folder?.lastPathComponent ?? items[0].name
                 self.appendLog("saved \(location) · \(items.count) file(s) to Downloads")
             } catch {
@@ -345,6 +348,12 @@ extension AppModel {
                 self.pendingSendBatch = nil
                 // A sent file still exists here: reveal the source in Finder.
                 self.completeTransfer(.succeeded, reveal: urls.first)
+                // An `.apk` is meant to be installed on the phone, not hunted
+                // for in Files later, so the pill offers the install directly.
+                if self.isInstallSharedApksEnabled, urls.count == 1,
+                   urls[0].pathExtension.lowercased() == "apk" {
+                    self.transfer?.installURL = urls[0]
+                }
                 let seconds = max(0.001, Date().timeIntervalSince(self.shareStartedAt))
                 self.appendLog(String(
                     format: "%@ → Android · %.1f MB in %.1fs (%.1f MB/s)",
@@ -395,10 +404,75 @@ extension AppModel {
             }
             return total
         }
-        try await fs.write(destination, fromFile: url, share: true) { [weak self] sent in
+        // Resume: the phone keeps the `.part` bytes of a dropped upload and
+        // reports them in stat, so a retry sends only the tail.
+        var resumeFrom: Int64 = 0
+        let knownSize = Int64(values.fileSize ?? 0)
+        if knownSize > 0,
+           let stat = try? await fs.stat(destination),
+           stat.partSize > 0, stat.partSize < knownSize {
+            resumeFrom = stat.partSize
+            appendLog("resuming \(url.lastPathComponent) at \(resumeFrom) bytes")
+        }
+        try await fs.write(destination, fromFile: url, share: true, resumeFrom: resumeFrom) { [weak self] sent in
             self?.publishTransferProgress(base + sent, run: run)
         }
-        return Int64(values.fileSize ?? 0)
+        return knownSize
+    }
+
+    // MARK: - Receive intent
+
+    /// Intent-aware receive: a single image also goes to this Mac's clipboard
+    /// and a single PDF opens in Quick Look, so the file is usable at once.
+    /// Everything still lands in Downloads, so nothing is hidden or moved.
+    @MainActor
+    private func applyReceiveIntent(_ files: [URL], folder: URL?) {
+        guard folder == nil, files.count == 1, let file = files.first else { return }
+        let type = try? file.resourceValues(forKeys: [.contentTypeKey]).contentType
+        if isCopyReceivedImagesEnabled, type?.conforms(to: .image) == true {
+            if copyImageToPasteboard(file) {
+                appendLog("copied \(file.lastPathComponent) to the clipboard")
+            }
+        }
+        if isPreviewReceivedPDFsEnabled, type?.conforms(to: .pdf) == true {
+            QuickLookPreview.present(file)
+            appendLog("previewing \(file.lastPathComponent)")
+        }
+    }
+
+    @MainActor
+    private func copyImageToPasteboard(_ url: URL) -> Bool {
+        guard let image = NSImage(contentsOf: url) else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects([image]) else { return false }
+        ble.markLocalPasteboardChange()
+        return true
+    }
+
+    // MARK: - Install
+
+    /// The pill's Install action: one on-demand ADB session, then the phone's
+    /// app is replaced in place. Reuses the update path, not a second session.
+    @MainActor
+    func installSharedAPK() {
+        guard let url = transfer?.installURL else { return }
+        transfer?.installURL = nil
+        let name = url.lastPathComponent
+        appendLog("installing \(name) on the Android…")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.runOnDemandAdb(label: "APK install") { serial in
+                    _ = try await self.adb.installApp(atPath: url.path, serial: serial)
+                }
+                self.appendLog("installed \(name) on the Android")
+                self.completeTransfer(.succeeded, reveal: url)
+            } catch {
+                self.failTransfer("Install failed · \(error.localizedDescription)")
+                self.appendLog("APK install failed · \(error.localizedDescription)")
+            }
+        }
     }
 
     // MARK: - Pill actions
@@ -515,7 +589,8 @@ extension AppModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard let self, self.transfer?.id == state.id,
-                  self.transfer?.phase == .succeeded else { return }
+                  self.transfer?.phase == .succeeded,
+                  self.transfer?.installURL == nil else { return }
             self.transfer = nil
         }
     }

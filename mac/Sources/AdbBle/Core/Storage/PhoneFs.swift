@@ -27,6 +27,15 @@ struct FsEntry {
     let modified: Date
 }
 
+/// One path on the Android: its size, plus how many bytes already sit in its
+/// resumable `.part` file, so an interrupted upload continues from byte N.
+struct FsStat {
+    let isDirectory: Bool
+    let size: Int64
+    let partSize: Int64
+}
+
+
 enum FsError: LocalizedError {
     case needsPermission
     case unreachable(String)
@@ -122,6 +131,28 @@ final class PhoneFs {
         }
     }
 
+    /// Size and staged `.part` bytes for one path (`GET /fs/stat`).
+    func stat(_ path: String) async throws -> FsStat {
+        let (code, body) = try await call("GET", "/fs/stat", query: [.init(name: "path", value: path)])
+        guard code == 200 else { throw FsError.failed(code) }
+        guard let line = String(decoding: body, as: UTF8.self).split(separator: "\n").first else {
+            throw FsError.failed(0)
+        }
+        return try Self.parseStat(line)
+    }
+
+    /// `f|size|mtime|name|part` for a file, `d|mtime|name` for a directory.
+    static func parseStat(_ line: Substring) throws -> FsStat {
+        let parts = line.split(separator: "|", omittingEmptySubsequences: false)
+        guard let kind = parts.first?.first else { throw FsError.failed(0) }
+        if kind == "d" {
+            return FsStat(isDirectory: true, size: 0, partSize: 0)
+        }
+        guard parts.count >= 4, let size = Int64(parts[1]) else { throw FsError.failed(0) }
+        let staged = parts.count >= 5 ? Int64(parts[4]) ?? 0 : 0
+        return FsStat(isDirectory: false, size: size, partSize: max(0, staged))
+    }
+
     // MARK: - Content
 
     /// Byte window of one file, delivered in network-sized `Data` chunks rather
@@ -137,28 +168,92 @@ final class PhoneFs {
     /// Uploads from disk so a large Finder copy never sits in RAM. `share` marks
     /// an app-to-app send, so the phone banners the finished files (ADR-008)
     /// instead of every Finder copy into the mount.
+    ///
+    /// `resumeFrom` continues a dropped upload: the phone keeps its `.part`
+    /// bytes, this sends only the tail with `Range: bytes=N-`, and progress
+    /// counts from zero over the whole file.
     func write(
         _ path: String,
         fromFile file: URL,
         share: Bool = false,
+        resumeFrom offset: Int64 = 0,
         onProgress: ((Int64) -> Void)? = nil
     ) async throws {
+        let size = Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        let start = min(max(0, offset), size)
         var request = try makeRequest("PUT", "/fs/raw", query: [.init(name: "path", value: path)])
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if share {
             request.setValue("1", forHTTPHeaderField: "X-AdbBle-Share")
         }
-        let observer = onProgress.map(UploadProgressObserver.init(onProgress:))
+        if start > 0 {
+            request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
+        }
+        let observer = onProgress.map { UploadProgressObserver(base: start, onProgress: $0) }
         try await withWake {
-            onProgress?(0)
-            let (_, response) = try await Self.session.upload(
-                for: request,
-                fromFile: file,
-                delegate: observer
-            )
+            onProgress?(start)
+            var tail: URL?
+            defer {
+                if let tail { try? FileManager.default.removeItem(at: tail) }
+            }
+            let response: URLResponse
+            if start > 0, start < size {
+                // Only the tail goes over Wi-Fi. The staged copy is bounded by
+                // what is left and removed as soon as the PUT settles.
+                let slice = try Self.resumeTail(of: file, offset: start)
+                tail = slice
+                (_, response) = try await Self.session.upload(
+                    for: request,
+                    fromFile: slice,
+                    delegate: observer
+                )
+            } else if start > 0 {
+                // The phone already holds every byte; nothing left to send.
+                (_, response) = try await Self.session.upload(
+                    for: request,
+                    from: Data(),
+                    delegate: observer
+                )
+            } else {
+                (_, response) = try await Self.session.upload(
+                    for: request,
+                    fromFile: file,
+                    delegate: observer
+                )
+            }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 || code == 201 || code == 204 else { throw FsError.failed(code) }
         }
+    }
+
+    /// Copies the bytes after `offset` to a temp file so URLSession can PUT only
+    /// the remainder. `write(2)` keeps the receive buffer as the only copy.
+    private static func resumeTail(of file: URL, offset: Int64) throws -> URL {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbble-resume-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+            throw FsError.failed(0)
+        }
+        let input = try FileHandle(forReadingFrom: file)
+        let output = try FileHandle(forWritingTo: destination)
+        defer {
+            try? input.close()
+            try? output.close()
+        }
+        try input.seek(toOffset: UInt64(offset))
+        let descriptor = output.fileDescriptor
+        while let chunk = try input.read(upToCount: 256 * 1024), !chunk.isEmpty {
+            chunk.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let count = Darwin.write(descriptor, base.advanced(by: written), raw.count - written)
+                    if count <= 0 { return }
+                    written += count
+                }
+            }
+        }
+        return destination
     }
 
     /// Files the Android is holding for this Mac, from `GET /share`.
@@ -310,11 +405,14 @@ final class PhoneFs {
 }
 
 /// Reports bytes written for `PUT /fs/raw`, so the transfer pill can advance
-/// while the body streams from disk.
+/// while the body streams from disk. `base` is the byte a resumed upload starts
+/// at, so the pill counts the whole file, not just the tail.
 private final class UploadProgressObserver: NSObject, URLSessionTaskDelegate {
+    private let base: Int64
     private let onProgress: (Int64) -> Void
 
-    init(onProgress: @escaping (Int64) -> Void) {
+    init(base: Int64 = 0, onProgress: @escaping (Int64) -> Void) {
+        self.base = base
         self.onProgress = onProgress
     }
 
@@ -325,7 +423,7 @@ private final class UploadProgressObserver: NSObject, URLSessionTaskDelegate {
         totalBytesSent: Int64,
         totalBytesExpectedToSend: Int64
     ) {
-        onProgress(totalBytesSent)
+        onProgress(base + totalBytesSent)
     }
 }
 

@@ -74,6 +74,7 @@ final class TransferPillPanelController {
         onReject: @escaping () -> Void,
         onRetry: @escaping () -> Void,
         onShowInFinder: @escaping () -> Void,
+        onInstall: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
         pillModel.onCancel = onCancel
@@ -81,6 +82,7 @@ final class TransferPillPanelController {
         pillModel.onReject = onReject
         pillModel.onRetry = onRetry
         pillModel.onShowInFinder = onShowInFinder
+        pillModel.onInstall = onInstall
         pillModel.onDismiss = onDismiss
 
         // The drop landed: the hint becomes the transfer in the same capsule.
@@ -156,6 +158,7 @@ final class TransferPillPanelController {
         pillModel.onReject = {}
         pillModel.onRetry = {}
         pillModel.onShowInFinder = {}
+        pillModel.onInstall = {}
         pillModel.onDismiss = {}
         panel.orderOut(nil)
         panel.contentView = nil
