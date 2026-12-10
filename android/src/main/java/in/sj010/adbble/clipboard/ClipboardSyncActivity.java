@@ -287,17 +287,14 @@ public class ClipboardSyncActivity extends Activity {
         return isSafeContentUri(stream) ? stream : null;
     }
 
+    @SuppressWarnings("deprecation")
     private List<Uri> extractSharedUris(Intent intent) {
         List<Uri> uris = new ArrayList<>();
-        Object stream = intent.getExtras() != null
-                ? intent.getExtras().get(Intent.EXTRA_STREAM)
-                : null;
-        if (stream instanceof ArrayList<?>) {
-            for (Object item : (ArrayList<?>) stream) {
-                if (item instanceof Uri) uris.add((Uri) item);
-            }
-        } else if (stream instanceof Uri) {
-            uris.add((Uri) stream);
+        ArrayList<Uri> stream = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class)
+                : intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+        if (stream != null) {
+            uris.addAll(stream);
         }
         if (uris.isEmpty() && intent.getClipData() != null) {
             for (int i = 0; i < intent.getClipData().getItemCount(); i++) {
@@ -458,6 +455,7 @@ public class ClipboardSyncActivity extends Activity {
             String path = ShareStore.sdcardPath(this, uri);
             InputStream stream = null;
             if (path == null) {
+                if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) continue;
                 try {
                     stream = getContentResolver().openInputStream(uri);
                 } catch (Throwable t) {
