@@ -9,6 +9,7 @@ extension MenuBarView {
     var settingsTab: some View {
         AdaptiveScrollView(maxHeight: settingsMaxHeight) {
             VStack(alignment: .leading, spacing: 16) {
+                AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
                 phonesCategory
                 connectionCategory
                 transfersCategory

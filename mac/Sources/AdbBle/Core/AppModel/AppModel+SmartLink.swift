@@ -210,6 +210,7 @@ extension AppModel {
         let wasConnected = isGattConnected
         isGattConnected = connected
         if !connected {
+            stopCaffeinate(reason: "BLE disconnected")
             adbRefreshTimeoutWork?.cancel()
             adbRefreshTimeoutWork = nil
             isAdbRefreshing = false

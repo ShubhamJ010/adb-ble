@@ -16,6 +16,7 @@ expected = sys.argv[2]
 
 manifest = (root / "android/src/main/AndroidManifest.xml").read_text()
 setup = (root / "mac/Sources/AdbBle/Core/Setup/SetupConfig.swift").read_text()
+control = (root / "mac/Sources/AdbBleControl/ControlProtocol.swift").read_text()
 plist = plistlib.loads((root / "mac/Resources/Info.plist").read_bytes())
 
 def grab(pattern, text, label):
@@ -30,8 +31,9 @@ cfg_code = grab(r'bundledAppVersionCode\s*=\s*(\d+)', setup, "SetupConfig bundle
 cfg_name = grab(r'bundledAppVersionName\s*=\s*"([^"]+)"', setup, "SetupConfig bundledAppVersionName")
 mac_name = str(plist.get("CFBundleShortVersionString", ""))
 mac_code = str(plist.get("CFBundleVersion", ""))
+ctrl_name = grab(r'schemaVersion\s*=\s*"([^"]+)"', control, "ControlProtocol schemaVersion")
 
-names = {"AndroidManifest": apk_name, "SetupConfig": cfg_name, "Info.plist": mac_name}
+names = {"AndroidManifest": apk_name, "SetupConfig": cfg_name, "Info.plist": mac_name, "ControlProtocol": ctrl_name}
 codes = {"AndroidManifest": apk_code, "SetupConfig": cfg_code, "Info.plist": mac_code}
 
 if len(set(names.values())) != 1 or not apk_name:

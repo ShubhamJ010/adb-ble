@@ -84,7 +84,7 @@ Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.
 - `adbble://share?paths=<base64 JSON>` is the extension hand-off; `adbble://download-shares` accepts and downloads every waiting share (same automation style as `pull`/`push`/`mount`).
 
 ### Versioning
-Both apps: `0.0.57` build `57`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
+Both apps: `0.0.58` build `58`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
 ## Verify
 - Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.

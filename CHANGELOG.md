@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.58 (11 Dec 2026)
+
+- **AI Agentic Local CLI (ADR-009)**: Opt-in Unix-socket control (`0600`, same-UID verified) with a bundled `adbble` CLI — auto-JSON when piped, server-side `--dry-run`, `--yes` for destructive commands, `--idempotency-key` replay-safe retries, typed `schema`, and exit codes `0` ok / `1` command error / `2` disabled-unreachable / `3` BLE disconnected. Covers status, wireless ADB fetch/connect/disconnect, `/sdcard` mount (waits and returns the path), share send/download, logs, and display-awake caffeinate. Enable in Settings → AI Agentic → Local Agent Control.
+
 ## 0.0.57 (08 Dec 2026)
 
 - **Transfer Pill Redesign**: A received transfer ends as a designed result card — green tick, file/folder name, `Saved to Downloads`, and a Finder button that reveals the landed item — while a send to the phone ends as a small chip of the file/folder symbol plus a green tick. Both share a matching red-tinted failure capsule (Retry + Dismiss). The tick and cross badges stuck to the file tile are gone, alongside a wider progress bar and a directional tint on the glass.
