@@ -52,8 +52,13 @@ Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
 | `0x05` | Mac to phone | `[0x05]` | Mac has no ADB transport. Updates card and tile |
 | `0x06` | Mac to phone | `[0x06]` | Keepalive ping. Debug log and return, no thread hop, no state change |
 | `0x07` | Mac to phone | `[0x07][8-byte token]` | Pair proof. Other control opcodes ignored until it matches |
+| `0x08` | Mac to phone | `[0x08]` | Open or wake the phone file server; phone notifies `[0x08][port 2B BE][ip 4B][token UTF-8]` |
+| `0x09` | Mac to phone | `[0x09]` | Close the phone file server |
+| `0x0A` | Mac to phone | `[0x0A]` | Ask how many shared files wait; phone notifies `[0x0A][count 1B]` |
 
-CB04 notify payload:
+CB04 also carries two fixed notify shapes: `[0x08][port 2B BE][ip 4B][token UTF-8]` for the file server, and `[0x0A][count 1B]` for the share slot. The phone pushes `0x0A` on GATT connect and whenever the slot changes, so a reconnecting Mac never polls.
+
+CB04 status notify payload:
 
 ```text
 [status 1B][port 2B big-endian][ip 4B]
@@ -121,6 +126,10 @@ LAN and L2CAP share one route table (`TransferRoutes`).
 | `/clip/image` | GET | Current clipboard image |
 | `/clip/image` | POST | Image from the Mac |
 | `/app/*` | GET | App icon, notification image, contact photo, album art, link preview |
+| `/fs/*` | GET/PUT/POST/DELETE | Phone storage verbs used by the Mac WebDAV mount (ADR-007). A `PUT /fs/raw` carrying `X-AdbBle-Share: 1` is an app-to-app send: the phone shows `Receiving · N%` on the ongoing card and banners the finished files. |
+| `/share` | GET | JSON manifest of the phone's single Share Sheet batch: `batch` (human folder name), `live` (Mac was connected at send time) and `items` (ADR-008) |
+| `/share/<id>` | GET | Streams one shared file to the Mac; the phone drops it once fully sent |
+| `/share/<id>` | DELETE | Drops one staged share (pill Cancel/Reject or a cancelled download) |
 
 Auth is the per-install asset token in `X-Phone-Token`, or the `t` query parameter. `HttpAuth` compares it in constant time. The token is 16 random bytes in hex, generated on first use, sent over BLE in CB05 `0x03`.
 

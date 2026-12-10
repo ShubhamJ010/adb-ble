@@ -6,12 +6,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static var instance: AppDelegate?
 
     private var statusItem: NSStatusItem?
+    /// Transparent file-drop surface over the menu bar icon (ADR-008).
+    private var statusDropView: StatusDropView?
     private var popover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
 
     /// Floating Liquid Glass call pill, allocated only while a call is active.
     private var callPill: CallPillPanelController?
+    /// Floating share transfer pill, allocated only while a transfer is visible.
+    private var transferPill: TransferPillPanelController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -31,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
             takeCallPillSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-transfer"), idx + 1 < CommandLine.arguments.count {
+            takeTransferPillSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
@@ -146,6 +154,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         capture(window, fallback: hostingView, to: path)
     }
 
+    private static func takeTransferPillSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        let view = TransferPillShowcase()
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 520, height: 420)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .black
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        capture(window, fallback: hostingView, to: path)
+    }
+
     private static func capture(_ window: NSWindow, fallback: NSView, to path: String) {
         if let windowNumber = CGWindowID(exactly: window.windowNumber),
            let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowNumber, [.boundsIgnoreFraming, .bestResolution]) {
@@ -175,11 +208,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let button = item.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
+            let drop = StatusDropView(frame: button.bounds)
+            drop.autoresizingMask = [.width, .height]
+            drop.onOpen = { [weak self] in self?.togglePopover(nil) }
+            drop.onFiles = { [weak self] urls in
+                guard let self else { return }
+                self.model.shareToPhone(urls)
+            }
+            drop.onDragEnter = { [weak self] urls in
+                self?.showDropHint(urls)
+            }
+            drop.onDragExit = { [weak self] in
+                self?.endDropHint()
+            }
+            button.addSubview(drop)
+            statusDropView = drop
         }
         self.statusItem = item
 
         observeMenuIcon()
         observeActiveCall()
+        observeTransfer()
         setupDistributedNotifications()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
@@ -187,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Drop the GATT link so the phone stops believing the Mac is still
+        // Drop the GATT link so the Android stops believing the Mac is still
         // attached and resumes advertising for the next launch.
         model.ble.disconnectGatt()
     }
@@ -203,6 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
             self?.model.refreshClipboard()
         }
+        center.addObserver(forName: NSNotification.Name("in.sj010.adbble.mount"), object: nil, queue: .main) { [weak self] _ in
+            self?.model.toggleStorageMount()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -214,6 +266,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.pushClipboard()
             case "refresh":
                 model.refreshClipboard()
+            case "mount":
+                model.toggleStorageMount()
+            case "share":
+                model.ingestShareURL(url)
+            case "download-shares":
+                model.downloadAllShares()
             default:
                 break
             }
@@ -270,12 +328,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return await self.model.loadCallAvatar(hash: hash)
             }
         )
+        // Move any active transfer pill to top-center while the call pill owns the status item.
+        refreshTransferPill()
     }
 
     private func dismissCallPill() {
         callPill?.hide { [weak self] in
             self?.callPill = nil
         }
+        refreshTransferPill()
+    }
+
+    /// The transfer pill follows `model.transfer` through progress → result.
+    private func observeTransfer() {
+        withObservationTracking {
+            _ = model.transfer
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.observeTransfer()
+                self?.refreshTransferPill()
+            }
+        }
+    }
+
+    private func refreshTransferPill() {
+        guard let transfer = model.transfer else {
+            // A drag hovering the icon owns the capsule until it drops or leaves.
+            if transferPill?.isShowingDropHint != true {
+                dismissTransferPill()
+            }
+            return
+        }
+        transferPillPanel().show(
+            transfer: transfer,
+            centered: model.activeCall != nil,
+            onCancel: { [weak self] in
+                Task { @MainActor in self?.model.cancelTransfer() }
+            },
+            onAccept: { [weak self] in
+                Task { @MainActor in self?.model.acceptPendingShares() }
+            },
+            onReject: { [weak self] in
+                Task { @MainActor in self?.model.rejectPendingShares() }
+            },
+            onRetry: { [weak self] in
+                Task { @MainActor in self?.model.retryTransfer() }
+            },
+            onShowInFinder: { [weak self] in
+                Task { @MainActor in self?.model.revealTransferInFinder() }
+            },
+            onInstall: { [weak self] in
+                Task { @MainActor in self?.model.installSharedAPK() }
+            },
+            onDismiss: { [weak self] in
+                Task { @MainActor in self?.model.dismissTransfer() }
+            }
+        )
+    }
+
+    private func dismissTransferPill() {
+        transferPill?.hide { [weak self] in
+            self?.transferPill = nil
+        }
+    }
+
+    private func transferPillPanel() -> TransferPillPanelController {
+        if let transferPill { return transferPill }
+        let controller = TransferPillPanelController(
+            anchor: { [weak self] in
+                self?.statusItem?.button?.window?.frame
+            }
+        )
+        transferPill = controller
+        return controller
+    }
+
+    /// A Finder drag is over the status item: preview the share so the drop has
+    /// a visible destination. Letting go turns this capsule into the transfer.
+    private func showDropHint(_ urls: [URL]) {
+        guard model.transfer?.isActive != true else { return }
+        let name = urls.count == 1
+            ? (urls.first?.lastPathComponent ?? "Share")
+            : "\(urls.count) items"
+        transferPillPanel().showDropHint(
+            TransferDropHint(
+                name: name,
+                isFolder: AppModel.isFolderSend(urls),
+                itemCount: urls.count
+            ),
+            centered: model.activeCall != nil
+        )
+    }
+
+    private func endDropHint() {
+        guard transferPill?.isShowingDropHint == true else { return }
+        transferPill?.endDropHint()
+        refreshTransferPill()
     }
 
     /// Menu bar treatment:
@@ -453,6 +601,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.contentViewController = nil
         popover = nil
         refreshCallPill()
+    }
+}
+
+/// Drop target laid over the status item button: a file or folder dragged onto
+/// the menu bar icon goes to the Android. Clicks still open the popover.
+final class StatusDropView: NSView {
+    var onOpen: (() -> Void)?
+    var onFiles: (([URL]) -> Void)?
+    /// Files a drag is holding while it hovers the icon.
+    var onDragEnter: (([URL]) -> Void)?
+    var onDragExit: (() -> Void)?
+    private var isDragTarget = false {
+        didSet { needsDisplay = true }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        (superview as? NSButton)?.highlight(true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        (superview as? NSButton)?.highlight(false)
+        onOpen?()
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isDragTarget = true
+        let urls = fileURLs(from: sender)
+        if !urls.isEmpty {
+            onDragEnter?(urls)
+        }
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        leaveDragTarget()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        leaveDragTarget()
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(from: sender)
+        guard !urls.isEmpty else {
+            leaveDragTarget()
+            return false
+        }
+        // No exit here: the drop hint turns into the transfer in place.
+        isDragTarget = false
+        onFiles?(urls)
+        return true
+    }
+
+    private func fileURLs(from sender: NSDraggingInfo) -> [URL] {
+        sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+    }
+
+    private func leaveDragTarget() {
+        guard isDragTarget else { return }
+        isDragTarget = false
+        onDragExit?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isDragTarget else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.45).setFill()
+        NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+            xRadius: 4,
+            yRadius: 4
+        ).fill()
     }
 }
 

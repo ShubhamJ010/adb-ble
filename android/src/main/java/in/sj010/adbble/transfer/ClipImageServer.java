@@ -108,18 +108,19 @@ public class ClipImageServer {
 
     private void receiveImage(TransferRoutes.Request req, TransferRoutes.Response res)
             throws Exception {
-        int length = req.contentLength;
+        long rawLength = req.contentLength;
         String mime = req.headers.getOrDefault("Content-Type", "image/png");
-        if (length <= 0) {
+        if (rawLength <= 0) {
             res.send(400, "Bad Request", "text/plain",
                     "Empty payload\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
-        if (length > MAX_IMAGE_BYTES) {
+        if (rawLength > MAX_IMAGE_BYTES) {
             res.send(413, "Payload Too Large", "text/plain",
                     "Image exceeds 12 MB limit\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
+        int length = (int) rawLength;
 
         File outFile = newClipImageFile(context, "mac_clip_", mime);
         String sha256Hex = streamBoundedToFileWithSha256(req.body, outFile, length, MAX_IMAGE_BYTES);

@@ -18,17 +18,17 @@ enum BleError: LocalizedError {
         case .bluetoothUnavailable:
             return "Bluetooth is not powered on"
         case .phoneNotFound:
-            return "Phone not found — ensure Bluetooth & AdbBle service active on phone"
+            return "Android not found — ensure Bluetooth & AdbBle service active on Android"
         case .timeout(let op):
             return "Timeout during \(op)"
         case .disconnected:
-            return "Disconnected from phone GATT server"
+            return "Disconnected from Android GATT server"
         case .serviceNotFound:
-            return "Clipboard GATT service (CB00) not found on phone"
+            return "Clipboard GATT service (CB00) not found on Android"
         case .characteristicNotFound:
             return "Required clipboard characteristic not found"
         case .writeFailed(let msg):
-            return "Failed writing clipboard to phone: \(msg)"
+            return "Failed writing clipboard to Android: \(msg)"
         case .adbFailed(let msg):
             return msg
         }
@@ -36,10 +36,10 @@ enum BleError: LocalizedError {
 }
 
 /// Manages all BLE operations:
-/// 1. Scans for Phone `ADB0` beacon (central-only; phone advertises low-power TX when disconnected).
-/// 2. Connects to Phone GATT Server for Clipboard service `CB00`.
+/// 1. Scans for Android `ADB0` beacon (central-only; Android advertises low-power TX when disconnected).
+/// 2. Connects to Android GATT Server for Clipboard service `CB00`.
 /// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
-/// 4. Subscribes to live clipboard notifications from phone (`CB01` notify).
+/// 4. Subscribes to live clipboard notifications from Android (`CB01` notify).
 final class BleHandshake: NSObject {
     // MARK: - Callbacks (always dispatched on main queue)
 
@@ -52,7 +52,7 @@ final class BleHandshake: NSObject {
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
     var onClipPushed: ((String) -> Void)?
-    /// True while the owner wants Mac→phone clips held locally instead of sent.
+    /// True while the owner wants Mac→Android clips held locally instead of sent.
     var shouldHoldClipForPhone: (() -> Bool)?
     /// Hands a detected clip back to the owner so it can be held.
     var onClipHeld: ((String) -> Void)?
@@ -108,6 +108,8 @@ final class BleHandshake: NSObject {
     var syncClipboardImagesEnabled = true
     /// `CB01` is watched for alerts even when the two-way bridge is off.
     private(set) var isClipboardNotifySubscribed = false
+    /// Android's pending Share Sheet count, pushed on `CB04` 0x0A (ADR-008).
+    var onShareManifest: ((Int) -> Void)?
     /// Lazy subscription to `CB06` notification forwarding.
     private(set) var isNotifForwardSubscribed = false
     /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
@@ -122,15 +124,16 @@ final class BleHandshake: NSObject {
         let continuation: CheckedContinuation<CBL2CAPChannel?, Never>
     }
     private var pendingL2capOpens: [PendingL2capOpen] = []
-    /// Phone's active L2CAP PSM for the current GATT connection (0 when unavailable).
+    /// Android's active L2CAP PSM for the current GATT connection (0 when unavailable).
     private(set) var phoneL2capPsm: Int = 0
-    /// 1-byte CB01 payload sent by phone when clip text exceeds ATT MTU / 512B.
+    /// 1-byte CB01 payload sent by Android when clip text exceeds ATT MTU / 512B.
     private static let clipOverflowMarker = Data([0x00])
-    /// Automatically connects to phone GATT server when discovered
+    /// Automatically connects to Android GATT server when discovered
     var autoGattConnect = false
     /// Pair token written over ADB at setup. Sent on CB04 before any control
-    /// write so a phone set up by this Mac ignores other machines.
+    /// write so a Android set up by this Mac ignores other machines.
     var pairToken: Data?
+    private var lastPairRetryAt: Date?
     private var liveSyncTimer: Timer?
     private var lastMacChangeCount = NSPasteboard.general.changeCount
     private var lastKnownClipText: String = ""
@@ -148,6 +151,7 @@ final class BleHandshake: NSObject {
     private var pendingWriteQueue: [PendingOp<Void>] = []
     private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
     private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
+    private var pendingFsQueue: [PendingOp<(ip: String, port: Int, token: String)>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -225,7 +229,7 @@ final class BleHandshake: NSObject {
     }
 
     /// Arms the single probe deadline. It covers both the wait for the radios
-    /// and the search for the phone's beacon.
+    /// and the search for the Android's beacon.
     private func armProbeTimeout(with error: Error) {
         probeTimeoutWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -279,6 +283,13 @@ final class BleHandshake: NSObject {
         let imageOps = pendingImagePortQueue
         pendingImagePortQueue.removeAll()
         imageOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
+
+        let fsOps = pendingFsQueue
+        pendingFsQueue.removeAll()
+        fsOps.forEach {
             $0.workItem.cancel()
             $0.completion(.failure(error))
         }
@@ -364,14 +375,14 @@ final class BleHandshake: NSObject {
             return
         }
 
-        // 2. Broadcast probe to wake phone and trigger connectable response beacon.
+        // 2. Broadcast probe to wake Android and trigger connectable response beacon.
         // The probe, connect, and discovery phases each own a deadline (see
         // `armConnectTimeout`/`beginDiscovery`), so a late beacon can't eat the
         // budget a healthy connection needs to finish discovering.
         start(timeout: timeout)
     }
 
-    /// Quiet reconnect used by Smart Always-On: probes for the phone without
+    /// Quiet reconnect used by Smart Always-On: probes for the Android without
     /// surfacing a timeout, then reports success/failure exactly once.
     func ensureAdaptiveLink(timeout: TimeInterval = 4.0, completion: ((Bool) -> Void)? = nil) {
         prepare()
@@ -447,7 +458,7 @@ final class BleHandshake: NSObject {
         discoveryTimeoutWork = nil
     }
 
-    /// macOS keeps a bond the phone no longer has after a reinstall, and then
+    /// macOS keeps a bond the Android no longer has after a reinstall, and then
     /// every connect dies with "Peer removed pairing information". CoreBluetooth
     /// cannot forget it. `blueutil` can, when it is installed; otherwise the log
     /// says what to clear by hand in System Settings > Bluetooth.
@@ -512,7 +523,7 @@ final class BleHandshake: NSObject {
 
     // MARK: - GATT Keepalive
 
-    /// Pings CB04 with the no-op opcode the phone already ignores. Any ack
+    /// Pings CB04 with the no-op opcode the Android already ignores. Any ack
     /// proves the ATT link is alive; two silent pings mean it is half-open.
     private func startKeepalive() {
         stopKeepalive()
@@ -691,7 +702,7 @@ final class BleHandshake: NSObject {
     // MARK: - ADB (CB04)
 
     /// Sends the pair token on the current link. Called once per connection and
-    /// again after setup writes a new token to the phone.
+    /// again after setup writes a new token to the Android.
     func writePairToken() {
         guard let token = pairToken, !token.isEmpty,
               let char = charControl,
@@ -738,7 +749,7 @@ final class BleHandshake: NSObject {
                     guard let self else { return }
                     if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
                         let op = self.pendingAdbPortQueue.remove(at: index)
-                        op.completion(.failure(BleError.timeout("requesting ADB port from phone")))
+                        op.completion(.failure(BleError.timeout("requesting ADB port from Android")))
                     }
                 }
                 let op = PendingOp(id: opId, completion: completion, workItem: workItem)
@@ -766,7 +777,7 @@ final class BleHandshake: NSObject {
                     if let index = self.pendingImagePortQueue.firstIndex(where: { $0.id == opId }) {
                         let op = self.pendingImagePortQueue.remove(at: index)
                         self.invalidateDeadLink(reason: "timeout requesting image push port")
-                        op.completion(.failure(BleError.timeout("requesting image push port from phone")))
+                        op.completion(.failure(BleError.timeout("requesting image push port from Android")))
                     }
                 }
                 let op = PendingOp(id: opId, completion: completion, workItem: workItem)
@@ -777,12 +788,59 @@ final class BleHandshake: NSObject {
         }
     }
 
-    /// Tells the phone whether to auto-sync new OEM screenshots via MediaStore observer.
+    // MARK: - Android storage (CB04 0x08/0x09)
+
+    /// Asks the Android to open (or wake) its file server and returns its origin.
+    func fsEndpoint() async throws -> (ip: String, port: Int, token: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            writeFsStart { continuation.resume(with: $0) }
+        }
+    }
+
+    private func writeFsStart(completion: @escaping (Result<(ip: String, port: Int, token: String), Error>) -> Void) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success:
+                guard let char = self.charControl, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingFsQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingFsQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("opening Android storage")))
+                    }
+                }
+                self.pendingFsQueue.append(PendingOp(id: opId, completion: completion, workItem: workItem))
+                p.writeValue(Data([BleProtocol.fsOpStart]), for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: workItem)
+            }
+        }
+    }
+
+    /// Asks the Android how many shared files wait for this Mac (ADR-008).
+    func requestShareManifest() {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([BleProtocol.shareOpManifest]), for: char, type: .withResponse)
+    }
+
+    /// Android closes its file server. Safe to send when nothing is mounted.
+    func stopFsServer() {
+        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
+        p.writeValue(Data([BleProtocol.fsOpStop]), for: char, type: .withResponse)
+    }
+
+    /// Tells the Android whether to auto-sync new OEM screenshots via MediaStore observer.
     func writeScreenshotSyncEnabled(_ enabled: Bool) {
         writeImageFeatureFlag(opcode: 0x04, enabled: enabled)
     }
 
-    /// Tells the phone whether to sync images copied to the clipboard.
+    /// Tells the Android whether to sync images copied to the clipboard.
     func writeClipboardImageSyncEnabled(_ enabled: Bool) {
         writeImageFeatureFlag(opcode: 0x05, enabled: enabled)
     }
@@ -793,7 +851,7 @@ final class BleHandshake: NSObject {
         p.writeValue(payload, for: char, type: .withResponse)
     }
 
-    // MARK: - Live Clipboard Sync (Phone <-> Mac)
+    // MARK: - Live Clipboard Sync (Android <-> Mac)
 
     func startLiveSync() {
         guard !isLiveSyncing else { return }
@@ -955,7 +1013,7 @@ final class BleHandshake: NSObject {
         }
     }
 
-    /// Syncs the watcher's changeCount after AppModel writes a phone-synced clip/image
+    /// Syncs the watcher's changeCount after AppModel writes a Android-synced clip/image
     /// into NSPasteboard so the incoming payload is never bounced back as a Mac copy.
     func markLocalPasteboardChange() {
         lastMacChangeCount = NSPasteboard.general.changeCount
@@ -983,7 +1041,7 @@ final class BleHandshake: NSObject {
         guard isLiveSyncing, text != lastKnownClipText else { return }
         lastKnownClipText = text
 
-        // Phone screen off: keep the payload on the Mac until it can be pasted.
+        // Android screen off: keep the payload on the Mac until it can be pasted.
         if shouldHoldClipForPhone?() == true {
             onClipHeld?(text)
             return
@@ -1035,9 +1093,9 @@ extension BleHandshake: CBCentralManagerDelegate {
         }
     }
 
-    // TODO(multi-device): Setup pairs this Mac to a phone over CB04 0x07, but
+    // TODO(multi-device): Setup pairs this Mac to a Android over CB04 0x07, but
     // discovery still takes the first ADB0 peripheral. Add a picker keyed by
-    // SetupCoordinator.registry before claiming multi-phone links.
+    // SetupCoordinator.registry before claiming multi-Android links.
     func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
@@ -1122,7 +1180,7 @@ extension BleHandshake: CBCentralManagerDelegate {
         failAllPendingQueues(with: error ?? BleError.disconnected)
 
         // The owner (AppModel) owns the reconnect policy: 1s→60s back-off, then
-        // standby with a slow probe while the phone is away.
+        // standby with a slow probe while the Android is away.
         if isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             onLinkLost?()
         }
@@ -1231,12 +1289,15 @@ extension BleHandshake: CBPeripheralDelegate {
         }
         if !didSendMacName, charNotif != nil {
             didSendMacName = true
-            // Tell the phone which computer is on the other end so its tile and
+            // Tell the Android which computer is on the other end so its tile and
             // ongoing card can show the real device name instead of a fallback.
             let macName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
             writeNotifCommand(opcode: BleProtocol.notifOpMacName, body: ["name": macName])
         }
         startKeepalive()
+        // Queued after the pair-token write on the same characteristic, so the
+        // Android is authorized by the time this lands.
+        requestShareManifest()
         PersistentLogStore.shared.log("ble ready · notif=\(charNotif != nil) control=\(charControl != nil)")
         onGattStatusChange?(true)
         let callbacks = connectCompletionQueue
@@ -1299,6 +1360,26 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
+            // Share count reply/push reuses CB04: [0x0A][count].
+            if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.shareOpManifest {
+                onShareManifest?(Int(data[1]))
+                return
+            }
+
+            // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
+            if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
+                let port = Int(data[1]) << 8 | Int(data[2])
+                let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
+                let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
+                let ops = pendingFsQueue
+                pendingFsQueue.removeAll()
+                ops.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.success((ip: ip, port: port, token: token)))
+                }
+                return
+            }
+
             guard let data = characteristic.value,
                   let state = AdbState(controlPayload: data)
             else {
@@ -1306,7 +1387,7 @@ extension BleHandshake: CBPeripheralDelegate {
                 pendingAdbPortQueue.removeAll()
                 ops.forEach {
                     $0.workItem.cancel()
-                    $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from phone")))
+                    $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from Android")))
                 }
                 return
             }
@@ -1463,6 +1544,25 @@ extension BleHandshake: CBPeripheralDelegate {
             if let error {
                 PersistentLogStore.shared.log("control write error: \(error.localizedDescription)")
                 noteKeepaliveFailure()
+                if (error as? CBATTError)?.code == .insufficientAuthentication {
+                    let now = Date()
+                    if lastPairRetryAt.map({ now.timeIntervalSince($0) >= 2 }) ?? true {
+                        lastPairRetryAt = now
+                        writePairToken()
+                    }
+                }
+                let fsOps = pendingFsQueue
+                pendingFsQueue.removeAll()
+                fsOps.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
+                let adbOps = pendingAdbPortQueue
+                pendingAdbPortQueue.removeAll()
+                adbOps.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
             }
             return
         }

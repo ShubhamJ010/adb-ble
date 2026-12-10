@@ -22,6 +22,11 @@ struct MenuBarView: View {
     @State private var contentOffset: CGFloat = 0
     @State private var contentBlur: CGFloat = 0
     @State private var contentScale: CGFloat = 1
+    @State private var isShadeExpanded = false
+    @State private var shadeScrollMonitor: Any?
+    @State private var shadeScrollDistance: CGFloat = 0
+    @State private var shadeScrollResetWork: DispatchWorkItem?
+    @State private var shadeRevealProgress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     init(model: AppModel, screenHeight: CGFloat? = nil) {
@@ -70,55 +75,208 @@ struct MenuBarView: View {
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .onAppear {
             startSwipeMonitor()
+            startShadeScrollMonitor()
             Task { @MainActor in
                 model.setup.startIfNeeded()
                 model.setup.resumeScanIfNeeded()
             }
         }
-        .onDisappear { stopSwipeMonitor() }
+        .onDisappear {
+            stopSwipeMonitor()
+            stopShadeScrollMonitor()
+        }
     }
 
     private var menuContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+
             AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
-            tabContent
-                .id(activeTab)
-                .opacity(contentOpacity)
-                .offset(y: contentOffset)
-                .blur(radius: contentBlur)
-                .scaleEffect(contentScale, anchor: .top)
-                // AppKit animates the popover's size change. Animating layout
-                // here would run a second clock against it and stutter, so only
-                // drawing properties move.
-                .onChange(of: model.selectedTab) { _, newTab in
-                    guard newTab != displayedTab else { return }
-                    var snap = Transaction()
-                    snap.disablesAnimations = true
-                    withTransaction(snap) {
-                        contentOpacity = 0
-                        contentOffset = reduceMotion ? 0 : 7
-                        contentBlur = reduceMotion ? 0 : 4
-                        contentScale = reduceMotion ? 1 : 0.985
-                        displayedTab = newTab
-                    }
-                    DispatchQueue.main.async {
-                        guard model.selectedTab == newTab else { return }
-                        if reduceMotion {
-                            contentOpacity = 1
-                        } else {
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                                contentOpacity = 1
-                                contentOffset = 0
-                                contentBlur = 0
-                                contentScale = 1
-                            }
-                        }
-                    }
-                }
+
+            if activeTab == .device {
+                deviceShadeContent
+                    .opacity(contentOpacity)
+                    .offset(y: contentOffset)
+                    .blur(radius: contentBlur)
+                    .scaleEffect(contentScale, anchor: .top)
+            } else {
+                tabContent
+                    .id(activeTab)
+                    .opacity(contentOpacity)
+                    .offset(y: contentOffset)
+                    .blur(radius: contentBlur)
+                    .scaleEffect(contentScale, anchor: .top)
+            }
+
             if model.phoneUpdateState != .idle {
                 PhoneUpdateTaskBanner(model: model)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .onChange(of: model.selectedTab) { _, newTab in
+            if newTab != .device, isShadeExpanded {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+                    isShadeExpanded = false
+                    shadeRevealProgress = 0
+                }
+            }
+            guard newTab != displayedTab else { return }
+            var snap = Transaction()
+            snap.disablesAnimations = true
+            withTransaction(snap) {
+                contentOpacity = 0
+                contentOffset = reduceMotion ? 0 : 7
+                contentBlur = reduceMotion ? 0 : 4
+                contentScale = reduceMotion ? 1 : 0.985
+                displayedTab = newTab
+            }
+            DispatchQueue.main.async {
+                guard model.selectedTab == newTab else { return }
+                if reduceMotion {
+                    contentOpacity = 1
+                } else {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
+                        contentOpacity = 1
+                        contentOffset = 0
+                        contentBlur = 0
+                        contentScale = 1
+                    }
+                }
+            }
+        }
+    }
+
+    private func startShadeScrollMonitor() {
+        guard shadeScrollMonitor == nil else { return }
+        shadeScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard event.window != nil, model.selectedTab == .device else { return event }
+
+            if !event.momentumPhase.isEmpty {
+                if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
+                    resetShadeScroll()
+                }
+                return event
+            }
+
+            if event.phase == .mayBegin || event.phase == .began {
+                resetShadeScroll()
+            }
+
+            let verticalDelta = event.scrollingDeltaY
+            guard abs(verticalDelta) > abs(event.scrollingDeltaX), verticalDelta != 0 else {
+                if event.phase.isEmpty { scheduleShadeScrollReset() }
+                return event
+            }
+
+            // Natural trackpad scrolling reports a finger-down gesture as a
+            // positive precise delta; mouse wheels use the opposite sign.
+            let scrollingDown = event.hasPreciseScrollingDeltas
+                ? verticalDelta > 0
+                : verticalDelta < 0
+            if scrollingDown {
+                shadeScrollDistance += abs(verticalDelta) * (event.hasPreciseScrollingDeltas ? 1 : 12)
+                if shadeScrollDistance >= 28 {
+                    if isShadeExpanded {
+                        resetShadeScroll()
+                    } else {
+                        expandShade()
+                    }
+                } else if event.phase.isEmpty {
+                    scheduleShadeScrollReset()
+                }
+            } else {
+                if isShadeExpanded {
+                    shadeScrollDistance += abs(verticalDelta) * (event.hasPreciseScrollingDeltas ? 1 : 12)
+                    if shadeScrollDistance >= 28 {
+                        collapseShade()
+                    } else if event.phase.isEmpty {
+                        scheduleShadeScrollReset()
+                    }
+                } else {
+                    resetShadeScroll()
+                }
+            }
+
+            if event.phase == .ended || event.phase == .cancelled {
+                if shadeScrollDistance >= 18, !isShadeExpanded {
+                    expandShade()
+                } else if shadeScrollDistance >= 18, isShadeExpanded {
+                    collapseShade()
+                } else {
+                    resetShadeScroll()
+                }
+            }
+            return event
+        }
+    }
+
+    private func stopShadeScrollMonitor() {
+        if let shadeScrollMonitor {
+            NSEvent.removeMonitor(shadeScrollMonitor)
+            self.shadeScrollMonitor = nil
+        }
+        resetShadeScroll()
+    }
+
+    private func scheduleShadeScrollReset() {
+        shadeScrollResetWork?.cancel()
+        let reset = DispatchWorkItem {
+            resetShadeScroll()
+        }
+        shadeScrollResetWork = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: reset)
+    }
+
+    private func resetShadeScroll() {
+        shadeScrollResetWork?.cancel()
+        shadeScrollResetWork = nil
+        shadeScrollDistance = 0
+    }
+
+    private func expandShade() {
+        resetShadeScroll()
+        haptic(.alignment)
+        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.82)) {
+            isShadeExpanded = true
+            shadeRevealProgress = 1
+        }
+    }
+
+    private func collapseShade() {
+        resetShadeScroll()
+        haptic(.levelChange)
+        withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+            isShadeExpanded = false
+            shadeRevealProgress = 0
+        }
+    }
+
+    private var deviceShadeContent: some View {
+        VStack(spacing: 10) {
+            telemetryCard
+            DeviceStorageCard(model: model)
+                .frame(maxHeight: isShadeExpanded ? nil : 42, alignment: .top)
+                .clipped()
+                .blur(radius: (isShadeExpanded || reduceMotion) ? 0 : 1.8)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black.opacity(isShadeExpanded ? 1 : 0.72), location: 0.34),
+                            .init(color: .black.opacity(isShadeExpanded ? 1 : 0), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+        }
+        .overlay(alignment: .bottom) {
+            if !isShadeExpanded {
+                Capsule()
+                    .fill(Color.primary.opacity(0.28))
+                    .frame(width: 34, height: 4)
+                    .padding(.bottom, 2)
+                    .transition(.opacity)
             }
         }
     }

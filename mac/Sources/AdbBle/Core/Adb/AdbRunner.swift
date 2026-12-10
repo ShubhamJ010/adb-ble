@@ -152,6 +152,10 @@ struct AdbRunner: AdbRunning {
     }
 
     func killServerSync() {
+        killServerSync(timeout: 3)
+    }
+
+    private func killServerSync(timeout: TimeInterval) {
         guard let executable else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -159,8 +163,14 @@ struct AdbRunner: AdbRunning {
         process.environment = Self.adbEnvironment()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
-        process.waitUntilExit()
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        guard (try? process.run()) != nil else { return }
+        // Quit must not block on a wedged daemon; the daemon is a child of the
+        // app's adb client, so killing the client is enough to stop waiting.
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 
     // MARK: - Setup

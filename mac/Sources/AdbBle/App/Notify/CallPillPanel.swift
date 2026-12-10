@@ -11,9 +11,6 @@ final class CallPillPanelController {
     private let hosting: CallPillHostingView
     private let anchor: () -> NSRect?
 
-    private let gap: CGFloat = 6
-    /// Extra vertical/horizontal room for the entrance slide & hover glow.
-    private let bleed: CGFloat = 14
     private var pendingHideWork: DispatchWorkItem?
     private var pendingPresentWork: DispatchWorkItem?
 
@@ -30,7 +27,12 @@ final class CallPillPanelController {
 
         let canvas = CallPillView.size(isRinging: true)
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: canvas.width + bleed * 2, height: canvas.height + bleed * 2),
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: canvas.width + MenuBarPillPlacement.bleed * 2,
+                height: canvas.height + MenuBarPillPlacement.bleed * 2
+            ),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -80,8 +82,12 @@ final class CallPillPanelController {
         // so the small active pill stays centered under the menu bar icon.
         let canvas = CallPillView.size(isRinging: true)
         let visible = CallPillView.size(isRinging: call.state == "ringing")
-        let target = targetFrame(
-            for: CGSize(width: canvas.width + bleed * 2, height: canvas.height + bleed * 2),
+        let target = MenuBarPillPlacement.frame(
+            anchor: anchor(),
+            canvas: CGSize(
+                width: canvas.width + MenuBarPillPlacement.bleed * 2,
+                height: canvas.height + MenuBarPillPlacement.bleed * 2
+            ),
             visibleWidth: visible.width
         )
 
@@ -140,34 +146,6 @@ final class CallPillPanelController {
         panel.close()
     }
 
-    // MARK: - Placement
-
-    private func targetFrame(for size: CGSize, visibleWidth: CGFloat) -> NSRect {
-        let fallback = NSScreen.main?.visibleFrame ?? .zero
-        guard let anchor = anchor() else {
-            return NSRect(
-                x: fallback.midX - size.width / 2,
-                y: fallback.maxY - size.height - gap + bleed,
-                width: size.width,
-                height: size.height
-            )
-        }
-
-        let screen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? fallback
-
-        let pillLeft = min(
-            max(anchor.midX + 25 - visibleWidth / 2, visible.minX + 8),
-            visible.maxX - visibleWidth - 8
-        )
-        let origin = NSPoint(
-            x: pillLeft - (size.width - visibleWidth) / 2,
-            y: min(
-                max(anchor.minY - gap + bleed - size.height, visible.minY + 8),
-                visible.maxY - size.height - 8)
-        )
-        return NSRect(origin: origin, size: size)
-    }
 }
 
 /// A borderless panel swallows the first click unless the content view opts in.

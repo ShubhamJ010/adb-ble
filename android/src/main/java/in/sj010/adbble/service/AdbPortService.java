@@ -14,8 +14,10 @@ import in.sj010.adbble.notify.NotificationForwarder;
 import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.transfer.AssetStore;
 import in.sj010.adbble.transfer.ClipImageServer;
+import in.sj010.adbble.transfer.FsServer;
 import in.sj010.adbble.transfer.HttpAuth;
 import in.sj010.adbble.transfer.L2capAssetServer;
+import in.sj010.adbble.transfer.ShareStore;
 import in.sj010.adbble.transfer.TransferRoutes;
 import in.sj010.adbble.usage.UsageTracker;
 
@@ -43,6 +45,7 @@ import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -53,6 +56,8 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -77,13 +82,27 @@ public class AdbPortService extends Service {
     private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
+    /** Below this a Mac -> phone PUT is metadata; no progress card. */
+    private static final long INCOMING_CARD_MIN_BYTES = 256 * 1024;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
     private static final byte ADB_OP_PAIR = 0x07;
+    /** CB04 opcodes: Mac opens (or wakes) and closes the storage file server (ADR-007). */
+    private static final byte FS_OP_START = 0x08;
+    private static final byte FS_OP_STOP = 0x09;
+    /** CB04 opcode: Mac asks whether a share batch is waiting (ADR-008). */
+    private static final byte SHARE_OP_MANIFEST = 0x0A;
+    /** Cancel action on the ongoing card, only while a share is waiting. */
+    public static final String ACTION_CANCEL_SHARE = "in.sj010.adbble.CANCEL_SHARE";
+    /** Cancel action while the Mac is pushing: aborts the PUT body here. */
+    public static final String ACTION_CANCEL_INCOMING = "in.sj010.adbble.CANCEL_INCOMING";
+    /** Starts the service when a Share Sheet batch lands while it is stopped. */
+    private static final String ACTION_STAGE_SHARE = "in.sj010.adbble.STAGE_SHARE";
+    private static final int FS_NOTIF_ID = 1002;
     private static final String KEY_PAIR_TOKEN = "pair_token_v1";
     private static final String EXTRA_PAIR_TOKEN = "pair_token";
-    /** Setup asks the phone app to surface Shizuku's Allow dialog over ADB. */
+    /** Setup asks the Android app to surface Shizuku's Allow dialog over ADB. */
     private static final String EXTRA_REQUEST_SHIZUKU = "request_shizuku";
     /** Triggers a short balanced beacon burst right after install/update. */
     public static final String EXTRA_FAST_ADVERTISE = "fast_advertise";
@@ -182,6 +201,20 @@ public class AdbPortService extends Service {
     private volatile String clipSyncHint;
     private volatile long lastClipHintAt = 0L;
     private ClipImageServer clipImageServer;
+    private FsServer fsServer;
+    private ShareStore shareStore;
+    /** Mac -> phone PUT progress mirrored onto the ongoing card (no queue, no thread). */
+    private volatile boolean incomingActive;
+    private volatile long incomingReceived;
+    private volatile long incomingTotal;
+    private volatile boolean incomingAppShare;
+    /** Files of one Mac share land as separate PUTs; one banner follows the quiet gap. */
+    private int receivedBurstCount;
+    private String receivedBurstName;
+    private final Runnable postReceived = this::flushReceivedNotification;
+    /** Share Sheet inputs queued before the service process existed. */
+    private static final Object sPendingShareLock = new Object();
+    private static List<ShareStore.Input> sPendingShareInputs = null;
     private final TransferRoutes transferRoutes = new TransferRoutes();
     private UsageTracker usageTracker;
     private L2capAssetServer l2capAssetServer;
@@ -307,6 +340,15 @@ public class AdbPortService extends Service {
         adbWifi = new AdbWifi(this);
         adbPortNotifications = new AdbPortNotifications(this, notificationManager);
         handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor);
+        shareStore = new ShareStore(this);
+        shareStore.setListener(this::onShareChanged);
+        shareStore.setProgressListener(this::onShareProgress);
+        List<ShareStore.Input> bootShare;
+        synchronized (sPendingShareLock) {
+            bootShare = sPendingShareInputs;
+            sPendingShareInputs = null;
+        }
+        if (bootShare != null) stageShare(bootShare);
         createSilentNotificationChannel();
         createHandoverChannel();
 
@@ -407,6 +449,8 @@ public class AdbPortService extends Service {
                 pendingPairProof = null;
                 isMacAdbConnected = false;
                 notifForwardingRequested = false;
+                // Crash guard: a dropped Mac never leaves a file port open.
+                if (fsServer != null) fsServer.stop();
                 offlineClipGuardUntilMs = 0L;
                 if (telemetryMonitor != null) {
                     telemetryMonitor.stop();
@@ -469,6 +513,52 @@ public class AdbPortService extends Service {
         assetStore.registerRoutes(transferRoutes);
         registerClipboardRoutes();
         clipImageServer = new ClipImageServer(this, transferRoutes);
+        fsServer = new FsServer(this, transferRoutes, shareStore);
+        fsServer.setListener(() -> {
+            // Idle sleep closed the port: tell the Mac it must wake us again.
+            if (bleClipboardServer != null) {
+                bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+            }
+        });
+        fsServer.setTransferListener(new FsServer.TransferListener() {
+            // Mac -> phone PUT bytes. The phone mirrors progress, may abort the
+            // body, and reports the finished share; the Mac still owns Retry.
+            @Override
+            public void onUploadStart(String label, long total, boolean appShare) {
+                // The next file of the same batch: keep the count, hold the banner.
+                handler.removeCallbacks(postReceived);
+                incomingTotal = total;
+                incomingReceived = 0;
+                incomingAppShare = appShare;
+                // A tiny file lands before the card could even be read.
+                incomingActive = total >= INCOMING_CARD_MIN_BYTES;
+                refreshSilentNotification();
+            }
+
+            @Override
+            public void onUploadProgress(long received, long total) {
+                incomingReceived = received;
+                incomingTotal = total;
+                refreshSilentNotification();
+            }
+
+            @Override
+            public void onUploadEnd(boolean stored, String path) {
+                incomingActive = false;
+                incomingReceived = 0;
+                incomingTotal = 0;
+                boolean share = incomingAppShare;
+                incomingAppShare = false;
+                if (share && stored && path != null) {
+                    if (receivedBurstCount == 0) receivedBurstName = path;
+                    receivedBurstCount++;
+                    handler.removeCallbacks(postReceived);
+                    // A folder send is one PUT per file; wait for the quiet gap.
+                    handler.postDelayed(postReceived, 1200);
+                }
+                refreshSilentNotification();
+            }
+        });
         l2capAssetServer = new L2capAssetServer(this, transferRoutes);
         bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
@@ -635,6 +725,35 @@ public class AdbPortService extends Service {
             statusText += " · " + clipSyncHint;
             priority = Notification.PRIORITY_LOW;
         }
+        String waitingShare = shareStore != null ? shareStore.batchName() : null;
+        Integer shareProgress = null;
+        Integer incomingProgress = null;
+        if (waitingShare != null) {
+            boolean folder = shareStore.isFolderBatch();
+            int count = shareStore.count();
+            boolean sending = shareStore.isTransferActive() && shareStore.totalBytes() > 0;
+            if (sending) {
+                int pct = Math.round(shareStore.fraction() * 100);
+                shareProgress = pct;
+                // SystemUI hides the text line behind a progress bar, so the
+                // state has to live in the title to stay readable.
+                title = (folder ? "Sending folder · " : "Sending · ") + pct + "%";
+                statusText = macName;
+            } else {
+                statusText = folder
+                        ? "Waiting for " + macName + " · " + count + " files"
+                        : "Waiting for " + macName + ": " + waitingShare;
+            }
+            priority = Notification.PRIORITY_LOW;
+        }
+        if (incomingActive && incomingTotal > 0) {
+            int pct = (int) Math.max(0, Math.min(100,
+                    Math.round(incomingReceived * 100.0 / incomingTotal)));
+            incomingProgress = pct;
+            title = "Receiving · " + pct + "%";
+            statusText = macName;
+            priority = Notification.PRIORITY_LOW;
+        }
 
         Intent infoIntent = new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -650,7 +769,35 @@ public class AdbPortService extends Service {
                 .setContentIntent(infoPi)
                 .setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_SECRET)
+                .setOnlyAlertOnce(true)
                 .setPriority(priority);
+
+        Integer progress = shareProgress != null ? shareProgress : incomingProgress;
+        if (progress != null) {
+            builder.setProgress(100, progress, false);
+        }
+
+        if (waitingShare != null) {
+            // One slot, one way out: cancelling frees the Android cache immediately.
+            Intent cancelIntent = new Intent(this, AdbPortService.class);
+            cancelIntent.setAction(ACTION_CANCEL_SHARE);
+            PendingIntent cancelPi = PendingIntent.getService(
+                    this, 106, cancelIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
+            builder.addAction(new Notification.Action.Builder(null, "Cancel", cancelPi).build());
+        }
+
+        if (incomingActive) {
+            // Aborts the PUT on this side; the Mac's pill turns into Retry.
+            Intent cancelIncoming = new Intent(this, AdbPortService.class);
+            cancelIncoming.setAction(ACTION_CANCEL_INCOMING);
+            PendingIntent cancelPi = PendingIntent.getService(
+                    this, 107, cancelIncoming,
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
+            builder.addAction(new Notification.Action.Builder(null, "Cancel", cancelPi).build());
+        }
 
         // Only recovery action left: Bluetooth is off, so offer the system toggle.
         if (!btEnabled) {
@@ -744,7 +891,15 @@ public class AdbPortService extends Service {
         }
         if (!isMacAuthorized()) {
             Log.w(TAG, "Ignoring CB04 0x" + String.format("%02x", opcode)
-                    + ": this phone is paired to another Mac");
+                    + ": this Android is paired to another Mac");
+            return;
+        }
+        if (opcode == FS_OP_START || opcode == FS_OP_STOP) {
+            handleStorageCommand(opcode);
+            return;
+        }
+        if (opcode == SHARE_OP_MANIFEST) {
+            handler.post(this::notifyShareManifest);
             return;
         }
         if (opcode == 0x04 || opcode == 0x05) {
@@ -802,6 +957,49 @@ public class AdbPortService extends Service {
         });
     }
 
+    /**
+     * Opens or closes the storage file server off the BLE thread. Started only
+     * on a Mac mount request, so an unmounted Android has no extra port or thread.
+     */
+    private void handleStorageCommand(byte opcode) {
+        ioExecutor.execute(() -> {
+            if (opcode == FS_OP_STOP) {
+                if (fsServer != null) fsServer.stop();
+                if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+                return;
+            }
+            if (!Environment.isExternalStorageManager()) {
+                Log.w(TAG, "storage mount requested without All files access");
+                promptFilesAccess();
+                if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(0, "0.0.0.0");
+                return;
+            }
+            if (fsServer == null) return;
+            int port = fsServer.start();
+            Log.i(TAG, "storage mount request: port=" + port + " ip=" + fsServer.getIp());
+            if (bleClipboardServer != null) bleClipboardServer.notifyFsResult(port, fsServer.getIp());
+        });
+    }
+
+    /** One tap to the system's All files access screen. No polling, no receiver. */
+    private void promptFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent pi = PendingIntent.getActivity(this, 105, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification notif = new Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_ble_only)
+                .setContentTitle("Android storage")
+                .setContentText("Allow all files access so your Mac can mount storage")
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_LOW)
+                .build();
+        notificationManager.notify(FS_NOTIF_ID, notif);
+    }
+
     /** Only the Mac that wrote the pair token over ADB can access GATT. */
     private boolean isMacAuthorized() {
         return macPaired;
@@ -815,7 +1013,7 @@ public class AdbPortService extends Service {
         pendingPairProof = received;
         byte[] expected = storedPairTokenBytes;
         if (expected == null) {
-            Log.w(TAG, "Pair proof staged: no token stored on this phone yet");
+            Log.w(TAG, "Pair proof staged: no token stored on this Android yet");
             return;
         }
         macPaired = java.security.MessageDigest.isEqual(expected, received);
@@ -974,6 +1172,16 @@ public class AdbPortService extends Service {
         }
     }
 
+    /** One banner per finished Mac -> phone share, after the last file lands. */
+    private void flushReceivedNotification() {
+        int count = receivedBurstCount;
+        String path = receivedBurstName;
+        receivedBurstCount = 0;
+        receivedBurstName = null;
+        if (count == 0 || path == null || handoverNotifications == null) return;
+        handoverNotifications.postReceived(count, path, macDeviceName);
+    }
+
     public void setStateListener(StateListener listener) {
         this.stateListener = listener;
         if (listener != null) {
@@ -1122,6 +1330,73 @@ public class AdbPortService extends Service {
         Log.i(TAG, "Delivered queued offline clip on Mac subscribe (" + pending.length() + " chars)");
     }
 
+    // MARK: - Share Sheet batch (ADR-008)
+
+    /**
+     * Hands a Share Sheet batch to the service. Streams are already open, so
+     * the activity can finish without losing its temporary URI grant.
+     */
+    public static void pushManualShare(Context context, List<ShareStore.Input> inputs) {
+        if (inputs == null || inputs.isEmpty()) return;
+        AdbPortService service = sInstance;
+        if (service != null) {
+            service.stageShare(inputs);
+            return;
+        }
+        synchronized (sPendingShareLock) {
+            sPendingShareInputs = inputs;
+        }
+        Intent intent = new Intent(context, AdbPortService.class);
+        intent.setAction(ACTION_STAGE_SHARE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    /** Stages off the BLE thread: a large share copy must never block a callback. */
+    private void stageShare(List<ShareStore.Input> inputs) {
+        try {
+            ioExecutor.execute(() -> {
+                if (shareStore == null) return;
+                shareStore.replace(inputs, isMacConnected);
+                if (isMacConnected) showToast("Waiting for Mac");
+                Log.i(TAG, "share batch ready (" + shareStore.count() + " file(s))");
+            });
+        } catch (Throwable t) {
+            // Service is tearing down: drop the opened streams instead of leaking them.
+            for (ShareStore.Input input : inputs) {
+                if (input.stream != null) {
+                    try {
+                        input.stream.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            Log.w(TAG, "share stage rejected: " + t.getMessage());
+        }
+    }
+
+    /** Main-thread refresh after the slot changed (staged, downloaded or cancelled). */
+    private void onShareChanged() {
+        handler.post(() -> {
+            refreshSilentNotification();
+            notifyShareManifest();
+        });
+    }
+
+    /** Throttled by {@link ShareStore}; just repaints the ongoing card. */
+    private void onShareProgress() {
+        handler.post(this::refreshSilentNotification);
+    }
+
+    /** Tells the Mac how many shares wait; 0 clears its ghost rows. */
+    private void notifyShareManifest() {
+        if (bleClipboardServer == null) return;
+        bleClipboardServer.notifyShareAvailable(shareStore != null ? shareStore.count() : 0);
+    }
+
     /** Pushes or queues a manual (tile/share) image, starting the service if needed. */
     public static void pushManualImage(Context context, InputStream openedStream, Uri uri,
                                        String mimeType, boolean isShare) {
@@ -1235,7 +1510,7 @@ public class AdbPortService extends Service {
     }
 
     /**
-     * Mac -> phone: the clip the Mac wrote. Shizuku applies it as shell; with
+     * Mac -> Android: the clip the Mac wrote. Shizuku applies it as shell; with
      * Shizuku down the focus reader writes it while it holds the window.
      */
     private void applyMacClipText(String text) {
@@ -1391,7 +1666,7 @@ public class AdbPortService extends Service {
         root.put("apps", appMaps);
         int httpPort = (clipImageServer != null && clipImageServer.isRunning()) ? clipImageServer.getPort() : 0;
         if (httpPort != 0 && clipImageServer != null && !clipImageServer.isBoundToCurrentWifi()) {
-            // The phone changed Wi-Fi address: rebind so the Mac's new endpoint works.
+            // The Android changed Wi-Fi address: rebind so the Mac's new endpoint works.
             clipImageServer.stop();
             httpPort = clipImageServer.start();
         }
@@ -1448,7 +1723,7 @@ public class AdbPortService extends Service {
                 Log.w(TAG, "Clear notifications request could not be completed");
             }
             return;
-        } else if (opcode == 0x16) { // Report current phone screen state
+        } else if (opcode == 0x16) { // Report current Android screen state
             NotificationForwarder nf = NotificationForwarder.getInstance();
             if (nf != null) {
                 nf.emitCurrentScreenState();
@@ -1579,6 +1854,23 @@ public class AdbPortService extends Service {
             return START_NOT_STICKY;
         } else if (intent != null && ACTION_REQUEST_SHIZUKU_PERM.equals(intent.getAction())) {
             requestShizukuPermissionFlow();
+        } else if (intent != null && ACTION_STAGE_SHARE.equals(intent.getAction())) {
+            List<ShareStore.Input> queued;
+            synchronized (sPendingShareLock) {
+                queued = sPendingShareInputs;
+                sPendingShareInputs = null;
+            }
+            if (queued != null) stageShare(queued);
+        } else if (intent != null && ACTION_CANCEL_SHARE.equals(intent.getAction())) {
+            ioExecutor.execute(() -> {
+                if (shareStore != null) shareStore.cancel();
+            });
+        } else if (intent != null && ACTION_CANCEL_INCOMING.equals(intent.getAction())) {
+            handler.removeCallbacks(postReceived);
+            receivedBurstCount = 0;
+            receivedBurstName = null;
+            if (fsServer != null) fsServer.cancelIncoming();
+            refreshSilentNotification();
         } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
             String text = intent.getStringExtra("text");
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -1844,6 +2136,10 @@ public class AdbPortService extends Service {
                 pendingOfflineImage.file.delete();
             }
             pendingOfflineImage = null;
+        }
+        if (shareStore != null) shareStore.clear();
+        synchronized (sPendingShareLock) {
+            sPendingShareInputs = null;
         }
         handoverExecutor.shutdownNow();
         ioExecutor.shutdownNow();

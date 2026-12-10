@@ -555,6 +555,10 @@ extension AppModel {
 
     func observeSystemWake() {
         let center = NSWorkspace.shared.notificationCenter
+        // A mount across sleep would answer Finder with a dead Wi-Fi route.
+        center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.unmountStorage(notifyPhone: false) }
+        }
         center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleSystemWake("screen wake") }
         }

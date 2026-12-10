@@ -2,6 +2,19 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.57 (08 Dec 2026)
+
+- **Transfer Pill Redesign**: A received transfer ends as a designed result card — green tick, file/folder name, `Saved to Downloads`, and a Finder button that reveals the landed item — while a send to the phone ends as a small chip of the file/folder symbol plus a green tick. Both share a matching red-tinted failure capsule (Retry + Dismiss). The tick and cross badges stuck to the file tile are gone, alongside a wider progress bar and a directional tint on the glass.
+- **Release-to-Send Hint**: Dragging a file or folder onto the menu bar icon now shows a drop-target capsule — the item's symbol, its name and `Release to send` with a pulsing upload gem — that becomes the live transfer the moment it lands. Leaving the icon or cancelling the drag dismisses it.
+- **Batch Folder Names**: Multi-item batches are named `<adjective>_<noun>_<timestamp>` (e.g. `calm_heron_20261208_143005`) on both sides instead of `Shared <timestamp>`, using one shared word list per platform and a filesystem-safe `yyyyMMdd_HHmmss` stamp.
+- **Finder Share Extension Fix**: `Send to Android` now appears in Finder's Share menu for files, folders and multi-item selections. The extension declared `TRUEPREDICATE`, which macOS ignores when it builds the Share menu; it now ships a `public.file-url` SUBQUERY activation rule, loads providers that only register their own UTI, and falls back to LaunchServices when a share extension cannot forward `adbble://share` itself. macOS always presents a share extension's sheet, so it is now the hand-off itself instead of a duplicate status card: item symbol, name, size or `Folder`, and one status line (`Sending to Android…` → `Handed to AdbBle`, or a red `Couldn't open AdbBle`) that closes once the app owns the transfer. The transfer pill remains the only progress UI.
+
+## 0.0.56 (07 Dec 2026)
+
+- **Bidirectional Share (ADR-008)**: Phone Share Sheet keeps one batch in a single slot (files, multi-image, >12 MB images) in one human-readable `Shared <timestamp>` folder for multi-item sends, streamed over the existing `FsServer`/`PhoneFs` transport and CB04 `0x0A` count; Mac sends files and folders to `/sdcard/Download` by dragging onto the menu bar icon, through Finder's Share menu (`AdbBleShare.appex`), or via `adbble://share`.
+- **Transfer Pill & Notification Progress**: The Mac's ghost Download card is replaced by a floating Liquid Glass pill like the call pill — live progress with red Cancel, then a compact file/folder capsule with a green tick, or a red cross with Retry. Batches shared while the Mac is offline wait as accept/reject; live shares auto-accept. The Android ongoing notification now shows `Sending · N%` with the same Cancel action, and `Receiving · N%` with a phone-side Cancel while the Mac pushes, followed by a tappable "files received" banner that opens the destination folder.
+- **Phone Storage Mount over WebDAV**: Added BLE-authenticated phone file server (`FsServer`) and local Mac WebDAV server (`WebDavServer` / `StorageMount`) to mount `/sdcard` in Finder, with Device tab storage controls (`DeviceStorageCard`), stale-mount cleanup (`StorageMountDoctor` and `scripts/mount-doctor.sh`), and ADR-007.
+
 ## 0.0.54 (07 Dec 2026)
 
 - **Repo Security Hardening**: `main` is PR-only with required checks, strict up-to-date enforcement, and no direct pushes or force-pushes. Release tags are protected, all GitHub Actions are pinned to commit SHAs with pinning enforced, the release job runs in a `release` environment limited to `v*` tags and `main`, and Dependabot opens weekly updates for Actions, Gradle and Swift.

@@ -10,6 +10,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
@@ -19,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -29,6 +31,7 @@ import moe.shizuku.server.IShizukuService;
 public final class HandoverNotifications {
     private static final int HANDOVER_ID = 2001;
     private static final int LINK_ID = 2002;
+    private static final int RECEIVED_ID = 2003;
 
     private static final String TAG = "HandoverNotifications";
 
@@ -224,6 +227,76 @@ public final class HandoverNotifications {
                     R.drawable.ic_ble_only, "Open", pi).build());
         }
         return builder.build();
+    }
+
+    /**
+     * One banner per finished Mac -> phone share (ADR-008). A batch is a single
+     * PUT per file, so the service waits for the quiet gap and passes the count.
+     * Tapping opens the folder the files landed in.
+     */
+    public void postReceived(int count, String path, String macName) {
+        if (manager == null || path == null || count < 1) return;
+        int slash = path.lastIndexOf('/');
+        String folder = slash > 0 ? path.substring(0, slash) : "/";
+        String name = slash >= 0 ? path.substring(slash + 1) : path;
+        String title = count > 1 ? count + " files received" : name;
+        String where = folder.substring(folder.lastIndexOf('/') + 1);
+        String text = where.isEmpty() ? "Saved to Download" : "Saved to " + where;
+
+        Notification.Builder builder = baseBuilder();
+        builder.setContentTitle(title).setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text));
+        if (macName != null) builder.setSubText(macName);
+
+        Intent open = count == 1 ? openFileIntent(path) : openFolderIntent(folder);
+        PendingIntent pi = PendingIntent.getActivity(
+                context, count == 1 ? 1 : 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        builder.setContentIntent(pi);
+        builder.addAction(new Notification.Action.Builder(null, "Open", pi).build());
+        postBuilt(builder.build(), RECEIVED_ID, "received");
+    }
+
+    /** Content URI via {@link ClipFileProvider} so any viewer/installer can open the file. */
+    private Intent openFileIntent(String path) {
+        String relative = path.startsWith("/") ? path.substring(1) : path;
+        Uri.Builder ub = new Uri.Builder()
+                .scheme("content")
+                .authority(ClipFileProvider.AUTHORITY)
+                .appendPath("shared");
+        for (String seg : relative.split("/")) {
+            if (!seg.isEmpty()) ub.appendPath(seg);
+        }
+        String mime = ClipFileProvider.mimeTypeForName(relative, "*/*");
+        return new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(ub.build(), mime)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
+
+    /** DocumentsUI document URI for a folder under `/sdcard`; no FileProvider needed. */
+    private Intent openFolderIntent(String folder) {
+        String relative = folder.startsWith("/") ? folder.substring(1) : folder;
+        Uri uri = Uri.parse("content://com.android.externalstorage.documents/document/primary%3A"
+                + Uri.encode(relative));
+        Intent open = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "vnd.android.document/directory");
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // Installers and file managers also claim the folder type; go straight to
+        // the system Files UI instead of a chooser.
+        try {
+            List<ResolveInfo> handlers = context.getPackageManager()
+                    .queryIntentActivities(open, PackageManager.MATCH_DEFAULT_ONLY);
+            for (ResolveInfo ri : handlers) {
+                if (ri.activityInfo == null) continue;
+                if (ri.activityInfo.packageName.contains("documentsui")) {
+                    open.setClassName(ri.activityInfo.packageName, ri.activityInfo.name);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to whatever the system resolves.
+        }
+        return open;
     }
 
     private void postBuilt(Notification notification, int notifId, String kind) {

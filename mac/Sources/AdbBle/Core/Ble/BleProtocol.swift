@@ -2,16 +2,16 @@ import CoreBluetooth
 
 /// Wire protocol shared with the Android app.
 ///
-/// The phone passively advertises an `ADB0` connectable beacon while disconnected.
+/// The Android passively advertises an `ADB0` connectable beacon while disconnected.
 /// The Mac central scans for `ADB0`, connects to GATT service
 /// `ADBB0000-CB00-4400-8000-ADB0CB000001`, and resolves IP/port over `CB04`:
-/// - `…CB01…`: latest phone clipboard (read, notify)
+/// - `…CB01…`: latest Android clipboard (read, notify)
 /// - `…CB02…`: clipboard history ring buffer (read)
-/// - `…CB03…`: write clipboard to phone (write)
+/// - `…CB03…`: write clipboard to Android (write)
 enum BleProtocol {
-    /// Phone -> Mac beacon (scanned service UUID).
+    /// Android -> Mac beacon (scanned service UUID).
     static let response = CBUUID(string: "ADB0")
-    /// Default time to wait for the phone's beacon.
+    /// Default time to wait for the Android's beacon.
     static let defaultTimeout: TimeInterval = 8
 
     // MARK: - Clipboard GATT Protocol
@@ -38,6 +38,14 @@ enum BleProtocol {
     /// Mac proves it knows the pair token written over ADB during setup.
     /// Payload is this opcode followed by the raw token bytes.
     static let adbOpPair: UInt8 = 0x07
+    /// Mac asks the Android to open (or wake) its storage file server (ADR-007).
+    /// The Android answers on CB04 with the same opcode, port, IPv4 and token.
+    static let fsOpStart: UInt8 = 0x08
+    /// Mac asks the Android to close the storage file server now.
+    static let fsOpStop: UInt8 = 0x09
+    /// Mac asks whether a Share Sheet batch waits (ADR-008). The Android answers
+    /// on CB04 with `[0x0A][count]` and pushes the same frame when it changes.
+    static let shareOpManifest: UInt8 = 0x0A
 
     // MARK: - CB06 Command Opcodes
 

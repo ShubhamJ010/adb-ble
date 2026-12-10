@@ -11,6 +11,7 @@ extension MenuBarView {
             VStack(alignment: .leading, spacing: 16) {
                 phonesCategory
                 connectionCategory
+                transfersCategory
                 alertsCategory
                 notificationAppsCategory
                 clipboardCategory
@@ -116,6 +117,72 @@ extension MenuBarView {
         }
     }
 
+
+    /// Receive, send, and mount choices for the phone's file bridge.
+    var transfersCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Transfer and Mount", icon: "arrow.up.arrow.down")
+            SettingCard {
+                SettingRow(
+                    title: "Auto-accept Incoming Shares",
+                    subtitle: "Download files shared while connected without asking first",
+                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer pill before saving to Downloads."
+                ) {
+                    Toggle("", isOn: $model.isAutoAcceptSharesEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Auto-mount Phone Storage",
+                    subtitle: "Mount /sdcard in Finder automatically when your phone connects",
+                    tooltip: "Opens the WebDAV mount on GATT connect so your phone appears in Finder right away."
+                ) {
+                    Toggle("", isOn: $model.isAutoMountStorageEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Install Shared APKs",
+                    subtitle: "Offer a one-tap install after sending an .apk",
+                    tooltip: "A sent .apk ends with an Install button in the transfer pill. The install runs over one temporary ADB session."
+                ) {
+                    Toggle("", isOn: $model.isInstallSharedApksEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Copy Received Images",
+                    subtitle: "Put a shared image on this Mac’s clipboard",
+                    tooltip: "A single image shared from the phone also goes to the Mac clipboard, ready to paste. The file still lands in Downloads."
+                ) {
+                    Toggle("", isOn: $model.isCopyReceivedImagesEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Preview Received PDFs",
+                    subtitle: "Open a shared PDF in Quick Look",
+                    tooltip: "A single PDF shared from the phone opens in Quick Look as soon as it lands. The file still lands in Downloads."
+                ) {
+                    Toggle("", isOn: $model.isPreviewReceivedPDFsEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+            }
+        }
+    }
 
     var alertsCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -462,6 +529,8 @@ extension MenuBarView {
                     .labelsHidden()
                     .controlSize(.small)
                 }
+
+                // Phone storage lives on the Device tab now, next to its capacity.
             }
         }
     }

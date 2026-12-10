@@ -79,6 +79,96 @@ Measured over LAN HTTP (5 sequential transfers per test):
 | `POST /clip/image` (Mac -> Phone) | 2,018,698 B (~2.0 MB PNG) | 1.16 to 1.20 s | 1,198.5 ms | 1.16 to 1.20 s | ~1.7 MB/s end to end including flash write and thumbnail decode. |
 | `GET /clip/image` (Phone -> Mac) | 2,018,698 B (~2.0 MB PNG) | 15.4 to 26.5 ms | 334.5 ms | 241.5 to 343.2 ms | ~6.5 MB/s over Wi-Fi LAN; falls back to `adb forward tcp` if LAN unreachable. |
 
+### Loopback WebDAV storage mount (`WebDavServer` over Wi-Fi)
+
+`/sdcard` mounted into Finder (ADR-007), measured 2026-12-07 on the same OnePlus 8T over 5 GHz Wi-Fi (RSSI `-56`). Payload: 128 MiB `/dev/urandom` written with `dd bs=1m count=128` to `/Volumes/127.0.0.1/Download/adbble_speed.bin`, read back cold after an unmount/remount.
+
+| Operation | Payload | Time | Throughput | Detail |
+| :--- | :--- | :--- | :--- | :--- |
+| Write (`dd` -> `PUT`) | 128 MiB | 12.73 s | **10.5 MB/s** | Mac streams the body to a temp file, then one `PUT /fs/raw`; `md5` identical on `/sdcard` |
+| Read (cold, `GET` with `Range`) | 128 MiB | 13.10 s | **10.2 MB/s** | After remount, so no page-cache hit; `134217728 bytes` transferred |
+| Seek (`skip=64 count=1`) | 1 MiB | 8 ms | — | One `Range` request (file already warm) |
+
+ADR-007 baseline on the same Wi-Fi via wireless ADB: `adb push` 10.7 MB/s, `adb pull` 12.1 MB/s, so the mount is within ~2% of ADB for both directions.
+
+Cost of a 128 MiB write: Mac `AdbBle.app` peak **37.6%** CPU. The **281 MB** RSS seen then was the temp-file slice retention since fixed (`write(2)` instead of `FileHandle.write(contentsOf:)`, see `AGENTS.md`); in an isolated harness running the same server and upload path, a 128 MiB PUT now adds ~0 MB over the idle footprint, and the cold read peaked at **72.8%** CPU / **118 MB**. Phone `in.sj010.adbble`: **19-22%** of one core while receiving a 64 MiB write, `0.0%` within a second of finishing, no app wake lock (`DOZE_WAKE_LOCK 'dream:doze'` belongs to the system), battery `77%` and `27.1 °C` unchanged across the session. The phone file server stopped on unmount and its port closed.
+
+`StorageTests` (4 tests) cover the DAV XML, Range and 404 paths against an in-test `NWListener` stub; the numbers above come from the real Mac app and phone.
+
+### Share transfer (`FsServer` + `PhoneFs`, ADR-008)
+
+Measured 2026-12-08 with both apps at `0.0.56 (56)`: OnePlus 8T (Android 14) on the same 5 GHz Wi-Fi link as ADR-007 (RSSI `-56` dBm), Mac `AdbBle.app` on macOS 27.2.1 / Apple M4. This is the app-to-app path: Mac -> phone is one `PUT /fs/raw` into `/sdcard/Download`, phone -> Mac is one `GET /share/<id>` written straight into `~/Downloads`. No WebDAV verbs, no `LOCK`/`PROPFIND`, no second port; the share manifest itself is the CB04 `0x0A` notification plus one `GET /share`.
+
+Payloads were `/dev/urandom`, hashed with `md5` on both ends after the transfer.
+
+#### End-to-end checks
+
+| Case | Build | Payload | Mac -> phone | Phone -> Mac | md5 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Small file, both directions | `d78d64b0` | 8 KiB | 0.2 s | 0.4 s | `b50b45681243e890397a9302e441bdfd` both |
+| Small file, final-size payload | `e3647a23` | 4 KiB | 0.3 s | <0.1 s | `dcdc807d0e919778a68c41e9bdfcd125` both |
+| Large file, both directions | `d78d64b0` | 256 MiB | 11.5 s | 18.5 s | `b37174820b7cb6e98fb4c62120dfc558` both |
+
+Each small-file run exercised the manifest chain too: the phone staged the share, CB04 `0x0A` reached the Mac (`phone shares · 1 waiting`), the download ran over `/share/<id>` and `DELETE` cleared the slot (`/sdcard/Download` then held only the source file, and no `Waiting for Mac` notification remained). The download was triggered with the `adbble://download-shares` verb rather than the card's button; both call the same `downloadAllShares`. The 256 MiB phone file was produced by the Mac -> phone push, then shared back to the Mac, so both directions ran on the same bytes.
+
+#### 256 MiB throughput
+
+| Operation | Payload | Time | Throughput |
+| :--- | :--- | :--- | :--- |
+| Mac -> phone (`PUT /fs/raw`) | 268,435,456 B | 11.5 s | **23.3 MB/s** |
+| Phone -> Mac (`GET /share/<id>`) | 268,435,456 B | 18.5 s | **14.5 MB/s** |
+
+Times are the app's own log lines (`share → phone · 268.4 MB in 11.5s`, `saved adbble_256m.bin · 268.4 MB in 18.5s`), so they exclude the harness `open` call and polling. The download's harness wall time was 21.2 s from `open adbble://download-shares` to the saved file, i.e. 2.7 s of trigger, startup and 0.5 s polling around the 18.5 s transfer.
+
+#### Mac resources during the 256 MiB transfers
+
+Sampled with `ps -o rss=,%cpu= -p <pid>` every 0.2 s from before the trigger until the log line; peak is the maximum sample.
+
+| State | Samples | RSS avg / peak | CPU avg / peak |
+| :--- | :--- | :--- | :--- |
+| Idle, BLE connected (post-test) | 10 | 68.9 / 68.9 MB | 0.00 / 0% |
+| Mac -> phone 256 MiB | 65 | — / **124.7 MB** | — / **11%** |
+| Phone -> Mac 256 MiB | 98 | — / **120.0 MB** | — / **18%** |
+
+RSS here is `ps` resident size, which includes shared framework pages, so it is not comparable to the `vmmap` footprint numbers earlier in this file (45.6 MB physical / 82.4 MB peak on a different session). The connected-idle sample was taken in a later session after the tests, not immediately before them; against that 68.9 MB the peaks are 51-56 MB higher. They stayed at that level rather than growing with file size, consistent with streaming bodies through `URLSession`/`write(2)` and keeping no whole-file buffer.
+
+Phone `in.sj010.adbble` during the phone -> Mac download, `adb shell top -b -n 18 -d 1 -p <pid>`:
+
+| Metric | Value |
+| :--- | :--- |
+| CPU | 7-13% of one core across the 18 one-second samples |
+| RES | 107 MB (constant; `top` RES, not PSS) |
+| Battery / temperature after | 71% / 27.9 °C |
+| Wake locks | None added; the transfer runs on `FsServer`'s existing executor |
+
+The phone was not sampled during the Mac -> phone push, so no phone CPU/RSS figure exists for that direction.
+
+#### Compared with the other transports on this link
+
+| Path | Mac -> phone | Phone -> Mac | Notes |
+| :--- | :--- | :--- | :--- |
+| Share, ADR-008 | **23.3 MB/s** | **14.5 MB/s** | One HTTP request per file; no WebDAV layer |
+| WebDAV mount, ADR-007 | 10.5 MB/s | 10.2 MB/s | 128 MiB payload; Finder/`webdavfs` plus `LOCK`/`PROPFIND` |
+| Wireless ADB, ADR-007 baseline | 10.7 MB/s | 12.1 MB/s | `adb push` / `adb pull`, same link, measured then not re-run |
+
+The share path is ~2.2x the mount for Mac -> phone and ~1.4x for phone -> Mac. Reads are the slower direction on both HTTP paths, which matches the mount's result; the difference was not broken down further (flash read, socket write, Mac disk write).
+
+#### Method
+
+* Mac: `ps -o rss=,%cpu= -p <pid>` sampled every 0.2 s for the whole transfer, started before the URL trigger and stopped after the completion log line. Peak = max sample, average = mean of the samples.
+* Phone: `adb shell top -b -n 18 -d 1 -p <pid>` running concurrently with the download; `%CPU` is share of one core.
+* Rate = payload bytes / the app's elapsed time, not harness wall time.
+* Integrity: `md5` on the source, on the phone file (`adb shell md5sum`) and on the Mac file, plus `268435456` byte size checks.
+* Staging: the 256 MiB phone share came from a file already inside `/sdcard`, so `ShareStore` kept only a path (zero copy) and no cache copy was made. Smaller content-provider copies are staged once into app cache and deleted on download or replacement; that path was not timed.
+* Both apps were the release builds from `scripts/android-build.sh` / `scripts/mac-build.sh`; the Mac was sampling itself, so the 0.2 s `ps` loop is included in its own CPU figure (small, but present in both idle and transfer numbers).
+
+#### Not measured
+
+* One run per size and direction, so there are no P50/P95 numbers or variance bars.
+* Multi-item batches (up to 32), the cache-staged provider path, and the single-image <=12 MB clipboard exemption were not timed.
+* The final installed build `c1603e43` adds only the share-transfer idle-window guard in `ShareRoutes` (accounting, not the transfer loop); it was build- and connect-verified, and the 4 KiB roundtrip was run on the preceding `e3647a23`.
+* Dragging onto the menu bar and the Finder Share menu were not instrumented; their hand-off URL was exercised directly.
+
 ## Architecture safeguards
 
 1. Passive `0xADB0` beacon (`BleAdbServer`): phone advertises a zeroed 6-byte payload (`0.0.0.0:0`) at `ADVERTISE_MODE_LOW_POWER` + `TX_POWER_MEDIUM` only while disconnected, runs 0 BLE scans, and stops advertising on GATT connect.

@@ -19,6 +19,15 @@ public final class TransferRoutes {
 
         /** Streams a known-length payload (e.g. an image) without buffering it. */
         void sendStream(String mime, long length, InputStream data) throws Exception;
+
+        /**
+         * Range-capable variant used by the file server. Transports that cannot
+         * carry status or extra headers (BLE L2CAP) fall back to a plain stream.
+         */
+        default void sendStream(int status, Map<String, String> headers, long length, InputStream data)
+                throws Exception {
+            sendStream(headers.get("Content-Type"), length, data);
+        }
     }
 
     public interface Handler {
@@ -30,10 +39,10 @@ public final class TransferRoutes {
         public final String path;
         public final Map<String, String> headers;
         public final InputStream body;
-        public final int contentLength;
+        public final long contentLength;
 
         public Request(String method, String path, Map<String, String> headers,
-                       InputStream body, int contentLength) {
+                       InputStream body, long contentLength) {
             this.method = method;
             this.path = path;
             this.headers = headers != null ? headers : new LinkedHashMap<>();
