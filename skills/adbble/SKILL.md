@@ -1,6 +1,6 @@
 ---
 name: adbble
-description: Control the paired Android phone over BLE and Wi-Fi via the local adbble CLI (fetch ADB port, connect/disconnect ADB, mount /sdcard, share files, sync clipboard, and read AdbBle logs). Use when the user asks to connect ADB wirelessly, run adb commands on their phone, mount phone storage, transfer files to/from Android, or debug AdbBle.
+description: Control the paired Android phone over BLE and Wi-Fi via the local adbble CLI (fetch ADB port, connect/disconnect ADB, mount /sdcard, search phone storage by name or content, share files, sync clipboard, and read AdbBle logs). Use when the user asks to connect ADB wirelessly, run adb commands on their phone, mount phone storage, find a file/photo/PDF on the phone by name or by what it contains, transfer files to/from Android, or debug AdbBle.
 ---
 
 # adbble — Local AI Agent Control for AdbBle
@@ -51,12 +51,30 @@ Never use `sudo`. Never modify `AdbBle.app` internals.
 | `adbble mount` / `unmount` | Mount (waits, returns `path`) or unmount phone `/sdcard` in Finder (`unmount` needs `--yes`) |
 | `adbble share send <path...>` | Send files/folders to `/sdcard/Download` |
 | `adbble share download` | Download waiting phone shares to `~/Downloads` |
+| `adbble files list <path> [--refresh]` | List one phone directory (read-only, 5-min cache) |
+| `adbble files find [pattern] [flags]` | Metadata search: `--root`, `--ext jpg,pdf`, `--type file\|dir`, `--min-size 1MB`, `--modified-after 2026-01-01`, `--depth`, `--max-results`, `--timeout N` |
+| `adbble files stat <path>` | Stat one phone path (size, modified, staged bytes) |
 | `adbble logs [--tail N]` | Read recent `AdbBle` logs (default 40, max 200) |
 | `adbble caffeinate [--ttl N]` | Keep display awake while BLE connected (default 600s, max 1800s) |
 | `adbble caffeinate off` | Release display-awake assertion |
 | `adbble schema [method]` | Print machine-readable command schema (one method, e.g. `adbble schema adb.connect`) |
 
 Use `--dry-run` on mutating commands to validate on the server (params, BLE, paths) without executing. Use `--idempotency-key KEY` on mutating calls you may retry — the same key replays the first result instead of duplicating work. Errors carry `code`/`message`/`exitCode`/`retryable`: retry only when `retryable` is true.
+
+## Finding Files On The Phone
+
+Metadata search is listings-only (no file bytes move). Prefer targeted roots over `/` — full-tree walks cost phone battery/network. `truncated:true` or non-empty `errors[]` means partial: narrow `--root` or raise caps, don't trust empty results blindly. Repeat searches reuse the 5-min listing cache; pass `--refresh` after phone-side changes.
+
+Semantic (by name hints): expand the user's words into tokens + ext, rank hits by name/path/date yourself, e.g. "mother's PAN card, img or pdf": `files find pan --ext jpg,jpeg,png,pdf` then `files find card --ext jpg,jpeg,png,pdf`. Ambiguous hits: show the shortlist (path/size/date), don't guess sensitive documents.
+
+Content search ("photo containing a kitten", "life-insurance PDF", "PAN written in IMG_1234"): filename metadata can't answer these — probe contents locally:
+
+1. Scope: `files find whatsapp --type dir` under `/Pictures` `/DCIM` (or the folder the user named), else ladder `/Pictures` `/DCIM` `/Download` `/Documents`. Cap shortlist ≤25 files / ≤100 MB; over cap, narrow by date/subfolder.
+2. Ask the user to batch-share a **contiguous/recent** slice (e.g. "share the last ~15 images from WhatsApp Images") — scattered filenames are tedious to pick on Android. Lands in `~/Downloads` via the normal share flow.
+3. Inspect locally only: images → labeled contact-sheet montage, 1 vision pass enumerating ALL matches; PDFs → text extraction + local keyword rank (query + synonyms: policy/premium/sum assured), vision only for scanned/no-text top pages.
+4. Report every hit with evidence (filename + frame/page snippet). No hit → show shortlist, offer to widen. Never probe the whole storage unasked.
+
+Optional accelerator: if `fd` is installed on the Mac, `adbble mount` + `fd pattern /Volumes/<mount>` works too (warm pass first — cold mount listings can miss entries). The CLI works identically without `fd`; never require it.
 
 ## Exit Codes
 

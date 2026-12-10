@@ -70,6 +70,13 @@ Files: `mac/Sources/AdbBle/Core/Storage/{PhoneFs,WebDavServer,StorageMount}.swif
 - UI is the Device tab card (`App/Components/DeviceStorageCard.swift`), not a settings row: liquid-glass mount/reveal/refresh buttons, capacity ring, and WebDAV peak/RAM/root-count pills. Finder names the volume after the loopback host, so `/Volumes/127.0.0.1` stays out of the card.
 - Wi-Fi pill: best WebDAV throughput seen on the link (`WebDavServer.transferRate`: ≥512 KB and ≥50 ms, per direction, timed around `fs.stream`/`fs.write` so loopback receive never counts), kept as a max in `UserDefaults` keyed by LAN IP + model. Refresh never re-prices it, and the phone sends no counters; nothing polls.
 
+### Agent storage search: `adbble files.*`
+Files: `mac/Sources/AdbBle/Core/Storage/PhoneFs.swift` (walk + `FsListingCache`), `mac/Sources/AdbBle/Core/AppModel/AppModel+Control.swift`, `mac/Sources/AdbBleControl/ControlProtocol.swift`, `mac/Sources/AdbBleCLI/AdbBleCLI.swift`
+- Read-tier `files.list/find/stat` (ADR-009): Mac-side bounded BFS over existing `PhoneFs.list()`; no new Android verb/opcode, no mount required (shared client reuses mounted `phoneFs`, else share client).
+- Root lists sequentially first (one wake, fail-fast); deeper levels fan out at concurrency 4 (= phone `FsServer` pool). Caps: depth 4 (max 12), results 50 (max 1000), timeout 15s (max 60); junk trees pruned (`Android/data|obb`, `.trash`, `.cache`). Subdir failures land in `errors[]` + `truncated`, never read as empty.
+- 5-min lock-guarded listing cache in `PhoneFs`; invalidated on write/mkdir/move/delete (parent + path). Errors never cached.
+- Metadata only — found files are delivered by the existing Share flow, not a pull command. Content questions are a `SKILL.md` recipe (capped batch share → local inspection), never phone-side OCR/scan. `fd` over the mount is an external accelerator only; app code never spawns or requires it.
+
 ### Share: files both ways
 Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.java`, `android/src/main/java/in/sj010/adbble/clipboard/ClipboardSyncActivity.java`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`, `android/src/main/java/in/sj010/adbble/ble/BleClipboardServer.java`, `mac/Sources/AdbBle/Core/AppModel/{AppModel+Share,TransferState}.swift`, `mac/Sources/AdbBle/Core/Storage/PhoneFs.swift`, `mac/Sources/AdbBle/Core/Ble/BleHandshake.swift`, `mac/Sources/AdbBle/App/Notify/{TransferPillView,TransferPillPanel}.swift`, `mac/Sources/AdbBle/App/AdbBleApp.swift`, `mac/ShareExtension/*`
 - ADR-008. One `ShareStore` slot on the phone; a new batch replaces and deletes the old one. Metadata in RAM, bytes on disk (`/sdcard` path is zero-copy, else app cache).
@@ -103,6 +110,7 @@ Both apps: `0.0.58` build `58`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - Share two or more items -> both sides name one `<adjective>_<noun>_<timestamp>` folder; no loose generated names.
 - Finder Share menu on a file and on a folder -> `Send to Android` is listed and lands in `/sdcard/Download`.
 - Finish a transfer -> green tick capsule with a Finder button that reveals the file or batch folder.
+- `adbble files find pan --ext jpg,pdf` with storage unmounted -> hits with `truncated`/counts, no Finder mount appears; repeat call served from cache; `--refresh` after a phone-side add finds the new file.
 
 ## Do not
 - Add compat branches for older builds.

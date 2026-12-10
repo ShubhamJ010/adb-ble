@@ -103,6 +103,11 @@ public enum JSONValue: Codable, Sendable, Equatable {
         if case .array(let a) = self { return a }
         return nil
     }
+
+    public var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
 }
 
 public struct ControlRequest: Codable, Sendable {
@@ -327,6 +332,46 @@ public enum ControlCommandSchema {
                 ControlCommandParam(name: "tail", type: "int", required: false, summary: "Entries to return (default 40, max 200)")
             ],
             result: "{count, lines[]}"
+        ),
+        ControlCommandDescriptor(
+            method: "files.list",
+            cli: "adbble files list <path>",
+            summary: "List one phone directory (read-only; 5-min listing cache)",
+            mutating: false,
+            params: [
+                ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone path relative to /sdcard, e.g. /Download"),
+                ControlCommandParam(name: "refresh", type: "bool", required: false, summary: "Bypass the listing cache")
+            ],
+            result: "{path, count, entries[{path,name,size,modified,isDirectory}]}"
+        ),
+        ControlCommandDescriptor(
+            method: "files.find",
+            cli: "adbble files find [pattern] [--root P] [--ext a,b] [--type file|dir]",
+            summary: "Bounded metadata search over phone storage (read-only; listings only, never file bytes)",
+            mutating: false,
+            params: [
+                ControlCommandParam(name: "pattern", type: "string", required: false, summary: "Case-insensitive name substring; omit to match all"),
+                ControlCommandParam(name: "root", type: "string", required: false, summary: "Start directory (default /); prefer targeted roots like /Download"),
+                ControlCommandParam(name: "ext", type: "[string]", required: false, summary: "Extensions without dot, e.g. [\"jpg\",\"pdf\"]; files only"),
+                ControlCommandParam(name: "type", type: "string", required: false, summary: "file | dir | any (default any)"),
+                ControlCommandParam(name: "minSize", type: "int", required: false, summary: "Minimum size in bytes (files only)"),
+                ControlCommandParam(name: "modifiedAfter", type: "string", required: false, summary: "ISO8601 date; entries modified at/after it"),
+                ControlCommandParam(name: "maxDepth", type: "int", required: false, summary: "Descent depth from root (default 4, max 12)"),
+                ControlCommandParam(name: "maxResults", type: "int", required: false, summary: "Hit cap (default 50, max 1000); reaching it sets truncated"),
+                ControlCommandParam(name: "timeout", type: "int", required: false, summary: "Seconds budget (default 15, max 60); expiry sets truncated"),
+                ControlCommandParam(name: "refresh", type: "bool", required: false, summary: "Bypass the listing cache")
+            ],
+            result: "{root, count, truncated, scannedDirs, scannedEntries, elapsedMs, errors[], entries[{path,name,size,modified,isDirectory}]}"
+        ),
+        ControlCommandDescriptor(
+            method: "files.stat",
+            cli: "adbble files stat <path>",
+            summary: "Stat one phone path (size, modified, staged .part bytes; read-only)",
+            mutating: false,
+            params: [
+                ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone path relative to /sdcard")
+            ],
+            result: "{path, name, isDirectory, size, modified, partSize}"
         ),
         ControlCommandDescriptor(
             method: "caffeinate.on",

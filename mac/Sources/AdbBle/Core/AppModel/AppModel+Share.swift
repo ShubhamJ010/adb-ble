@@ -631,6 +631,20 @@ extension AppModel {
         return fs
     }
 
+    /// Client for agent `files.*` reads: reuses the mounted `phoneFs` when
+    /// storage is mounted (its wake retargets itself), else the share client.
+    /// One wake serves the walk; no Finder mount is forced.
+    @MainActor
+    func fsClient() async throws -> PhoneFs {
+        if let phoneFs {
+            let endpoint = try await ble.fsEndpoint()
+            guard endpoint.port > 0 else { throw FsError.needsPermission }
+            phoneFs.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            return phoneFs
+        }
+        return try await shareClient()
+    }
+
     @MainActor
     private func discardReceivedFiles() {
         let files = pendingReceiveURLs

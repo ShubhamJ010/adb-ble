@@ -68,6 +68,12 @@ final class ControlServerTests: XCTestCase {
         XCTAssertEqual(adbResp.error?.exitCode, 3)
         XCTAssertEqual(adbResp.error?.retryable, true)
 
+        let filesResp = await model.handleControlRequest(
+            ControlRequest(method: "files.list", params: ["path": .string("/")]), caller: "test")
+        XCTAssertFalse(filesResp.ok)
+        XCTAssertEqual(filesResp.error?.code, "ble_disconnected")
+        XCTAssertEqual(filesResp.error?.exitCode, 3)
+
         let unknownResp = await model.handleControlRequest(ControlRequest(method: "nope"), caller: "test")
         XCTAssertFalse(unknownResp.ok)
         XCTAssertEqual(unknownResp.error?.code, "unknown_method")
@@ -85,6 +91,22 @@ final class ControlServerTests: XCTestCase {
         model.aiAgentControlEnabled = true
         model.isGattConnected = true
         model.screenLockedProvider = { false }
+
+        // files.* are read-tier schema entries.
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.mutating, false)
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.destructive, false)
+        XCTAssertTrue(ControlCommandSchema.descriptor(for: "files.find")?.params.contains { $0.name == "maxResults" } == true)
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.list")?.params.first?.name, "path")
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.stat")?.params.first?.required, true)
+
+        // files.find bounds enforced at validation (dry-run path).
+        let dryBadBound = await model.handleControlRequest(
+            ControlRequest(method: "files.find", params: ["maxResults": .int(99999)], dryRun: true), caller: "test")
+        XCTAssertFalse(dryBadBound.ok)
+        XCTAssertEqual(dryBadBound.error?.code, "invalid_params")
+        let dryGood = await model.handleControlRequest(
+            ControlRequest(method: "files.find", params: ["pattern": .string("pan")], dryRun: true), caller: "test")
+        XCTAssertTrue(dryGood.ok)
 
         // Typed schema drives the gates.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "share.send")?.params.first?.required, true)
