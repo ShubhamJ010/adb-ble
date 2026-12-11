@@ -970,6 +970,8 @@ final class BleHandshake: NSObject {
             dropL2capPsm()
             return nil
         }
+        // Channel open ignores cancellation; bail before starting the exchange.
+        guard !Task.isCancelled else { return nil }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "GET",
