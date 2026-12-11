@@ -7,8 +7,12 @@ extension AppModel {
     func applyMediaWatcherState() {
         if isAutoVideoHandoverEnabled {
             mediaWatcher.start()
+            // Already paused: offer now instead of waiting for the next pause.
+            if lastMediaInfo?.playing == false { offerPausedMedia() }
         } else {
             mediaWatcher.stop()
+            // Turning auto off withdraws an untapped auto offer today, not at TTL.
+            if streamAuto, !streamOpened { stopStream(sendCancel: true) }
         }
         updateMediaRemoteHelper()
     }

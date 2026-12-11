@@ -10,6 +10,9 @@ extension AppModel {
             sendMacMediaClear()
             macMediaState = nil
             macMediaKey = nil
+        } else {
+            // Send current playback now, not at the next track change.
+            mediaRemoteSource.refresh()
         }
     }
 

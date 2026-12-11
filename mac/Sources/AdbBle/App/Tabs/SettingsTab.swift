@@ -148,10 +148,6 @@ extension MenuBarView {
 
                 SettingDivider()
 
-                StreamHandoverSettingsRow(model: model)
-
-                SettingDivider()
-
                 SettingRow(
                     title: "Install Shared APKs",
                     subtitle: "Offer a one-tap install after sending an .apk",
@@ -535,37 +531,10 @@ extension MenuBarView {
                     .controlSize(.small)
                 }
 
-                // Phone storage lives on the Device tab now, next to its capacity.
+                // Phone storage and Mac media live on the Device tab now,
+                // next to their controls.
             }
         }
     }
 
-}
-
-/// Isolated so stream state reads stay in this subtree, not the whole tab.
-private struct StreamHandoverSettingsRow: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingRow(
-                title: "Auto Stream Handover",
-                subtitle: "When a Mac video pauses, offer tap-to-stream on the phone",
-                tooltip: "Event-only: waits for playback to pause (or screen sleep), then posts a phone notification. Resuming on the Mac withdraws an untapped offer. No polling."
-            ) {
-                Toggle("", isOn: $model.isAutoVideoHandoverEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
-            SettingRow(
-                title: "Mirror Mac Media",
-                subtitle: model.macMediaState.map { "Now: \($0.track)" } ?? "Show Mac playback (browser, Spotify, players) on the phone",
-                tooltip: "Event-only mirror over BLE: title, artist, and play/pause/skip controls appear as a media notification on the phone. Audio stays on the Mac."
-            ) {
-                Toggle("", isOn: $model.isMacMediaMirrorEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
-        }
-    }
 }
