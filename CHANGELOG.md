@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.60 (11 Dec 2026)
+
+- **Control Socket Self-Heal**: `control.sock` no longer stays missing until Local Agent Control is toggled. The server now verifies the socket file is still the inode it bound and rebinds when it was unlinked or stolen underneath it (`cli · control socket rebound`), checked on system wake, app activation, and a 30s health check while enabled. A live foreign listener on the path makes a second instance stand down instead of stealing the socket back, and snapshot runs no longer touch the live app's socket.
+
 ## 0.0.59 (11 Dec 2026)
 
 - **AI Agentic Local CLI (ADR-009)**: Opt-in Unix-socket control (`0600`, same-UID verified) with a bundled `adbble` CLI — auto-JSON when piped, server-side `--dry-run`, `--yes` for destructive commands, `--idempotency-key` replay-safe retries, typed `schema`, and exit codes `0` ok / `1` command error / `2` disabled-unreachable / `3` BLE disconnected. Covers status, wireless ADB fetch/connect/disconnect, `/sdcard` mount (waits and returns the path), logs, and display-awake caffeinate. Enable in Settings → AI Agentic → Local Agent Control.

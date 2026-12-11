@@ -323,4 +323,142 @@ final class ControlServerTests: XCTestCase {
         XCTAssertEqual(busyResp.error?.code, "transfer_busy")
         XCTAssertEqual(busyResp.error?.retryable, true)
     }
+
+    /// Echo server answering every request with `echo` (raw method when nil).
+    private func echoServer(_ echo: String? = nil) -> ControlServer {
+        ControlServer { request, _ in
+            .success(id: request.id, method: request.method, result: [
+                "echo": .string(echo ?? request.method)
+            ])
+        }
+    }
+
+    /// One socket round-trip against the shared control path.
+    private func exchange(method: String = "status") throws -> ControlResponse {
+        let sockPath = ControlSocketConfig.socketURL.path
+        let fd = ControlSocket.connect(path: sockPath)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { if fd >= 0 { close(fd) } }
+        var reqData = try JSONEncoder().encode(ControlRequest(id: "t-\(method)", method: method))
+        reqData.append(0x0A)
+        XCTAssertTrue(ControlSocket.writeAll(fd: fd, data: reqData))
+        let line = ControlSocket.readLine(fd: fd, maxBytes: ControlSocketConfig.maxPayloadBytes)
+        return try JSONDecoder().decode(ControlResponse.self, from: line)
+    }
+
+    func testControlServerHealsMissingSocketFile() throws {
+        let server = echoServer()
+        server.start()
+        defer { server.stop() }
+
+        let sockPath = ControlSocketConfig.socketURL.path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        // External unlink (another instance's teardown, cleanup sweep):
+        // the listener fd survives on an orphan inode, the path is gone.
+        XCTAssertEqual(unlink(sockPath), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
+
+        // start()/ensure must rebind instead of trusting `isRunning`.
+        server.start()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        let response = try exchange()
+        XCTAssertTrue(response.ok)
+        XCTAssertEqual(response.result?["echo"]?.stringValue, "status")
+    }
+
+    func testControlServerStandsDownWhenForeignListenerOwnsPath() throws {
+        let sockPath = ControlSocketConfig.socketURL.path
+        let first = echoServer("first")
+        first.start()
+        defer { first.stop() }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        // A second instance must not steal the path back: it probes, sees a
+        // live listener, and stands down without binding.
+        let second = echoServer("second")
+        second.start()
+        defer { second.stop() }
+        XCTAssertFalse(second.isRunning)
+
+        let response = try exchange()
+        XCTAssertEqual(response.result?["echo"]?.stringValue, "first")
+    }
+
+    func testControlServerStopDoesNotUnlinkForeignSocket() throws {
+        let sockPath = ControlSocketConfig.socketURL.path
+        let server = echoServer("first")
+        server.start()
+        defer { server.stop() }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        // A non-cooperating foreign process takes the path (unlink ours,
+        // bind its own raw listener there).
+        XCTAssertEqual(unlink(sockPath), 0)
+        let rawFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(rawFD, 0)
+        defer { close(rawFD) }
+        guard var addr = ControlSocket.makeAddress(path: sockPath) else {
+            XCTFail("socket path too long")
+            return
+        }
+        let bindResult = withUnsafeMutablePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(rawFD, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(Darwin.listen(rawFD, 4), 0)
+
+        // Stopping ours must not unlink the foreign socket file.
+        server.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+    }
+
+    @MainActor
+    func testEnsureControlServerRebindsAfterExternalUnlink() {
+        let suiteName = "ControlServerTests-Heal-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(defaults: defaults)
+        defer {
+            model.cancelControlEnsureTimer()
+            model.controlServer?.stop()
+        }
+        model.aiAgentControlEnabled = true
+
+        let sockPath = ControlSocketConfig.socketURL.path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+        XCTAssertEqual(unlink(sockPath), 0)
+
+        // Wake/activation path: ensure heals without toggling the setting.
+        model.ensureControlServer()
+        XCTAssertTrue(model.aiAgentControlEnabled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
+
+        model.aiAgentControlEnabled = false
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
+        model.ensureControlServer()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
+    }
+
+    @MainActor
+    func testLaunchStartsControlServerFromPersistedSetting() {
+        let suiteName = "ControlServerTests-Launch-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        // Persisted ON before the model exists: init alone (no Settings
+        // visit, no toggle) must bring the socket up.
+        defaults.set(true, forKey: AppModel.Keys.aiAgentControlEnabled)
+
+        let model = AppModel(defaults: defaults)
+        defer {
+            model.cancelControlEnsureTimer()
+            model.controlServer?.stop()
+        }
+        XCTAssertTrue(model.aiAgentControlEnabled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ControlSocketConfig.socketURL.path))
+    }
 }

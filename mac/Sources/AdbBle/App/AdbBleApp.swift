@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static func takeSnapshot(to path: String, hasAdb: Bool = false) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let model = AppModel()
+        let model = AppModel(startsControlServer: false)
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
         model.selectedTab = .settings
         let view = MenuBarView(model: model)
@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static func takeClipSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let model = AppModel()
+        let model = AppModel(startsControlServer: false)
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
         model.selectedTab = .clipboard
@@ -233,6 +233,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
         _ = ClipboardNotifier.shared
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.ensureControlServer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

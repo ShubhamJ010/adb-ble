@@ -7,126 +7,218 @@ import Foundation
 final class ControlServer: @unchecked Sendable {
     typealias Handler = @Sendable (ControlRequest, String) async -> ControlResponse
 
+    /// Identity of the socket file this instance bound, captured by statting
+    /// the path right after bind. Darwin reports unrelated inode/dev for
+    /// `fstat` on a socket fd, so identity must come from the path, not the fd.
+    private struct BoundIdentity: Equatable {
+        var ino: ino_t
+        var dev: dev_t
+    }
+
     private let queue = DispatchQueue(label: "in.sj010.adbble.controlserver", qos: .userInitiated)
     private let handler: Handler
     private var listenFD: Int32 = -1
     private var readSource: DispatchSourceRead?
+    private var boundIdentity: BoundIdentity?
 
     private(set) var isRunning = false
 
     init(handler: @escaping Handler) {
         self.handler = handler
+        // A peer that connects and closes before our reply (health-check
+        // probes, impatient CLI timeouts) must surface EPIPE from write(2),
+        // not kill the app with SIGPIPE. SO_NOSIGPIPE on accepted fds is
+        // set in handleClient as well; ignore process-wide as the backstop.
+        _ = Self.ignoreSigpipeOnce
     }
+
+    private static let ignoreSigpipeOnce: Void = {
+        signal(SIGPIPE, SIG_IGN)
+        return ()
+    }()
 
     deinit {
         stop()
     }
 
+    /// Start, or heal a running listener whose socket file was unlinked or
+    /// stolen underneath it (test/snapshot instances share this path): the
+    /// fd keeps listening on an orphan inode while `isRunning` stays true,
+    /// so an unconditional early return would never rebind the path.
     func start() {
         queue.sync {
-            guard !isRunning else { return }
-            let dirURL = ControlSocketConfig.directoryURL
-            let sockURL = ControlSocketConfig.socketURL
-
-            do {
-                try FileManager.default.createDirectory(
-                    at: dirURL,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700]
-                )
-                // createDirectory ignores attributes when the dir already
-                // exists, so enforce 0700 unconditionally.
-                if chmod(dirURL.path, 0o700) != 0 {
-                    PersistentLogStore.shared.log("cli · failed to chmod socket dir 0700 (errno \(errno))")
-                    return
-                }
-            } catch {
-                PersistentLogStore.shared.log("cli · failed to create socket dir: \(error.localizedDescription)")
-                return
+            var reboundReason: String?
+            if isRunning {
+                guard !socketPathIsOurs() else { return }
+                reboundReason = socketFileExists() ? "path stolen" : "file missing"
+                stopLocked(logStop: false)
             }
-
-            unlink(sockURL.path)
-
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else {
-                PersistentLogStore.shared.log("cli · socket() failed: \(errno)")
-                return
+            if startLocked(), let reboundReason {
+                PersistentLogStore.shared.log("cli · control socket rebound (\(reboundReason))")
             }
-
-            guard var addr = ControlSocket.makeAddress(path: sockURL.path) else {
-                close(fd)
-                PersistentLogStore.shared.log("cli · socket path too long")
-                return
-            }
-
-            // Bind under a restrictive umask so the socket is born 0600 — no
-            // window where it exists at umask permissions before a chmod.
-            let oldUmask = umask(0o077)
-            let bindResult = withUnsafeMutablePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            _ = umask(oldUmask)
-            guard bindResult == 0 else {
-                let err = errno
-                close(fd)
-                PersistentLogStore.shared.log("cli · bind() failed: \(err)")
-                return
-            }
-
-            // Belt and braces: verify 0600 stuck.
-            if chmod(sockURL.path, 0o600) != 0 {
-                let err = errno
-                close(fd)
-                unlink(sockURL.path)
-                PersistentLogStore.shared.log("cli · failed to chmod socket 0600 (errno \(err))")
-                return
-            }
-
-            guard Darwin.listen(fd, 16) == 0 else {
-                let err = errno
-                close(fd)
-                unlink(sockURL.path)
-                PersistentLogStore.shared.log("cli · listen() failed: \(err)")
-                return
-            }
-
-            // Non-blocking accept loop via DispatchSource.
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in
-                self?.acceptPendingConnections()
-            }
-            source.setCancelHandler { [weak self] in
-                if let listenFD = self?.listenFD, listenFD >= 0 {
-                    close(listenFD)
-                    self?.listenFD = -1
-                }
-            }
-            listenFD = fd
-            readSource = source
-            isRunning = true
-            source.resume()
-            PersistentLogStore.shared.log("cli · control socket ready (0600)")
         }
     }
 
-    func stop() {
-        queue.sync {
-            guard isRunning || listenFD >= 0 else { return }
-            isRunning = false
-            readSource?.cancel()
-            readSource = nil
-            if listenFD >= 0 {
-                close(listenFD)
-                listenFD = -1
+    @discardableResult
+    private func startLocked() -> Bool {
+        let dirURL = ControlSocketConfig.directoryURL
+        let sockURL = ControlSocketConfig.socketURL
+
+        do {
+            try FileManager.default.createDirectory(
+                at: dirURL,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            // createDirectory ignores attributes when the dir already
+            // exists, so enforce 0700 unconditionally.
+            if chmod(dirURL.path, 0o700) != 0 {
+                PersistentLogStore.shared.log("cli · failed to chmod socket dir 0700 (errno \(errno))")
+                return false
             }
+        } catch {
+            PersistentLogStore.shared.log("cli · failed to create socket dir: \(error.localizedDescription)")
+            return false
+        }
+
+        // A live foreign listener owns the path (another instance): stand
+        // down instead of unlinking its socket and stealing it back on
+        // every wake/activation. A stale file from a dead instance refuses
+        // the probe connect and falls through to the rebind below.
+        if socketPathIsSocket(), foreignListenerAnswers(sockURL.path) {
+            PersistentLogStore.shared.log("cli · control socket owned by another instance; standing down")
+            return false
+        }
+        unlink(sockURL.path)
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            PersistentLogStore.shared.log("cli · socket() failed: \(errno)")
+            return false
+        }
+
+        guard var addr = ControlSocket.makeAddress(path: sockURL.path) else {
+            close(fd)
+            PersistentLogStore.shared.log("cli · socket path too long")
+            return false
+        }
+
+        // Bind under a restrictive umask so the socket is born 0600 — no
+        // window where it exists at umask permissions before a chmod.
+        let oldUmask = umask(0o077)
+        let bindResult = withUnsafeMutablePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        _ = umask(oldUmask)
+        guard bindResult == 0 else {
+            let err = errno
+            close(fd)
+            PersistentLogStore.shared.log("cli · bind() failed: \(err)")
+            return false
+        }
+
+        // Belt and braces: verify 0600 stuck.
+        if chmod(sockURL.path, 0o600) != 0 {
+            let err = errno
+            close(fd)
+            unlink(sockURL.path)
+            PersistentLogStore.shared.log("cli · failed to chmod socket 0600 (errno \(err))")
+            return false
+        }
+
+        guard Darwin.listen(fd, 16) == 0 else {
+            let err = errno
+            close(fd)
+            unlink(sockURL.path)
+            PersistentLogStore.shared.log("cli · listen() failed: \(err)")
+            return false
+        }
+
+        // Non-blocking accept loop via DispatchSource.
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in
+            self?.acceptPendingConnections()
+        }
+        // The cancel handler is the sole closer of its captured fd.
+        // stopLocked never closes synchronously: a heal rebinds in the
+        // same queue block, the old fd number would be reused for the
+        // new listener, and a late handler reading `listenFD` would
+        // close the new listener instead of the old one.
+        let boundFD = fd
+        source.setCancelHandler { close(boundFD) }
+        boundIdentity = captureIdentity(of: sockURL.path)
+        listenFD = fd
+        readSource = source
+        isRunning = true
+        source.resume()
+        PersistentLogStore.shared.log("cli · control socket ready (0600)")
+        return true
+    }
+
+    func stop() {
+        queue.sync { stopLocked() }
+    }
+
+    private func stopLocked(logStop: Bool = true) {
+        guard isRunning || listenFD >= 0 else { return }
+        // Only unlink our own inode: if another instance stole the path,
+        // removing its socket file would break that listener instead.
+        let unlinkOurs = socketPathIsOurs()
+        isRunning = false
+        // No synchronous close(listenFD) here: the source's cancel handler
+        // closes its captured fd, and keeping the old fd open until then
+        // stops a same-block heal rebind from reusing its number.
+        readSource?.cancel()
+        readSource = nil
+        listenFD = -1
+        boundIdentity = nil
+        if unlinkOurs {
             unlink(ControlSocketConfig.socketURL.path)
+        }
+        if logStop {
             PersistentLogStore.shared.log("cli · control socket stopped")
         }
+    }
+
+    /// True when the path on disk is still the socket this instance bound.
+    /// False after an external unlink, when another instance stole the
+    /// path, or when the bind-time capture failed (next start rebinds and
+    /// recaptures).
+    private func socketPathIsOurs() -> Bool {
+        guard let boundIdentity, let pathIdentity = captureIdentity(of: ControlSocketConfig.socketURL.path) else {
+            return false
+        }
+        return pathIdentity == boundIdentity
+    }
+
+    private func socketFileExists() -> Bool {
+        captureIdentity(of: ControlSocketConfig.socketURL.path) != nil
+    }
+
+    private func socketPathIsSocket() -> Bool {
+        var st = stat()
+        guard stat(ControlSocketConfig.socketURL.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFSOCK
+    }
+
+    /// Identity of the socket file at `path`, or nil when missing/not a socket.
+    private func captureIdentity(of path: String) -> BoundIdentity? {
+        var st = stat()
+        guard stat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFSOCK else { return nil }
+        return BoundIdentity(ino: st.st_ino, dev: st.st_dev)
+    }
+
+    /// True when something accepts connections at `path` right now.
+    private func foreignListenerAnswers(_ path: String) -> Bool {
+        let fd = ControlSocket.connect(path: path)
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
     }
 
     private func acceptPendingConnections() {

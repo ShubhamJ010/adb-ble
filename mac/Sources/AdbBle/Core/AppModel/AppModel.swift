@@ -205,6 +205,8 @@ final class AppModel {
     @ObservationIgnored var shareSlotEmptied = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
+    /// Pending periodic `control.sock` health check while agent control is on.
+    @ObservationIgnored var controlEnsureTimerWork: DispatchWorkItem?
     /// Idempotency replay store: `method␟key` -> last terminal response,
     /// bound to a hash of its params (same key + diff params = conflict).
     @ObservationIgnored var controlIdempotencyCache: [String: ControlIdempotencyEntry] = [:]
@@ -603,7 +605,7 @@ final class AppModel {
     let defaults: UserDefaults
     static let maxLogLines = 25
 
-    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
+    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard, startsControlServer: Bool = true) {
         self.adb = adb
         self.defaults = defaults
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
@@ -829,6 +831,7 @@ final class AppModel {
         ) { [weak self] _ in
             // Drop the mount while the GATT link can still tell the Android to stop.
             self?.stopCaffeinate(reason: "app quit")
+            self?.cancelControlEnsureTimer()
             self?.controlServer?.stop()
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
@@ -837,7 +840,10 @@ final class AppModel {
         observeSystemWake()
         ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
-        applyControlServerState()
+        // Throwaway snapshot models must not steal the live app's socket.
+        if startsControlServer {
+            applyControlServerState()
+        }
 
     }
 

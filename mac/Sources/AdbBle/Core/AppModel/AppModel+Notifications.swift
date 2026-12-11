@@ -528,6 +528,9 @@ extension AppModel {
     }
 
     func handleSystemWake(_ reason: String) {
+        // Socket heal is not BLE-gated: it must run even when no live link
+        // is wanted, or a vanished `control.sock` stays missing.
+        ensureControlServer()
         guard wantsLiveLink else { return }
         if isGattConnected {
             cancelReconnect()

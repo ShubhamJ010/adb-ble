@@ -18,6 +18,11 @@ extension AppModel {
 
     // MARK: - AI Agentic Control Server
 
+    /// Cadence of the `control.sock` health check while agent control is on.
+    /// Wake/activation ensures heal at lifecycle boundaries; this covers an
+    /// unlink while the app sits awake, which neither trigger observes.
+    static let controlEnsureInterval: TimeInterval = 30
+
     func applyControlServerState() {
         if aiAgentControlEnabled {
             if controlServer == nil {
@@ -35,11 +40,45 @@ extension AppModel {
                 }
             }
             controlServer?.start()
+            scheduleControlEnsureTimer()
         } else {
+            cancelControlEnsureTimer()
             stopCaffeinate(reason: "agent control disabled")
             controlServer?.stop()
             controlServer = nil
         }
+    }
+
+    /// Create the server if needed and rebind `control.sock` when it
+    /// vanished under a still-running one (external unlink / stolen path),
+    /// without touching the toggle state. No-op while disabled. Called on
+    /// system wake, app activation, and the periodic health check below.
+    /// Unlike `applyControlServerState()`'s disabled branch, this never
+    /// stops caffeinate or tears the server down.
+    func ensureControlServer() {
+        guard aiAgentControlEnabled else { return }
+        applyControlServerState()
+    }
+
+    /// Self-rescheduling health check (caffeinate-timer pattern): each fire
+    /// re-enters `applyControlServerState()`, which re-arms the next one.
+    /// Runs only while agent control is enabled; the disabled branch and
+    /// `stopControlEnsureTimer()` cancel it.
+    func scheduleControlEnsureTimer() {
+        cancelControlEnsureTimer()
+        let work = DispatchWorkItem { [weak self] in
+            self?.ensureControlServer()
+        }
+        controlEnsureTimerWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .seconds(Int(Self.controlEnsureInterval)),
+            execute: work
+        )
+    }
+
+    func cancelControlEnsureTimer() {
+        controlEnsureTimerWork?.cancel()
+        controlEnsureTimerWork = nil
     }
 
     @MainActor
