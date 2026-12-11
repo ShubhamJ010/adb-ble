@@ -199,35 +199,59 @@ final class NotificationForwarder {
         }
 
         Task {
-            var attachments: [UNNotificationAttachment] = []
+            // Primary (contact photo, else app icon) and BigPicture fetch in parallel.
+            let primaryTask = Task<(url: URL, id: String)?, Never> {
+                if let ch = entry.contactHash,
+                   let url = await IconCache.shared.ensureContactPhoto(
+                       hash: ch, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                   ) {
+                    return (url, "contact")
+                }
+                guard let url = await IconCache.shared.ensureAppIcon(
+                    pkg: entry.pkg, hash: entry.appHash, label: entry.appLabel,
+                    versionCode: appVersionCode, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                ) else { return nil }
+                return (url, "appIcon")
+            }
+            let imageTask = Task<URL?, Never> {
+                guard let imgKey = entry.imageKey else { return nil }
+                return await IconCache.shared.ensureNotifImage(
+                    key: imgKey, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                )
+            }
 
-            // 1. Contact photo or app icon
-            if let ch = entry.contactHash,
-               let contactURL = await IconCache.shared.ensureContactPhoto(
-                   hash: ch, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
-               ),
-               let att = makeTempAttachment(from: contactURL, id: "contact") {
-                attachments.append(att)
-            } else if let iconURL = await IconCache.shared.ensureAppIcon(
-                pkg: entry.pkg, hash: entry.appHash, label: entry.appLabel,
-                versionCode: appVersionCode, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
-            ),
-            let att = makeTempAttachment(from: iconURL, id: "appIcon") {
+            var attachments: [UNNotificationAttachment] = []
+            if let primary = await primaryTask.value,
+               let att = makeTempAttachment(from: primary.url, id: primary.id) {
                 attachments.append(att)
             }
 
-            // 2. Notification BigPicture image (if present)
-            if let imgKey = entry.imageKey,
-               let imgURL = await IconCache.shared.ensureNotifImage(
-                   key: imgKey, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
-               ),
-               let att = makeTempAttachment(from: imgURL, id: "notifImg") {
-                attachments.append(att)
+            // Don't stall the banner on a slow BigPicture: give it a short grace
+            // period, then post without it and update in place when it lands
+            // (same request identifier replaces the delivered notification).
+            var imagePending = false
+            if entry.imageKey != nil {
+                let race = await Self.valueWithin(imageTask, deadline: .milliseconds(600))
+                if let imgURL = race.value,
+                   let att = makeTempAttachment(from: imgURL, id: "notifImg") {
+                    attachments.append(att)
+                } else {
+                    imagePending = race.timedOut
+                }
             }
 
             let finalAttachments = attachments
             await MainActor.run {
                 self.postBanner(entry: entry, sound: sound, attachments: finalAttachments)
+            }
+
+            if imagePending, let imgURL = await imageTask.value,
+               let att = makeTempAttachment(from: imgURL, id: "notifImg") {
+                var updated = finalAttachments
+                updated.append(att)
+                await MainActor.run {
+                    self.postBanner(entry: entry, sound: .none, attachments: updated)
+                }
             }
         }
     }
@@ -264,6 +288,23 @@ final class NotificationForwarder {
         content.interruptionLevel = .timeSensitive
         let req = UNNotificationRequest(identifier: "adbble-phone-battery", content: content, trigger: nil)
         center.add(req, withCompletionHandler: nil)
+    }
+
+    /// Races `task` against a deadline. The unstructured `task` itself is not
+    /// cancelled by the timeout, so callers can still await it afterwards.
+    private static func valueWithin(
+        _ task: Task<URL?, Never>, deadline: Duration
+    ) async -> (value: URL?, timedOut: Bool) {
+        await withTaskGroup(of: (value: URL?, timedOut: Bool).self) { group in
+            group.addTask { (await task.value, false) }
+            group.addTask {
+                try? await Task.sleep(for: deadline)
+                return (nil, true)
+            }
+            let first = await group.next() ?? (nil, true)
+            group.cancelAll()
+            return first
+        }
     }
 
     private func postBanner(entry: NotifEntry, sound: NotifSound, attachments: [UNNotificationAttachment]) {

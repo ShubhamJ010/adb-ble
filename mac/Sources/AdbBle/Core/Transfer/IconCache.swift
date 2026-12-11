@@ -21,7 +21,12 @@ final class IconCache {
     private let manifestURL: URL
     private let queue = DispatchQueue(label: "in.sj010.adbble.iconcache", qos: .utility)
     private var manifest: [String: ManifestEntry] = [:]
-    private var inFlightKeys: Set<String> = []
+    /// Coalesces concurrent fetches of the same path (all state guarded by `queue`).
+    private var inFlightFetches: [String: Task<Data?, Never>] = [:]
+    /// Per-endpoint HTTP circuit breaker: after 2 transport failures, skip HTTP
+    /// for 30s (silent LAN drop would otherwise stall every asset on the timeout).
+    private var httpFailures: [String: Int] = [:]
+    private var httpCooldownUntil: [String: Date] = [:]
     struct MarbleIconData {
         let image: NSImage
         let mainColor: NSColor
@@ -415,15 +420,6 @@ final class IconCache {
             return existing
         }
         let key = Self.hexKey(hash)
-        let shouldStart = queue.sync { () -> Bool in
-            if inFlightKeys.contains("icon:\(key)") { return false }
-            inFlightKeys.insert("icon:\(key)")
-            return true
-        }
-        guard shouldStart else { return nil }
-        defer {
-            queue.sync { _ = inFlightKeys.remove("icon:\(key)") }
-        }
 
         let encoded = pkg.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pkg
         let path = "/app/icon?pkg=\(encoded)"
@@ -487,16 +483,6 @@ final class IconCache {
         l2capFetcher: ((String) async -> Data?)? = nil
     ) async -> URL? {
         if let existing = cachedAlbumArtURL(for: hash) { return existing }
-        let key = "art:\(hash)"
-        let shouldStart = queue.sync { () -> Bool in
-            if inFlightKeys.contains(key) { return false }
-            inFlightKeys.insert(key)
-            return true
-        }
-        guard shouldStart else { return nil }
-        defer {
-            queue.sync { _ = inFlightKeys.remove(key) }
-        }
 
         let encoded = hash.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hash
         let path = "/app/album-art?hash=\(encoded)"
@@ -557,16 +543,57 @@ final class IconCache {
         httpPort: Int,
         l2capFetcher: ((String) async -> Data?)?
     ) async -> Data? {
+        let (task, isOwner) = queue.sync { () -> (Task<Data?, Never>, Bool) in
+            if let existing = inFlightFetches[path] { return (existing, false) }
+            let created = Task { await self.fetchAssetUncached(
+                path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+            ) }
+            inFlightFetches[path] = created
+            return (created, true)
+        }
+        let data = await task.value
+        if isOwner {
+            queue.sync { _ = inFlightFetches.removeValue(forKey: path) }
+        }
+        return data
+    }
+
+    private func fetchAssetUncached(
+        path: String,
+        endpoint: Endpoint?,
+        httpPort: Int,
+        l2capFetcher: ((String) async -> Data?)?
+    ) async -> Data? {
         if let endpoint, endpoint.isDiscovered, httpPort > 0,
            let url = URL(string: "http://\(endpoint.ip):\(httpPort)\(path)") {
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 4
-            PhoneHttp.authorize(&req)
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse,
-               (200...299).contains(http.statusCode),
-               !data.isEmpty {
-                return data
+            let key = "\(endpoint.ip):\(httpPort)"
+            let cooledDown = queue.sync { (httpCooldownUntil[key] ?? .distantPast) > Date() }
+            if !cooledDown {
+                var req = URLRequest(url: url)
+                // Idle-timeout semantics: slow-but-progressing transfers keep resetting it.
+                req.timeoutInterval = 1.5
+                PhoneHttp.authorize(&req)
+                do {
+                    let (data, resp) = try await URLSession.shared.data(for: req)
+                    // Any HTTP response means the endpoint is reachable; reset the breaker.
+                    queue.sync {
+                        httpFailures[key] = 0
+                        httpCooldownUntil[key] = nil
+                    }
+                    if let http = resp as? HTTPURLResponse,
+                       (200...299).contains(http.statusCode),
+                       !data.isEmpty {
+                        return data
+                    }
+                } catch {
+                    queue.sync {
+                        let failures = (httpFailures[key] ?? 0) + 1
+                        httpFailures[key] = failures
+                        if failures >= 2 {
+                            httpCooldownUntil[key] = Date().addingTimeInterval(30)
+                        }
+                    }
+                }
             }
         }
         if let l2capFetcher, let data = await l2capFetcher(path), !data.isEmpty {
