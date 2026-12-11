@@ -375,7 +375,7 @@ extension AppModel {
                         "alreadyMounted": .bool(already),
                         "url": .string(storageServer?.loopbackURL ?? ""),
                         "port": .int(Int(storageServer?.port ?? 0))
-                    ], next: ["rclone copy ':webdav,url=\(storageServer?.loopbackURL ?? ""):' <phone-dir> <local-dir> --size-only"])
+                    ], next: ["rclone copy :webdav:<phone-dir> <local-dir> --webdav-url \(storageServer?.loopbackURL ?? "") --webdav-vendor other --transfers 4 --size-only --exclude '._*'"])
                 }
                 if storageServer?.loopbackURL != nil {
                     return headlessSuccess(already: true)

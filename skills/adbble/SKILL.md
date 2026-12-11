@@ -75,7 +75,7 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble adb fetch-port` | Wake wireless ADB via BLE CB04 `0x01` → `ip`+`port` |
 | `adbble adb connect` | Idempotent fetch-if-needed + connect → `serial` |
 | `adbble caffeinate [--ttl N]` / `off` | Mac awake (def 600s, max 1800s, clamped+signaled) / release |
-| `adbble mount` | Mount `/sdcard` in Finder |
+| `adbble mount [--headless]` | Mount `/sdcard` in Finder; `--headless` = loopback WebDAV URL only (rclone, no Finder mount) → see Folder Sync |
 | `adbble files list <path> [--refresh]` | List dir (5-min cache) |
 | `adbble files find [pat] [--root P] [--ext jpg,pdf]` | Metadata search (`--type/--min-size/--modified-after/--depth/--max-results/--timeout`) |
 | `adbble files stat <path>` | Size/modified/staged bytes |
@@ -83,6 +83,21 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble schema [method]` / `prompt` / `--version` | Typed schema (source of truth) / agent setup prompt / CLI+schema version |
 | `adbble files upload <path...> [--dest /sdcard/path]` | →phone (def `/sdcard/Download`; `--wait`, `--force`) |
 | `adbble logs [--tail N]` | Logs (def 40, max 200) |
+
+## Folder Sync (rclone)
+
+`mount --headless` serves WebDAV on loopback with no Finder mount (skips `webdavfs_agent`). Port is ephemeral — capture per run, never hardcode/persist it in config/launchd. Stop with `unmount` **only if** `alreadyMounted:false` (never yank a live Finder mount):
+
+```bash
+OUT=$(adbble mount --headless)
+URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['url'])")
+ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyMounted'])")
+rclone copy :webdav:/Pictures/nicole ~/Pictures/nicole --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+rclone copy ~/Music/Navidrome :webdav:/Music --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+[ "$ALREADY" = "False" ] && adbble unmount --yes
+```
+
+Flags form, not `:webdav,url=…:` config-string (rclone splits on the port colon). Safety: one-way `copy` (no deletes) = safe default. `sync`/`bisync` DELETE — `--dry-run` first, confirm direction + both paths with user. `--size-only` required (phone `PUT` sets mtime = upload time); `--exclude '._*'` skips AppleDouble. Any phone/local folder pair works — substitute paths freely.
 
 ## Destructive (gated `--yes` — not routine, never a rescue fix)
 
