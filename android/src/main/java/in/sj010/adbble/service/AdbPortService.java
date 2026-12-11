@@ -1926,7 +1926,11 @@ public class AdbPortService extends Service {
                     String data = posSec > 0 ? link + "#t=" + posSec : link;
                     open.setDataAndType(android.net.Uri.parse(data), mime);
                     if (posSec > 0) {
-                        open.putExtra("position", posSec * 1000L);
+                        // Types matter: MX/mpv-android read Int "position",
+                        // VLC reads Long "extra_position"; wrong Bundle type
+                        // makes getIntExtra/getLongExtra return the default.
+                        open.putExtra("position", (int) (posSec * 1000L));
+                        open.putExtra("extra_position", posSec * 1000L);
                         open.putExtra("position_ms", posSec * 1000L);
                     }
                 }
