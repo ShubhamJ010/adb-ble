@@ -16,6 +16,24 @@ final class PhoneHttpTests: XCTestCase {
         XCTAssertFalse(PhoneHttp.shouldSkipHttp(key, now: now.addingTimeInterval(31)))
     }
 
+    func testStatusSemantics() {
+        let key = freshKey()
+        let now = Date()
+        // 5xx/401/transport-error count as failures; two in a row trip.
+        PhoneHttp.recordHttpStatus(key, status: 500, now: now)
+        PhoneHttp.recordHttpStatus(key, status: nil, now: now)
+        XCTAssertTrue(PhoneHttp.shouldSkipHttp(key, now: now))
+        // 404 = endpoint alive, asset absent -> resets.
+        PhoneHttp.recordHttpStatus(key, status: 404, now: now)
+        XCTAssertFalse(PhoneHttp.shouldSkipHttp(key, now: now))
+        PhoneHttp.recordHttpStatus(key, status: 401, now: now)
+        PhoneHttp.recordHttpStatus(key, status: 503, now: now)
+        XCTAssertTrue(PhoneHttp.shouldSkipHttp(key, now: now))
+        // 2xx resets.
+        PhoneHttp.recordHttpStatus(key, status: 200, now: now)
+        XCTAssertFalse(PhoneHttp.shouldSkipHttp(key, now: now))
+    }
+
     func testReachableResetsBreaker() {
         let key = freshKey()
         let now = Date()

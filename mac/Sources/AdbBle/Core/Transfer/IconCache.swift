@@ -555,7 +555,7 @@ final class IconCache {
     ) async -> Data? {
         let (task, isOwner) = queue.sync { () -> (Task<Data?, Never>, Bool) in
             if let existing = inFlightFetches[path] { return (existing, false) }
-            let created = Task { await self.fetchAssetUncached(
+            let created = Task { await self.fetchAssetUncoalesced(
                 path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
             ) }
             inFlightFetches[path] = created
@@ -568,7 +568,7 @@ final class IconCache {
         return data
     }
 
-    private func fetchAssetUncached(
+    private func fetchAssetUncoalesced(
         path: String,
         endpoint: Endpoint?,
         httpPort: Int,
@@ -580,11 +580,11 @@ final class IconCache {
             if !PhoneHttp.shouldSkipHttp(key) {
                 var req = URLRequest(url: url)
                 // Idle-timeout semantics: slow-but-progressing transfers keep resetting it.
-                req.timeoutInterval = 1.5
+                req.timeoutInterval = PhoneHttp.idleTimeout
                 PhoneHttp.authorize(&req)
                 do {
                     let (data, resp) = try await URLSession.shared.data(for: req)
-                    PhoneHttp.recordHttp(key, reachable: true)
+                    PhoneHttp.recordHttpStatus(key, status: (resp as? HTTPURLResponse)?.statusCode)
                     if let http = resp as? HTTPURLResponse,
                        (200...299).contains(http.statusCode),
                        !data.isEmpty {

@@ -15,6 +15,9 @@ enum PhoneHttp {
     /// Token length in characters for the hex token the phone generates.
     static let tokenLength = 32
 
+    /// Idle timeout for phone LAN requests (progressing transfers keep resetting it).
+    static let idleTimeout: TimeInterval = 1.5
+
     static func setToken(_ value: String) {
         lock.lock()
         token = value
@@ -37,8 +40,14 @@ enum PhoneHttp {
         return (httpCooldownUntil[key] ?? .distantPast) > now
     }
 
-    /// Any HTTP response counts as reachable and resets the breaker; a thrown
-    /// transport error counts as a failure.
+    /// 2xx and 404 (endpoint alive, asset absent) reset the breaker; transport
+    /// errors (nil status) and other statuses (401/5xx…) count as failures, so
+    /// a persistently failing endpoint trips the breaker instead of resetting it.
+    static func recordHttpStatus(_ key: String, status: Int?, now: Date = Date()) {
+        let reachable = status.map { (200...299).contains($0) || $0 == 404 } ?? false
+        recordHttp(key, reachable: reachable, now: now)
+    }
+
     static func recordHttp(_ key: String, reachable: Bool, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }

@@ -199,6 +199,7 @@ final class NotificationForwarder {
         }
 
         Task {
+            let startedAt = Date()
             // Primary (contact photo, else app icon) and BigPicture fetch in parallel.
             let primaryTask = Task<(url: URL, id: String)?, Never> {
                 if let ch = entry.contactHash,
@@ -220,45 +221,54 @@ final class NotificationForwarder {
                 )
             }
 
-            var attachments: [UNNotificationAttachment] = []
-            let primary = await primaryTask.value
-            if let primary, let att = makeTempAttachment(from: primary.url, id: primary.id) {
-                attachments.append(att)
+            func buildAttachments(
+                primary: (url: URL, id: String)?, imageURL: URL?
+            ) -> [UNNotificationAttachment] {
+                var result: [UNNotificationAttachment] = []
+                if let primary, let att = makeTempAttachment(from: primary.url, id: primary.id) {
+                    result.append(att)
+                }
+                if let imageURL, let att = makeTempAttachment(from: imageURL, id: "notifImg") {
+                    result.append(att)
+                }
+                return result
             }
 
-            // Don't stall the banner on a slow BigPicture: give it a short grace
-            // period, then post without it and update in place when it lands
+            let primary = await primaryTask.value
+
+            // Don't stall the banner on a slow BigPicture: it gets whatever is
+            // left of a 600ms grace window measured from post start, then the
+            // banner posts without it and updates in place when it lands
             // (same request identifier replaces the delivered notification).
+            var firstImageURL: URL?
             var imagePending = false
             if let imgKey = entry.imageKey {
-                if let cachedURL = IconCache.shared.cachedNotifImageURL(for: imgKey),
-                   let att = makeTempAttachment(from: cachedURL, id: "notifImg") {
-                    attachments.append(att)
+                if let cachedURL = IconCache.shared.cachedNotifImageURL(for: imgKey) {
+                    firstImageURL = cachedURL
                 } else {
-                    let race = await Self.valueWithin(imageTask, deadline: .milliseconds(600))
-                    if let imgURL = race.value,
-                       let att = makeTempAttachment(from: imgURL, id: "notifImg") {
-                        attachments.append(att)
+                    let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                    let remainingMs = max(0, 600 - elapsedMs)
+                    if remainingMs > 0 {
+                        let imageOutcome = await Self.valueWithin(
+                            imageTask, deadline: .milliseconds(remainingMs)
+                        )
+                        firstImageURL = imageOutcome.imageURL
+                        imagePending = imageOutcome.timedOut
                     } else {
-                        imagePending = race.timedOut
+                        imagePending = true
                     }
                 }
             }
 
-            let finalAttachments = attachments
+            let finalAttachments = buildAttachments(primary: primary, imageURL: firstImageURL)
             await MainActor.run {
                 self.postBanner(entry: entry, sound: sound, attachments: finalAttachments)
             }
 
             // Rebuild attachments from source URLs: the OS may have consumed the
             // temp files backing the first post's attachments.
-            if imagePending, let imgURL = await imageTask.value,
-               let att = makeTempAttachment(from: imgURL, id: "notifImg") {
-                var updated: [UNNotificationAttachment] = []
-                if let primary, let primaryAtt = makeTempAttachment(from: primary.url, id: primary.id) {
-                    updated.append(primaryAtt)
-                }
-                updated.append(att)
+            if imagePending, let imgURL = await imageTask.value {
+                let updated = buildAttachments(primary: primary, imageURL: imgURL)
                 await MainActor.run {
                     self.postBanner(entry: entry, sound: .none, attachments: updated)
                 }
@@ -304,8 +314,8 @@ final class NotificationForwarder {
     /// cancelled by the timeout, so callers can still await it afterwards.
     private static func valueWithin(
         _ task: Task<URL?, Never>, deadline: Duration
-    ) async -> (value: URL?, timedOut: Bool) {
-        await withTaskGroup(of: (value: URL?, timedOut: Bool).self) { group in
+    ) async -> (imageURL: URL?, timedOut: Bool) {
+        await withTaskGroup(of: (imageURL: URL?, timedOut: Bool).self) { group in
             group.addTask { (await task.value, false) }
             group.addTask {
                 try? await Task.sleep(for: deadline)

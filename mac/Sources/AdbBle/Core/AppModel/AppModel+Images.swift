@@ -6,6 +6,16 @@ import SwiftUI
 extension AppModel {
     // MARK: - Image Synchronization & Management
 
+    private func isCurrentImageDownload(_ sha256: String) -> Bool {
+        inFlightImageDownload?.sha256 == sha256
+    }
+
+    private func clearImageDownloadIfCurrent(_ sha256: String) {
+        if isCurrentImageDownload(sha256) {
+            inFlightImageDownload = nil
+        }
+    }
+
     func handlePhoneImageAvailable(port: Int, size: Int, sha256: String, psm: Int = 0) {
         guard isSyncClipboardImagesEnabled else { return }
         guard size > 0, size <= Self.maxImageBytes else {
@@ -27,20 +37,20 @@ extension AppModel {
             let httpKey = PhoneHttp.httpKey(ip: endpoint.ip, port: port)
             appendLog("downloading image from phone (\(size / 1024) KB)…")
             var request = URLRequest(url: url)
-            request.timeoutInterval = 1.5
+            request.timeoutInterval = PhoneHttp.idleTimeout
             PhoneHttp.authorize(&request)
 
             let task = URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, response, error in
                 if (error as NSError?)?.code == NSURLErrorCancelled { return }
-                PhoneHttp.recordHttp(httpKey, reachable: response != nil)
+                PhoneHttp.recordHttpStatus(httpKey, status: (response as? HTTPURLResponse)?.statusCode)
                 guard let self else { return }
                 let statusOk = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
                 if let downloadedURL, statusOk {
                     let mime = Self.detectImageMime(at: downloadedURL)
                     let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
                     DispatchQueue.main.async {
-                        guard self.inFlightImageDownload?.sha256 == sha256 else { return }
-                        self.inFlightImageDownload = nil
+                        guard self.isCurrentImageDownload(sha256) else { return }
+                        self.clearImageDownloadIfCurrent(sha256)
                         if let stagedURL {
                             self.lastSyncedImageSha256 = sha256
                             self.applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime)
@@ -51,12 +61,12 @@ extension AppModel {
                 } else {
                     let reason = error?.localizedDescription ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
                     DispatchQueue.main.async {
-                        guard self.inFlightImageDownload?.sha256 == sha256 else { return }
+                        guard self.isCurrentImageDownload(sha256) else { return }
                         if effectivePsm > 0 {
                             self.appendLog("Wi-Fi failed (\(reason)), falling back to BLE L2CAP…")
                             self.downloadImageViaL2cap(psm: effectivePsm, size: size, sha256: sha256)
                         } else {
-                            self.inFlightImageDownload = nil
+                            self.clearImageDownloadIfCurrent(sha256)
                             self.appendLog("image download failed: \(reason)")
                         }
                     }
@@ -67,6 +77,10 @@ extension AppModel {
         } else if effectivePsm > 0 {
             appendLog("downloading image via BLE L2CAP (\(size / 1024) KB)…")
             downloadImageViaL2cap(psm: effectivePsm, size: size, sha256: sha256)
+        } else {
+            // Neither transport ran; clear the placeholder so a later notify
+            // for this sha can retry instead of being deduped forever.
+            clearImageDownloadIfCurrent(sha256)
         }
     }
 
@@ -80,8 +94,8 @@ extension AppModel {
                 maxBytes: Self.maxImageBytes
             ), !data.isEmpty else {
                 await MainActor.run {
-                    guard inFlightImageDownload?.sha256 == sha256 else { return }
-                    inFlightImageDownload = nil
+                    guard isCurrentImageDownload(sha256) else { return }
+                    clearImageDownloadIfCurrent(sha256)
                     appendLog("BLE L2CAP image download failed")
                 }
                 return
@@ -94,8 +108,8 @@ extension AppModel {
                 let stagedURL = Self.persistTempImageFile(from: tmp, mimeType: mime)
                 let elapsed = Date().timeIntervalSince(started)
                 await MainActor.run {
-                    guard inFlightImageDownload?.sha256 == sha256 else { return }
-                    inFlightImageDownload = nil
+                    guard isCurrentImageDownload(sha256) else { return }
+                    clearImageDownloadIfCurrent(sha256)
                     if let stagedURL {
                         lastSyncedImageSha256 = sha256
                         applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime, via: "BLE L2CAP (\(String(format: "%.1fs", elapsed)))")
@@ -106,15 +120,16 @@ extension AppModel {
             } catch {
                 try? FileManager.default.removeItem(at: tmp)
                 await MainActor.run {
-                    guard inFlightImageDownload?.sha256 == sha256 else { return }
-                    inFlightImageDownload = nil
+                    guard isCurrentImageDownload(sha256) else { return }
+                    clearImageDownloadIfCurrent(sha256)
                     appendLog("BLE L2CAP image write failed: \(error.localizedDescription)")
                 }
             }
         }
-        if inFlightImageDownload?.sha256 == sha256 {
+        if isCurrentImageDownload(sha256) {
             inFlightImageDownload?.l2capTask = task
-        } else {
+        } else if inFlightImageDownload == nil {
+            // Mismatched entry belongs to a newer download; never clobber it.
             inFlightImageDownload = (sha256, nil, task)
         }
     }
@@ -356,11 +371,11 @@ extension AppModel {
         request.httpMethod = "POST"
         request.setValue(mimeType, forHTTPHeaderField: "Content-Type")
         request.setValue(sha256, forHTTPHeaderField: "X-SHA256")
-        request.timeoutInterval = 1.5
+        request.timeoutInterval = PhoneHttp.idleTimeout
         PhoneHttp.authorize(&request)
 
         URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
-            PhoneHttp.recordHttp(httpKey, reachable: response != nil)
+            PhoneHttp.recordHttpStatus(httpKey, status: (response as? HTTPURLResponse)?.statusCode)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
