@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## Unreleased
+
+- **Headless WebDAV for rclone folder sync**: `adbble mount --headless` serves `/sdcard` on a loopback-only WebDAV URL with no Finder mount (skips `webdavfs_agent`), so rclone `sync`/`bisync` can run headless against phone storage. The port is ephemeral per run; stop with `unmount` only when the run started the server. Measured in PERF docs: rclone folder sync over the loopback bridge, no Finder mount involved.
+
 ## 0.0.60 (11 Dec 2026)
 
 - **AI Agentic Local CLI (ADR-009)**: Opt-in Unix-socket control (`0600`, same-UID verified) with a bundled `adbble` CLI — auto-JSON when piped, server-side `--dry-run`, `--yes` for destructive commands, `--idempotency-key` replay-safe retries, typed `schema`, and exit codes `0` ok / `1` command error / `2` disabled-unreachable / `3` BLE disconnected. Covers status, wireless ADB fetch/connect/disconnect, `/sdcard` mount (waits and returns the path), logs, and display-awake caffeinate. Enable in Settings → AI Agentic → Local Agent Control.
