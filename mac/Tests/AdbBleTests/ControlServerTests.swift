@@ -137,6 +137,17 @@ final class ControlServerTests: XCTestCase {
         XCTAssertFalse(dryWaitingPaths.ok)
         XCTAssertEqual(dryWaitingPaths.error?.code, "invalid_params")
 
+        // Dry-run preview resolves dest/overwrite without executing.
+        let dryDownload = await model.handleControlRequest(
+            ControlRequest(method: "files.download", params: [
+                "paths": .array([.string("/Download/x.jpg")])
+            ], dryRun: true), caller: "test")
+        XCTAssertTrue(dryDownload.ok)
+        XCTAssertEqual(dryDownload.result?["overwrite"]?.boolValue, false)
+        XCTAssertTrue(dryDownload.result?["dest"]?.stringValue?.hasSuffix("Downloads") == true)
+        XCTAssertEqual(dryDownload.result?["requiresBle"]?.boolValue, true)
+        XCTAssertNotNil(dryDownload.result?["params"]?.objectValue?["paths"])
+
         // Destructive without confirm -> structured refusal, nothing ran.
         let unconfirmed = await model.handleControlRequest(ControlRequest(method: "unmount"), caller: "test")
         XCTAssertFalse(unconfirmed.ok)
@@ -273,10 +284,33 @@ final class ControlServerTests: XCTestCase {
         XCTAssertFalse(badTail.ok)
         XCTAssertEqual(badTail.error?.code, "invalid_params")
 
+        // logs: above-max clamps (schema opt-in) and signals it.
+        let clampedTail = await model.handleControlRequest(
+            ControlRequest(method: "logs", params: ["tail": .int(9999)]), caller: "test")
+        XCTAssertTrue(clampedTail.ok)
+        XCTAssertEqual(clampedTail.result?["clamped"]?.boolValue, true)
+
+        // Generic boundary: unknown params and read-command idempotency
+        // keys reject instead of being silently ignored.
+        let unknownParam = await model.handleControlRequest(
+            ControlRequest(method: "status", params: ["bogus": .int(1)]), caller: "test")
+        XCTAssertFalse(unknownParam.ok)
+        XCTAssertEqual(unknownParam.error?.code, "invalid_params")
+        let readKey = await model.handleControlRequest(
+            ControlRequest(method: "status", idempotencyKey: "read-k"), caller: "test")
+        XCTAssertFalse(readKey.ok)
+        XCTAssertEqual(readKey.error?.code, "invalid_params")
+
+        // Every CLI-local/server code carries a recovery hint.
+        for code in ["missing_path", "missing_paths", "screen_locked", "partial_failure", "invalid_request"] {
+            XCTAssertNotNil(ControlError(code: code, message: "x").hint, code)
+        }
+
         // Status omits the transfer snapshot until a transfer exists.
         let statusResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertTrue(statusResp.ok)
         XCTAssertNil(statusResp.result?["transfer"])
+        XCTAssertNotNil(statusResp.meta.latencyMs)
 
         // Idempotency: same key + same params replays; same key + changed
         // params conflicts instead of silently replaying.
@@ -303,6 +337,12 @@ final class ControlServerTests: XCTestCase {
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], dryRun: true, idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(dryAfterReal.ok)
         XCTAssertEqual(dryAfterReal.result?["dryRun"]?.boolValue, true)
+
+        // `wait` is part of the fingerprint: same key + flipped wait conflicts.
+        let waitConflict = await model.handleControlRequest(
+            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], wait: true, idempotencyKey: "bind-k"), caller: "test")
+        XCTAssertFalse(waitConflict.ok)
+        XCTAssertEqual(waitConflict.error?.code, "idempotency_conflict")
 
         // Status snapshot reflects a live transfer; files.upload refuses
         // honestly while one is active instead of claiming `started`.

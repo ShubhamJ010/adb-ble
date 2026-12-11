@@ -179,7 +179,21 @@ public struct ControlError: Codable, Sendable {
         "fs_permission": "Ask the user to grant All files access to AdbBle on the Android.",
         "transfer_busy": "Wait for the current transfer to settle (poll 'adbble status'), then retry (retryable).",
         "transfer_failed": "See the transfer pill / 'adbble logs' for the cause; fix it, then retry the send.",
-        "transfer_timeout": "Poll 'adbble status' for transfer.phase; retry the command once it settles (retryable)."
+        "transfer_timeout": "Poll 'adbble status' for transfer.phase; retry the command once it settles (retryable).",
+        "adb_busy": "Wait for the current ADB operation to settle (poll 'adbble status'), then retry (retryable).",
+        "fs_error": "Run 'adbble doctor' and 'adbble logs' for the cause; fix it, then retry.",
+        "invalid_request": "Send one JSON object per line with id/method/params; run 'adbble schema' for the contract.",
+        "missing_path": "Pass the required path argument (see 'adbble schema <method>').",
+        "missing_paths": "Pass at least one path argument (see 'adbble schema <method>').",
+        "partial_failure": "Successes listed in result are done — keep them and retry only the paths in result.errors (with --force if file_exists).",
+        "screen_locked": "Ask the user to unlock the Mac screen, then retry.",
+        "encode_error": "Retry the command; if it repeats, report it with 'adbble logs'.",
+        "write_error": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable).",
+        "invalid_response": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable).",
+        "fetch_port_failed": "Keep AdbBle open with BLE connected on the same Wi-Fi, then retry (retryable).",
+        "adb_connect_failed": "Run 'adbble status'; use 'adbble adb connect' to re-establish wireless ADB, then retry (retryable).",
+        "mount_failed": "Run 'adbble doctor'; keep BLE connected and the phone on this Wi-Fi, then retry (retryable).",
+        "socket_error": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable)."
     ]
 
     public init(code: String, message: String, exitCode: Int32 = 1, retryable: Bool? = nil, hint: String? = nil) {
@@ -194,10 +208,13 @@ public struct ControlError: Codable, Sendable {
 public struct ControlMeta: Codable, Sendable {
     public let schemaVersion: String
     public let method: String
+    /// Server-side handler latency; omitted on CLI-local envelopes.
+    public let latencyMs: Int?
 
-    public init(schemaVersion: String = ControlSocketConfig.schemaVersion, method: String) {
+    public init(schemaVersion: String = ControlSocketConfig.schemaVersion, method: String, latencyMs: Int? = nil) {
         self.schemaVersion = schemaVersion
         self.method = method
+        self.latencyMs = latencyMs
     }
 }
 
@@ -263,11 +280,19 @@ public struct ControlCommandParam: Codable, Sendable {
     public let minValue: Int?
     public let maxValue: Int?
     public let enumValues: [String]?
+    /// True when the handler clamps values above maxValue (and signals
+    /// `clamped:true`) instead of rejecting them; false/nil = reject.
+    public let clamps: Bool?
+    /// Deprecation drift signals (additive; nil = current).
+    public let deprecated: Bool?
+    public let replacedBy: String?
+    public let removedIn: String?
 
     public init(
         name: String, type: String, required: Bool, summary: String,
         defaultValue: JSONValue? = nil, minValue: Int? = nil, maxValue: Int? = nil,
-        enumValues: [String]? = nil
+        enumValues: [String]? = nil, clamps: Bool? = nil,
+        deprecated: Bool? = nil, replacedBy: String? = nil, removedIn: String? = nil
     ) {
         self.name = name
         self.type = type
@@ -277,6 +302,10 @@ public struct ControlCommandParam: Codable, Sendable {
         self.minValue = minValue
         self.maxValue = maxValue
         self.enumValues = enumValues
+        self.clamps = clamps
+        self.deprecated = deprecated
+        self.replacedBy = replacedBy
+        self.removedIn = removedIn
     }
 }
 
@@ -382,7 +411,7 @@ public enum ControlCommandSchema {
             summary: "Return recent AdbBle log entries",
             mutating: false,
             params: [
-                ControlCommandParam(name: "tail", type: "int", required: false, summary: "Entries to return (default 40, max 200)", defaultValue: .int(40), minValue: 1, maxValue: 200)
+                ControlCommandParam(name: "tail", type: "int", required: false, summary: "Entries to return (default 40, max 200, clamped with clamped:true)", defaultValue: .int(40), minValue: 1, maxValue: 200, clamps: true)
             ],
             result: "{count, lines[]}"
         ),
@@ -432,7 +461,7 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "files.download",
             cli: "adbble files download <phone-path...> [--dest DIR] [--force] [--waiting] [--wait]",
-            summary: "Download phone files/dirs to the Mac, waiting for completion (existing PhoneFs stream; per-path results, failures collected). --waiting pulls the phone Share Sheet batch instead (deletes phone copies on success); --wait applies there only",
+            summary: "Download phone files/dirs to the Mac, waiting for completion (existing PhoneFs stream; per-path results, failures collected). Partial failure: ok:false + code partial_failure WITH result.downloaded valid — keep successes, retry only result.errors paths. --waiting pulls the phone Share Sheet batch instead (deletes phone copies on success); --wait applies there only",
             mutating: true,
             requiresBle: true,
             params: [
@@ -465,7 +494,7 @@ public enum ControlCommandSchema {
             mutating: true,
             requiresBle: true,
             params: [
-                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped)", defaultValue: .int(600), minValue: 1, maxValue: 1800)
+                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped with clamped:true)", defaultValue: .int(600), minValue: 1, maxValue: 1800, clamps: true)
             ],
             result: "{active:true, expiresAt, ttlSeconds, clamped}"
         ),

@@ -83,6 +83,18 @@ extension AppModel {
 
     @MainActor
     func handleControlRequest(_ request: ControlRequest, caller: String) async -> ControlResponse {
+        let started = Date()
+        let response = await handleControlRequestInner(request, caller: caller)
+        let latencyMs = Int(Date().timeIntervalSince(started) * 1000)
+        return ControlResponse(
+            id: response.id, ok: response.ok, result: response.result, error: response.error,
+            next: response.next,
+            meta: ControlMeta(schemaVersion: response.meta.schemaVersion, method: response.meta.method, latencyMs: latencyMs)
+        )
+    }
+
+    @MainActor
+    private func handleControlRequestInner(_ request: ControlRequest, caller: String) async -> ControlResponse {
         guard aiAgentControlEnabled else {
             return .failure(
                 id: request.id,
@@ -97,17 +109,42 @@ extension AppModel {
 
         let descriptor = ControlCommandSchema.descriptor(for: request.method)
 
+        // Idempotency keys are mutating-only: a key on a read is a caller
+        // bug, never a silent no-op.
+        if request.idempotencyKey != nil, descriptor?.mutating == false {
+            return .failure(
+                id: request.id, method: request.method, code: "invalid_params",
+                message: "'\(request.method)' is a read command — --idempotency-key applies only to mutating commands",
+                exitCode: 1, retryable: false
+            )
+        }
+
         if request.dryRun {
             if let failure = validateControlRequest(request, descriptor: descriptor) {
                 return failure
             }
-            return .success(id: request.id, method: request.method, result: [
+            var preview: [String: JSONValue] = [
                 "dryRun": .bool(true),
                 "valid": .bool(true),
                 "method": .string(request.method),
                 "mutating": .bool(descriptor?.mutating ?? false),
-                "requiresConfirmation": .bool(descriptor?.destructive ?? false)
-            ])
+                "requiresConfirmation": .bool(descriptor?.destructive ?? false),
+                "requiresBle": .bool(descriptor?.requiresBle ?? false),
+                "params": .object(request.params)
+            ]
+            // Resolved-dest preview so the caller sees exactly where bytes
+            // would land. Phone-side existence is NOT checked here (shortcut:
+            // stat would need an async BLE round-trip in validation).
+            if request.method == "files.download" {
+                let dest = request.params["dest"]?.stringValue.map { ($0 as NSString).expandingTildeInPath }
+                    ?? ("~/Downloads" as NSString).expandingTildeInPath
+                preview["dest"] = .string(dest)
+                preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            } else if request.method == "files.upload" {
+                preview["dest"] = .string(request.params["dest"]?.stringValue ?? "/Download")
+                preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            }
+            return .success(id: request.id, method: request.method, result: preview)
         }
 
         // Idempotent replay: a retried mutating call returns the stored
@@ -173,7 +210,8 @@ extension AppModel {
     private static func controlParamsFingerprint(_ request: ControlRequest) -> String {
         let material: [String: JSONValue] = [
             "params": .object(request.params),
-            "confirm": .bool(request.confirm)
+            "confirm": .bool(request.confirm),
+            "wait": .bool(request.wait)
         ]
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -199,6 +237,42 @@ extension AppModel {
     ) -> ControlResponse? {
         guard let descriptor else {
             return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+        // Generic schema-driven boundary checks: unknown names, JSON types,
+        // enums, int ranges. Above-max rejects unless the descriptor opts
+        // into clamping (handler clamps + signals `clamped:true`).
+        func invalid(_ message: String) -> ControlResponse {
+            .failure(id: request.id, method: request.method, code: "invalid_params", message: message, exitCode: 1)
+        }
+        let knownParams = Set(descriptor.params.map(\.name))
+        for key in request.params.keys.sorted() where !knownParams.contains(key) {
+            return invalid("Unknown param '\(key)' for '\(request.method)'")
+        }
+        for param in descriptor.params {
+            guard let value = request.params[param.name], value != .null else { continue }
+            switch param.type {
+            case "int":
+                guard let n = value.intValue else { return invalid("Param '\(param.name)' must be an integer") }
+                if let minValue = param.minValue, n < minValue {
+                    return invalid("Param '\(param.name)' must be >= \(minValue)")
+                }
+                if param.clamps != true, let maxValue = param.maxValue, n > maxValue {
+                    return invalid("Param '\(param.name)' must be <= \(maxValue)")
+                }
+            case "string":
+                guard let s = value.stringValue else { return invalid("Param '\(param.name)' must be a string") }
+                if let enumValues = param.enumValues, !enumValues.contains(s) {
+                    return invalid("Param '\(param.name)' must be \(enumValues.joined(separator: ", "))")
+                }
+            case "bool":
+                guard value.boolValue != nil else { return invalid("Param '\(param.name)' must be a boolean") }
+            case "[string]":
+                guard let array = value.arrayValue, array.allSatisfy({ $0.stringValue != nil }) else {
+                    return invalid("Param '\(param.name)' must be an array of strings")
+                }
+            default:
+                break
+            }
         }
         for param in descriptor.params where param.required {
             // files.download --waiting replaces paths entirely.
@@ -324,6 +398,7 @@ extension AppModel {
 
         case "logs":
             let tail: Int
+            var clamped = false
             if let rawTail = request.params["tail"] {
                 guard let requested = rawTail.intValue else {
                     return .failure(id: request.id, method: request.method, code: "invalid_params",
@@ -333,6 +408,7 @@ extension AppModel {
                     return .failure(id: request.id, method: request.method, code: "invalid_params",
                                     message: "Param 'tail' must be >= 1", exitCode: 1, retryable: false)
                 }
+                clamped = requested > 200
                 tail = min(200, requested)
             } else {
                 tail = 40
@@ -346,7 +422,8 @@ extension AppModel {
             let lines = entries.map { JSONValue.string("[\(iso.string(from: $0.time))] \($0.text)") }
             return .success(id: request.id, method: request.method, result: [
                 "count": .int(lines.count),
-                "lines": .array(lines)
+                "lines": .array(lines),
+                "clamped": .bool(clamped)
             ])
 
         case "files.list":

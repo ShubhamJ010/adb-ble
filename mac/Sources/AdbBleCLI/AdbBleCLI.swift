@@ -314,8 +314,11 @@ struct AdbBleCLI {
             let arg = raw[i]
             if arg == "--json" {
                 format = .json
-            } else if arg == "--format", i + 1 < raw.count {
-                if raw[i + 1] == "text" {
+            } else if arg == "--no-input" {
+                // No-op: this CLI never prompts (destructive w/o --yes is a
+                // structured error on any TTY state); accepted for agents.
+            } else if (arg == "--format" || arg == "--output"), i + 1 < raw.count {
+                if raw[i + 1] == "text" || raw[i + 1] == "table" {
                     format = .text
                 } else if raw[i + 1] == "json" {
                     format = .json
@@ -323,9 +326,9 @@ struct AdbBleCLI {
                     invalidFormat = raw[i + 1]
                 }
                 i += 1
-            } else if arg.hasPrefix("--format=") {
-                let value = String(arg.dropFirst("--format=".count))
-                if value == "text" {
+            } else if arg.hasPrefix("--format=") || arg.hasPrefix("--output=") {
+                let value = arg.contains("=") ? String(arg.split(separator: "=", maxSplits: 1).last!) : ""
+                if value == "text" || value == "table" {
                     format = .text
                 } else if value == "json" {
                     format = .json
@@ -567,7 +570,8 @@ struct AdbBleCLI {
             }
         } else if let err = response.error {
             let hint = err.retryable ? " (retryable)" : ""
-            FileHandle.standardError.write(Data("error [\(err.code)]: \(err.message)\(hint)\n".utf8))
+            let recovery = err.hint.map { "\nhint: \($0)" } ?? ""
+            FileHandle.standardError.write(Data("error [\(err.code)]: \(err.message)\(hint)\(recovery)\n".utf8))
         }
     }
 
@@ -584,10 +588,12 @@ struct AdbBleCLI {
     }
 
     private static func failLocal(code: String, message: String, format: OutputFormat, exitCode: Int32, retryable: Bool? = nil) -> Never {
+        let failure = ControlResponse.failure(id: "cli", method: "cli", code: code, message: message, exitCode: exitCode, retryable: retryable)
         if format == .json {
-            printJSON(ControlResponse.failure(id: "cli", method: "cli", code: code, message: message, exitCode: exitCode, retryable: retryable))
+            printJSON(failure)
         } else {
-            FileHandle.standardError.write(Data("error [\(code)]: \(message)\n".utf8))
+            let recovery = failure.error?.hint.map { "\nhint: \($0)" } ?? ""
+            FileHandle.standardError.write(Data("error [\(code)]: \(message)\(recovery)\n".utf8))
         }
         exit(exitCode)
     }
@@ -785,7 +791,8 @@ struct AdbBleCLI {
 
         GLOBAL FLAGS:
           --json                  Force JSON output (auto-enabled when stdout is not a TTY)
-          --format text|json      Force human-readable or JSON output
+          --format text|json      Force human-readable or JSON output (--output is an alias; table = text)
+          --no-input              Accepted no-op: this CLI never prompts (destructive commands need --yes)
           --dry-run               Validate on the server without executing (mutating commands)
           --yes                   Confirm destructive commands (adb disconnect, unmount)
           --wait                  files upload / download --waiting: wait server-side until the transfer settles
