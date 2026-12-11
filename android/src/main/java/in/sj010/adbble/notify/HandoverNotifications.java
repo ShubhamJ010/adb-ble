@@ -131,6 +131,7 @@ public final class HandoverNotifications {
         viaService.putExtra(AdbPortService.EXTRA_STREAM_MIME,
                 mime == null || mime.isEmpty() ? (web ? "text/html" : "video/*") : mime);
         viaService.putExtra(AdbPortService.EXTRA_STREAM_POS, posSec);
+        viaService.putExtra(AdbPortService.EXTRA_STREAM_TITLE, name);
         PendingIntent pi = PendingIntent.getService(
                 context, STREAM_ID, viaService,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
