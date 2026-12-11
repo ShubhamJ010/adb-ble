@@ -126,14 +126,15 @@ sequenceDiagram
     M->>M: Scan running players (lsof), else active browser tab
     alt Local file
         M->>M: Start MacStreamServer, token in path
+        M->>M: pos = explicit, else mirror posSec when title matches file
         M->>G: CB06 0x18 {url, title, pos, mime=video/*}
     else Web page
         M->>G: CB06 0x18 {url, title, pos, mime=text/html}
     end
     G->>G: Post banner on handoverExecutor (never the BLE thread)
-    P->>G: Tap banner (or Copy)
+    P->>G: Tap banner (or Copy, web offers only)
     G->>M: CB06 0x0F opened, or {dismissed:true} on Copy
-    G->>P: ACTION_VIEW intent
+    G->>P: ACTION_VIEW + position Int ms + title extras, #t= fragment
     opt Local file
         P->>M: GET /stream/<token>/<name> with Range
         M->>M: First GET marks opened, re-arms idle 5 min per GET
@@ -153,7 +154,11 @@ sequenceDiagram
 Auto-handover watches the same edges: a play-to-pause transition (or the
 CoreAudio watcher) scans for a paused player/tab and offers it. Enabling the
 toggle arms a one-shot check against the helper's next emit, so toggling on
-while already paused offers without waiting for the next pause.
+while already paused offers without waiting for the next pause. Helper
+emits that are echoes of phone media mirrored into Mac Now Playing by
+`MacNowPlayingBridge` (matching phone media title + artist) are gated to
+nil at entry: they never stash as Mac media, re-mirror, show the stream
+button, or drive handover edges.
 
 Source: [ADR-010](decisions/0010-mac-to-phone-stream-offer-and-media-mirror.md).
 

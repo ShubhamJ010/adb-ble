@@ -100,7 +100,7 @@ Mac to phone:
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
 | `0x17` | Send Mac name |
-| `0x18` | Stream offer (local file over LAN HTTP, or web link with `mime=text/html`) |
+| `0x18` | Stream offer (local file over LAN HTTP, or web link with `mime=text/html`); body `url/title/pos/mime` — `pos` is resume seconds: explicit CLI/control `posSec` if given, else the Mac's current playback position when the mirror info title matches the offered file/tab, else 0. YouTube watch URLs get `?t=<pos>s` stamped when `pos > 5` |
 | `0x19` | Stream offer cancelled |
 | `0x1A` | Mac media state mirror (`track/artist/playing/pos/dur`, or `clear`); Mac extrapolates `pos` to send time, phone anchors playback-state at receive time (clock-skew safe) |
 
@@ -117,7 +117,7 @@ Phone to Mac:
 | `0x0B` | Screen state |
 | `0x0C` | Low battery |
 | `0x0E` | Mac media transport command (`cmd` = play/pause/next/prev) |
-| `0x0F` | Stream offer opened on phone (Mac stops resume-cancel); body `{"dismissed":true}` when the user copies instead of opening (Mac cancels the offer and stops its server) |
+| `0x0F` | Stream offer opened on phone (Mac stops resume-cancel); body `{"dismissed":true}` when the user copies a web offer instead of opening it (web offers only — local offers have no Copy action; Mac cancels the offer and stops its server) |
 | `0x20` | Config map |
 
 ## LAN HTTP routes
@@ -139,6 +139,8 @@ LAN and L2CAP share one route table (`TransferRoutes`).
 Auth is the per-install asset token in `X-Phone-Token`, or the `t` query parameter. `HttpAuth` compares it in constant time. The token is 16 random bytes in hex, generated on first use, sent over BLE in CB05 `0x03`.
 
 Separate from this table, the Mac's `MacStreamServer` serves one offered local video file on its own ephemeral Wi-Fi-bound port: `GET|HEAD /stream/<token>/<name>` with HTTP Range/206. The per-offer random token in the path is the auth (no `X-Phone-Token`); web-link offers (`mime=text/html`) use no server — the phone opens the URL directly (its banner may gain a silent link-preview thumbnail upgrade, same as clipboard links).
+
+On tap, the phone service (`ACTION_STREAM_OPEN`) sends `0x0F` first, then launches a standard external-player intent (`ACTION_VIEW`, MX Player API as adopted by mpv-android): `position` Int extra = `pos` in ms and `title` extra for local files, plus a `#t=<pos>` media fragment on the data URI when `pos > 0`. Players ignoring the standard start at 0:00.
 
 ## Pair token
 

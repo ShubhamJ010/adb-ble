@@ -35,6 +35,12 @@ characteristic, UUID, or server framework: the Mac side is a small
 `NWListener` server (`MacStreamServer`) with Range/206 support, bound to the
 Wi-Fi IPv4 only while an offer is live.
 
+`pos` is the resume position in seconds. Explicit CLI/control `posSec`
+wins; otherwise, when the mirror info agrees the offered file/tab is what
+is playing, the Mac's current `posSec` is sent for local files and web
+pages alike (YouTube watch URLs also get `?t=<pos>s` stamped). The phone
+banner shows "resume M:SS" when `pos > 0`.
+
 ### 2. The token is in the path, per offer
 
 The stream route is `/stream/<token>/<name>` with a fresh random token per
@@ -50,12 +56,22 @@ untapped, re-armed per GET while tapped.
 Every stream tap routes through `AdbPortService` (`ACTION_STREAM_OPEN`),
 which sends CB06 `0x0F` (opened) before launching the player intent. Without
 this, resuming playback on the Mac could cancel an auto offer and its server
-while the phone player was still launching. Copy does not open anything, so
-it sends `0x0F {"dismissed":true}` instead and the Mac cancels the offer and
-stops the server. Posting the banner, posting the mirror, and sending the
+while the phone player was still launching. Copy (web offers only; local
+offers have no Copy action) does not open anything, so it sends
+`0x0F {"dismissed":true}` instead and the Mac cancels the offer and stops
+the server. Posting the banner, posting the mirror, and sending the
 outbound frames all run on the existing handover executor, never on the BLE
-binder thread or the phone UI thread (service intents and MediaSession
-callbacks land there).
+binder thread or the phone UI thread (service intents land there). One
+exception: the mirror `MediaSession` callback is registered with an
+explicit main-Looper `Handler`, because executor threads have no Looper
+and the no-arg `setCallback` NPEs there — an uncaught crash in the service
+force-stops the process, which the Mac sees as a disconnect/reconnect loop.
+
+The launch intent follows the MX Player external-player standard (adopted
+verbatim by mpv-android): `ACTION_VIEW` with `position` (Int, ms) and
+`title` extras, plus a `#t=<sec>` media fragment on the data URI for
+browser/HTML5 players. Players that ignore the standard start at 0:00;
+that is accepted — there is no cross-player resume API on Android.
 
 ### 4. Mac Now Playing is read by an event-only swift helper
 
@@ -69,15 +85,24 @@ on, respawns at most once per 5 s after a crash, and stays off if
 Mac (same clock as the sample); the phone anchors the playback state at
 receive time. No cross-device clock math.
 
-### 5. Both features are opt-in toggles on the Device tab
+Bridge echo gate: `MacNowPlayingBridge` mirrors phone media into Mac Now
+Playing, so MediaRemote reads it straight back. Emits matching the current
+phone media state (title + artist) are gated to nil at the
+`handleMediaRemoteInfo` entry — they must not be stashed as Mac media,
+re-mirrored to the phone, satisfy the stream button's media gate, or
+drive auto-handover play/pause edges.
 
-Auto Stream Handover and Mirror Mac Media default off and live on the
-Device tab, next to the stream button, following the storage card precedent
-that device controls sit with the device, not in Settings. Turning Auto off
-withdraws an untapped auto offer. Turning Mirror on re-sends current
-playback immediately. The manual stream button shows only while Mac media
-is known to exist (the helper reports it while either toggle is on, and an
-active stream stays shown); its tap runs the player/tab scan on demand.
+### 5. Both features are opt-in toggles in Settings > Notification and Media
+
+Auto Stream Handover and Mirror Mac Media default off. They first shipped
+on the Device tab next to the stream button; placement moved to the
+Settings "Notification and Media" section, with the stream button staying
+on the Device tab. Turning Auto off withdraws an untapped auto offer.
+Turning Mirror on re-sends current playback immediately. The manual stream
+button shows only while Mac media is known to exist (the helper reports it
+while either toggle is on, and an active stream stays shown; phone-bridge
+echoes are gated out per decision 4); its tap runs the player/tab scan on
+demand.
 
 Auto-handover detection is event-only: `LocalMediaWatcher` listens for the
 CoreAudio device-running flip and screen sleep (debounced), then looks once
@@ -113,9 +138,10 @@ Video-call sites and titles are excluded on both paths.
   both event sources, so polling buys nothing.
 
 ### Put the toggles in Settings with the other preferences
-- **Rejected:** the controls they govern (stream button, media state) are on
-  the Device tab. Settings placement buried them mid-card under Transfer
-  and Mount, three sections down a scrolling popover.
+- **Initially rejected** (Device tab placement shipped first), **later
+  adopted**: toggles now live in Settings > Notification and Media
+  (decision 5, amended). The stream button and media subtitle remain on
+  the Device tab.
 
 ## Consequences
 
@@ -137,4 +163,7 @@ Video-call sites and titles are excluded on both paths.
   self-hosted call rooms on unknown hosts can slip the host-list call guard
   (title guard is the backup); the mirror position extrapolates between
   MediaRemote change events, so long pauses between events can drift until
-  the next event.
+  the next event; resume-on-open depends on the phone player honoring the
+  standard `position` extra / `#t=` fragment (decision 3) — players that
+  ignore both, including some mpv forks, start at 0:00 and show no resume
+  time beyond the banner text.
