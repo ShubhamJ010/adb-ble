@@ -432,6 +432,7 @@ final class PhoneFs {
             }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard code == 200 || code == 201 || code == 204 else { throw FsError.failed(code) }
+            onProgress?(size)
             listingCache.invalidate(path)
         }
     }
