@@ -1,3 +1,4 @@
+import AdbBleControl
 import AppKit
 import CoreBluetooth
 import CryptoKit
@@ -56,6 +57,7 @@ final class AppModel {
         static let installSharedApks = "installSharedApks"
         static let copyReceivedImages = "copyReceivedImages"
         static let previewReceivedPDFs = "previewReceivedPDFs"
+        static let aiAgentControlEnabled = "aiAgentControlEnabled"
     }
 
     // MARK: - Navigation
@@ -188,6 +190,8 @@ final class AppModel {
     @ObservationIgnored var pendingSendRoot: String?
     /// Batch folder name kept stable across Retry, so one send never makes two.
     @ObservationIgnored var pendingSendBatch: String?
+    /// Phone dest folder for an outgoing send, kept stable across Retry.
+    @ObservationIgnored var pendingSendDest: String?
     @ObservationIgnored var pendingReceive: [PhoneShare] = []
     @ObservationIgnored var pendingReceiveBatch: String?
     @ObservationIgnored var pendingReceiveFolder: URL?
@@ -200,6 +204,16 @@ final class AppModel {
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
+    @ObservationIgnored var controlServer: ControlServer?
+    /// Pending periodic `control.sock` health check while agent control is on.
+    @ObservationIgnored var controlEnsureTimerWork: DispatchWorkItem?
+    /// Idempotency replay store: `method␟key` -> last terminal response,
+    /// bound to a hash of its params (same key + diff params = conflict).
+    @ObservationIgnored var controlIdempotencyCache: [String: ControlIdempotencyEntry] = [:]
+    @ObservationIgnored var caffeinateAssertionID: UInt32 = 0
+    @ObservationIgnored var caffeinateTimerWork: DispatchWorkItem?
+    @ObservationIgnored var screenLockedProvider: () -> Bool = AppModel.defaultScreenLockedCheck
+    var caffeinateExpiresAt: Date?
 
     /// Automatically download files shared while the phone link is up, instead
     /// of asking Accept/Reject in the pill first.
@@ -501,6 +515,14 @@ final class AppModel {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
     }
 
+    /// Opt-in local Unix socket (`control.sock`, mode 0600) for AI agents & CLI.
+    var aiAgentControlEnabled: Bool {
+        didSet {
+            defaults.set(aiAgentControlEnabled, forKey: Keys.aiAgentControlEnabled)
+            applyControlServerState()
+        }
+    }
+
     /// Update the Android app when its BLE telemetry shows a newer version ships
     /// in this Mac build. The install runs over a short, temporary ADB session.
     var autoUpdatePhoneApp: Bool {
@@ -583,7 +605,7 @@ final class AppModel {
     let defaults: UserDefaults
     static let maxLogLines = 25
 
-    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard) {
+    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard, startsControlServer: Bool = true) {
         self.adb = adb
         self.defaults = defaults
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
@@ -599,9 +621,11 @@ final class AppModel {
             Keys.autoMountStorage: false,
             Keys.installSharedApks: true,
             Keys.copyReceivedImages: true,
-            Keys.previewReceivedPDFs: true
+            Keys.previewReceivedPDFs: true,
+            Keys.aiAgentControlEnabled: false
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
+        aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
         let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
@@ -806,6 +830,9 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             // Drop the mount while the GATT link can still tell the Android to stop.
+            self?.stopCaffeinate(reason: "app quit")
+            self?.cancelControlEnsureTimer()
+            self?.controlServer?.stop()
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
         }
@@ -813,6 +840,10 @@ final class AppModel {
         observeSystemWake()
         ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
+        // Throwaway snapshot models must not steal the live app's socket.
+        if startsControlServer {
+            applyControlServerState()
+        }
 
     }
 

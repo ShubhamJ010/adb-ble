@@ -56,13 +56,19 @@ resolve_apksigner() {
 echo "🏗️  [1/3] swift build ($CONFIG)"
 swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}"
 
-BIN="$(swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}" --show-bin-path)/AdbBle"
+BIN_DIR="$(swift build --package-path "$ROOT/mac" "${BUILD_FLAGS[@]}" --show-bin-path)"
+BIN="$BIN_DIR/AdbBle"
+CLI_BIN="$BIN_DIR/adbble-cli"
 [[ -x "$BIN" ]] || { echo "error: binary not found at $BIN" >&2; exit 1; }
+[[ -x "$CLI_BIN" ]] || { echo "error: CLI binary not found at $CLI_BIN" >&2; exit 1; }
 
 echo "📦 [2/3] bundle"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/AdbBle"
+cp "$CLI_BIN" "$APP/Contents/Helpers/adbble"
+[[ -f "$ROOT/skills/adbble/SKILL.md" ]] || { echo "error: skills/adbble/SKILL.md missing — CLI skill must bundle" >&2; exit 1; }
+cp "$ROOT/skills/adbble/SKILL.md" "$APP/Contents/Resources/SKILL.md"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
 ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"
 ICON_ICNS="$ROOT/mac/Resources/AppIcon.icns"
@@ -168,7 +174,7 @@ if [[ -n "$APK_BUILD_TAG" ]]; then
   /usr/libexec/PlistBuddy -c "Add :AdbBleBundledApkBuild string $APK_BUILD_TAG" "$APP/Contents/Info.plist"
 fi
 echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION) [${APK_BUILD_TAG:-none}], Mac $MAC_VERSION ($MAC_BUILD)"
-chmod +x "$APP/Contents/MacOS/AdbBle"
+chmod +x "$APP/Contents/MacOS/AdbBle" "$APP/Contents/Helpers/adbble"
 
 resolve_sign_identity() {
   if [[ -n "${SIGN_IDENTITY:-}" ]]; then
@@ -197,6 +203,7 @@ if [[ -d "$APP/Contents/PlugIns/AdbBleShare.appex" ]]; then
     --entitlements "$SHARE_SRC/AdbBleShare.entitlements" \
     "$APP/Contents/PlugIns/AdbBleShare.appex"
 fi
+codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/adbble"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"
 else

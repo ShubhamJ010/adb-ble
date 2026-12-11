@@ -2,6 +2,12 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.60 (11 Dec 2026)
+
+- **AI Agentic Local CLI (ADR-009)**: Opt-in Unix-socket control (`0600`, same-UID verified) with a bundled `adbble` CLI — auto-JSON when piped, server-side `--dry-run`, `--yes` for destructive commands, `--idempotency-key` replay-safe retries, typed `schema`, and exit codes `0` ok / `1` command error / `2` disabled-unreachable / `3` BLE disconnected. Covers status, wireless ADB fetch/connect/disconnect, `/sdcard` mount (waits and returns the path), logs, and display-awake caffeinate. Enable in Settings → AI Agentic → Local Agent Control.
+- **Phone Storage Search + Transfer (`adbble files`)**: Read-only `files list/find/stat` over the existing phone file server — bounded metadata walk (concurrency 4, depth/result/time caps, junk-tree pruning, 5-min listing cache, `truncated`/`errors` in the result) with no new Android verb and no Finder mount required. `files download` takes multiple phone files/dirs with per-path results and collected errors, or `--waiting` to pull the Share Sheet batch; `files upload` sends local files/folders to any `/sdcard` folder (default `/Download`) through the transfer pill. Agents can answer content questions ("photo containing a kitten", "life-insurance PDF") by inspecting a capped shared shortlist locally on the Mac.
+- **Control Socket Self-Heal**: `control.sock` no longer stays missing until Local Agent Control is toggled. The server now verifies the socket file is still the inode it bound and rebinds when it was unlinked or stolen underneath it (`cli · control socket rebound`), checked on system wake, app activation, and a 30s health check while enabled. A live foreign listener on the path makes a second instance stand down instead of stealing the socket back, and snapshot runs no longer touch the live app's socket.
+
 ## 0.0.57 (08 Dec 2026)
 
 - **Transfer Pill Redesign**: A received transfer ends as a designed result card — green tick, file/folder name, `Saved to Downloads`, and a Finder button that reveals the landed item — while a send to the phone ends as a small chip of the file/folder symbol plus a green tick. Both share a matching red-tinted failure capsule (Retry + Dismiss). The tick and cross badges stuck to the file tile are gone, alongside a wider progress bar and a directional tint on the glass.

@@ -262,7 +262,7 @@ extension AppModel {
     /// Drag onto the menu bar, Finder's Share menu, or the extension all end here.
     /// No offline queue: an unreachable Android is one failed pill with Retry.
     @MainActor
-    func shareToPhone(_ urls: [URL], reusingBatch: String? = nil) {
+    func shareToPhone(_ urls: [URL], reusingBatch: String? = nil, destFolder: String = "/Download") {
         let files = urls.filter { $0.isFileURL }
         guard !files.isEmpty else { return }
         guard transfer?.isActive != true else { return }
@@ -270,9 +270,13 @@ extension AppModel {
             // A fresh share replaces an abandoned batch; drop its half folder.
             pendingSendRoot = nil
             pendingSendBatch = nil
+            pendingSendDest = nil
             if let fs = shareFs {
                 Task { try? await fs.delete(root) }
             }
+        }
+        if reusingBatch == nil {
+            pendingSendDest = destFolder
         }
         pendingSendURLs = files
         guard isGattConnected else {
@@ -289,11 +293,11 @@ extension AppModel {
             appendLog("share blocked · Android not connected")
             return
         }
-        startSend(files, batch: reusingBatch)
+        startSend(files, batch: reusingBatch, destFolder: pendingSendDest ?? destFolder)
     }
 
     @MainActor
-    private func startSend(_ urls: [URL], batch existingBatch: String? = nil) {
+    private func startSend(_ urls: [URL], batch existingBatch: String? = nil, destFolder: String = "/Download") {
         let batch = urls.count > 1 ? (existingBatch ?? Self.batchFolderName()) : nil
         pendingSendBatch = batch
         let isFolder = Self.isFolderSend(urls)
@@ -325,15 +329,18 @@ extension AppModel {
                 self.transfer?.totalBytes = total
                 let fs = try await self.shareClient()
                 guard self.shareRun == run else { return }
-                try await fs.ensureCollection("/Download")
+                for level in Self.pathLevels(destFolder) {
+                    try await fs.ensureCollection(level)
+                }
+                guard self.shareRun == run else { return }
                 let root: String
                 if let batch {
-                    root = "/Download/\(Self.safeFileName(batch))"
+                    root = "\(destFolder)/\(Self.safeFileName(batch))"
                     try await fs.ensureCollection(root)
                     guard self.shareRun == run else { return }
                     self.pendingSendRoot = root
                 } else {
-                    root = "/Download"
+                    root = destFolder
                 }
                 var done: Int64 = 0
                 for url in urls {
@@ -346,6 +353,7 @@ extension AppModel {
                 self.pendingSendURLs = []
                 self.pendingSendRoot = nil
                 self.pendingSendBatch = nil
+                self.pendingSendDest = nil
                 // A sent file still exists here: reveal the source in Finder.
                 self.completeTransfer(.succeeded, reveal: urls.first)
                 // An `.apk` is meant to be installed on the phone, not hunted
@@ -508,6 +516,7 @@ extension AppModel {
             pendingSendURLs = []
             pendingSendRoot = nil
             pendingSendBatch = nil
+            pendingSendDest = nil
         }
     }
 
@@ -523,8 +532,9 @@ extension AppModel {
                 return
             }
             let batch = pendingSendBatch
+            let dest = pendingSendDest ?? "/Download"
             transfer = nil
-            shareToPhone(urls, reusingBatch: batch)
+            shareToPhone(urls, reusingBatch: batch, destFolder: dest)
         case .incoming:
             let items = pendingReceive
             guard !items.isEmpty else {
@@ -567,6 +577,7 @@ extension AppModel {
                 }
                 pendingSendRoot = nil
                 pendingSendBatch = nil
+                pendingSendDest = nil
                 pendingSendURLs = []
                 transfer = nil
             }
@@ -629,6 +640,20 @@ extension AppModel {
         }
         fs.onWake = { [weak self] in await self?.wakeShareFs() ?? false }
         return fs
+    }
+
+    /// Client for agent `files.*` reads: reuses the mounted `phoneFs` when
+    /// storage is mounted (its wake retargets itself), else the share client.
+    /// One wake serves the walk; no Finder mount is forced.
+    @MainActor
+    func fsClient() async throws -> PhoneFs {
+        if let phoneFs {
+            let endpoint = try await ble.fsEndpoint()
+            guard endpoint.port > 0 else { throw FsError.needsPermission }
+            phoneFs.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            return phoneFs
+        }
+        return try await shareClient()
     }
 
     @MainActor
@@ -743,6 +768,18 @@ extension AppModel {
             }
             return total
         }.value
+    }
+
+    /// Every parent prefix of a phone folder path, shallow first, so
+    /// `ensureCollection` (single-level mkdir) can build nested dests.
+    static func pathLevels(_ path: String) -> [String] {
+        var levels: [String] = []
+        var current = ""
+        for part in path.split(separator: "/") {
+            current += "/" + part
+            levels.append(current)
+        }
+        return levels.isEmpty ? ["/"] : levels
     }
 
     /// A single safe path component; never lets a share escape `/Download`.

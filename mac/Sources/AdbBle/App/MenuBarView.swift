@@ -108,6 +108,13 @@ struct MenuBarView: View {
                     .scaleEffect(contentScale, anchor: .top)
             }
 
+            if let expiresAt = model.caffeinateExpiresAt {
+                CaffeinateActiveBanner(expiresAt: expiresAt) {
+                    model.stopCaffeinate(reason: "user stop")
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             if model.phoneUpdateState != .idle {
                 PhoneUpdateTaskBanner(model: model)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -313,6 +320,41 @@ struct MenuBarView: View {
             clipboardTab
         case .settings:
             settingsTab
+        }
+    }
+}
+
+private struct CaffeinateActiveBanner: View {
+    let expiresAt: Date
+    let onStop: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            let remaining = max(1, Int(ceil(expiresAt.timeIntervalSince(context.date) / 60)))
+            HStack(spacing: 8) {
+                Image(systemName: "cup.and.saucer.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+
+                Text("Display Awake · \(remaining)m")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Button("Stop", action: onStop)
+                    .buttonStyle(FlowActionButtonStyle(tint: .orange))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.orange.opacity(0.12))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
+            )
         }
     }
 }

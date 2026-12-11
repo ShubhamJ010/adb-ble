@@ -190,8 +190,9 @@ extension AppModel {
 
     /// Opens a fresh transport for a task. One retry with a new phone port
     /// covers the port changing after the phone app restarts.
+    /// Shared by on-demand tasks and the local CLI control path.
     @MainActor
-    private func openAdbTransport(
+    func openAdbTransport(
         label: String,
         onPhase: @escaping (String) -> Void,
         onStartedAdb: () -> Void
@@ -213,7 +214,8 @@ extension AppModel {
     }
 
     /// Asks the phone for its current wireless ADB endpoint over CB04.
-    private func requestAdbEndpointForTask() async throws -> Endpoint {
+    /// Shared by on-demand tasks and the local CLI control path.
+    func requestAdbEndpointForTask() async throws -> Endpoint {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Endpoint, Error>) in
             ble.requestAdbPort { [weak self] result in
                 switch result {

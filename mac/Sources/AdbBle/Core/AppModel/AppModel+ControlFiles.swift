@@ -1,0 +1,524 @@
+import AdbBleControl
+import Foundation
+
+extension AppModel {
+
+    // MARK: files.* (read-only phone storage search)
+
+    /// Path-param lengths + types shared by boundary validation and the
+    /// files.* handlers. `files.find` range checks live in `filesFindQuery`.
+    func validatePhonePathParams(_ request: ControlRequest) -> ControlResponse? {
+        for key in ["path", "root", "dest", "pattern"] {
+            guard let raw = request.params[key], raw != .null else { continue }
+            guard let value = raw.stringValue else {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Param '\(key)' must be a string", exitCode: 1, retryable: false)
+            }
+            let limit = key == "pattern" ? 200 : 1024
+            if value.count > limit {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Param '\(key)' exceeds \(limit) characters", exitCode: 1, retryable: false)
+            }
+        }
+        return nil
+    }
+
+    /// Parses + bounds-checks `files.find` params into a typed walk query.
+    func filesFindQuery(_ request: ControlRequest) -> (query: PhoneFs.FindQuery?, failure: ControlResponse?) {
+        func invalid(_ message: String) -> (query: PhoneFs.FindQuery?, failure: ControlResponse?) {
+            (nil, .failure(id: request.id, method: request.method, code: "invalid_params",
+                           message: message, exitCode: 1, retryable: false))
+        }
+        // Wrong-typed params are errors, never silent defaults.
+        for key in ["root", "pattern", "type", "modifiedAfter"] {
+            if let raw = request.params[key], raw != .null, raw.stringValue == nil {
+                return invalid("Param '\(key)' must be a string")
+            }
+        }
+        for key in ["minSize", "maxDepth", "maxResults", "timeout"] {
+            if let raw = request.params[key], raw != .null, raw.intValue == nil {
+                return invalid("Param '\(key)' must be an integer")
+            }
+        }
+        if let raw = request.params["refresh"], raw != .null, raw.boolValue == nil {
+            return invalid("Param 'refresh' must be a bool")
+        }
+        if let raw = request.params["ext"], raw != .null, raw.arrayValue == nil, raw.stringValue == nil {
+            return invalid("Param 'ext' must be a string or array of strings")
+        }
+        var query = PhoneFs.FindQuery()
+        query.root = request.params["root"]?.stringValue ?? "/"
+        if query.root.isEmpty { query.root = "/" }
+        query.pattern = request.params["pattern"]?.stringValue
+        if let rawType = request.params["type"]?.stringValue {
+            switch rawType.lowercased() {
+            case "file", "files": query.wantDirectory = false
+            case "dir", "directory", "directories": query.wantDirectory = true
+            case "any": query.wantDirectory = nil
+            default: return invalid("Param 'type' must be file, dir, or any")
+            }
+        }
+        if let exts = request.params["ext"] {
+            let raw = exts.arrayValue?.compactMap(\.stringValue)
+                ?? exts.stringValue.map { [$0] } ?? []
+            let cleaned = raw.map { $0.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }
+            guard cleaned.count <= 20,
+                  cleaned.allSatisfy({ !$0.isEmpty && $0.count <= 10 && $0.allSatisfy { $0.isLetter || $0.isNumber } })
+            else { return invalid("Param 'ext' must be up to 20 alphanumeric extensions") }
+            query.extensions = cleaned
+        }
+        if let minSize = request.params["minSize"]?.intValue {
+            guard minSize >= 0 else { return invalid("Param 'minSize' must be >= 0") }
+            query.minSize = Int64(minSize)
+        }
+        if let rawAfter = request.params["modifiedAfter"]?.stringValue {
+            guard let date = Self.parseAPIDate(rawAfter) else {
+                return invalid("Param 'modifiedAfter' must be ISO8601 (e.g. 2026-01-01)")
+            }
+            query.modifiedAfter = date
+        }
+        if let maxDepth = request.params["maxDepth"]?.intValue {
+            guard (1...12).contains(maxDepth) else { return invalid("Param 'maxDepth' must be 1...12") }
+            query.maxDepth = maxDepth
+        }
+        if let maxResults = request.params["maxResults"]?.intValue {
+            guard (1...1000).contains(maxResults) else { return invalid("Param 'maxResults' must be 1...1000") }
+            query.maxResults = maxResults
+        }
+        if let timeout = request.params["timeout"]?.intValue {
+            guard (1...60).contains(timeout) else { return invalid("Param 'timeout' must be 1...60 seconds") }
+            query.timeout = TimeInterval(timeout)
+        }
+        query.useCache = request.params["refresh"]?.boolValue != true
+        return (query, nil)
+    }
+
+    private static func parseAPIDate(_ raw: String) -> Date? {
+        if let date = ISO8601DateFormatter().date(from: raw) { return date }
+        let dayOnly = DateFormatter()
+        dayOnly.calendar = Calendar(identifier: .gregorian)
+        dayOnly.timeZone = TimeZone(secondsFromGMT: 0)
+        dayOnly.locale = Locale(identifier: "en_US_POSIX")
+        dayOnly.dateFormat = "yyyy-MM-dd"
+        return dayOnly.date(from: raw)
+    }
+
+    private func filesEntryJSON(path: String, entry: FsEntry) -> JSONValue {
+        .object([
+            "path": .string(path),
+            "name": .string(entry.name),
+            "size": .int(Int(entry.size)),
+            "modified": .string(ISO8601DateFormatter().string(from: entry.modified)),
+            "isDirectory": .bool(entry.isDirectory)
+        ])
+    }
+
+    private func filesFailure(id: String, method: String, error: Error) -> ControlResponse {
+        switch error {
+        case FsError.needsPermission:
+            return .failure(id: id, method: method, code: "fs_permission",
+                            message: "Grant “All files access” to ADB BLE on the Android", exitCode: 1, retryable: false)
+        case FsError.unreachable:
+            return .failure(id: id, method: method, code: "fs_unreachable",
+                            message: "Android file server did not answer — keep the Android on this Wi-Fi", exitCode: 1, retryable: true)
+        case FsError.failed(404):
+            return .failure(id: id, method: method, code: "file_not_found",
+                            message: "Phone path not found", exitCode: 1, retryable: false)
+        case FsError.failed(let code):
+            return .failure(id: id, method: method, code: "fs_error",
+                            message: "Android storage request failed (HTTP \(code))", exitCode: 1, retryable: code >= 500)
+        default:
+            if !isGattConnected {
+                return bleFailure(id: id, method: method)
+            }
+            return .failure(id: id, method: method, code: "fs_error",
+                            message: error.localizedDescription, exitCode: 1, retryable: true)
+        }
+    }
+
+    private func filesGuard(id: String, method: String) -> ControlResponse? {
+        guard isGattConnected else {
+            return bleFailure(id: id, method: method)
+        }
+        return nil
+    }
+
+    @MainActor
+    func handleFilesList(_ request: ControlRequest) async -> ControlResponse {
+        if let refusal = filesGuard(id: request.id, method: request.method) { return refusal }
+        if let failure = validatePhonePathParams(request) { return failure }
+        let path = request.params["path"]?.stringValue ?? "/"
+        do {
+            let fs = try await fsClient()
+            let entries = try await fs.list(path, useCache: request.params["refresh"]?.boolValue != true)
+            let items = entries.map {
+                filesEntryJSON(path: PhoneFs.childPath(path, $0.name), entry: $0)
+            }
+            return .success(id: request.id, method: request.method, result: [
+                "path": .string(path),
+                "count": .int(items.count),
+                "entries": .array(items)
+            ])
+        } catch {
+            return filesFailure(id: request.id, method: request.method, error: error)
+        }
+    }
+
+    @MainActor
+    func handleFilesStat(_ request: ControlRequest) async -> ControlResponse {
+        if let refusal = filesGuard(id: request.id, method: request.method) { return refusal }
+        if let failure = validatePhonePathParams(request) { return failure }
+        guard let path = request.params["path"]?.stringValue, !path.isEmpty else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Missing required param 'path'", exitCode: 1, retryable: false)
+        }
+        do {
+            let fs = try await fsClient()
+            let stat = try await fs.stat(path)
+            return .success(id: request.id, method: request.method, result: [
+                "path": .string(path),
+                "name": .string((path as NSString).lastPathComponent),
+                "isDirectory": .bool(stat.isDirectory),
+                "size": .int(Int(stat.size)),
+                "modified": .string(ISO8601DateFormatter().string(from: stat.modified)),
+                "partSize": .int(Int(stat.partSize))
+            ])
+        } catch {
+            return filesFailure(id: request.id, method: request.method, error: error)
+        }
+    }
+
+    /// Per-path error entry for multi-download, mirroring `filesFailure` codes.
+    private func filesPathError(path: String, error: Error) -> (entry: JSONValue, code: String, retryable: Bool) {
+        let code: String
+        let message: String
+        let retryable: Bool
+        switch error {
+        case FsError.needsPermission:
+            code = "fs_permission"; message = "Grant “All files access” to ADB BLE on the Android"; retryable = false
+        case FsError.unreachable:
+            code = "fs_unreachable"; message = "Android file server did not answer — keep the Android on this Wi-Fi"; retryable = true
+        case FsError.failed(404):
+            code = "file_not_found"; message = "Phone path not found"; retryable = false
+        case FsError.failed(let status):
+            code = "fs_error"; message = "Android storage request failed (HTTP \(status))"; retryable = status >= 500
+        default:
+            code = "fs_error"; message = error.localizedDescription; retryable = true
+        }
+        let entry = JSONValue.object([
+            "path": .string(path), "code": .string(code), "message": .string(message)
+        ])
+        return (entry, code, retryable)
+    }
+
+    /// Recursive file enumeration for a directory download, rel paths preserved.
+    private func collectDownloadFiles(
+        _ fs: PhoneFs, dir: String, relPrefix: String, cap: Int
+    ) async throws -> [(phonePath: String, rel: String)] {
+        var out: [(String, String)] = []
+        for entry in try await fs.list(dir) {
+            if out.count >= cap { return out }
+            let childRel = relPrefix.isEmpty ? entry.name : relPrefix + "/" + entry.name
+            let childPath = PhoneFs.childPath(dir, entry.name)
+            if entry.isDirectory {
+                out += try await collectDownloadFiles(fs, dir: childPath, relPrefix: childRel, cap: cap)
+            } else {
+                out.append((childPath, childRel))
+            }
+        }
+        return out
+    }
+
+    @MainActor
+    func handleFilesDownload(_ request: ControlRequest) async -> ControlResponse {
+        if let refusal = filesGuard(id: request.id, method: request.method) { return refusal }
+        if let failure = validatePhonePathParams(request) { return failure }
+        if let raw = request.params["waiting"], raw != .null, raw.boolValue == nil {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Param 'waiting' must be a bool", exitCode: 1, retryable: false)
+        }
+        let overwrite = request.params["overwrite"]?.boolValue ?? false
+
+        // --waiting: pull the phone Share Sheet batch (ShareStore slot, not
+        // /sdcard) through the pill engine; copies delete on the phone when
+        // their download lands, exactly like the pill's accept.
+        if request.params["waiting"]?.boolValue == true {
+            guard (request.params["paths"]?.arrayValue ?? []).isEmpty else {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Param 'waiting' takes no 'paths'", exitCode: 1, retryable: false)
+            }
+            let baselineId = transfer?.id
+            downloadAllShares()
+            var startedResult: [String: JSONValue] = [
+                "waiting": .bool(true),
+                "started": .bool(true),
+                "pendingShares": .int(phoneShareCount)
+            ]
+            if let current = transfer, current.id != baselineId {
+                startedResult["transferId"] = .string(current.id.uuidString)
+                startedResult["transfer"] = .object(transferSnapshot(current))
+            }
+            if request.wait {
+                return await awaitShareSettled(
+                    id: request.id, method: request.method,
+                    baselineId: baselineId, startedResult: startedResult, allowNoTransfer: true
+                )
+            }
+            return .success(
+                id: request.id, method: request.method, result: startedResult,
+                next: ["Poll 'adbble status' for transfer.phase"]
+            )
+        }
+
+        guard let rawPaths = request.params["paths"]?.arrayValue,
+              !rawPaths.isEmpty, rawPaths.allSatisfy({ $0.stringValue != nil })
+        else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Missing non-empty 'paths' array of strings (or set 'waiting')",
+                            exitCode: 1, retryable: false)
+        }
+        let paths = rawPaths.compactMap(\.stringValue)
+        guard paths.count <= 100, paths.allSatisfy({ !$0.isEmpty && $0.count <= 1024 }) else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Param 'paths' allows at most 100 non-empty paths of 1024 characters",
+                            exitCode: 1, retryable: false)
+        }
+
+        let fs: PhoneFs
+        do {
+            fs = try await fsClient()
+        } catch {
+            return filesFailure(id: request.id, method: request.method, error: error)
+        }
+
+        // Dest resolution: single file may name an exact dest file (existing
+        // behavior); multi/dir downloads always land in a dest directory.
+        let downloadsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads", isDirectory: true)
+        var destFileURL: URL?
+        var destDirURL = downloadsDir
+        if let destRaw = request.params["dest"]?.stringValue, !destRaw.isEmpty {
+            let expanded = (destRaw as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            let existsAsDir = FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) && isDir.boolValue
+            if paths.count == 1 && !existsAsDir {
+                destFileURL = URL(fileURLWithPath: expanded)
+            } else {
+                destDirURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        try? FileManager.default.createDirectory(at: destDirURL, withIntermediateDirectories: true)
+
+        var downloaded: [JSONValue] = []
+        var errors: [JSONValue] = []
+        var anyRetryable = false
+        var firstLocalPath: String?
+
+        func recordError(_ path: String, _ error: Error) {
+            let mapped = filesPathError(path: path, error: error)
+            errors.append(mapped.entry)
+            anyRetryable = anyRetryable || mapped.retryable
+        }
+
+        for path in paths {
+            do {
+                let stat = try await fs.stat(path)
+                let name = (path as NSString).lastPathComponent
+                if stat.isDirectory {
+                    let baseDir = destFileURL ?? destDirURL
+                    let files = try await collectDownloadFiles(fs, dir: path, relPrefix: "", cap: 1000)
+                    if files.count >= 1000 {
+                        errors.append(.object([
+                            "path": .string(path), "code": .string("too_many_files"),
+                            "message": .string("Directory exceeds 1000 files; narrow the path")
+                        ]))
+                        continue
+                    }
+                    for file in files {
+                        let destURL = baseDir.appendingPathComponent(Self.safeFileName(name), isDirectory: true)
+                            .appendingPathComponent(file.rel)
+                        if FileManager.default.fileExists(atPath: destURL.path), !overwrite {
+                            errors.append(.object([
+                                "path": .string(file.phonePath), "code": .string("file_exists"),
+                                "message": .string("Destination exists: \(destURL.path) (retry with --force to overwrite)")
+                            ]))
+                            continue
+                        }
+                        do {
+                            let written = try await fs.download(file.phonePath, to: destURL)
+                            if firstLocalPath == nil { firstLocalPath = destURL.path }
+                            downloaded.append(.object([
+                                "path": .string(file.phonePath),
+                                "name": .string((file.phonePath as NSString).lastPathComponent),
+                                "size": .int(Int(written)),
+                                "bytesWritten": .int(Int(written)),
+                                "localPath": .string(destURL.path)
+                            ]))
+                        } catch {
+                            recordError(file.phonePath, error)
+                        }
+                    }
+                } else {
+                    let destURL = destFileURL ?? destDirURL.appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath: destURL.path), !overwrite {
+                        errors.append(.object([
+                            "path": .string(path), "code": .string("file_exists"),
+                            "message": .string("Destination exists: \(destURL.path) (retry with --force to overwrite)")
+                        ]))
+                        continue
+                    }
+                    let written = try await fs.download(path, to: destURL)
+                    if firstLocalPath == nil { firstLocalPath = destURL.path }
+                    downloaded.append(.object([
+                        "path": .string(path),
+                        "name": .string(name),
+                        "size": .int(Int(stat.size)),
+                        "bytesWritten": .int(Int(written)),
+                        "localPath": .string(destURL.path)
+                    ]))
+                }
+            } catch {
+                recordError(path, error)
+            }
+        }
+
+        var result: [String: JSONValue] = [
+            "count": .int(downloaded.count),
+            "downloaded": .array(downloaded),
+            "errors": .array(errors)
+        ]
+        if errors.isEmpty {
+            let hintURL = downloaded.count == 1
+                ? (firstLocalPath ?? destDirURL.path)
+                : destDirURL.path
+            return .success(id: request.id, method: request.method, result: result,
+                            next: ["open '\(hintURL)'"])
+        }
+        result["requested"] = .int(paths.count)
+        return ControlResponse(
+            id: request.id, ok: false, result: result,
+            error: ControlError(
+                code: "partial_failure",
+                message: "\(errors.count) path error(s) while downloading \(paths.count) requested path(s); successes are listed in result.downloaded",
+                exitCode: 1, retryable: anyRetryable
+            ),
+            meta: ControlMeta(method: request.method)
+        )
+    }
+
+    @MainActor
+    func handleFilesUpload(_ request: ControlRequest) async -> ControlResponse {
+        if let refusal = filesGuard(id: request.id, method: request.method) { return refusal }
+        if let failure = validatePhonePathParams(request) { return failure }
+        guard let rawPaths = request.params["paths"]?.arrayValue,
+              !rawPaths.isEmpty, rawPaths.allSatisfy({ $0.stringValue != nil })
+        else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Missing non-empty 'paths' array of strings", exitCode: 1, retryable: false)
+        }
+        let rawList = rawPaths.compactMap(\.stringValue)
+        guard rawList.count <= 100, rawList.allSatisfy({ !$0.isEmpty && $0.count <= 4096 }) else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Param 'paths' allows at most 100 non-empty paths of 4096 characters",
+                            exitCode: 1, retryable: false)
+        }
+        // Phone dest: /sdcard-relative folder, no parent escapes (the phone
+        // re-checks canonical paths, this refuses nonsense at the boundary).
+        var dest = "/Download"
+        if let destRaw = request.params["dest"]?.stringValue {
+            dest = destRaw
+        }
+        let destParts = dest.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard dest.hasPrefix("/"), !destParts.isEmpty, !destParts.contains(".."), dest.count <= 1024 else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Param 'dest' must be a /sdcard folder path like /Download or /Pictures/Sent (no '..')",
+                            exitCode: 1, retryable: false)
+        }
+        dest = "/" + destParts.joined(separator: "/")
+        let overwrite = request.params["overwrite"]?.boolValue ?? false
+
+        let urls = rawList.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        for url in urls where !FileManager.default.fileExists(atPath: url.path) {
+            return .failure(id: request.id, method: request.method, code: "file_not_found",
+                            message: "Path does not exist: \(url.path)", exitCode: 1, retryable: false)
+        }
+        // Honest start: shareToPhone silently no-ops while a transfer is
+        // active, so refuse here instead of returning a lying `started`.
+        if transfer?.phase == .progress || transfer?.phase == .awaitingAcceptance {
+            return .failure(id: request.id, method: request.method, code: "transfer_busy",
+                            message: "Another transfer is still in progress", exitCode: 1, retryable: true)
+        }
+        // Single item lands directly in dest: refuse a silent replace unless
+        // overwrite. Multi items land in a fresh batch folder, never collide.
+        if urls.count == 1, !overwrite {
+            do {
+                let fs = try await fsClient()
+                let candidate = dest + "/" + Self.safeFileName(urls[0].lastPathComponent)
+                if (try? await fs.stat(candidate)) != nil {
+                    return .failure(id: request.id, method: request.method, code: "file_exists",
+                                    message: "Destination exists on phone: \(candidate) (retry with --force to overwrite)",
+                                    exitCode: 1, retryable: false)
+                }
+            } catch {
+                return filesFailure(id: request.id, method: request.method, error: error)
+            }
+        }
+        let baselineId = transfer?.id
+        shareToPhone(urls, destFolder: dest)
+        var startedResult: [String: JSONValue] = [
+            "started": .bool(true),
+            "count": .int(urls.count),
+            "dest": .string(dest)
+        ]
+        if let current = transfer {
+            startedResult["transferId"] = .string(current.id.uuidString)
+            startedResult["transfer"] = .object(transferSnapshot(current))
+        }
+        if request.wait {
+            return await awaitShareSettled(
+                id: request.id, method: request.method,
+                baselineId: baselineId, startedResult: startedResult, allowNoTransfer: false
+            )
+        }
+        return .success(id: request.id, method: request.method, result: startedResult,
+                        next: ["Poll 'adbble status' for transfer.phase"])
+    }
+
+    @MainActor
+    func handleFilesFind(_ request: ControlRequest) async -> ControlResponse {
+        if let refusal = filesGuard(id: request.id, method: request.method) { return refusal }
+        let parsed = filesFindQuery(request)
+        if let failure = parsed.failure { return failure }
+        guard let query = parsed.query else {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Invalid files.find params", exitCode: 1, retryable: false)
+        }
+        if let failure = validatePhonePathParams(request) { return failure }
+        do {
+            let fs = try await fsClient()
+            let found = try await fs.find(query)
+            let items = found.hits.map {
+                filesEntryJSON(path: $0.path, entry: FsEntry(
+                    name: $0.name, isDirectory: $0.isDirectory, size: $0.size, modified: $0.modified
+                ))
+            }
+            var result: [String: JSONValue] = [
+                "root": .string(query.root),
+                "count": .int(items.count),
+                "truncated": .bool(found.truncated),
+                "scannedDirs": .int(found.scannedDirs),
+                "scannedEntries": .int(found.scannedEntries),
+                "elapsedMs": .int(Int(found.elapsed * 1000)),
+                "errors": .array(found.errors.map(JSONValue.string)),
+                "entries": .array(items)
+            ]
+            if let pattern = query.pattern { result["pattern"] = .string(pattern) }
+            let nextHints = found.truncated
+                ? ["Narrow --root or raise --max-results/--timeout, then retry 'adbble files find'"]
+                : nil
+            return .success(id: request.id, method: request.method, result: result, next: nextHints)
+        } catch {
+            return filesFailure(id: request.id, method: request.method, error: error)
+        }
+    }
+}

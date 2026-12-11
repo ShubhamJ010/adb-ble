@@ -1,0 +1,697 @@
+import AdbBleControl
+import Foundation
+
+/// One stored idempotency slot: terminal response + the params fingerprint
+/// it ran with + when it ran (TTL below). Same key with different params
+/// conflicts instead of silently replaying the wrong result.
+struct ControlIdempotencyEntry {
+    var response: ControlResponse
+    var paramsFingerprint: String
+    var storedAt: Date
+}
+
+extension AppModel {
+
+    /// Replay window for `--idempotency-key`. Past this a retry re-executes.
+    static let controlIdempotencyTTL: TimeInterval = 600
+    static let controlIdempotencyCapacity = 128
+
+    // MARK: - AI Agentic Control Server
+
+    /// Cadence of the `control.sock` health check while agent control is on.
+    /// Wake/activation ensures heal at lifecycle boundaries; this covers an
+    /// unlink while the app sits awake, which neither trigger observes.
+    static let controlEnsureInterval: TimeInterval = 30
+
+    func applyControlServerState() {
+        if aiAgentControlEnabled {
+            if controlServer == nil {
+                controlServer = ControlServer { [weak self] request, caller in
+                    guard let self else {
+                        return .failure(
+                            id: request.id,
+                            method: request.method,
+                            code: "app_terminating",
+                            message: "AdbBle is shutting down",
+                            exitCode: 2
+                        )
+                    }
+                    return await self.handleControlRequest(request, caller: caller)
+                }
+            }
+            controlServer?.start()
+            scheduleControlEnsureTimer()
+        } else {
+            cancelControlEnsureTimer()
+            stopCaffeinate(reason: "agent control disabled")
+            controlServer?.stop()
+            controlServer = nil
+        }
+    }
+
+    /// Create the server if needed and rebind `control.sock` when it
+    /// vanished under a still-running one (external unlink / stolen path),
+    /// without touching the toggle state. No-op while disabled. Called on
+    /// system wake, app activation, and the periodic health check below.
+    /// Unlike `applyControlServerState()`'s disabled branch, this never
+    /// stops caffeinate or tears the server down.
+    func ensureControlServer() {
+        guard aiAgentControlEnabled else { return }
+        applyControlServerState()
+    }
+
+    /// Self-rescheduling health check (caffeinate-timer pattern): each fire
+    /// re-enters `applyControlServerState()`, which re-arms the next one.
+    /// Runs only while agent control is enabled; the disabled branch and
+    /// `stopControlEnsureTimer()` cancel it.
+    func scheduleControlEnsureTimer() {
+        cancelControlEnsureTimer()
+        let work = DispatchWorkItem { [weak self] in
+            self?.ensureControlServer()
+        }
+        controlEnsureTimerWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .seconds(Int(Self.controlEnsureInterval)),
+            execute: work
+        )
+    }
+
+    func cancelControlEnsureTimer() {
+        controlEnsureTimerWork?.cancel()
+        controlEnsureTimerWork = nil
+    }
+
+    @MainActor
+    func handleControlRequest(_ request: ControlRequest, caller: String) async -> ControlResponse {
+        let started = Date()
+        let response = await handleControlRequestInner(request, caller: caller)
+        let latencyMs = Int(Date().timeIntervalSince(started) * 1000)
+        return ControlResponse(
+            id: response.id, ok: response.ok, result: response.result, error: response.error,
+            next: response.next,
+            meta: ControlMeta(schemaVersion: response.meta.schemaVersion, method: response.meta.method, latencyMs: latencyMs)
+        )
+    }
+
+    @MainActor
+    private func handleControlRequestInner(_ request: ControlRequest, caller: String) async -> ControlResponse {
+        guard aiAgentControlEnabled else {
+            return .failure(
+                id: request.id,
+                method: request.method,
+                code: "disabled",
+                message: "Local AI agent control is disabled in AdbBle Settings",
+                exitCode: 2
+            )
+        }
+
+        appendLog("cli · \(request.method) (\(caller))")
+
+        let descriptor = ControlCommandSchema.descriptor(for: request.method)
+
+        // Idempotency keys are mutating-only: a key on a read is a caller
+        // bug, never a silent no-op.
+        if request.idempotencyKey != nil, descriptor?.mutating == false {
+            return .failure(
+                id: request.id, method: request.method, code: "invalid_params",
+                message: "'\(request.method)' is a read command — --idempotency-key applies only to mutating commands",
+                exitCode: 1, retryable: false
+            )
+        }
+
+        if request.dryRun {
+            if let failure = validateControlRequest(request, descriptor: descriptor) {
+                return failure
+            }
+            var preview: [String: JSONValue] = [
+                "dryRun": .bool(true),
+                "valid": .bool(true),
+                "method": .string(request.method),
+                "mutating": .bool(descriptor?.mutating ?? false),
+                "requiresConfirmation": .bool(descriptor?.destructive ?? false),
+                "requiresBle": .bool(descriptor?.requiresBle ?? false),
+                "params": .object(request.params)
+            ]
+            // Resolved-dest preview so the caller sees exactly where bytes
+            // would land. Phone-side existence is NOT checked here (shortcut:
+            // stat would need an async BLE round-trip in validation).
+            if request.method == "files.download" {
+                let dest = request.params["dest"]?.stringValue.map { ($0 as NSString).expandingTildeInPath }
+                    ?? ("~/Downloads" as NSString).expandingTildeInPath
+                preview["dest"] = .string(dest)
+                preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            } else if request.method == "files.upload" {
+                preview["dest"] = .string(request.params["dest"]?.stringValue ?? "/Download")
+                preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            }
+            return .success(id: request.id, method: request.method, result: preview)
+        }
+
+        // Idempotent replay: a retried mutating call returns the stored
+        // response instead of executing twice (e.g. duplicate share sends).
+        // The slot is bound to its params+confirm: same key + changed input
+        // is a conflict, never a silent replay of the wrong result. Dry-run
+        // never reaches here, so it can neither replay nor poison a slot.
+        let cacheKey = request.idempotencyKey.map { "\(request.method)\u{1F}\($0)" }
+        let fingerprint = Self.controlParamsFingerprint(request)
+        if let cacheKey, let cached = controlIdempotencyCache[cacheKey] {
+            if Date().timeIntervalSince(cached.storedAt) > Self.controlIdempotencyTTL {
+                controlIdempotencyCache.removeValue(forKey: cacheKey)
+            } else if cached.paramsFingerprint == fingerprint {
+                let stored = cached.response
+                return ControlResponse(id: request.id, ok: stored.ok, result: stored.result, error: stored.error, next: stored.next, meta: stored.meta)
+            } else {
+                return .failure(
+                    id: request.id, method: request.method, code: "idempotency_conflict",
+                    message: "'\(request.method)' with this --idempotency-key already ran with different params",
+                    exitCode: 1, retryable: false
+                )
+            }
+        }
+
+        if descriptor?.destructive == true, !request.confirm {
+            return .failure(
+                id: request.id, method: request.method, code: "confirmation_required",
+                message: "'\(request.method)' is destructive — retry with --yes to confirm",
+                exitCode: 1,
+                retryable: false
+            )
+        }
+
+        // Execute-path boundary validation (same check dry-run runs): typed
+        // required params, files.* bounds, descriptor-driven BLE gate.
+        if let failure = validateControlRequest(request, descriptor: descriptor) {
+            return failure
+        }
+
+        let response = await executeControlRequest(request, descriptor: descriptor)
+
+        if let cacheKey, descriptor?.mutating == true {
+            // Cache terminal answers only; retryable failures must re-execute.
+            if response.ok || !(response.error?.retryable ?? false) {
+                let now = Date()
+                controlIdempotencyCache = controlIdempotencyCache.filter {
+                    now.timeIntervalSince($0.value.storedAt) <= Self.controlIdempotencyTTL
+                }
+                if controlIdempotencyCache.count >= Self.controlIdempotencyCapacity,
+                   let oldest = controlIdempotencyCache.min(by: { $0.value.storedAt < $1.value.storedAt }) {
+                    controlIdempotencyCache.removeValue(forKey: oldest.key)
+                }
+                controlIdempotencyCache[cacheKey] = ControlIdempotencyEntry(
+                    response: response, paramsFingerprint: fingerprint, storedAt: now
+                )
+            }
+        }
+        return response
+    }
+
+    /// Params+confirm fingerprint for the idempotency binding — sorted-key
+    /// JSON of the exact inputs (a fingerprint for equality, stored verbatim).
+    private static func controlParamsFingerprint(_ request: ControlRequest) -> String {
+        let material: [String: JSONValue] = [
+            "params": .object(request.params),
+            "confirm": .bool(request.confirm),
+            "wait": .bool(request.wait)
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(material), let text = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return text
+    }
+
+    /// The one `ble_disconnected` failure (exit 3, retryable by code map).
+    func bleFailure(id: String, method: String) -> ControlResponse {
+        .failure(id: id, method: method, code: "ble_disconnected",
+                 message: "Phone BLE link is not connected", exitCode: 3)
+    }
+
+    /// Boundary validation shared by `--dry-run` and execution: required
+    /// params (from the typed schema), BLE state, and local path existence.
+    /// Returns a failure response, or nil when valid.
+    @MainActor
+    private func validateControlRequest(
+        _ request: ControlRequest,
+        descriptor: ControlCommandDescriptor?
+    ) -> ControlResponse? {
+        guard let descriptor else {
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+        // Generic schema-driven boundary checks: unknown names, JSON types,
+        // enums, int ranges. Above-max rejects unless the descriptor opts
+        // into clamping (handler clamps + signals `clamped:true`).
+        func invalid(_ message: String) -> ControlResponse {
+            .failure(id: request.id, method: request.method, code: "invalid_params", message: message, exitCode: 1)
+        }
+        let knownParams = Set(descriptor.params.map(\.name))
+        for key in request.params.keys.sorted() where !knownParams.contains(key) {
+            return invalid("Unknown param '\(key)' for '\(request.method)'")
+        }
+        for param in descriptor.params {
+            guard let value = request.params[param.name], value != .null else { continue }
+            switch param.type {
+            case "int":
+                guard let n = value.intValue else { return invalid("Param '\(param.name)' must be an integer") }
+                if let minValue = param.minValue, n < minValue {
+                    return invalid("Param '\(param.name)' must be >= \(minValue)")
+                }
+                if param.clamps != true, let maxValue = param.maxValue, n > maxValue {
+                    return invalid("Param '\(param.name)' must be <= \(maxValue)")
+                }
+            case "string":
+                guard let s = value.stringValue else { return invalid("Param '\(param.name)' must be a string") }
+                if let enumValues = param.enumValues, !enumValues.contains(s) {
+                    return invalid("Param '\(param.name)' must be \(enumValues.joined(separator: ", "))")
+                }
+            case "bool":
+                guard value.boolValue != nil else { return invalid("Param '\(param.name)' must be a boolean") }
+            case "[string]":
+                guard let array = value.arrayValue, array.allSatisfy({ $0.stringValue != nil }) else {
+                    return invalid("Param '\(param.name)' must be an array of strings")
+                }
+            default:
+                break
+            }
+        }
+        for param in descriptor.params where param.required {
+            // files.download --waiting replaces paths entirely.
+            if request.method == "files.download", param.name == "paths",
+               request.params["waiting"]?.boolValue == true {
+                continue
+            }
+            guard let value = request.params[param.name], value != .null else {
+                return .failure(id: request.id, method: request.method, code: "invalid_params", message: "Missing required param '\(param.name)'", exitCode: 1)
+            }
+            if param.name == "paths" {
+                let rawPaths = value.arrayValue?.compactMap(\.stringValue) ?? []
+                guard !rawPaths.isEmpty else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params", message: "Missing non-empty 'paths' array", exitCode: 1)
+                }
+                // Local existence only for files.upload; files.download
+                // paths live on the phone and are checked there.
+                if request.method == "files.upload" {
+                    for path in rawPaths {
+                        let expanded = (path as NSString).expandingTildeInPath
+                        guard FileManager.default.fileExists(atPath: expanded) else {
+                            return .failure(id: request.id, method: request.method, code: "file_not_found", message: "Path does not exist: \(expanded)", exitCode: 1)
+                        }
+                    }
+                }
+            }
+        }
+        if request.method.hasPrefix("files.") {
+            if let failure = validatePhonePathParams(request) { return failure }
+            if request.method == "files.find", let failure = filesFindQuery(request).failure { return failure }
+            if request.method == "files.download", request.params["waiting"]?.boolValue == true,
+               !(request.params["paths"]?.arrayValue ?? []).isEmpty {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Param 'waiting' takes no 'paths'", exitCode: 1, retryable: false)
+            }
+        }
+        // Already-satisfied idempotent states stay valid with the link down:
+        // adb.connect on a live transport, mount on a live mount.
+        let bleExempt = (request.method == "adb.connect" && isAdbConnected && endpoint?.hasAdb == true)
+            || (request.method == "mount" && isStorageMounted)
+        if descriptor.requiresBle, !bleExempt, !isGattConnected {
+            return bleFailure(id: request.id, method: request.method)
+        }
+        if request.method == "caffeinate.on", screenLockedProvider() {
+            return .failure(id: request.id, method: request.method, code: "screen_locked", message: "Mac screen is locked; unlock before keeping display awake", exitCode: 1)
+        }
+        return nil
+    }
+
+    @MainActor
+    private func executeControlRequest(
+        _ request: ControlRequest,
+        descriptor: ControlCommandDescriptor?
+    ) async -> ControlResponse {
+        switch request.method {
+        case "status":
+            return .success(id: request.id, method: request.method, result: buildStatusPayload())
+
+        case "doctor":
+            // Probe target for CLI `doctor`: same payload as status. The
+            // CLI owns readiness (socket-file checks + reachability); this
+            // method only proves the app answered with control enabled.
+            return .success(id: request.id, method: request.method, result: buildStatusPayload())
+
+        case "schema":
+            return .success(id: request.id, method: request.method, result: [
+                "schemaVersion": .string(ControlSocketConfig.schemaVersion),
+                "commands": ControlCommandSchema.jsonArray(ControlCommandSchema.all)
+            ])
+
+        case "adb.fetch_port":
+            return await handleAdbFetchPort(id: request.id, method: request.method)
+
+        case "adb.connect":
+            return await handleAdbConnect(id: request.id, method: request.method)
+
+        case "adb.disconnect":
+            // Same path as the UI Disconnect button (flags + close sequence).
+            adbDisconnect()
+            return .success(id: request.id, method: request.method, result: [
+                "disconnected": .bool(true),
+                "adbState": .string("idle")
+            ])
+
+        case "mount":
+            if isStorageMounted, let mountPath = storageMountPath {
+                return .success(id: request.id, method: request.method, result: [
+                    "mounted": .bool(true),
+                    "alreadyMounted": .bool(true),
+                    "path": .string(mountPath)
+                ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
+            }
+            guard isGattConnected else {
+                return bleFailure(id: request.id, method: request.method)
+            }
+            mountStorage()
+            // mountStorage is async fire-and-forget; wait for it to settle so
+            // agents get a real path or a real failure, never a premature ok.
+            let deadline = Date().addingTimeInterval(30)
+            while isStorageBusy && !isStorageMounted && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if isStorageMounted, let mountPath = storageMountPath {
+                return .success(id: request.id, method: request.method, result: [
+                    "mounted": .bool(true),
+                    "alreadyMounted": .bool(false),
+                    "path": .string(mountPath)
+                ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
+            }
+            return .failure(
+                id: request.id,
+                method: request.method,
+                code: "mount_failed",
+                message: storageError ?? errorText ?? "Storage mount did not complete",
+                exitCode: 1
+            )
+
+        case "unmount":
+            unmountStorage()
+            return .success(id: request.id, method: request.method, result: [
+                "mounted": .bool(false)
+            ])
+
+        case "logs":
+            let tail: Int
+            var clamped = false
+            if let rawTail = request.params["tail"] {
+                guard let requested = rawTail.intValue else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                    message: "Param 'tail' must be an integer", exitCode: 1, retryable: false)
+                }
+                guard requested >= 1 else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                    message: "Param 'tail' must be >= 1", exitCode: 1, retryable: false)
+                }
+                clamped = requested > 200
+                tail = min(200, requested)
+            } else {
+                tail = 40
+            }
+            let entries = PersistentLogStore.shared.loadRecentEntries(limit: tail)
+            // UTC ISO8601 at the CLI boundary: locale/timezone-independent,
+            // unlike the in-app log's local HH:mm:ss display time.
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            iso.timeZone = TimeZone(secondsFromGMT: 0)
+            let lines = entries.map { JSONValue.string("[\(iso.string(from: $0.time))] \($0.text)") }
+            return .success(id: request.id, method: request.method, result: [
+                "count": .int(lines.count),
+                "lines": .array(lines),
+                "clamped": .bool(clamped)
+            ])
+
+        case "files.list":
+            return await handleFilesList(request)
+
+        case "files.find":
+            return await handleFilesFind(request)
+
+        case "files.stat":
+            return await handleFilesStat(request)
+
+        case "files.download":
+            return await handleFilesDownload(request)
+
+        case "files.upload":
+            return await handleFilesUpload(request)
+
+        case "caffeinate.on":
+            let requestedTTL = request.params["ttl"]?.intValue
+            switch startCaffeinate(requestedTTL: requestedTTL) {
+            case .success(let grant):
+                let iso = ISO8601DateFormatter().string(from: grant.expiresAt)
+                return .success(id: request.id, method: request.method, result: [
+                    "active": .bool(true),
+                    "expiresAt": .string(iso),
+                    "ttlSeconds": .int(grant.ttlSeconds),
+                    "clamped": .bool(grant.clamped)
+                ])
+            case .failure(let err):
+                return ControlResponse(id: request.id, ok: false, result: nil, error: err.controlError, meta: ControlMeta(method: request.method))
+            }
+
+        case "caffeinate.off":
+            stopCaffeinate(reason: "cli")
+            return .success(id: request.id, method: request.method, result: [
+                "active": .bool(false)
+            ])
+
+        default:
+            return .failure(
+                id: request.id,
+                method: request.method,
+                code: "unknown_method",
+                message: "Unknown method '\(request.method)'",
+                exitCode: 1
+            )
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// The one transfer snapshot shape (status, share starts, --wait settle).
+    func transferSnapshot(_ transfer: TransferState) -> [String: JSONValue] {
+        let phaseName: String
+        var phaseError: String?
+        switch transfer.phase {
+        case .progress: phaseName = "progress"
+        case .awaitingAcceptance: phaseName = "awaitingAcceptance"
+        case .succeeded: phaseName = "succeeded"
+        case .failed(let message):
+            phaseName = "failed"
+            phaseError = message
+        }
+        var snapshot: [String: JSONValue] = [
+            "id": .string(transfer.id.uuidString),
+            "phase": .string(phaseName),
+            "direction": .string(transfer.direction == .incoming ? "incoming" : "outgoing"),
+            "displayName": .string(transfer.displayName),
+            "isFolder": .bool(transfer.isFolder),
+            "itemCount": .int(transfer.itemCount),
+            "totalBytes": .int(Int(transfer.totalBytes)),
+            "completedBytes": .int(Int(transfer.completedBytes)),
+            "fraction": .double(transfer.fraction)
+        ]
+        if let phaseError { snapshot["error"] = .string(phaseError) }
+        if let savedURL = transfer.savedURL { snapshot["savedPath"] = .string(savedURL.path) }
+        return snapshot
+    }
+
+    /// Server-side `--wait` settle loop for files.upload / download --waiting. Only the
+    /// transfer created after `baselineId` counts — a stale pill state from
+    /// an earlier transfer (failed states persist) can never latch this
+    /// wait. `allowNoTransfer` (download only): no candidate within the
+    /// grace window means zero shares were waiting, a successful no-op.
+    @MainActor
+    func awaitShareSettled(
+        id: String,
+        method: String,
+        baselineId: UUID?,
+        startedResult: [String: JSONValue],
+        allowNoTransfer: Bool
+    ) async -> ControlResponse {
+        let deadline = Date().addingTimeInterval(1800)
+        let waitStarted = Date()
+        while Date() < deadline {
+            if let current = transfer, current.id != baselineId {
+                switch current.phase {
+                case .succeeded:
+                    var result = startedResult
+                    result["transfer"] = .object(transferSnapshot(current))
+                    result["completed"] = .bool(true)
+                    return .success(
+                        id: id, method: method, result: result,
+                        next: current.savedURL.map { ["open '\($0.path)'"] }
+                    )
+                case .failed(let message):
+                    return .failure(
+                        id: id, method: method, code: "transfer_failed",
+                        message: message.isEmpty ? "Transfer failed" : message,
+                        exitCode: 1, retryable: false
+                    )
+                case .progress, .awaitingAcceptance:
+                    break
+                }
+            } else if Date().timeIntervalSince(waitStarted) > 15 {
+                if allowNoTransfer {
+                    var result = startedResult
+                    result["completed"] = .bool(true)
+                    return .success(id: id, method: method, result: result)
+                }
+                if transfer?.id == baselineId || transfer == nil {
+                    return .failure(
+                        id: id, method: method, code: "transfer_failed",
+                        message: "Transfer never started (see the pill / 'adbble logs')",
+                        exitCode: 1, retryable: false
+                    )
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return .failure(
+            id: id, method: method, code: "transfer_timeout",
+            message: "Transfer still running after 1800s; poll 'adbble status' for transfer.phase",
+            exitCode: 1, retryable: true
+        )
+    }
+
+    private func buildStatusPayload() -> [String: JSONValue] {
+        var result: [String: JSONValue] = [
+            "bleConnected": .bool(isGattConnected),
+            "bluetoothReady": .bool(bluetoothOK),
+            "adbConnected": .bool(isAdbConnected),
+            "adbConnecting": .bool(isAdbConnecting),
+            "storageMounted": .bool(isStorageMounted),
+            "storageBusy": .bool(isStorageBusy),
+            "pendingShares": .int(phoneShareCount),
+            "caffeinateActive": .bool(isCaffeinateActive),
+            "socketPath": .string(ControlSocketConfig.socketURL.path)
+        ]
+        if let caffeinateExpiresAt {
+            result["caffeinateExpiresAt"] = .string(ISO8601DateFormatter().string(from: caffeinateExpiresAt))
+        }
+        if let name = deviceName {
+            result["deviceName"] = .string(name)
+        }
+        if let battery = batteryPct {
+            result["batteryPercent"] = .int(battery)
+        }
+        if let endpoint {
+            result["ip"] = .string(endpoint.ip)
+            result["port"] = .int(endpoint.port)
+            if endpoint.hasAdb {
+                result["serial"] = .string(endpoint.address)
+            }
+        }
+        if let mountPath = storageMountPath {
+            result["mountPath"] = .string(mountPath)
+        }
+        if let errorText {
+            result["lastError"] = .string(errorText)
+        }
+        if let transfer {
+            // Live transfer snapshot so agents can poll share completion
+            // instead of scraping logs. Absent when no transfer has run.
+            result["transfer"] = .object(transferSnapshot(transfer))
+        }
+        return result
+    }
+
+    @MainActor
+    private func handleAdbFetchPort(id: String, method: String) async -> ControlResponse {
+        guard isGattConnected else {
+            return bleFailure(id: id, method: method)
+        }
+        do {
+            // Shared async endpoint fetch (same path as on-demand ADB tasks).
+            let resolved = try await requestAdbEndpointForTask()
+            endpoint = resolved
+            appendLog("received ADB endpoint: \(resolved.address)")
+            return .success(id: id, method: method, result: [
+                "ip": .string(resolved.ip),
+                "port": .int(resolved.port),
+                "serial": .string(resolved.address)
+            ], next: ["adbble adb connect", "adb connect \(resolved.address)"])
+        } catch {
+            return adbControlFailure(id: id, method: method, error: error, fallbackCode: "fetch_port_failed")
+        }
+    }
+
+    @MainActor
+    private func handleAdbConnect(id: String, method: String) async -> ControlResponse {
+        if isAdbConnected, let endpoint, endpoint.hasAdb {
+            return .success(id: id, method: method, result: [
+                "ip": .string(endpoint.ip),
+                "port": .int(endpoint.port),
+                "serial": .string(endpoint.address),
+                "alreadyConnected": .bool(true)
+            ], next: ["adb -s \(endpoint.address) shell <command>"])
+        }
+        guard isGattConnected else {
+            return bleFailure(id: id, method: method)
+        }
+
+        guard !isOnDemandAdbBusy else {
+            return .failure(id: id, method: method, code: "adb_busy", message: "Another ADB session is already opening", exitCode: 1, retryable: true)
+        }
+
+        do {
+            isAdbConnecting = true
+            errorText = nil
+            // Shared transport opener: fetch fresh port, connect, one retry
+            // on a stale port (same logic on-demand tasks use).
+            let active = try await openAdbTransport(
+                label: "cli adb connect",
+                onPhase: { _ in },
+                onStartedAdb: { hasStartedAdb = true }
+            )
+            isAdbConnected = true
+            isAdbConnecting = false
+            lastSync = Date()
+            ensureAdbTracking()
+            ble.reportAdbConnectionState(true)
+            appendLog("adb connected \(active.address)")
+
+            return .success(id: id, method: method, result: [
+                "ip": .string(active.ip),
+                "port": .int(active.port),
+                "serial": .string(active.address),
+                "alreadyConnected": .bool(false)
+            ], next: ["adb -s \(active.address) shell <command>"])
+        } catch {
+            isAdbConnected = false
+            isAdbConnecting = false
+            errorText = error.localizedDescription
+            appendLog("adb error · \(error.localizedDescription)")
+            return adbControlFailure(id: id, method: method, error: error, fallbackCode: "adb_connect_failed")
+        }
+    }
+
+    /// Maps shared ADB-path errors to exit codes: 3 only for a lost BLE link,
+    /// 1 for everything else (missing Wi-Fi IP is not a BLE disconnect).
+    @MainActor
+    private func adbControlFailure(id: String, method: String, error: Error, fallbackCode: String) -> ControlResponse {
+        if let onDemand = error as? OnDemandAdbError {
+            switch onDemand {
+            case .noWifi:
+                return .failure(id: id, method: method, code: "wifi_ip_missing", message: "Android Wi-Fi IP missing — connect Android & Mac to same Wi-Fi", exitCode: 1)
+            case .linkUnavailable:
+                return bleFailure(id: id, method: method)
+            case .busy:
+                return .failure(id: id, method: method, code: "adb_busy", message: onDemand.localizedDescription, exitCode: 1, retryable: true)
+            default:
+                return .failure(id: id, method: method, code: fallbackCode, message: onDemand.localizedDescription, exitCode: 1)
+            }
+        }
+        if !isGattConnected {
+            return bleFailure(id: id, method: method)
+        }
+        return .failure(id: id, method: method, code: fallbackCode, message: error.localizedDescription, exitCode: 1)
+    }
+}

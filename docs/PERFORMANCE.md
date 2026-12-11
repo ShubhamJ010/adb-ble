@@ -95,6 +95,30 @@ Cost of a 128 MiB write: Mac `AdbBle.app` peak **37.6%** CPU. The **281 MB** RSS
 
 `StorageTests` (4 tests) cover the DAV XML, Range and 404 paths against an in-test `NWListener` stub; the numbers above come from the real Mac app and phone.
 
+### SMB mount spike — NO-GO (2026-12-11)
+
+Tested whether replacing the WebDAV mount with SMB (the usual "native" choice) would beat it. No product code changed; an external SMB1 server (SimbaDroid/JFileServer, TCP 4450 — non-root Android cannot bind 445) ran on the same OnePlus 8T and macOS mounted it with `mount_smbfs`. 128 MiB payload, same Wi-Fi:
+
+| Operation | SMB1 | WebDAV (above) |
+| :--- | :--- | :--- |
+| Write | 9.8 MB/s (13.6 s) | 10.5 MB/s |
+| Read (cold) | 6.1 MB/s (22.0 s) | 10.2 MB/s |
+| md5, mkdir/rename/delete | identical / OK | identical / OK |
+
+No-go reasons, in order: (1) not faster — the only Android-runnable SMB server is SMB1; the SMB2/3 Java server (cryptomator/jsmb) needs JDK 25 virtual threads + Panama `MemorySegment`, absent from ART. (2) SMB1 means no signing/encryption and guest auth. (3) A direct SMB mount also loses the loopback proxy's on-demand wake (CB04 `0x08` retarget after the phone's 5-min idle stop) and the Wi-Fi throughput pill. Result: WebDAV mount stays; SMB toggle not built.
+
+### SMB3 mount spike via Go — faster, not integrated (2026-12-11)
+
+Same phone/Wi-Fi, 128 MiB: `tobychui/smbsrv` (pure Go, MIT, no cgo) cross-compiled `GOOS=android GOARCH=arm64 CGO_ENABLED=0 -buildmode=pie` (7.7 MB), pushed to `/data/local/tmp`, run as shell on `:4450` serving `/sdcard` with `-apple`; macOS `mount_smbfs` (SMB3, NTLMv2). No product code changed; spike binary/config deleted from the phone after.
+
+| Operation | Go SMB3 | WebDAV (above) | SMB1 (above) |
+| :--- | :--- | :--- | :--- |
+| Write | **13.1 MB/s** (10.2 s) | 10.5 MB/s | 9.8 MB/s |
+| Read (cold, after remount) | **12.9 MB/s** (10.4 s) | 10.2 MB/s | 6.1 MB/s |
+| md5, mkdir/rename/delete | identical / OK | identical / OK | identical / OK |
+
+~25% faster than WebDAV both ways — real but not transformative (direct HTTP `PUT`/`GET` path measured 23.3/14.5 MB/s above). Still not integrated: shipping it means a Go toolchain step in the APK build, a supervised child process replacing `FsServer` lifecycle, inventing config/token provisioning for a 6-star single-author library, and losing the loopback proxy's wake-on-request + throughput pill. Decision pending user call; WebDAV mount unchanged.
+
 ### Share transfer (`FsServer` + `PhoneFs`, ADR-008)
 
 Measured 2026-12-08 with both apps at `0.0.56 (56)`: OnePlus 8T (Android 14) on the same 5 GHz Wi-Fi link as ADR-007 (RSSI `-56` dBm), Mac `AdbBle.app` on macOS 27.2.1 / Apple M4. This is the app-to-app path: Mac -> phone is one `PUT /fs/raw` into `/sdcard/Download`, phone -> Mac is one `GET /share/<id>` written straight into `~/Downloads`. No WebDAV verbs, no `LOCK`/`PROPFIND`, no second port; the share manifest itself is the CB04 `0x0A` notification plus one `GET /share`.

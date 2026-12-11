@@ -528,6 +528,9 @@ extension AppModel {
     }
 
     func handleSystemWake(_ reason: String) {
+        // Socket heal is not BLE-gated: it must run even when no live link
+        // is wanted, or a vanished `control.sock` stays missing.
+        ensureControlServer()
         guard wantsLiveLink else { return }
         if isGattConnected {
             cancelReconnect()
@@ -557,7 +560,23 @@ extension AppModel {
         let center = NSWorkspace.shared.notificationCenter
         // A mount across sleep would answer Finder with a dead Wi-Fi route.
         center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.unmountStorage(notifyPhone: false) }
+            Task { @MainActor in
+                self?.stopCaffeinate(reason: "Mac sleep")
+                self?.unmountStorage(notifyPhone: false)
+            }
+        }
+        center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.stopCaffeinate(reason: "display sleep") }
+        }
+        center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.stopCaffeinate(reason: "session inactive") }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.stopCaffeinate(reason: "screen locked") }
         }
         center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleSystemWake("screen wake") }

@@ -425,6 +425,7 @@ final class StorageTests: XCTestCase {
         XCTAssertFalse(withPart.isDirectory)
         XCTAssertEqual(withPart.size, 1024)
         XCTAssertEqual(withPart.partSize, 512)
+        XCTAssertEqual(withPart.modified, Date(timeIntervalSince1970: 1_700_000_000))
 
         // A staged `.part` file whose final target does not exist yet still
         // reports size=0 and its staged byte count.
@@ -440,8 +441,113 @@ final class StorageTests: XCTestCase {
         let dir = try PhoneFs.parseStat("d|1700000000000|DCIM")
         XCTAssertTrue(dir.isDirectory)
         XCTAssertEqual(dir.partSize, 0)
+        XCTAssertEqual(dir.modified, Date(timeIntervalSince1970: 1_700_000_000))
 
         XCTAssertThrowsError(try PhoneFs.parseStat("garbage"))
+    }
+
+    // MARK: - files.find walk
+
+    private func entry(_ name: String, dir: Bool = false, size: Int64 = 10,
+                       modified: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> FsEntry {
+        FsEntry(name: name, isDirectory: dir, size: dir ? 0 : size, modified: modified)
+    }
+
+    func testFindWalkFiltersPrunesAndEarlyExits() async throws {
+        let tree: [String: [FsEntry]] = [
+            "/": [entry("Download", dir: true), entry("Android", dir: true), entry("root.txt")],
+            "/Download": [entry("PAN_card.jpg", size: 100), entry("note.txt"), entry(".trash", dir: true)],
+            "/Download/.trash": [entry("pan_hidden.jpg")],
+            "/Android": [entry("data", dir: true)],
+            "/Android/data": [entry("pan_data.jpg")]
+        ]
+        final class Counter: @unchecked Sendable {
+            var listed: [String] = []
+            let lock = NSLock()
+        }
+        let counter = Counter()
+        let lister: (String) async throws -> [FsEntry] = { path in
+            counter.lock.lock(); counter.listed.append(path); counter.lock.unlock()
+            guard let entries = tree[path] else { throw FsError.failed(404) }
+            return entries
+        }
+
+        var query = PhoneFs.FindQuery()
+        query.pattern = "pan"
+        query.extensions = ["jpg"]
+        let found = try await PhoneFs.walk(query: query, list: lister)
+        XCTAssertEqual(found.hits.map(\.path), ["/Download/PAN_card.jpg"])
+        XCTAssertFalse(found.truncated)
+        XCTAssertTrue(found.errors.isEmpty)
+        XCTAssertFalse(counter.listed.contains("/Download/.trash"), "pruned junk dirs are never listed")
+        XCTAssertFalse(counter.listed.contains("/Android/data"), "pruned paths are never listed")
+
+        // Reaching maxResults with unexplored dirs pending is truncated.
+        var capped = PhoneFs.FindQuery()
+        capped.wantDirectory = false
+        capped.maxResults = 1
+        let first = try await PhoneFs.walk(query: capped, list: lister)
+        XCTAssertEqual(first.hits.count, 1)
+        XCTAssertTrue(first.truncated)
+    }
+
+    func testFindWalkRecordsSubdirErrorsAndThrowsOnMissingRoot() async throws {
+        let tree: [String: [FsEntry]] = [
+            "/": [entry("Download", dir: true), entry("ok.txt")],
+        ]
+        let lister: (String) async throws -> [FsEntry] = { path in
+            guard let entries = tree[path] else {
+                throw FsError.failed(path == "/nope" ? 404 : 500)
+            }
+            return entries
+        }
+        var filesOnly = PhoneFs.FindQuery()
+        filesOnly.wantDirectory = false
+        let found = try await PhoneFs.walk(query: filesOnly, list: lister)
+        XCTAssertEqual(found.hits.map(\.path), ["/ok.txt"])
+        XCTAssertEqual(found.errors.count, 1)
+        XCTAssertTrue(found.errors.first?.contains("/Download") == true)
+        XCTAssertTrue(found.truncated)
+
+        do {
+            _ = try await PhoneFs.walk(query: PhoneFs.FindQuery(root: "/nope"), list: lister)
+            XCTFail("missing root must throw")
+        } catch FsError.failed(404) {
+            // expected: fail fast before any fan-out
+        }
+    }
+
+    func testFindWalkDeadlineTruncates() async throws {
+        let tree: [String: [FsEntry]] = [
+            "/": [entry("A", dir: true)],
+            "/A": [entry("B", dir: true)],
+            "/A/B": [entry("deep.txt")],
+        ]
+        let lister: (String) async throws -> [FsEntry] = { path in
+            try await Task.sleep(for: .milliseconds(150))
+            guard let entries = tree[path] else { throw FsError.failed(404) }
+            return entries
+        }
+        var query = PhoneFs.FindQuery()
+        query.timeout = 0.05
+        let found = try await PhoneFs.walk(query: query, list: lister)
+        XCTAssertTrue(found.truncated)
+        XCTAssertEqual(found.scannedDirs, 1, "deadline stops descent after the slow root listing")
+    }
+
+    func testListingCacheTTLAndInvalidate() {
+        let cache = FsListingCache(ttl: 60)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let entries = [entry("a.jpg")]
+        cache.store(entries, for: "/Download", now: now)
+        XCTAssertEqual(cache.entries(for: "/Download", now: now.addingTimeInterval(59))?.first?.name, "a.jpg")
+        XCTAssertNil(cache.entries(for: "/Download", now: now.addingTimeInterval(61)))
+
+        cache.store(entries, for: "/Download", now: now)
+        cache.store(entries, for: "/Other", now: now)
+        cache.invalidate("/Download/new.jpg")
+        XCTAssertNil(cache.entries(for: "/Download", now: now), "write invalidates parent listing")
+        XCTAssertNotNil(cache.entries(for: "/Other", now: now))
     }
 
     func testResumedUploadSendsOnlyTailAndReportsTotalProgress() async throws {
