@@ -1921,7 +1921,10 @@ public class AdbPortService extends Service {
                 if (mime == null || mime.isEmpty() || "text/html".equals(mime)) {
                     open.setData(android.net.Uri.parse(link));
                 } else {
-                    open.setDataAndType(android.net.Uri.parse(link), mime);
+                    // Media-fragment #t= for browser/HTML5 players; position
+                    // extras for MX-style API players. Others ignore both.
+                    String data = posSec > 0 ? link + "#t=" + posSec : link;
+                    open.setDataAndType(android.net.Uri.parse(data), mime);
                     if (posSec > 0) {
                         open.putExtra("position", posSec * 1000L);
                         open.putExtra("position_ms", posSec * 1000L);

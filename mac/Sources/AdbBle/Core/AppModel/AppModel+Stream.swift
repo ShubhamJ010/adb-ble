@@ -168,12 +168,22 @@ extension AppModel {
             return false
         }
         let mime = MacStreamServer.mime(for: fileURL.path)
-        let title = String(fileURL.lastPathComponent.prefix(60))
+        let fileName = fileURL.lastPathComponent
+        let title = String(fileName.prefix(60))
+        // Resume offset: explicit pos wins, else mirror's current position
+        // when it agrees this file is what's playing (web path parity).
+        var effectivePos = posSec
+        if effectivePos <= 5, let playing = lastMediaInfo, playing.posSec > 5 {
+            let stem = fileURL.deletingPathExtension().lastPathComponent
+            if playing.title == fileName || playing.title == stem || playing.title == title {
+                effectivePos = playing.posSec
+            }
+        }
         ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
-            "url": url, "title": title, "pos": max(0, posSec), "mime": mime
+            "url": url, "title": title, "pos": max(0, effectivePos), "mime": mime
         ])
-        finishOffer(name: fileURL.lastPathComponent, auto: auto, isLocal: true)
-        appendLog("stream · offered \(title) \(auto ? "(auto)" : "")")
+        finishOffer(name: fileName, auto: auto, isLocal: true)
+        appendLog("stream · offered \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
         return true
     }
 
