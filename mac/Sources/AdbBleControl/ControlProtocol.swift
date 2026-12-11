@@ -236,6 +236,22 @@ public struct ControlResponse: Codable, Sendable {
         self.meta = meta
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, ok, result, error, next, meta
+    }
+
+    /// Consistent envelope shape: success and error both carry
+    /// result/error/next (null when absent) so consumers parse one form.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(ok, forKey: .ok)
+        try container.encode(result, forKey: .result)
+        try container.encode(error, forKey: .error)
+        try container.encode(next, forKey: .next)
+        try container.encode(meta, forKey: .meta)
+    }
+
     public static func success(
         id: String,
         method: String,
@@ -391,7 +407,7 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "mount",
             cli: "adbble mount [--headless]",
-            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path. With headless=true: start only the loopback WebDAV server (no Finder mount) and return its URL for rclone (:webdav:)",
+            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path. With headless=true: start only the loopback WebDAV server (no Finder mount) and return its URL for rclone (:webdav:). State-idempotent: safe to retry without --idempotency-key.",
             mutating: true,
             requiresBle: true,
             params: [
@@ -402,7 +418,7 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "unmount",
             cli: "adbble unmount",
-            summary: "Unmount phone storage from Finder",
+            summary: "Unmount phone storage from Finder. State-idempotent: safe to retry without --idempotency-key.",
             mutating: true,
             destructive: true,
             result: "{mounted:false}"

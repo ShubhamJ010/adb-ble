@@ -133,8 +133,7 @@ extension AppModel {
                 "params": .object(request.params)
             ]
             // Resolved-dest preview so the caller sees exactly where bytes
-            // would land. Phone-side existence is NOT checked here (shortcut:
-            // stat would need an async BLE round-trip in validation).
+            // would land.
             if request.method == "files.download" {
                 let dest = request.params["dest"]?.stringValue.map { ($0 as NSString).expandingTildeInPath }
                     ?? ("~/Downloads" as NSString).expandingTildeInPath
@@ -143,6 +142,35 @@ extension AppModel {
             } else if request.method == "files.upload" {
                 preview["dest"] = .string(request.params["dest"]?.stringValue ?? "/Download")
                 preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            }
+            // Phone-side existence: one stat per path so a preview never
+            // promises a transfer the phone cannot satisfy. Signaled via
+            // phoneExists/missing; the call itself stays a preview (ok:true).
+            let checkPaths: [String]
+            switch request.method {
+            case "files.list", "files.stat":
+                checkPaths = [request.params["path"]?.stringValue ?? "/"]
+            case "files.download" where request.params["waiting"]?.boolValue != true:
+                checkPaths = (request.params["paths"]?.arrayValue ?? []).compactMap { $0.stringValue }
+            case "files.upload":
+                checkPaths = [request.params["dest"]?.stringValue ?? "/Download"]
+            default:
+                checkPaths = []
+            }
+            if !checkPaths.isEmpty {
+                do {
+                    let fs = try await fsClient()
+                    var missing: [String] = []
+                    for path in checkPaths where (try? await fs.stat(path)) == nil {
+                        missing.append(path)
+                    }
+                    preview["phoneExists"] = .bool(missing.isEmpty)
+                    if !missing.isEmpty {
+                        preview["missing"] = .array(missing.map { .string($0) })
+                    }
+                } catch {
+                    preview["phoneCheckError"] = .string(error.localizedDescription)
+                }
             }
             return .success(id: request.id, method: request.method, result: preview)
         }

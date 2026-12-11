@@ -27,6 +27,7 @@ No account, no cloud, no analytics. Data stays on your devices.
 - Clipboard text both ways, 16 KiB per item, ring of 5 to 50 (default 10).
 - Images and screenshot-to-clipboard over short-lived LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
 - Native Finder mount: mount `/sdcard` in Finder over local WebDAV, no MTP client.
+- Agent CLI (`adbble`): JSON control socket for search/transfer/ADB, plus a headless loopback WebDAV URL for rclone folder sync.
 - Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
 - Calls and media: call pill, media widget with album art and controls.
 - Battery, charging, ringer, notification count, clear.

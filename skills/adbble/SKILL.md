@@ -5,7 +5,7 @@ description: Controls paired Android phone via local adbble CLI (wireless ADB, /
 
 # adbble — ADB Rescue + Phone Control
 
-Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths only (no phone-side existence check; preview echoes params + resolved `dest`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts.
+Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths only (no phone-side existence check; preview echoes params + resolved `dest`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts; `-q`/`--quiet` suppresses text-mode warnings, `--no-color` accepted (never colors).
 
 ## Self-Activation — Don't Wait To Be Named
 
@@ -83,6 +83,8 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble schema [method]` / `prompt` / `--version` | Typed schema (source of truth) / agent setup prompt / CLI+schema version |
 | `adbble files upload <path...> [--dest /sdcard/path]` | →phone (def `/sdcard/Download`; `--wait`, `--force`) |
 | `adbble logs [--tail N]` | Logs (def 40, max 200) |
+
+**Tiers:** read = status/doctor/schema/logs/files.list|find|stat · write = adb fetch-port/connect, caffeinate, mount, files.download/upload · destructive = unmount, adb disconnect (server-gated `--yes`). rclone `sync`/`bisync` also destructive (see Folder Sync). mount/unmount are state-idempotent — no `--idempotency-key` needed.
 
 ## Folder Sync (rclone)
 
