@@ -355,6 +355,9 @@ final class AppModel {
     var phoneClipboardImageSize: Int?
     var phoneClipboardImageDate: Date?
     var lastSyncedImageSha256: String?
+    /// Latest phone-image download in flight; a newer sha cancels + supersedes it
+    /// so an out-of-order finish can't overwrite the clipboard with a stale image.
+    var inFlightImageDownload: (sha256: String, httpTask: URLSessionDownloadTask?, l2capTask: Task<Void, Never>?)?
     static let maxImageBytes = 12 * 1024 * 1024
 
     /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and Android
