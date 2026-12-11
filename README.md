@@ -220,7 +220,7 @@ Order changes. No dates.
 - [ ] scrcpy from the menu bar. Mirror and control the phone over the existing ADB session, without a second tool.
 - [x] Mount Android storage in Finder over local WebDAV, no MTP client.
 - [ ] Tasker and MacroDroid actions and events: send a clip, toggle ADB, read link and device state.
-- [ ] Skills and MCP. An MCP server plus agent skills for link state, clipboard, notifications and ADB tasks in Claude, Codex and other clients.
+- [x] Agent skills and CLI. The `adbble` CLI over the local control socket for link state, clipboard, notifications and ADB tasks in Claude, Codex and other clients. No MCP server.
 
 Want one sooner? Open an issue.
 
