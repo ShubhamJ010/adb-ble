@@ -75,9 +75,9 @@ Auto Stream Handover and Mirror Mac Media default off and live on the
 Device tab, next to the stream button, following the storage card precedent
 that device controls sit with the device, not in Settings. Turning Auto off
 withdraws an untapped auto offer. Turning Mirror on re-sends current
-playback immediately. The manual stream button is always shown while
-linked; its tap runs the player/tab scan on demand, so manual streaming
-works with both toggles off.
+playback immediately. The manual stream button shows only while Mac media
+is known to exist (the helper reports it while either toggle is on, and an
+active stream stays shown); its tap runs the player/tab scan on demand.
 
 Auto-handover detection is event-only: `LocalMediaWatcher` listens for the
 CoreAudio device-running flip and screen sleep (debounced), then looks once

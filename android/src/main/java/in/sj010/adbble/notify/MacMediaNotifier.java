@@ -30,7 +30,6 @@ public final class MacMediaNotifier {
     private final NotificationManager manager;
     private final String channelId;
     private MediaSession session;
-    private boolean active;
 
     public MacMediaNotifier(Context context, NotificationManager manager, String channelId) {
         this.context = context;
@@ -113,12 +112,10 @@ public final class MacMediaNotifier {
         builder.addAction(actionIntent("next", android.R.drawable.ic_media_next, "Next"));
         try {
             manager.notify(NOTIF_ID, builder.build());
-            active = true;
         } catch (SecurityException e) {
             Log.w(TAG, "Mac media notification blocked", e);
             // session() already setActive(true); undo it or the fake session
             // stays discoverable forever (cancel() could not clear it).
-            active = false;
             try { session.setActive(false); } catch (Throwable ignored) {}
         }
     }
@@ -133,7 +130,6 @@ public final class MacMediaNotifier {
     }
 
     public void cancel() {
-        active = false;
         if (manager != null) manager.cancel(NOTIF_ID);
         if (session != null) {
             try {

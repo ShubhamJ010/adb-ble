@@ -448,8 +448,10 @@ extension MenuBarView {
         HStack(spacing: 7) {
             notificationCountBox
             notificationForwardingButton
-            streamButton
-                .liquidGlassMatchedTransition()
+            if hasMedia {
+                streamButton
+                    .liquidGlassMatchedTransition()
+            }
             if model.notificationCount > 0 {
                 clearNotificationsButton
                     .liquidGlassMatchedTransition()
@@ -622,12 +624,20 @@ extension MenuBarView {
         .accessibilityLabel("Clear all notifications on the phone")
     }
 
+    /// Any Mac media exists (playing **or paused**), as reported by the
+    /// helper that only runs while a Mac-media toggle below is on. An
+    /// active stream stays shown/stoppable even after the source goes away.
+    private var hasMedia: Bool {
+        if model.activeStreamName != nil { return true }
+        let title = model.lastMediaInfo?.title ?? model.macMediaState?.track
+        guard let title, !title.isEmpty, !AppModel.isCallTitle(title) else { return false }
+        return true
+    }
+
     /// Stream the Mac's current video to the phone, next to the bell.
-    /// Always shown while linked: the file/tab scan runs on tap, so it
-    /// works even with both Mac-media toggles off. While any offer is up
-    /// the button stops it, for web offers too: re-offering would reset
-    /// the opened flag and let Mac resume cancel a stream the phone
-    /// already opened.
+    /// Shown only when `hasMedia`. While any offer is up the button stops
+    /// it, for web offers too: re-offering would reset the opened flag and
+    /// let Mac resume cancel a stream the phone already opened.
     var streamButton: some View {
         let streaming = model.activeStreamName != nil
         let enabled = streaming || model.isGattConnected
