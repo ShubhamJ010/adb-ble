@@ -10,6 +10,8 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -41,6 +43,8 @@ public final class MacMediaNotifier {
     private MediaSession session() {
         if (session == null) {
             session = new MediaSession(context, "AdbBleMacMedia");
+            // post() runs on handoverExecutor (no Looper); without an explicit
+            // Handler setCallback NPEs on Looper.myLooper() and kills the process.
             session.setCallback(new MediaSession.Callback() {
                 @Override
                 public void onPlay() { command("play"); }
@@ -50,7 +54,7 @@ public final class MacMediaNotifier {
                 public void onSkipToNext() { command("next"); }
                 @Override
                 public void onSkipToPrevious() { command("prev"); }
-            });
+            }, new Handler(Looper.getMainLooper()));
         }
         session.setActive(true);
         return session;
