@@ -26,21 +26,33 @@ extension AppModel {
         }
     }
 
+    /// True when Now Playing info is our own bridge echo: phone media mirrored
+    /// into Mac `MPNowPlayingInfoCenter`, read straight back by MediaRemote.
+    static func isPhoneMediaEcho(_ info: MediaRemoteSource.Info, phone: PhoneMediaState?) -> Bool {
+        guard let phone else { return false }
+        return phone.track == info.title && phone.artist == info.artist
+    }
+
     /// Single entry for helper emits: stash for pos matching, mirror to the
     /// phone when enabled, and drive auto handover on play/pause edges
     /// (exact, unlike the CoreAudio proxy which other audio can mask).
     func handleMediaRemoteInfo(_ info: MediaRemoteSource.Info?) {
         let wasPlaying = lastMediaWasPlaying
-        lastMediaInfo = info
-        if let info { lastMediaWasPlaying = info.playing }
+        // Gate bridge echo before stash/handover: phone media must neither
+        // satisfy the stream-button hasMedia gate nor drive auto offers.
+        let gated: MediaRemoteSource.Info? = info.flatMap {
+            Self.isPhoneMediaEcho($0, phone: mediaState) ? nil : $0
+        }
+        lastMediaInfo = gated
+        if let gated { lastMediaWasPlaying = gated.playing }
         if isMacMediaMirrorEnabled {
-            handleMacMediaInfo(info)
+            handleMacMediaInfo(gated)
         }
         guard isAutoVideoHandoverEnabled else { return }
-        if info?.playing == true {
+        if gated?.playing == true {
             pendingAutoOfferCheck = false
             cancelAutoStreamOffer()
-        } else if info?.playing == false {
+        } else if gated?.playing == false {
             if pendingAutoOfferCheck {
                 pendingAutoOfferCheck = false
                 offerPausedMedia()
@@ -66,9 +78,9 @@ extension AppModel {
             macMediaKey = nil
             return
         }
-        // Loop guard: our own bridge mirrors phone media into Mac Now Playing;
-        // MediaRemote would read it straight back and echo it to the phone.
-        if let phone = mediaState, phone.track == info.title, phone.artist == info.artist {
+        // Loop guard (entry gate is handleMediaRemoteInfo; kept as defense):
+        // bridge echo must never be re-mirrored to the phone as Mac media.
+        if Self.isPhoneMediaEcho(info, phone: mediaState) {
             macMediaState = nil
             return
         }
