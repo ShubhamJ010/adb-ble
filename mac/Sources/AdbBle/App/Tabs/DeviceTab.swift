@@ -9,7 +9,6 @@ extension MenuBarView {
     var deviceTab: some View {
         VStack(spacing: 10) {
             telemetryCard
-            MacMediaCard(model: model)
             DeviceStorageCard(model: model)
         }
     }
@@ -668,58 +667,6 @@ extension MenuBarView {
             ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
             : "Stream the Mac's current video to the phone")
         .accessibilityLabel(streaming ? "Stop stream to phone" : "Stream current Mac video to phone")
-    }
-}
-
-/// Mac media on the Device tab, under the stream button it feeds. Isolated
-/// so state reads stay in this subtree, not the whole tab.
-private struct MacMediaCard: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        SettingCard {
-            SettingRow(
-                title: "Auto Stream Handover",
-                subtitle: autoSubtitle,
-                tooltip: "Posts a phone notification when Mac playback pauses. Resuming on the Mac withdraws an untapped offer. Runs on events only, no polling."
-            ) {
-                Toggle("", isOn: $model.isAutoVideoHandoverEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
-            SettingDivider()
-            SettingRow(
-                title: "Mirror Mac Media",
-                subtitle: mirrorSubtitle,
-                tooltip: "Shows Mac playback on the phone with play, pause, and skip controls. Audio stays on the Mac."
-            ) {
-                Toggle("", isOn: $model.isMacMediaMirrorEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
-        }
-        .toggleStyle(.switch)
-    }
-
-    private var autoSubtitle: String {
-        if !model.isGattConnected { return "Connect the phone to offer paused video" }
-        if let name = model.activeStreamName { return "Streaming: \(name)" }
-        if let info = model.lastMediaInfo, !info.title.isEmpty, !info.playing {
-            return "Paused: \(info.title)"
-        }
-        return "Offer the paused Mac video on the phone"
-    }
-
-    private var mirrorSubtitle: String {
-        if !model.isGattConnected { return "Connect the phone to mirror Mac playback" }
-        if let state = model.macMediaState, !state.track.isEmpty {
-            return "\(state.playing ? "Playing" : "Paused"): \(state.track)"
-        }
-        if let info = model.lastMediaInfo, !info.title.isEmpty {
-            let suffix = model.isMacMediaMirrorEnabled ? "" : " · mirror off"
-            return "\(info.playing ? "Playing" : "Paused"): \(info.title)\(suffix)"
-        }
-        return "Nothing playing on this Mac"
     }
 }
 
