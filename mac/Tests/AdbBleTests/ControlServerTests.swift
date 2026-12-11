@@ -91,6 +91,7 @@ final class ControlServerTests: XCTestCase {
         model.aiAgentControlEnabled = true
         model.isGattConnected = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
 
         // files.* are read-tier schema entries.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.mutating, false)
@@ -184,6 +185,7 @@ final class ControlServerTests: XCTestCase {
         }
         model.aiAgentControlEnabled = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
 
         // 1. BLE disconnected -> fail fast with exitCode 3
         let bleDown = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
@@ -201,6 +203,7 @@ final class ControlServerTests: XCTestCase {
 
         // 3. Acquire with TTL > 1800 -> clamped to 1800
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
         let acquired = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(9999)]),
             caller: "test"
@@ -316,6 +319,7 @@ final class ControlServerTests: XCTestCase {
         // params conflicts instead of silently replaying.
         model.isGattConnected = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(first.ok)

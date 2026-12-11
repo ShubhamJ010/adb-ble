@@ -215,6 +215,9 @@ final class AppModel {
     @ObservationIgnored var caffeinateAssertionID: UInt32 = 0
     @ObservationIgnored var caffeinateTimerWork: DispatchWorkItem?
     @ObservationIgnored var screenLockedProvider: () -> Bool = AppModel.defaultScreenLockedCheck
+    /// Assertion factory, injectable so tests never depend on a real
+    /// IOPM assertion succeeding on the host (CI runners can refuse it).
+    @ObservationIgnored var caffeinateAssertionProvider: () -> UInt32? = AppModel.defaultCaffeinateAssertion
     var caffeinateExpiresAt: Date?
 
     /// Automatically download files shared while the phone link is up, instead

@@ -11,6 +11,17 @@ extension AppModel {
         caffeinateExpiresAt != nil
     }
 
+    static func defaultCaffeinateAssertion() -> IOPMAssertionID? {
+        var assertionID: IOPMAssertionID = 0
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "AdbBle AI agent display awake" as CFString,
+            &assertionID
+        )
+        return status == kIOReturnSuccess ? assertionID : nil
+    }
+
     static func defaultScreenLockedCheck() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
             return false
@@ -56,17 +67,10 @@ extension AppModel {
         let clamped = requestedTTL != nil && rawTTL != ttl
 
         if caffeinateAssertionID == 0 {
-            var assertionID: IOPMAssertionID = 0
-            let status = IOPMAssertionCreateWithName(
-                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
-                IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "AdbBle AI agent display awake" as CFString,
-                &assertionID
-            )
-            guard status == kIOReturnSuccess else {
+            guard let assertionID = caffeinateAssertionProvider() else {
                 return .failure(CaffeinateFailure(
                     code: "caffeinate_failed",
-                    message: "IOPMAssertionCreateWithName failed (\(status))",
+                    message: "IOPMAssertionCreateWithName failed",
                     exitCode: 1
                 ))
             }
