@@ -16,6 +16,14 @@ final class WebDavServer {
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
 
+    /// Loopback base URL including the share prefix, for HTTP clients
+    /// (rclone `:webdav:`) that talk to the server without a Finder mount.
+    var loopbackURL: String? {
+        guard port > 0 else { return nil }
+        let prefix = mountPrefix.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? mountPrefix
+        return "http://127.0.0.1:\(port)\(prefix)/"
+    }
+
     /// How long a socket waits for its next request. WebDAVFS pools sockets, so
     /// without this a finished mount would leak descriptors for the app's life.
     /// A request in flight is never interrupted: the clock only runs between one

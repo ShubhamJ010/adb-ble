@@ -10,15 +10,15 @@ extension AppModel {
         // A mount already in flight: a second toggle would start a second
         // listener and a second mount, and only one of them would be tracked.
         guard !isStorageBusy else { return }
-        if isStorageMounted {
+        if isStorageMounted || isStorageHeadless {
             unmountStorage()
         } else {
             mountStorage()
         }
     }
 
-    func mountStorage() {
-        guard !isStorageBusy, !isStorageMounted else { return }
+    func mountStorage(headless: Bool = false) {
+        guard !isStorageBusy, !isStorageMounted, !isStorageHeadless else { return }
         guard isGattConnected else {
             errorText = "Connect to the phone before mounting storage"
             appendLog("storage mount blocked · phone not connected")
@@ -63,13 +63,24 @@ extension AppModel {
                 // A mount that never appears, or one a superseded attempt left
                 // behind, must not keep a loopback listener or a mount alive.
                 defer {
-                    if !isStorageMounted || epoch != storageEpoch {
+                    if !(isStorageMounted || isStorageHeadless) || epoch != storageEpoch {
                         storageHostAlias?.stop()
                         storageHostAlias = nil
                         server.stop()
                         storageServer = nil
                         phoneFs = nil
                     }
+                }
+
+                // Headless: loopback server only, no Finder mount. rclone (or
+                // curl) talks HTTP straight to it, skipping webdavfs_agent.
+                if headless {
+                    isStorageHeadless = true
+                    isStorageBusy = false
+                    storageLastActivity = Date()
+                    appendLog("storage headless · \(server.loopbackURL ?? "")")
+                    startStorageIdleWatch()
+                    return
                 }
 
                 // DNS-SD registration and `NetFSMountURLSync` block for seconds
@@ -146,6 +157,7 @@ extension AppModel {
         storagePeakDown = nil
         storagePeakUp = nil
         isStorageMounted = false
+        isStorageHeadless = false
         isStorageBusy = false
         if notifyPhone, isGattConnected {
             ble.stopFsServer()
@@ -246,7 +258,7 @@ extension AppModel {
         storageIdleTimer?.invalidate()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isStorageMounted else { return }
+                guard let self, self.isStorageMounted || self.isStorageHeadless else { return }
                 if Date().timeIntervalSince(self.storageLastActivity) > 30 * 60 {
                     self.appendLog("storage idle 30 min · unmounting")
                     self.unmountStorage()

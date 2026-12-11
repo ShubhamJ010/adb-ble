@@ -312,7 +312,7 @@ extension AppModel {
         // Already-satisfied idempotent states stay valid with the link down:
         // adb.connect on a live transport, mount on a live mount.
         let bleExempt = (request.method == "adb.connect" && isAdbConnected && endpoint?.hasAdb == true)
-            || (request.method == "mount" && isStorageMounted)
+            || (request.method == "mount" && (isStorageMounted || isStorageHeadless))
         if descriptor.requiresBle, !bleExempt, !isGattConnected {
             return bleFailure(id: request.id, method: request.method)
         }
@@ -358,6 +358,47 @@ extension AppModel {
             ])
 
         case "mount":
+            var headless = false
+            if let headlessParam = request.params["headless"] {
+                guard let value = headlessParam.boolValue else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                    message: "Param 'headless' must be a boolean", exitCode: 1, retryable: false)
+                }
+                headless = value
+            }
+            if headless {
+                // Already serving (Finder mount or headless): hand back the URL.
+                func headlessSuccess(already: Bool) -> ControlResponse {
+                    .success(id: request.id, method: request.method, result: [
+                        "mounted": .bool(isStorageMounted),
+                        "headless": .bool(isStorageHeadless),
+                        "alreadyMounted": .bool(already),
+                        "url": .string(storageServer?.loopbackURL ?? ""),
+                        "port": .int(Int(storageServer?.port ?? 0))
+                    ], next: ["rclone copy ':webdav,url=\(storageServer?.loopbackURL ?? ""):' <phone-dir> <local-dir> --size-only"])
+                }
+                if storageServer?.loopbackURL != nil {
+                    return headlessSuccess(already: true)
+                }
+                guard isGattConnected else {
+                    return bleFailure(id: request.id, method: request.method)
+                }
+                mountStorage(headless: true)
+                let deadline = Date().addingTimeInterval(30)
+                while isStorageBusy && storageServer?.loopbackURL == nil && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                if storageServer?.loopbackURL != nil {
+                    return headlessSuccess(already: false)
+                }
+                return .failure(
+                    id: request.id,
+                    method: request.method,
+                    code: "mount_failed",
+                    message: storageError ?? errorText ?? "Headless storage server did not start",
+                    exitCode: 1
+                )
+            }
             if isStorageMounted, let mountPath = storageMountPath {
                 return .success(id: request.id, method: request.method, result: [
                     "mounted": .bool(true),
@@ -368,6 +409,7 @@ extension AppModel {
             guard isGattConnected else {
                 return bleFailure(id: request.id, method: request.method)
             }
+            if isStorageHeadless { unmountStorage() }
             mountStorage()
             // mountStorage is async fire-and-forget; wait for it to settle so
             // agents get a real path or a real failure, never a premature ok.
@@ -591,6 +633,12 @@ extension AppModel {
         }
         if let mountPath = storageMountPath {
             result["mountPath"] = .string(mountPath)
+        }
+        if isStorageHeadless {
+            result["storageHeadless"] = .bool(true)
+        }
+        if let webdavUrl = storageServer?.loopbackURL {
+            result["webdavUrl"] = .string(webdavUrl)
         }
         if let errorText {
             result["lastError"] = .string(errorText)

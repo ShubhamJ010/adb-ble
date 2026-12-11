@@ -147,6 +147,8 @@ final class AppModel {
     // MARK: - Published state: Android storage mount
 
     var isStorageMounted = false
+    /// Loopback WebDAV server up without a Finder mount (rclone over HTTP).
+    var isStorageHeadless = false
     var isStorageBusy = false
     var storageMountPath: String?
     var storageError: String?

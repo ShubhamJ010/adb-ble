@@ -390,11 +390,14 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "mount",
-            cli: "adbble mount",
-            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path",
+            cli: "adbble mount [--headless]",
+            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path. With headless=true: start only the loopback WebDAV server (no Finder mount) and return its URL for rclone (:webdav:)",
             mutating: true,
             requiresBle: true,
-            result: "{mounted:true, alreadyMounted, path}"
+            params: [
+                ControlCommandParam(name: "headless", type: "bool", required: false, summary: "Skip the Finder mount; serve WebDAV on loopback only and return url+port")
+            ],
+            result: "{mounted, alreadyMounted, path? (Finder), headless?, url?, port?}"
         ),
         ControlCommandDescriptor(
             method: "unmount",

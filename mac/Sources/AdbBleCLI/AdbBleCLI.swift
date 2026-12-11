@@ -104,8 +104,10 @@ struct AdbBleCLI {
                 printSubcommandHelp("mount", format: parsed.format)
                 exit(0)
             }
-            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble mount", format: parsed.format)
-            runRequest(ControlRequest(method: "mount"), parsed: parsed)
+            let rest = Array(parsed.args.dropFirst())
+            let headless = rest.contains("--headless")
+            rejectUnexpectedArgs(rest.filter { $0 != "--headless" }, usage: "adbble mount [--headless]", format: parsed.format)
+            runRequest(ControlRequest(method: "mount", params: headless ? ["headless": .bool(true)] : [:]), parsed: parsed)
 
         case "unmount":
             if wantsHelp(parsed.args) {
@@ -779,7 +781,7 @@ struct AdbBleCLI {
         COMMANDS:
           status          BLE, ADB, mount, and share status
           adb             Manage wireless ADB (fetch-port, connect, disconnect)
-          mount           Mount phone /sdcard in Finder (waits, returns path)
+          mount           Mount phone /sdcard in Finder (waits, returns path); --headless = loopback WebDAV URL only, for rclone
           unmount         Unmount phone storage (destructive: --yes)
           files           List, search, stat, download, upload phone storage (list, find, stat, download, upload)
           logs            Read recent AdbBle logs (--tail N)
@@ -900,7 +902,7 @@ struct AdbBleCLI {
         case "mount":
             print("""
             USAGE:
-              adbble mount    Mount phone /sdcard in Finder; waits for the mount, returns path
+              adbble mount [--headless]   Mount phone /sdcard in Finder; waits for the mount, returns path. --headless: no Finder mount, returns loopback WebDAV url+port for rclone (:webdav:)
             """)
         case "unmount":
             print("""
