@@ -624,27 +624,28 @@ extension MenuBarView {
 
     /// Stream the Mac's current video to the phone, next to the bell.
     /// Always shown while linked: the file/tab scan runs on tap, so it
-    /// works even with both Mac-media toggles off (known media only gates
-    /// the icon). Plain button for web/idle (every tap (re)offers);
-    /// toggle-to-stop only while a local-file server stream is up.
+    /// works even with both Mac-media toggles off. While any offer is up
+    /// the button stops it, for web offers too: re-offering would reset
+    /// the opened flag and let Mac resume cancel a stream the phone
+    /// already opened.
     var streamButton: some View {
-        let localStreaming = model.activeStreamName != nil && model.activeStreamIsLocal
-        let enabled = localStreaming || model.isGattConnected
+        let streaming = model.activeStreamName != nil
+        let enabled = streaming || model.isGattConnected
         return Button {
-            if localStreaming {
+            if streaming {
                 model.stopStream()
             } else {
-                _ = model.streamCurrentVideo()
+                model.streamCurrentVideo()
             }
         } label: {
-            Image(systemName: localStreaming ? "stop.fill" : "play.rectangle.fill")
+            Image(systemName: streaming ? "stop.fill" : "play.rectangle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(localStreaming ? Color.white : Color.blue)
+                .foregroundStyle(streaming ? Color.white : Color.blue)
                 .frame(width: 32, height: 32)
                 .contentShape(notificationPillShape)
                 .liquidGlass(
-                    tint: localStreaming ? .red : .blue,
-                    tintOpacity: localStreaming ? 0.45 : 0.32,
+                    tint: streaming ? .red : .blue,
+                    tintOpacity: streaming ? 0.45 : 0.32,
                     interactive: true,
                     in: notificationPillShape
                 )
@@ -653,10 +654,10 @@ extension MenuBarView {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        .help(localStreaming
+        .help(streaming
             ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
             : "Stream the Mac's current video to the phone")
-        .accessibilityLabel(localStreaming ? "Stop stream to phone" : "Stream current Mac video to phone")
+        .accessibilityLabel(streaming ? "Stop stream to phone" : "Stream current Mac video to phone")
     }
 }
 
@@ -691,7 +692,11 @@ private struct MacMediaCard: View {
     }
 
     private var autoSubtitle: String {
+        if !model.isGattConnected { return "Connect the phone to offer paused video" }
         if let name = model.activeStreamName { return "Streaming: \(name)" }
+        if let info = model.lastMediaInfo, !info.title.isEmpty, !info.playing {
+            return "Paused: \(info.title)"
+        }
         return "Offer the paused Mac video on the phone"
     }
 
@@ -699,6 +704,10 @@ private struct MacMediaCard: View {
         if !model.isGattConnected { return "Connect the phone to mirror Mac playback" }
         if let state = model.macMediaState, !state.track.isEmpty {
             return "\(state.playing ? "Playing" : "Paused"): \(state.track)"
+        }
+        if let info = model.lastMediaInfo, !info.title.isEmpty {
+            let suffix = model.isMacMediaMirrorEnabled ? "" : " · mirror off"
+            return "\(info.playing ? "Playing" : "Paused"): \(info.title)\(suffix)"
         }
         return "Nothing playing on this Mac"
     }

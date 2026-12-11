@@ -198,6 +198,14 @@ final class AppModel {
     @ObservationIgnored var lastWebOfferURL: String?
     @ObservationIgnored var lastWebOfferAt = Date.distantPast
     @ObservationIgnored var streamIdleWork: DispatchWorkItem?
+    /// A file/tab scan is running for an offer; blocks re-entrant offers.
+    @ObservationIgnored var offerInFlight = false
+    /// Set when auto is turned on (or restored at launch): offer once on the
+    /// first paused emit instead of waiting for a play->pause edge.
+    @ObservationIgnored var pendingAutoOfferCheck = false
+    /// Last non-nil playing value. Survives nil emits (helper death) so a
+    /// respawned helper's first paused emit still counts as an edge.
+    @ObservationIgnored var lastMediaWasPlaying = false
 
     /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
     var macMediaState: PhoneMediaState?
@@ -210,7 +218,7 @@ final class AppModel {
     }
     @ObservationIgnored var mediaRemoteSource = MediaRemoteSource()
     @ObservationIgnored var macMediaKey: String?
-    /// Observed: Device tab stream button gates on `playing`.
+    /// Observed: Device tab media subtitles read current Mac playback here.
     var lastMediaInfo: MediaRemoteSource.Info?
 
     // MARK: - Published state: Share (ADR-008)
@@ -849,7 +857,10 @@ final class AppModel {
 
         mediaWatcher.onPause = { [weak self] in self?.offerPausedMedia() }
         mediaWatcher.onResume = { [weak self] in self?.cancelAutoStreamOffer() }
-        if isAutoVideoHandoverEnabled { mediaWatcher.start() }
+        if isAutoVideoHandoverEnabled {
+            mediaWatcher.start()
+            pendingAutoOfferCheck = true
+        }
         mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
         if isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled { mediaRemoteSource.start() }
 

@@ -30,16 +30,23 @@ extension AppModel {
     /// phone when enabled, and drive auto handover on play/pause edges
     /// (exact, unlike the CoreAudio proxy which other audio can mask).
     func handleMediaRemoteInfo(_ info: MediaRemoteSource.Info?) {
-        let wasPlaying = lastMediaInfo?.playing ?? false
+        let wasPlaying = lastMediaWasPlaying
         lastMediaInfo = info
+        if let info { lastMediaWasPlaying = info.playing }
         if isMacMediaMirrorEnabled {
             handleMacMediaInfo(info)
         }
         guard isAutoVideoHandoverEnabled else { return }
         if info?.playing == true {
+            pendingAutoOfferCheck = false
             cancelAutoStreamOffer()
-        } else if wasPlaying, info?.playing == false {
-            offerPausedMedia()
+        } else if info?.playing == false {
+            if pendingAutoOfferCheck {
+                pendingAutoOfferCheck = false
+                offerPausedMedia()
+            } else if wasPlaying {
+                offerPausedMedia()
+            }
         }
     }
 
@@ -62,18 +69,20 @@ extension AppModel {
         // Loop guard: our own bridge mirrors phone media into Mac Now Playing;
         // MediaRemote would read it straight back and echo it to the phone.
         if let phone = mediaState, phone.track == info.title, phone.artist == info.artist {
+            macMediaState = nil
             return
         }
         let key = "\(info.title)|\(info.artist)|\(info.playing)|\(info.posSec)|\(info.durSec)"
-        let state = PhoneMediaState(
-            appHash: 0, pkg: "mac", track: info.title, artist: info.artist,
-            playing: info.playing, posSec: info.posSec, durSec: info.durSec)
-        macMediaState = state
         // posSec is extrapolated to send time above; seeks ride BLE via the
         // key. Helper emits on change events only, so no polling flood.
+        // macMediaState is set only when a frame was actually sent, so the
+        // Device tab subtitle never claims a mirror the phone did not get.
         guard key != macMediaKey else { return }
         guard isGattConnected else { return }
         macMediaKey = key
+        macMediaState = PhoneMediaState(
+            appHash: 0, pkg: "mac", track: info.title, artist: info.artist,
+            playing: info.playing, posSec: info.posSec, durSec: info.durSec)
         ble.writeNotifCommand(opcode: BleProtocol.macMediaOpState, body: [
             "track": info.title, "artist": info.artist, "playing": info.playing,
             "pos": info.posSec, "dur": info.durSec

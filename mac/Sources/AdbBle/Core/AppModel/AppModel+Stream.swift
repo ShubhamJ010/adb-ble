@@ -7,8 +7,13 @@ extension AppModel {
     func applyMediaWatcherState() {
         if isAutoVideoHandoverEnabled {
             mediaWatcher.start()
-            // Already paused: offer now instead of waiting for the next pause.
-            if lastMediaInfo?.playing == false { offerPausedMedia() }
+            updateMediaRemoteHelper()
+            // Already paused: arm a one-shot check for the helper's first
+            // emit. Checking lastMediaInfo here misses when the helper was
+            // stopped (nil) until it answers.
+            pendingAutoOfferCheck = true
+            mediaRemoteSource.refresh()
+            return
         } else {
             mediaWatcher.stop()
             // Turning auto off withdraws an untapped auto offer today, not at TTL.
@@ -18,9 +23,8 @@ extension AppModel {
     }
 
     /// Manual entry: local player file first, else browser tab (async).
-    func streamCurrentVideo(posSec: Int = 0) -> Bool {
+    func streamCurrentVideo(posSec: Int = 0) {
         offerFromPlayer(videoOnly: false, auto: false, posSec: posSec, logMissing: true)
-        return true
     }
 
     /// Auto entry (playback paused): local file first, else browser tab.
@@ -30,18 +34,33 @@ extension AppModel {
         offerFromPlayer(videoOnly: true, auto: true, posSec: 0, logMissing: false)
     }
 
+    /// Auto offers recheck at landing: the scan is async, and resume,
+    /// toggle-off, or a manual offer in between must win over a stale scan.
+    private func autoOfferStillValid() -> Bool {
+        guard isAutoVideoHandoverEnabled, !streamOpened else { return false }
+        if activeStreamName != nil, !streamAuto { return false }
+        return lastMediaInfo?.playing != true
+    }
+
     private func offerFromPlayer(videoOnly: Bool, auto: Bool, posSec: Int, logMissing: Bool) {
+        guard !offerInFlight else { return }
+        offerInFlight = true
         mediaWatcher.currentVideoFile { [weak self] file in
             guard let self else { return }
             if let file {
+                self.offerInFlight = false
+                if auto, !self.autoOfferStillValid() { return }
                 self.startStream(fileURL: file, posSec: posSec, auto: auto)
                 return
             }
             self.mediaWatcher.currentBrowserMedia(videoOnly: videoOnly, preferredTitle: self.lastMediaInfo?.title) { [weak self] media in
-                guard let self, let media else {
-                    if logMissing { self?.appendLog("stream · no local video file or browser tab found") }
+                guard let self else { return }
+                self.offerInFlight = false
+                guard let media else {
+                    if logMissing { self.appendLog("stream · no local video file or browser tab found") }
                     return
                 }
+                if auto, !self.autoOfferStillValid() { return }
                 self.startWebLink(url: media.url, title: media.title, posSec: posSec, auto: auto)
             }
         }

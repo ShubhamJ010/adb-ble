@@ -104,7 +104,11 @@ final class MediaRemoteSource {
     }
 
     /// Ask the helper for a fresh info emit (e.g. after BLE reconnect).
-    func refresh() { writeLine("fetch") }
+    /// A dead helper gets one start retry, not a write into the void.
+    func refresh() {
+        if process == nil, shouldRun { start() }
+        writeLine("fetch")
+    }
 
     private func writeLine(_ line: String) {
         lock.lock()
@@ -141,12 +145,16 @@ final class MediaRemoteSource {
         let rate = num("kMRMediaRemoteNowPlayingInfoPlaybackRate")
         var pos = num("kMRMediaRemoteNowPlayingInfoElapsedTime")
         let ts = num("kMRMediaRemoteNowPlayingInfoTimestamp") // epoch sec
+        let dur = max(0, num("kMRMediaRemoteNowPlayingInfoDuration"))
+        // Extrapolate at the reported rate (2x seeks stay honest), clamp to
+        // duration so a stale sample never reports past the end.
         if rate > 0, ts > 0 {
-            pos += max(0, Date().timeIntervalSince1970 - ts)
+            pos += max(0, Date().timeIntervalSince1970 - ts) * rate
         }
+        if dur > 0 { pos = min(pos, dur) }
         return Info(
-            title: title, artist: artist, playing: rate > 0,
-            posSec: max(0, Int(pos)), durSec: max(0, Int(num("kMRMediaRemoteNowPlayingInfoDuration"))))
+            title: title, artist: artist, playing: rate != 0,
+            posSec: max(0, Int(pos)), durSec: Int(dur))
     }
 
     private static func helperScriptURL() -> URL {

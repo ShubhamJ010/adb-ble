@@ -1719,27 +1719,35 @@ public class AdbPortService extends Service {
         return CborCodec.encode(buildNotifConfigMap());
     }
 
+    // Outbound CB06 frames hop to handoverExecutor: callers run on the main
+    // thread (service intents, MediaSession callbacks), and BLE sends must
+    // not run there. Single thread keeps opened/dismissed/cmd order.
+    private void sendNotifFrame(byte opcode, java.util.Map<String, Object> body) {
+        byte[] frame = CborCodec.encodeFrame(opcode, body);
+        handoverExecutor.execute(() -> {
+            if (bleClipboardServer == null || !isMacConnected) return;
+            bleClipboardServer.sendNotifFrame(frame);
+        });
+    }
+
     /** Phone media-button tap -> Mac transport command (CB06 frame 0x0E). */
     public void sendMacMediaCommand(String cmd) {
-        if (cmd == null || bleClipboardServer == null || !isMacConnected) return;
+        if (cmd == null) return;
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("cmd", cmd);
-        bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame(MSG_MAC_MEDIA_CMD, m));
+        sendNotifFrame(MSG_MAC_MEDIA_CMD, m);
     }
 
     /** Stream offer opened on the phone -> Mac stops resume-cancel (frame 0x0F). */
     public void sendStreamOpened() {
-        if (bleClipboardServer == null || !isMacConnected) return;
-        bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame(MSG_STREAM_OPENED,
-                new java.util.LinkedHashMap<>()));
+        sendNotifFrame(MSG_STREAM_OPENED, new java.util.LinkedHashMap<>());
     }
 
     /** Stream offer dismissed via Copy -> Mac cancels offer + stops server (frame 0x0F). */
     public void sendStreamDismissed() {
-        if (bleClipboardServer == null || !isMacConnected) return;
         java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
         m.put("dismissed", true);
-        bleClipboardServer.sendNotifFrame(CborCodec.encodeFrame(MSG_STREAM_OPENED, m));
+        sendNotifFrame(MSG_STREAM_OPENED, m);
     }
 
     private void handleNotifCommand(byte opcode, byte[] cborBody) {
