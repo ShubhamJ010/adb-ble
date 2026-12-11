@@ -190,6 +190,8 @@ final class AppModel {
     @ObservationIgnored var pendingSendRoot: String?
     /// Batch folder name kept stable across Retry, so one send never makes two.
     @ObservationIgnored var pendingSendBatch: String?
+    /// Phone dest folder for an outgoing send, kept stable across Retry.
+    @ObservationIgnored var pendingSendDest: String?
     @ObservationIgnored var pendingReceive: [PhoneShare] = []
     @ObservationIgnored var pendingReceiveBatch: String?
     @ObservationIgnored var pendingReceiveFolder: URL?

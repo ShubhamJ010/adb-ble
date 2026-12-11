@@ -115,35 +115,6 @@ struct AdbBleCLI {
             rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble unmount", format: parsed.format)
             runRequest(ControlRequest(method: "unmount"), parsed: parsed)
 
-        case "share":
-            let sub = parsed.args.dropFirst().first
-            if sub == nil || sub == "--help" || sub == "-h" {
-                printSubcommandHelp("share", format: parsed.format)
-                exit(0)
-            }
-            if wantsHelp(parsed.args), let sub {
-                let topic = ["send": "share.send", "download": "share.download"][sub] ?? "share"
-                printSubcommandHelp(topic, format: parsed.format)
-                exit(0)
-            }
-            switch sub {
-            case "send":
-                let paths = Array(parsed.args.dropFirst(2))
-                guard !paths.isEmpty else {
-                    failLocal(code: "missing_paths", message: "Usage: adbble share send <path...>", format: parsed.format, exitCode: 1)
-                }
-                let absPaths = paths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).path }
-                runRequest(
-                    ControlRequest(method: "share.send", params: ["paths": .array(absPaths.map(JSONValue.string))]),
-                    parsed: parsed
-                )
-            case "download":
-                rejectUnexpectedArgs(Array(parsed.args.dropFirst(2)), usage: "adbble share download [--wait]", format: parsed.format)
-                runRequest(ControlRequest(method: "share.download"), parsed: parsed)
-            default:
-                failLocal(code: "unknown_command", message: "Unknown share subcommand '\(sub!)'", format: parsed.format, exitCode: 1)
-            }
-
         case "logs":
             if wantsHelp(parsed.args) {
                 printSubcommandHelp("logs", format: parsed.format)
@@ -202,24 +173,54 @@ struct AdbBleCLI {
                 }
                 runRequest(ControlRequest(method: "files.stat", params: ["path": .string(path)]), parsed: parsed)
             case "download":
-                let rest = Array(parsed.args.dropFirst(2))
+                let downloadUsage = "adbble files download <phone-path...> [--dest DIR] [--force] [--waiting] [--wait]"
+                var rest = Array(parsed.args.dropFirst(2))
                 if wantsHelp(rest) {
                     printSubcommandHelp("files.download", format: parsed.format)
                     exit(0)
                 }
-                let positional = filesPositionals(rest, allowedFlags: [], usage: "adbble files download <phone-path> [dest] [--force]", format: parsed.format)
-                guard let path = positional.first else {
-                    failLocal(code: "missing_path", message: "Usage: adbble files download <phone-path> [dest] [--force]", format: parsed.format, exitCode: 1)
+                let destExtract = valueFlag(rest, name: "--dest", usage: downloadUsage, format: parsed.format)
+                rest = destExtract.rest
+                let waiting = rest.contains("--waiting")
+                rest.removeAll { $0 == "--waiting" }
+                let positional = filesPositionals(rest, allowedFlags: [], usage: downloadUsage, format: parsed.format)
+                if waiting && !positional.isEmpty {
+                    failLocal(code: "invalid_params", message: "--waiting takes no paths. Usage: \(downloadUsage)", format: parsed.format, exitCode: 1)
                 }
-                guard positional.count <= 2 else {
-                    failLocal(code: "invalid_params", message: "Unexpected extra argument '\(positional[2])'. Usage: adbble files download <phone-path> [dest] [--force]", format: parsed.format, exitCode: 1)
+                guard waiting || !positional.isEmpty else {
+                    failLocal(code: "missing_path", message: "Usage: \(downloadUsage)", format: parsed.format, exitCode: 1)
                 }
-                var params: [String: JSONValue] = ["path": .string(path)]
-                if positional.count == 2 {
-                    params["dest"] = .string((positional[1] as NSString).expandingTildeInPath)
+                var params: [String: JSONValue] = [:]
+                if waiting {
+                    params["waiting"] = .bool(true)
+                } else {
+                    params["paths"] = .array(positional.map(JSONValue.string))
+                }
+                if let dest = destExtract.value {
+                    params["dest"] = .string((dest as NSString).expandingTildeInPath)
                 }
                 if parsed.force { params["overwrite"] = .bool(true) }
                 runRequest(ControlRequest(method: "files.download", params: params), parsed: parsed)
+            case "upload":
+                let uploadUsage = "adbble files upload <path...> [--dest /sdcard/path] [--force] [--wait]"
+                var rest = Array(parsed.args.dropFirst(2))
+                if wantsHelp(rest) {
+                    printSubcommandHelp("files.upload", format: parsed.format)
+                    exit(0)
+                }
+                let destExtract = valueFlag(rest, name: "--dest", usage: uploadUsage, format: parsed.format)
+                rest = destExtract.rest
+                let positional = filesPositionals(rest, allowedFlags: [], usage: uploadUsage, format: parsed.format)
+                guard !positional.isEmpty else {
+                    failLocal(code: "missing_paths", message: "Usage: \(uploadUsage)", format: parsed.format, exitCode: 1)
+                }
+                let absPaths = positional.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).path }
+                var params: [String: JSONValue] = ["paths": .array(absPaths.map(JSONValue.string))]
+                if let dest = destExtract.value {
+                    params["dest"] = .string(dest)
+                }
+                if parsed.force { params["overwrite"] = .bool(true) }
+                runRequest(ControlRequest(method: "files.upload", params: params), parsed: parsed)
             case "find":
                 runFilesFind(Array(parsed.args.dropFirst(2)), parsed: parsed)
             default:
@@ -269,6 +270,32 @@ struct AdbBleCLI {
             failLocal(code: "invalid_params", message: "Unknown flag '\(token)'. Usage: \(usage)", format: format, exitCode: 1)
         }
         return rest.filter { !$0.hasPrefix("--") }
+    }
+
+    /// Extracts one `--name value` / `--name=value` flag; the rest passes through.
+    private static func valueFlag(
+        _ rest: [String], name: String, usage: String, format: OutputFormat
+    ) -> (value: String?, rest: [String]) {
+        var value: String?
+        var out: [String] = []
+        var idx = 0
+        while idx < rest.count {
+            let token = rest[idx]
+            if token == name {
+                guard idx + 1 < rest.count else {
+                    failLocal(code: "invalid_params", message: "\(name) requires a value. Usage: \(usage)", format: format, exitCode: 1)
+                }
+                value = rest[idx + 1]
+                idx += 2
+            } else if token.hasPrefix(name + "=") {
+                value = String(token.dropFirst(name.count + 1))
+                idx += 1
+            } else {
+                out.append(token)
+                idx += 1
+            }
+        }
+        return (value, out)
     }
 
     // MARK: - Flag Parsing
@@ -345,12 +372,14 @@ struct AdbBleCLI {
             )
         }
 
-        // `--wait` is server-side for share.*: the handler captures the
-        // transfer identity at start (so a stale pill state can never latch
-        // the wait) and returns its terminal phase. The read
-        // deadline must outlast the server's 1800s settle cap.
+        // `--wait` is server-side for files.upload / files.download
+        // --waiting: the handler captures the transfer identity at start
+        // (so a stale pill state can never latch the wait) and returns its
+        // terminal phase. The read deadline must outlast the server's
+        // 1800s settle cap. Plain files.download is synchronous and
+        // ignores it.
         let waits = parsed.wait && !parsed.dryRun
-            && (base.method == "share.send" || base.method == "share.download")
+            && (base.method == "files.upload" || base.method == "files.download")
         let request = ControlRequest(
             id: base.id,
             method: base.method,
@@ -746,8 +775,7 @@ struct AdbBleCLI {
           adb             Manage wireless ADB (fetch-port, connect, disconnect)
           mount           Mount phone /sdcard in Finder (waits, returns path)
           unmount         Unmount phone storage (destructive: --yes)
-          share           Send or download files (send, download; --wait to await completion)
-          files           List, search, stat, download phone storage (list, find, stat, download)
+          files           List, search, stat, download, upload phone storage (list, find, stat, download, upload)
           logs            Read recent AdbBle logs (--tail N)
           caffeinate      Keep display awake while BLE connected ([--ttl N] | off)
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
@@ -760,8 +788,8 @@ struct AdbBleCLI {
           --format text|json      Force human-readable or JSON output
           --dry-run               Validate on the server without executing (mutating commands)
           --yes                   Confirm destructive commands (adb disconnect, unmount)
-          --wait                  share send/download: poll status until the transfer settles
-          --force                 files download: overwrite an existing dest
+          --wait                  files upload / download --waiting: wait server-side until the transfer settles
+          --force                 files download/upload: overwrite an existing dest
           --idempotency-key KEY   Replay-safe retries: same key+params returns the first result
           --help                  Show help
 
@@ -790,8 +818,6 @@ struct AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method == "doctor" }
             case "adb":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("adb.") }
-            case "share":
-                filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("share.") }
             case "caffeinate":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
@@ -823,10 +849,8 @@ struct AdbBleCLI {
             print("USAGE:\n  adbble adb connect      Fetch port if needed and run adb connect (idempotent); result.next shows the adb -s command")
         case "adb.disconnect":
             print("USAGE:\n  adbble adb disconnect [--yes]   Disconnect ADB, stop daemon, disable phone wireless ADB (destructive)")
-        case "share.send":
-            print("USAGE:\n  adbble share send <path...> [--wait]   Send files/folders to /sdcard/Download; --wait waits server-side until the transfer settles")
-        case "share.download":
-            print("USAGE:\n  adbble share download [--wait]   Download all waiting phone shares to ~/Downloads; --wait waits server-side until settled")
+        case "files.upload":
+            print("USAGE:\n  adbble files upload <path...> [--dest /sdcard/path] [--force] [--wait]   Upload files/folders to phone (default /sdcard/Download); --wait waits server-side until settled")
         case "files.list":
             print("USAGE:\n  adbble files list <path> [--refresh]   List one phone directory (read-only, 5-min cache)")
         case "files.find":
@@ -839,19 +863,13 @@ struct AdbBleCLI {
         case "files.stat":
             print("USAGE:\n  adbble files stat <path>   Stat one phone path (size, modified, staged .part bytes)")
         case "files.download":
-            print("USAGE:\n  adbble files download <phone-path> [dest] [--force]   Download one phone file (default ~/Downloads/<name>; --force overwrites)")
+            print("USAGE:\n  adbble files download <phone-path...> [--dest DIR] [--force]   Download phone files/dirs (default ~/Downloads; --force overwrites)\n  adbble files download --waiting [--wait]   Pull waiting Share Sheet batch to ~/Downloads (deletes phone copies)")
         case "adb":
             print("""
             USAGE:
               adbble adb fetch-port   Wake wireless ADB via BLE and return IP + port
               adbble adb connect      Fetch port if needed and run adb connect (idempotent)
               adbble adb disconnect   Disconnect ADB, stop daemon, disable phone wireless ADB (destructive: --yes)
-            """)
-        case "share":
-            print("""
-            USAGE:
-              adbble share send <path...>   Send files or folders to /sdcard/Download (async; --wait to await)
-              adbble share download         Download all waiting phone shares to ~/Downloads (async; --wait to await)
             """)
         case "caffeinate":
             print("""
@@ -863,7 +881,10 @@ struct AdbBleCLI {
             print("""
             USAGE:
               adbble files list <path> [--refresh]      List one phone directory
-              adbble files download <path> [dest]       Download one phone file to the Mac (--force overwrites)
+              adbble files download <path...> [--dest DIR] [--force] [--waiting] [--wait]
+                                                      Download phone files/dirs, or --waiting pulls the Share Sheet batch
+              adbble files upload <path...> [--dest /sdcard/path] [--force] [--wait]
+                                                      Upload local files/folders to the phone
               adbble files stat <path>                  Stat one phone path
               adbble files find [pattern] [options]     Metadata search (listings only, no file bytes)
                 --root P --ext jpg,pdf --type file|dir|any --min-size N[KB|MB|GB]
@@ -892,7 +913,7 @@ struct AdbBleCLI {
         case "schema":
             print("""
             USAGE:
-              adbble schema [method]   Typed command schema; method e.g. adb.connect, share.send
+              adbble schema [method]   Typed command schema; method e.g. adb.connect, files.upload
             """)
         case "prompt":
             print(ControlSocketConfig.cavemanPrompt)

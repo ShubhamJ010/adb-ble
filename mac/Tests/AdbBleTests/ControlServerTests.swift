@@ -109,7 +109,9 @@ final class ControlServerTests: XCTestCase {
         XCTAssertTrue(dryGood.ok)
 
         // Typed schema drives the gates.
-        XCTAssertEqual(ControlCommandSchema.descriptor(for: "share.send")?.params.first?.required, true)
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.upload")?.params.first?.required, true)
+        XCTAssertNil(ControlCommandSchema.descriptor(for: "share.send"))
+        XCTAssertNil(ControlCommandSchema.descriptor(for: "share.download"))
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "adb.disconnect")?.destructive, true)
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "schema")?.mutating, false)
 
@@ -121,10 +123,19 @@ final class ControlServerTests: XCTestCase {
         XCTAssertFalse(model.isCaffeinateActive)
 
         let dryMissing = await model.handleControlRequest(
-            ControlRequest(method: "share.send", params: ["paths": .array([.string("/nonexistent/adbble-test-file")] )], dryRun: true),
+            ControlRequest(method: "files.upload", params: ["paths": .array([.string("/nonexistent/adbble-test-file")] )], dryRun: true),
             caller: "test")
         XCTAssertFalse(dryMissing.ok)
         XCTAssertEqual(dryMissing.error?.code, "file_not_found")
+
+        // files.download --waiting takes no paths (dry-run catches it too).
+        let dryWaitingPaths = await model.handleControlRequest(
+            ControlRequest(method: "files.download", params: [
+                "waiting": .bool(true),
+                "paths": .array([.string("/Download/x.jpg")])
+            ], dryRun: true), caller: "test")
+        XCTAssertFalse(dryWaitingPaths.ok)
+        XCTAssertEqual(dryWaitingPaths.error?.code, "invalid_params")
 
         // Destructive without confirm -> structured refusal, nothing ran.
         let unconfirmed = await model.handleControlRequest(ControlRequest(method: "unmount"), caller: "test")
@@ -231,12 +242,13 @@ final class ControlServerTests: XCTestCase {
         XCTAssertEqual(bleDown.error?.code, "ble_disconnected")
         XCTAssertTrue(bleDown.error?.hint?.contains("adbble status") == true)
 
-        // files.download is a mutating, BLE-gated verb with a required path.
+        // files.download is a mutating, BLE-gated verb with required paths.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.mutating, true)
-        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.name, "path")
+        XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.name, "paths")
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.required, true)
+        XCTAssertNotNil(ControlCommandSchema.descriptor(for: "files.download")?.params.first { $0.name == "waiting" })
         let downloadResp = await model.handleControlRequest(
-            ControlRequest(method: "files.download", params: ["path": .string("/Download/x.jpg")]), caller: "test")
+            ControlRequest(method: "files.download", params: ["paths": .array([.string("/Download/x.jpg")])]), caller: "test")
         XCTAssertFalse(downloadResp.ok)
         XCTAssertEqual(downloadResp.error?.code, "ble_disconnected")
         XCTAssertEqual(downloadResp.error?.exitCode, 3)
@@ -292,7 +304,7 @@ final class ControlServerTests: XCTestCase {
         XCTAssertTrue(dryAfterReal.ok)
         XCTAssertEqual(dryAfterReal.result?["dryRun"]?.boolValue, true)
 
-        // Status snapshot reflects a live transfer; share.send refuses
+        // Status snapshot reflects a live transfer; files.upload refuses
         // honestly while one is active instead of claiming `started`.
         model.transfer = TransferState(
             direction: .outgoing, displayName: "probe.txt", isFolder: false,
@@ -306,7 +318,7 @@ final class ControlServerTests: XCTestCase {
         try? "x".write(to: probeURL, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: probeURL) }
         let busyResp = await model.handleControlRequest(
-            ControlRequest(method: "share.send", params: ["paths": .array([.string(probeURL.path)])]), caller: "test")
+            ControlRequest(method: "files.upload", params: ["paths": .array([.string(probeURL.path)])]), caller: "test")
         XCTAssertFalse(busyResp.ok)
         XCTAssertEqual(busyResp.error?.code, "transfer_busy")
         XCTAssertEqual(busyResp.error?.retryable, true)

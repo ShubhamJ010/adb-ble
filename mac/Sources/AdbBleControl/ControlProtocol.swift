@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.58"
+    public static let schemaVersion = "0.0.59"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -25,7 +25,7 @@ public enum ControlSocketConfig {
     2. Check socket `0600`: `stat -f '%OLp' "$HOME/Library/Application Support/AdbBle/control.sock"` (if missing, ask user to toggle Local Agent Control ON in AdbBle Settings -> AI Agentic).
     3. Install global skill + symlink active agent dirs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini/antigravity): `mkdir -p ~/.agents/skills/adbble && ln -sf /Applications/AdbBle.app/Contents/Resources/SKILL.md ~/.agents/skills/adbble/SKILL.md`, then `ln -sfn ~/.agents/skills/adbble <dir>/skills/adbble` only where `<dir>` exists.
     Use: `adbble adb connect` -> get `serial` -> `adb -s <serial> ...`. Run `adbble doctor` to verify setup, `adbble --help` or `adbble schema` for all commands.
-    Download one found file: `adbble files download <phone-path> [dest]` (dest defaults to ~/Downloads). `adbble share send <path...> --wait` waits for the transfer to finish.
+    Download found files: `adbble files download <phone-path...>` (dest defaults to ~/Downloads; `--waiting` pulls a phone Share Sheet batch). `adbble files upload <path...> --wait` waits for the transfer to finish.
     """
 
     public static var directoryURL: URL {
@@ -375,25 +375,7 @@ public enum ControlCommandSchema {
             destructive: true,
             result: "{mounted:false}"
         ),
-        ControlCommandDescriptor(
-            method: "share.send",
-            cli: "adbble share send <path...>",
-            summary: "Send files or folders to phone /sdcard/Download (async; progress in the transfer pill)",
-            mutating: true,
-            requiresBle: true,
-            params: [
-                ControlCommandParam(name: "paths", type: "[string]", required: true, summary: "Local file/folder paths; must exist")
-            ],
-            result: "{started:true, count}"
-        ),
-        ControlCommandDescriptor(
-            method: "share.download",
-            cli: "adbble share download",
-            summary: "Download all waiting shares from phone to ~/Downloads (async)",
-            mutating: true,
-            requiresBle: true,
-            result: "{started:true, pendingShares}"
-        ),
+
         ControlCommandDescriptor(
             method: "logs",
             cli: "adbble logs [--tail N]",
@@ -449,17 +431,32 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "files.download",
-            cli: "adbble files download <phone-path> [dest]",
-            summary: "Download one phone file to the Mac, waiting for completion (existing PhoneFs stream; parent dirs created)",
+            cli: "adbble files download <phone-path...> [--dest DIR] [--force] [--waiting] [--wait]",
+            summary: "Download phone files/dirs to the Mac, waiting for completion (existing PhoneFs stream; per-path results, failures collected). --waiting pulls the phone Share Sheet batch instead (deletes phone copies on success); --wait applies there only",
             mutating: true,
             requiresBle: true,
             params: [
-                ControlCommandParam(name: "path", type: "string", required: true, summary: "Phone file path relative to /sdcard (directories rejected)"),
-                ControlCommandParam(name: "dest", type: "string", required: false, summary: "Local file path, or existing directory (default ~/Downloads/<name>)"),
-                ControlCommandParam(name: "overwrite", type: "bool", required: false, summary: "Overwrite an existing dest (--force); default false -> file_exists")
+                ControlCommandParam(name: "paths", type: "[string]", required: true, summary: "Phone file/dir paths relative to /sdcard (max 100); omit only with waiting=true"),
+                ControlCommandParam(name: "dest", type: "string", required: false, summary: "Local dest: file path (single file only) or directory, created if missing (default ~/Downloads/<name>, or ~/Downloads for multi/dir). Ignored with waiting=true"),
+                ControlCommandParam(name: "overwrite", type: "bool", required: false, summary: "Overwrite an existing dest (--force); default false -> per-path file_exists error"),
+                ControlCommandParam(name: "waiting", type: "bool", required: false, summary: "Download the waiting Share Sheet batch from the phone slot to ~/Downloads, deleting phone copies on success; takes no paths/dest")
             ],
-            result: "{path, name, size, bytesWritten, localPath}",
-            since: "0.0.58"
+            result: "{count, downloaded[{path,name,size,bytesWritten,localPath}], errors[{path,code,message}]}; waiting: {waiting:true, started, pendingShares, transfer?, completed?}",
+            since: "0.0.59"
+        ),
+        ControlCommandDescriptor(
+            method: "files.upload",
+            cli: "adbble files upload <path...> [--dest /sdcard/path] [--force] [--wait]",
+            summary: "Upload local files/folders to the phone (default /sdcard/Download; multiple items land in one batch folder; async progress in transfer pill, --wait settles server-side)",
+            mutating: true,
+            requiresBle: true,
+            params: [
+                ControlCommandParam(name: "paths", type: "[string]", required: true, summary: "Local file/folder paths; must exist (max 100)"),
+                ControlCommandParam(name: "dest", type: "string", required: false, summary: "Phone destination folder relative to /sdcard (default /Download); existing same-name single file replaced only with overwrite=true"),
+                ControlCommandParam(name: "overwrite", type: "bool", required: false, summary: "Replace an existing same-name dest file (--force); default false -> file_exists")
+            ],
+            result: "{started:true, count, dest, transferId?, transfer?}",
+            since: "0.0.59"
         ),
         ControlCommandDescriptor(
             method: "caffeinate.on",

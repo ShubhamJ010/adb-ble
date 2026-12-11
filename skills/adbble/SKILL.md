@@ -49,14 +49,14 @@ Never use `sudo`. Never modify `AdbBle.app` internals.
 | `adbble adb connect` | Idempotently fetch port if needed and run `adb connect` |
 | `adbble adb disconnect` | Disconnect ADB, stop daemon, disable phone wireless ADB (destructive: `--yes`) |
 | `adbble mount` / `unmount` | Mount (waits, returns `path`) or unmount phone `/sdcard` in Finder (`unmount` needs `--yes`) |
-| `adbble share send <path...>` | Send files/folders to `/sdcard/Download` (`--wait` awaits completion) |
-| `adbble share download` | Download waiting phone shares to `~/Downloads` (`--wait` awaits completion) |
+| `adbble files upload <path...> [--dest /sdcard/path]` | Send files/folders to phone (default `/sdcard/Download`; `--wait` awaits completion, `--force` overwrites) |
 | `adbble doctor` | Setup check: socket file/perms locally, then app reachability, BLE, ADB (exit 0 iff ready) |
 | `adbble --version` | CLI + schema version |
 | `adbble files list <path> [--refresh]` | List one phone directory (read-only, 5-min cache) |
 | `adbble files find [pattern] [flags]` | Metadata search: `--root`, `--ext jpg,pdf`, `--type file\|dir`, `--min-size 1MB`, `--modified-after 2026-01-01`, `--depth`, `--max-results`, `--timeout N` |
 | `adbble files stat <path>` | Stat one phone path (size, modified, staged bytes) |
-| `adbble files download <phone-path> [dest]` | Download one phone file, waiting for completion (default `~/Downloads/<name>`; `--force` overwrites) |
+| `adbble files download <phone-path...> [--dest DIR]` | Download phone files/dirs, waiting for completion (default `~/Downloads`; `--force` overwrites; per-path `errors[]` on partial failure) |
+| `adbble files download --waiting` | Pull waiting Share Sheet batch to `~/Downloads`; phone copies deleted on success (`--wait` awaits) |
 | `adbble logs [--tail N]` | Read recent `AdbBle` logs (default 40, max 200) |
 | `adbble caffeinate [--ttl N]` | Keep display awake while BLE connected (default 600s, max 1800s) |
 | `adbble caffeinate off` | Release display-awake assertion |
@@ -81,7 +81,7 @@ Semantic (by name hints): expand the user's words into tokens + ext, rank hits b
 Content search ("photo containing a kitten", "life-insurance PDF", "PAN written in IMG_1234"): filename metadata can't answer these — probe contents locally:
 
 1. Scope: `files find whatsapp --type dir` under `/Pictures` `/DCIM` (or the folder the user named), else ladder `/Pictures` `/DCIM` `/Download` `/Documents`. Cap shortlist ≤25 files / ≤100 MB; over cap, narrow by date/subfolder.
-2. Ask the user to batch-share a **contiguous/recent** slice (e.g. "share the last ~15 images from WhatsApp Images") — scattered filenames are tedious to pick on Android. Lands in `~/Downloads` via the normal share flow.
+2. Ask the user to batch-share a **contiguous/recent** slice (e.g. "share the last ~15 images from WhatsApp Images") — scattered filenames are tedious to pick on Android. Then pull it with `files download --waiting`; lands in `~/Downloads`.
 3. Inspect locally only: images → labeled contact-sheet montage, 1 vision pass enumerating ALL matches; PDFs → text extraction + local keyword rank (query + synonyms: policy/premium/sum assured), vision only for scanned/no-text top pages.
 4. Report every hit with evidence (filename + frame/page snippet). No hit → show shortlist, offer to widen. Never probe the whole storage unasked.
 

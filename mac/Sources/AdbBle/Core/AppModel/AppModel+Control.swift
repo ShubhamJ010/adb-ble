@@ -162,6 +162,11 @@ extension AppModel {
             return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
         }
         for param in descriptor.params where param.required {
+            // files.download --waiting replaces paths entirely.
+            if request.method == "files.download", param.name == "paths",
+               request.params["waiting"]?.boolValue == true {
+                continue
+            }
             guard let value = request.params[param.name], value != .null else {
                 return .failure(id: request.id, method: request.method, code: "invalid_params", message: "Missing required param '\(param.name)'", exitCode: 1)
             }
@@ -170,10 +175,14 @@ extension AppModel {
                 guard !rawPaths.isEmpty else {
                     return .failure(id: request.id, method: request.method, code: "invalid_params", message: "Missing non-empty 'paths' array", exitCode: 1)
                 }
-                for path in rawPaths {
-                    let expanded = (path as NSString).expandingTildeInPath
-                    guard FileManager.default.fileExists(atPath: expanded) else {
-                        return .failure(id: request.id, method: request.method, code: "file_not_found", message: "Path does not exist: \(expanded)", exitCode: 1)
+                // Local existence only for files.upload; files.download
+                // paths live on the phone and are checked there.
+                if request.method == "files.upload" {
+                    for path in rawPaths {
+                        let expanded = (path as NSString).expandingTildeInPath
+                        guard FileManager.default.fileExists(atPath: expanded) else {
+                            return .failure(id: request.id, method: request.method, code: "file_not_found", message: "Path does not exist: \(expanded)", exitCode: 1)
+                        }
                     }
                 }
             }
@@ -181,6 +190,11 @@ extension AppModel {
         if request.method.hasPrefix("files.") {
             if let failure = validatePhonePathParams(request) { return failure }
             if request.method == "files.find", let failure = filesFindQuery(request).failure { return failure }
+            if request.method == "files.download", request.params["waiting"]?.boolValue == true,
+               !(request.params["paths"]?.arrayValue ?? []).isEmpty {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Param 'waiting' takes no 'paths'", exitCode: 1, retryable: false)
+            }
         }
         // Already-satisfied idempotent states stay valid with the link down:
         // adb.connect on a live transport, mount on a live mount.
@@ -269,82 +283,6 @@ extension AppModel {
                 "mounted": .bool(false)
             ])
 
-        case "share.send":
-            guard isGattConnected else {
-                return bleFailure(id: request.id, method: request.method)
-            }
-            let rawPaths = request.params["paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            guard !rawPaths.isEmpty else {
-                return .failure(
-                    id: request.id,
-                    method: request.method,
-                    code: "invalid_params",
-                    message: "Missing non-empty 'paths' array",
-                    exitCode: 1
-                )
-            }
-            let urls = rawPaths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-            for url in urls where !FileManager.default.fileExists(atPath: url.path) {
-                return .failure(
-                    id: request.id,
-                    method: request.method,
-                    code: "file_not_found",
-                    message: "Path does not exist: \(url.path)",
-                    exitCode: 1
-                )
-            }
-            // Honest start: shareToPhone silently no-ops while a transfer is
-            // active, so refuse here instead of returning a lying `started`.
-            if transfer?.phase == .progress || transfer?.phase == .awaitingAcceptance {
-                return .failure(
-                    id: request.id, method: request.method, code: "transfer_busy",
-                    message: "Another transfer is still in progress", exitCode: 1, retryable: true
-                )
-            }
-            let baselineId = transfer?.id
-            shareToPhone(urls)
-            var startedResult: [String: JSONValue] = [
-                "started": .bool(true),
-                "count": .int(urls.count)
-            ]
-            if let current = transfer {
-                startedResult["transferId"] = .string(current.id.uuidString)
-                startedResult["transfer"] = .object(transferSnapshot(current))
-            }
-            if request.wait {
-                return await awaitShareSettled(
-                    id: request.id, method: request.method,
-                    baselineId: baselineId, startedResult: startedResult, allowNoTransfer: false
-                )
-            }
-            return .success(
-                id: request.id, method: request.method, result: startedResult,
-                next: ["Poll 'adbble status' for transfer.phase"]
-            )
-
-        case "share.download":
-            guard isGattConnected else {
-                return bleFailure(id: request.id, method: request.method)
-            }
-            // Baseline captured before the async manifest sync so --wait can
-            // tell this download's transfer from a stale pill state.
-            let baselineId = transfer?.id
-            downloadAllShares()
-            let startedResult: [String: JSONValue] = [
-                "started": .bool(true),
-                "pendingShares": .int(phoneShareCount)
-            ]
-            if request.wait {
-                return await awaitShareSettled(
-                    id: request.id, method: request.method,
-                    baselineId: baselineId, startedResult: startedResult, allowNoTransfer: true
-                )
-            }
-            return .success(
-                id: request.id, method: request.method, result: startedResult,
-                next: ["Poll 'adbble status' for transfer.phase"]
-            )
-
         case "logs":
             let tail: Int
             if let rawTail = request.params["tail"] {
@@ -384,6 +322,9 @@ extension AppModel {
         case "files.download":
             return await handleFilesDownload(request)
 
+        case "files.upload":
+            return await handleFilesUpload(request)
+
         case "caffeinate.on":
             let requestedTTL = request.params["ttl"]?.intValue
             switch startCaffeinate(requestedTTL: requestedTTL) {
@@ -419,7 +360,7 @@ extension AppModel {
     // MARK: - Helpers
 
     /// The one transfer snapshot shape (status, share starts, --wait settle).
-    private func transferSnapshot(_ transfer: TransferState) -> [String: JSONValue] {
+    func transferSnapshot(_ transfer: TransferState) -> [String: JSONValue] {
         let phaseName: String
         var phaseError: String?
         switch transfer.phase {
@@ -446,13 +387,13 @@ extension AppModel {
         return snapshot
     }
 
-    /// Server-side `--wait` settle loop for share.send/download. Only the
+    /// Server-side `--wait` settle loop for files.upload / download --waiting. Only the
     /// transfer created after `baselineId` counts — a stale pill state from
     /// an earlier transfer (failed states persist) can never latch this
     /// wait. `allowNoTransfer` (download only): no candidate within the
     /// grace window means zero shares were waiting, a successful no-op.
     @MainActor
-    private func awaitShareSettled(
+    func awaitShareSettled(
         id: String,
         method: String,
         baselineId: UUID?,

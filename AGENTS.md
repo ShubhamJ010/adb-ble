@@ -75,8 +75,8 @@ Files: `mac/Sources/AdbBle/Core/Storage/PhoneFs.swift` (walk + `FsListingCache`)
 - Read-tier `files.list/find/stat` (ADR-009): Mac-side bounded BFS over existing `PhoneFs.list()`; no new Android verb/opcode, no mount required (shared client reuses mounted `phoneFs`, else share client).
 - Root lists sequentially first (one wake, fail-fast); deeper levels fan out at concurrency 4 (= phone `FsServer` pool). Caps: depth 4 (max 12), results 50 (max 1000), timeout 15s (max 60); junk trees pruned (`Android/data|obb`, `.trash`, `.cache`). Subdir failures land in `errors[]` + `truncated`, never read as empty.
 - 5-min lock-guarded listing cache in `PhoneFs`; invalidated on write/mkdir/move/delete (parent + path). Errors never cached.
-- Search stays metadata-only; one known file downloads via mutating `files.download` (existing `PhoneFs.stream()` -> `write(2)` to dest, default `~/Downloads/<name>`, `--force` overwrites, dirs rejected, partial dest deleted on failure) — batch/content delivery still uses the Share flow. Content questions are a `SKILL.md` recipe (capped batch share → local inspection), never phone-side OCR/scan. `fd` over the mount is an external accelerator only; app code never spawns or requires it.
-- Agent-native contract (ADR-009 hardening): `doctor` (CLI-local socket checks + `doctor` probe method, exit 0 iff ready), `--version`, per-action help, piped `--help` = command index (full schema via `schema`), machine-readable param constraints in schema, error `hint` + success `next[]`, `--wait` on `share.*` waits server-side for the started transfer's identity to settle (`status.transfer` snapshot of `TransferState` for polling; `transfer_failed`/`transfer_timeout`/`transfer_busy` on settle failure), idempotency keys bound to params (10-min TTL), CLI socket read deadlines (600s / 5s doctor+server), UTC ISO8601 `logs` lines. Additive only — no method/field/exit-code meaning changed.
+- Search stays metadata-only; known files/dirs download via mutating `files.download` (existing `PhoneFs.stream()` -> `write(2)` to dest, default `~/Downloads`, `--force` overwrites, per-path `errors[]` + `partial_failure` on mixed results, partial dest deleted on failure); `--waiting` pulls the Share Sheet slot batch. Local files upload via `files.upload` (dest folder param, default `/Download`, single-item `--force` overwrite precheck, `--wait` settle) through the same pill engine as drag-drop. Content questions are a `SKILL.md` recipe (capped batch share → local inspection), never phone-side OCR/scan. `fd` over the mount is an external accelerator only; app code never spawns or requires it.
+- Agent-native contract (ADR-009 hardening): `doctor` (CLI-local socket checks + `doctor` probe method, exit 0 iff ready), `--version`, per-action help, piped `--help` = command index (full schema via `schema`), machine-readable param constraints in schema, error `hint` + success `next[]`, `--wait` on `files.upload` / `files.download --waiting` waits server-side for the started transfer's identity to settle (`status.transfer` snapshot of `TransferState` for polling; `transfer_failed`/`transfer_timeout`/`transfer_busy` on settle failure), idempotency keys bound to params (10-min TTL), CLI socket read deadlines (600s / 5s doctor+server), UTC ISO8601 `logs` lines. Additive only — no method/field/exit-code meaning changed.
 
 ### Share: files both ways
 Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.java`, `android/src/main/java/in/sj010/adbble/clipboard/ClipboardSyncActivity.java`, `android/src/main/java/in/sj010/adbble/service/AdbPortService.java`, `android/src/main/java/in/sj010/adbble/ble/BleClipboardServer.java`, `mac/Sources/AdbBle/Core/AppModel/{AppModel+Share,TransferState}.swift`, `mac/Sources/AdbBle/Core/Storage/PhoneFs.swift`, `mac/Sources/AdbBle/Core/Ble/BleHandshake.swift`, `mac/Sources/AdbBle/App/Notify/{TransferPillView,TransferPillPanel}.swift`, `mac/Sources/AdbBle/App/AdbBleApp.swift`, `mac/ShareExtension/*`
@@ -92,7 +92,7 @@ Files: `android/src/main/java/in/sj010/adbble/transfer/{ShareStore,ShareRoutes}.
 - `adbble://share?paths=<base64 JSON>` is the extension hand-off; `adbble://download-shares` accepts and downloads every waiting share (same automation style as `pull`/`push`/`mount`).
 
 ### Versioning
-Both apps: `0.0.58` build `58`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
+Both apps: `0.0.59` build `59`. `AndroidManifest.xml`, `mac/Resources/Info.plist`, `SetupConfig` must match (`scripts/mac-build.sh` fails on mismatch).
 
 ## Verify
 - Kill phone app mid-sync -> Mac re-detects ~24s, replays parked op.
@@ -114,7 +114,8 @@ Both apps: `0.0.58` build `58`. `AndroidManifest.xml`, `mac/Resources/Info.plist
 - `adbble files find pan --ext jpg,pdf` with storage unmounted -> hits with `truncated`/counts, no Finder mount appears; repeat call served from cache; `--refresh` after a phone-side add finds the new file.
 - `adbble doctor` with the app quit -> bounded non-zero exit naming the missing socket, no hang; with the app up + control on -> `ready:true` checks.
 - `adbble files download <hit-path>` -> file lands in `~/Downloads` md5-identical; second run without `--force` -> `file_exists`; with `--force` -> overwrites.
-- `adbble share send <path> --wait` -> exits 0 only after the pill transfer settles; killing the phone app mid-transfer -> `transfer_failed` exit 1, not a silent `started:true`.
+- `adbble files upload <path> --wait` -> exits 0 only after the pill transfer settles; killing the phone app mid-transfer -> `transfer_failed` exit 1, not a silent `started:true`.
+- `adbble files download <missing> <good> --force` -> exit 1 `partial_failure` with the good file in `result.downloaded` and the miss in `result.errors[]`; `adbble files download --waiting` pulls a Share Sheet batch and empties the phone slot.
 
 ## Do not
 - Add compat branches for older builds.
