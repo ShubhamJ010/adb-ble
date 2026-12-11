@@ -549,9 +549,9 @@ private struct StreamHandoverSettingsRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingRow(
-                title: "Auto Stream Handover",
-                subtitle: "When a Mac video pauses, offer tap-to-stream on the phone",
-                tooltip: "Event-only: waits for playback to pause (or screen sleep), then posts a phone notification. Resuming on the Mac withdraws an untapped offer. No polling."
+                title: "Smart Stream",
+                subtitle: "Pause a video on Mac — continue watching on your phone",
+                tooltip: "How it works: pause a video on your Mac and your phone will ask if you want to watch it there instead. Press play on the Mac again and the phone notification goes away on its own. Nothing runs in the background while you watch — your Mac only checks at the moment playback pauses."
             ) {
                 Toggle("", isOn: $model.isAutoVideoHandoverEnabled)
                     .labelsHidden()
@@ -559,8 +559,8 @@ private struct StreamHandoverSettingsRow: View {
             }
             SettingRow(
                 title: "Mirror Mac Media",
-                subtitle: model.macMediaState.map { "Now: \($0.track)" } ?? "Show Mac playback (browser, Spotify, players) on the phone",
-                tooltip: "Event-only mirror over BLE: title, artist, and play/pause/skip controls appear as a media notification on the phone. Audio stays on the Mac."
+                subtitle: model.macMediaState.map { "Now: \($0.track)" } ?? "Show what's playing on your Mac, on your phone",
+                tooltip: "What's playing on your Mac shows up on your phone, with play, pause and skip buttons that control the Mac. The sound stays on your Mac — only the controls move."
             ) {
                 Toggle("", isOn: $model.isMacMediaMirrorEnabled)
                     .labelsHidden()

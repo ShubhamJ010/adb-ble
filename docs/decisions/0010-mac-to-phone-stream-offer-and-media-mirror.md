@@ -94,7 +94,7 @@ drive auto-handover play/pause edges.
 
 ### 5. Both features are opt-in toggles in Settings > Notification and Media
 
-Auto Stream Handover and Mirror Mac Media default off. They first shipped
+Smart Stream (auto stream handover) and Mirror Mac Media default off. They first shipped
 on the Device tab next to the stream button; placement moved to the
 Settings "Notification and Media" section, with the stream button staying
 on the Device tab. Turning Auto off withdraws an untapped auto offer.
@@ -145,7 +145,7 @@ Video-call sites and titles are excluded on both paths.
 
 ## Consequences
 
-- Pause a Mac video with Auto Stream Handover on, and a tap-to-stream
+- Pause a Mac video with Smart Stream on, and a tap-to-stream
   notification appears on the phone. Resuming on the Mac withdraws an
   untapped offer. The same flow works manually from the Device tab stream
   button and from `adbble stream <path-or-url>` / `stream stop`.

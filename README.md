@@ -122,7 +122,7 @@ Header: ADB button, phone Bluetooth popover (Android version, missing permission
 | Device | Battery, charging, ringer, notification count with clear and stream buttons, three-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
 | Alerts | Forwarded notifications with inline reply, mark read, dismiss; media widget; call pill; history |
 | Clip | Clipboard feed, pull to refresh (`CB02`), push, auto sync, image cards with preview, save, copy, link cards, held-clip popover |
-| Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto app update); `Notification Forwarding` (screen gate, DND sync, quiet hours, `Auto Stream Handover` + `Mirror Mac Media` toggles); `Notification Apps & Sounds`; `Clipboard Sync` (auto sync, screen gate, notify toggles, link previews, image and screenshot sync, history size); `System` (launch at login) |
+| Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto app update); `Notification Forwarding` (screen gate, DND sync, quiet hours, `Smart Stream` + `Mirror Mac Media` toggles); `Notification Apps & Sounds`; `Clipboard Sync` (auto sync, screen gate, notify toggles, link previews, image and screenshot sync, history size); `System` (launch at login) |
 
 ### Clipboard
 
