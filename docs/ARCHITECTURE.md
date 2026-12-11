@@ -6,8 +6,8 @@ How the apps fit together. Payloads in [PROTOCOL.md](PROTOCOL.md), sequences in 
 
 | Side | Role | Owns |
 |------|------|------|
-| macOS (`AdbBle.app`, Swift) | BLE central | Scan, connect, keepalive, retry, clipboard policy, ADB lifecycle, UI |
-| Android (`in.sj010.adbble`, Java) | BLE peripheral | Advertising, GATT server, clipboard, notifications, telemetry, asset servers |
+| macOS (`AdbBle.app`, Swift) | BLE central | Scan, connect, keepalive, retry, clipboard policy, ADB lifecycle, stream offers, media mirror, UI |
+| Android (`in.sj010.adbble`, Java) | BLE peripheral | Advertising, GATT server, clipboard, notifications, telemetry, asset servers, Mac media mirror session |
 
 The Mac always connects. The phone advertises `0xADB0` until a client attaches, then stops.
 
@@ -78,6 +78,8 @@ On connect: start telemetry, mark the clipboard monitor Mac-connected, evaluate 
 | Clipboard screen gate | One held clip while the gate is on and the screen is off, released on screen on or gate off | No CB03 write and no upload while the phone cannot paste |
 | ADB independence | ADB starts on Auto ADB, a manual request or an on-demand task | No idle daemon, no surprise reconnect, no half-open ADB after a BLE drop |
 | Battery warning | Battery saver on and battery at 20% or less appends one line to the ongoing notification | No receiver, no polling, no wakeup |
+| Stream offer | One active offer at most; untapped dies at 2 min, tapped re-arms 5 min per GET; Mac resume cancels an untapped auto offer | A dead offer never keeps a LAN listener or a phone banner alive |
+| Media mirror | MediaRemote change events only, helper runs only while mirror or auto-handover is on | No polling either direction; phone media is filtered out of forwarding so the mirror cannot echo |
 
 Costs are measured in [PERFORMANCE.md](PERFORMANCE.md).
 
@@ -91,7 +93,7 @@ android/src/main/java/in/sj010/adbble/
 ├── ble/          BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
 ├── clipboard/    ClipboardEchoGuard, ClipboardHistory, ClipboardMonitor, ClipboardSyncActivity
 ├── notify/       ActiveNotifRecord, AdbPortNotifications, HandoverNotifications,
-│                 LinkPreview, NotificationForwarder, NotificationMeta
+│                 LinkPreview, MacMediaNotifier, NotificationForwarder, NotificationMeta
 ├── protocol/     CborCodec
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
@@ -118,13 +120,16 @@ mac/Sources/AdbBle/
 │                    NotifHistoryControls, NotifHistoryRow
 └── Core/
     ├── Adb/         AdbDevice, AdbRunner, Endpoint
-    ├── AppModel/    AppModel plus Clipboard, Device, Images, Notifications,
-    │                OnDemand, SmartLink
+    ├── AppModel/    AppModel plus Clipboard, Device, Images, MediaMirror,
+    │                Notifications, OnDemand, SmartLink, Stream
     ├── Ble/         BleHandshake, BleProtocol, L2capClient
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
-    ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, NotificationForwarder
+    ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, MediaRemoteSource,
+    │                NotificationForwarder
     ├── Protocol/    CborCodec
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
+    ├── Storage/     LocalMediaWatcher, MacStreamServer, PhoneFs, StorageMount,
+    │                WebDavServer
     ├── Support/     LaunchAtLogin, Log
     └── Transfer/    IconCache, LinkPreviewCache, PhoneHttp
 ```
@@ -149,3 +154,7 @@ mac/Sources/AdbBle/
 - [ADR-004](decisions/0004-mac-owned-adb-lifecycle.md) Mac-owned ADB lifecycle
 - [ADR-005](decisions/0005-shizuku-for-wireless-adb.md) Shizuku for wireless ADB
 - [ADR-006](decisions/0006-tiered-android-clipboard-sync.md) tiered clipboard sync, offline queue
+- [ADR-007](decisions/0007-native-mac-storage-mount-via-webdav-and-ble.md) native storage mount via WebDAV and BLE
+- [ADR-008](decisions/0008-bidirectional-share-flow.md) bidirectional share flow
+- [ADR-009](decisions/0009-ai-agentic-local-cli-control.md) AI agentic local CLI control
+- [ADR-010](decisions/0010-mac-to-phone-stream-offer-and-media-mirror.md) Mac to phone stream offer and media mirror

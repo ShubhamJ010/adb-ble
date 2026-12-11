@@ -2,7 +2,7 @@
 
 The contract between the apps. Sequences in [FLOWS.md](FLOWS.md), ADB lifecycle in [spec/adb-integration.md](../spec/adb-integration.md).
 
-Status: current for `0.0.54` build `54`.
+Status: current for `0.0.60` build `60`.
 
 ## Transports
 
@@ -138,7 +138,7 @@ LAN and L2CAP share one route table (`TransferRoutes`).
 
 Auth is the per-install asset token in `X-Phone-Token`, or the `t` query parameter. `HttpAuth` compares it in constant time. The token is 16 random bytes in hex, generated on first use, sent over BLE in CB05 `0x03`.
 
-Separate from this table, the Mac's `MacStreamServer` serves one offered local video file on its own ephemeral Wi-Fi-bound port: `GET|HEAD /stream/<token>/<name>` with HTTP Range/206. The per-offer random token in the path is the auth (no `X-Phone-Token`); web-link offers (`mime=text/html`) use no server — the phone opens the URL directly.
+Separate from this table, the Mac's `MacStreamServer` serves one offered local video file on its own ephemeral Wi-Fi-bound port: `GET|HEAD /stream/<token>/<name>` with HTTP Range/206. The per-offer random token in the path is the auth (no `X-Phone-Token`); web-link offers (`mime=text/html`) use no server — the phone opens the URL directly (its banner may gain a silent link-preview thumbnail upgrade, same as clipboard links).
 
 ## Pair token
 

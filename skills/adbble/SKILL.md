@@ -83,8 +83,9 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble schema [method]` / `prompt` / `--version` | Typed schema (source of truth) / agent setup prompt / CLI+schema version |
 | `adbble files upload <path...> [--dest /sdcard/path]` | →phone (def `/sdcard/Download`; `--wait`, `--force`) |
 | `adbble logs [--tail N]` | Logs (def 40, max 200) |
+| `adbble stream <path\|url> [--pos SEC]` / `stream stop` | Offer a Mac video file (mkv/mp4/mov/webm/avi/m4v) or web URL to the phone: tap-to-stream banner, zero copy over LAN; `stop` ends it |
 
-**Tiers:** read = status/doctor/schema/logs/files.list|find|stat · write = adb fetch-port/connect, caffeinate, mount, files.download/upload · destructive = unmount, adb disconnect (server-gated `--yes`). rclone `sync`/`bisync` also destructive (see Folder Sync). mount/unmount are state-idempotent — no `--idempotency-key` needed.
+**Tiers:** read = status/doctor/schema/logs/files.list|find|stat · write = adb fetch-port/connect, caffeinate, mount, files.download/upload, stream/stream.stop · destructive = unmount, adb disconnect (server-gated `--yes`). rclone `sync`/`bisync` also destructive (see Folder Sync). mount/unmount are state-idempotent — no `--idempotency-key` needed.
 
 ## Folder Sync (rclone)
 

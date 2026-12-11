@@ -5,6 +5,8 @@ All notable changes to ADB BLE are documented in this file.
 ## Unreleased
 
 - **Headless WebDAV for rclone folder sync**: `adbble mount --headless` serves `/sdcard` on a loopback-only WebDAV URL with no Finder mount (skips `webdavfs_agent`), so rclone `sync`/`bisync` can run headless against phone storage. The port is ephemeral per run; stop with `unmount` only when the run started the server. Measured in PERF docs: rclone folder sync over the loopback bridge, no Finder mount involved.
+- **Mac to Phone Stream Offer and Media Mirror (ADR-010)**: Stream the Mac's current video to the phone with a tap-to-stream banner — local files stream zero-copy from a token-guarded Mac LAN server with Range support, web pages open natively. Manual from the Device tab stream button or `adbble stream <path-or-url>` / `stream stop`; `Auto Stream Handover` offers automatically when Mac playback pauses and withdraws on resume. `Mirror Mac Media` puts Mac playback (browser, Spotify, players) on the phone as a media notification whose play/pause/skip controls drive the Mac app. Both toggles live on the Device tab, off by default, event-only with no polling.
+- **Docs**: ADR-010 added; ARCHITECTURE, FLOWS, PROTOCOL (status to 0.0.60, `/stream` route), README and troubleshooting updated for the above. ADR list in ARCHITECTURE now runs 001 to 010.
 
 ## 0.0.60 (11 Dec 2026)
 

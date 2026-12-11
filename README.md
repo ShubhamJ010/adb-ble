@@ -30,6 +30,7 @@ No account, no cloud, no analytics. Data stays on your devices.
 - Agent CLI (`adbble`): JSON control socket for search/transfer/ADB, plus a headless loopback WebDAV URL for rclone folder sync.
 - Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
 - Calls and media: call pill, media widget with album art and controls.
+- Mac media handover (ADR-010): stream the Mac's current video to the phone (tap-to-stream, zero copy over LAN), auto-offer on pause, and mirror Mac playback as a phone media notification with working transport controls. Device tab, both off by default.
 - Battery, charging, ringer, notification count, clear.
 - Screen gate: with `Copy Only When Screen On`, clips wait on the Mac while the phone screen is off.
 - Tile and `Send to Mac` share sheet queue the newest item while the Mac is away.
@@ -118,7 +119,7 @@ Header: ADB button, phone Bluetooth popover (Android version, missing permission
 
 | Tab | What is there |
 |-----|---------------|
-| Device | Battery, charging, ringer, notification count with a clear button, three-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
+| Device | Battery, charging, ringer, notification count with clear and stream buttons, Mac media toggles (`Auto Stream Handover`, `Mirror Mac Media`), three-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
 | Alerts | Forwarded notifications with inline reply, mark read, dismiss; media widget; call pill; history |
 | Clip | Clipboard feed, pull to refresh (`CB02`), push, auto sync, image cards with preview, save, copy, link cards, held-clip popover |
 | Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto app update); `Notification Forwarding` (screen gate, DND sync, quiet hours); `Notification Apps & Sounds`; `Clipboard Sync` (auto sync, screen gate, notify toggles, link previews, image and screenshot sync, history size); `System` (launch at login) |
@@ -234,7 +235,7 @@ Want one sooner? Open an issue.
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Size, memory, CPU, battery, latency |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Link, ADB, clipboard, notifications, build |
 | [spec/adb-integration.md](spec/adb-integration.md) | ADB lifecycle, statuses, validation |
-| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-006 |
+| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-010 |
 | [AGENTS.md](AGENTS.md) | Code rules and verification list |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks, pull request rules |
