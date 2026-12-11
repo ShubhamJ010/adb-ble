@@ -7,6 +7,10 @@ import Foundation
 enum PhoneHttp {
     private static let lock = NSLock()
     private static var token = ""
+    /// Per-endpoint HTTP circuit breaker: after 2 transport failures, skip HTTP
+    /// for 30s (a silent LAN drop otherwise stalls every asset/clip transfer).
+    private static var httpFailures: [String: Int] = [:]
+    private static var httpCooldownUntil: [String: Date] = [:]
 
     /// Token length in characters for the hex token the phone generates.
     static let tokenLength = 32
@@ -21,6 +25,33 @@ enum PhoneHttp {
         lock.lock()
         defer { lock.unlock() }
         return token
+    }
+
+    static func httpKey(ip: String, port: Int) -> String {
+        "\(ip):\(port)"
+    }
+
+    static func shouldSkipHttp(_ key: String, now: Date = Date()) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return (httpCooldownUntil[key] ?? .distantPast) > now
+    }
+
+    /// Any HTTP response counts as reachable and resets the breaker; a thrown
+    /// transport error counts as a failure.
+    static func recordHttp(_ key: String, reachable: Bool, now: Date = Date()) {
+        lock.lock()
+        defer { lock.unlock() }
+        if reachable {
+            httpFailures[key] = 0
+            httpCooldownUntil[key] = nil
+            return
+        }
+        let failures = (httpFailures[key] ?? 0) + 1
+        httpFailures[key] = failures
+        if failures >= 2 {
+            httpCooldownUntil[key] = now.addingTimeInterval(30)
+        }
     }
 
     static func authorize(_ request: inout URLRequest) {

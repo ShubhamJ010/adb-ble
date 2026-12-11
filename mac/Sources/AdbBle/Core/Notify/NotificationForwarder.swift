@@ -221,8 +221,8 @@ final class NotificationForwarder {
             }
 
             var attachments: [UNNotificationAttachment] = []
-            if let primary = await primaryTask.value,
-               let att = makeTempAttachment(from: primary.url, id: primary.id) {
+            let primary = await primaryTask.value
+            if let primary, let att = makeTempAttachment(from: primary.url, id: primary.id) {
                 attachments.append(att)
             }
 
@@ -230,13 +230,18 @@ final class NotificationForwarder {
             // period, then post without it and update in place when it lands
             // (same request identifier replaces the delivered notification).
             var imagePending = false
-            if entry.imageKey != nil {
-                let race = await Self.valueWithin(imageTask, deadline: .milliseconds(600))
-                if let imgURL = race.value,
-                   let att = makeTempAttachment(from: imgURL, id: "notifImg") {
+            if let imgKey = entry.imageKey {
+                if let cachedURL = IconCache.shared.cachedNotifImageURL(for: imgKey),
+                   let att = makeTempAttachment(from: cachedURL, id: "notifImg") {
                     attachments.append(att)
                 } else {
-                    imagePending = race.timedOut
+                    let race = await Self.valueWithin(imageTask, deadline: .milliseconds(600))
+                    if let imgURL = race.value,
+                       let att = makeTempAttachment(from: imgURL, id: "notifImg") {
+                        attachments.append(att)
+                    } else {
+                        imagePending = race.timedOut
+                    }
                 }
             }
 
@@ -245,9 +250,14 @@ final class NotificationForwarder {
                 self.postBanner(entry: entry, sound: sound, attachments: finalAttachments)
             }
 
+            // Rebuild attachments from source URLs: the OS may have consumed the
+            // temp files backing the first post's attachments.
             if imagePending, let imgURL = await imageTask.value,
                let att = makeTempAttachment(from: imgURL, id: "notifImg") {
-                var updated = finalAttachments
+                var updated: [UNNotificationAttachment] = []
+                if let primary, let primaryAtt = makeTempAttachment(from: primary.url, id: primary.id) {
+                    updated.append(primaryAtt)
+                }
                 updated.append(att)
                 await MainActor.run {
                     self.postBanner(entry: entry, sound: .none, attachments: updated)

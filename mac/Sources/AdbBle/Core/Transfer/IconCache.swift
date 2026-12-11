@@ -23,10 +23,6 @@ final class IconCache {
     private var manifest: [String: ManifestEntry] = [:]
     /// Coalesces concurrent fetches of the same path (all state guarded by `queue`).
     private var inFlightFetches: [String: Task<Data?, Never>] = [:]
-    /// Per-endpoint HTTP circuit breaker: after 2 transport failures, skip HTTP
-    /// for 30s (silent LAN drop would otherwise stall every asset on the timeout).
-    private var httpFailures: [String: Int] = [:]
-    private var httpCooldownUntil: [String: Date] = [:]
     struct MarbleIconData {
         let image: NSImage
         let mainColor: NSColor
@@ -38,7 +34,6 @@ final class IconCache {
     /// Decoded contact photos / notification images, so SwiftUI row bodies do not
     /// re-read PNGs from disk on every render pass.
     private let imageMemoryCache = NSCache<NSString, NSImage>()
-    private var lastAlbumArt: (hash: String, image: NSImage)?
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
@@ -359,12 +354,8 @@ final class IconCache {
             return cached
         }
         return queue.sync {
-            if let cached = lastAlbumArt, cached.hash == hash {
-                return cached.image
-            }
             let url = albumArtDir.appendingPathComponent("\(hash).jpg")
             guard let img = NSImage(contentsOf: url) else { return nil }
-            lastAlbumArt = (hash, img)
             imageMemoryCache.setObject(img, forKey: "a:\(hash)" as NSString)
             return img
         }
@@ -429,6 +420,11 @@ final class IconCache {
 
         return queue.sync {
             let fileURL = appIconsDir.appendingPathComponent("\(key).png")
+            // Coalesced caller already stored this fetch; don't rewrite + re-save manifest.
+            if FileManager.default.fileExists(atPath: fileURL.path),
+               versionCode == 0 || manifest[key]?.versionCode == versionCode {
+                return fileURL
+            }
             try? png.write(to: fileURL, options: .atomic)
             manifest[key] = ManifestEntry(pkg: pkg, label: label, versionCode: versionCode, fetchedAt: Date())
             nsImageCache.removeValue(forKey: key)
@@ -444,17 +440,13 @@ final class IconCache {
         httpPort: Int,
         l2capFetcher: ((String) async -> Data?)? = nil
     ) async -> URL? {
-        if let existing = cachedContactPhotoURL(for: hash) { return existing }
         let encoded = hash.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hash
-        let path = "/app/contact-photo?hash=\(encoded)"
-        guard let png = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher),
-              png.count > 16
-        else { return nil }
-        return queue.sync {
-            let url = contactPhotosDir.appendingPathComponent("\(hash).png")
-            try? png.write(to: url, options: .atomic)
-            return url
-        }
+        return await fetchAndStore(
+            cachedURL: { self.cachedContactPhotoURL(for: hash) },
+            path: "/app/contact-photo?hash=\(encoded)",
+            destURL: contactPhotosDir.appendingPathComponent("\(hash).png"),
+            endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+        )
     }
 
     func ensureNotifImage(
@@ -463,17 +455,13 @@ final class IconCache {
         httpPort: Int,
         l2capFetcher: ((String) async -> Data?)? = nil
     ) async -> URL? {
-        if let existing = cachedNotifImageURL(for: key) { return existing }
         let encoded = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
-        let path = "/app/notif-image?key=\(encoded)"
-        guard let png = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher),
-              png.count > 16
-        else { return nil }
-        return queue.sync {
-            let url = notifImagesDir.appendingPathComponent("\(key).png")
-            try? png.write(to: url, options: .atomic)
-            return url
-        }
+        return await fetchAndStore(
+            cachedURL: { self.cachedNotifImageURL(for: key) },
+            path: "/app/notif-image?key=\(encoded)",
+            destURL: notifImagesDir.appendingPathComponent("\(key).png"),
+            endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+        )
     }
 
     func ensureAlbumArt(
@@ -482,21 +470,43 @@ final class IconCache {
         httpPort: Int,
         l2capFetcher: ((String) async -> Data?)? = nil
     ) async -> URL? {
-        if let existing = cachedAlbumArtURL(for: hash) { return existing }
-
         let encoded = hash.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hash
-        let path = "/app/album-art?hash=\(encoded)"
-        guard let imgData = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher),
-              imgData.count > 16
-        else { return nil }
-        return queue.sync {
-            let url = albumArtDir.appendingPathComponent("\(hash).jpg")
-            try? imgData.write(to: url, options: .atomic)
-            if let img = NSImage(data: imgData) {
-                lastAlbumArt = (hash, img)
+        return await fetchAndStore(
+            cachedURL: { self.cachedAlbumArtURL(for: hash) },
+            path: "/app/album-art?hash=\(encoded)",
+            destURL: albumArtDir.appendingPathComponent("\(hash).jpg"),
+            endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher,
+            afterStore: { [weak self] data in
+                guard let self else { return }
+                if let img = NSImage(data: data) {
+                    imageMemoryCache.setObject(img, forKey: "a:\(hash)" as NSString)
+                }
+                Self.pruneDirectory(albumArtDir, maxFiles: 30)
             }
-            Self.pruneDirectory(albumArtDir, maxFiles: 30)
-            return url
+        )
+    }
+
+    /// Shared cached-check -> fetch -> store path for contact photos, notif images,
+    /// and album art. Coalesced callers re-check existence under `queue` before
+    /// writing, so the same fetch is stored once.
+    private func fetchAndStore(
+        cachedURL: () -> URL?,
+        path: String,
+        destURL: URL,
+        endpoint: Endpoint?,
+        httpPort: Int,
+        l2capFetcher: ((String) async -> Data?)?,
+        afterStore: ((Data) -> Void)? = nil
+    ) async -> URL? {
+        if let existing = cachedURL() { return existing }
+        guard let data = await fetchAsset(
+            path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+        ), data.count > 16 else { return nil }
+        return queue.sync {
+            if FileManager.default.fileExists(atPath: destURL.path) { return destURL }
+            try? data.write(to: destURL, options: .atomic)
+            afterStore?(data)
+            return destURL
         }
     }
 
@@ -566,33 +576,22 @@ final class IconCache {
     ) async -> Data? {
         if let endpoint, endpoint.isDiscovered, httpPort > 0,
            let url = URL(string: "http://\(endpoint.ip):\(httpPort)\(path)") {
-            let key = "\(endpoint.ip):\(httpPort)"
-            let cooledDown = queue.sync { (httpCooldownUntil[key] ?? .distantPast) > Date() }
-            if !cooledDown {
+            let key = PhoneHttp.httpKey(ip: endpoint.ip, port: httpPort)
+            if !PhoneHttp.shouldSkipHttp(key) {
                 var req = URLRequest(url: url)
                 // Idle-timeout semantics: slow-but-progressing transfers keep resetting it.
                 req.timeoutInterval = 1.5
                 PhoneHttp.authorize(&req)
                 do {
                     let (data, resp) = try await URLSession.shared.data(for: req)
-                    // Any HTTP response means the endpoint is reachable; reset the breaker.
-                    queue.sync {
-                        httpFailures[key] = 0
-                        httpCooldownUntil[key] = nil
-                    }
+                    PhoneHttp.recordHttp(key, reachable: true)
                     if let http = resp as? HTTPURLResponse,
                        (200...299).contains(http.statusCode),
                        !data.isEmpty {
                         return data
                     }
                 } catch {
-                    queue.sync {
-                        let failures = (httpFailures[key] ?? 0) + 1
-                        httpFailures[key] = failures
-                        if failures >= 2 {
-                            httpCooldownUntil[key] = Date().addingTimeInterval(30)
-                        }
-                    }
+                    PhoneHttp.recordHttp(key, reachable: false)
                 }
             }
         }

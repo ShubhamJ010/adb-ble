@@ -18,13 +18,16 @@ extension AppModel {
         let effectivePsm = psm
 
         if let endpoint = self.endpoint, endpoint.isDiscovered, port > 0,
+           !PhoneHttp.shouldSkipHttp(PhoneHttp.httpKey(ip: endpoint.ip, port: port)),
            let url = URL(string: "http://\(endpoint.ip):\(port)/clip/image") {
+            let httpKey = PhoneHttp.httpKey(ip: endpoint.ip, port: port)
             appendLog("downloading image from phone (\(size / 1024) KB)…")
             var request = URLRequest(url: url)
             request.timeoutInterval = 5
             PhoneHttp.authorize(&request)
 
             URLSession.shared.downloadTask(with: request) { [weak self] downloadedURL, response, error in
+                PhoneHttp.recordHttp(httpKey, reachable: response != nil)
                 guard let self else { return }
                 let statusOk = (response as? HTTPURLResponse).map { (200...299).contains($0.statusCode) } ?? false
                 if let downloadedURL, statusOk {
@@ -304,6 +307,11 @@ extension AppModel {
     }
 
     func uploadImageToPhone(_ imageData: Data, mimeType: String, ip: String, port: Int, psm: Int, sha256: String, isRetry: Bool = false) {
+        let httpKey = PhoneHttp.httpKey(ip: ip, port: port)
+        if psm > 0, PhoneHttp.shouldSkipHttp(httpKey) {
+            uploadImageViaL2cap(imageData, mimeType: mimeType, psm: psm, sha256: sha256, isRetry: isRetry)
+            return
+        }
         let urlStr = "http://\(ip):\(port)/clip/image"
         guard let url = URL(string: urlStr) else { return }
         var request = URLRequest(url: url)
@@ -314,6 +322,7 @@ extension AppModel {
         PhoneHttp.authorize(&request)
 
         URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
+            PhoneHttp.recordHttp(httpKey, reachable: response != nil)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
