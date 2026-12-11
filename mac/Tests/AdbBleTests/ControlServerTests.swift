@@ -159,6 +159,10 @@ final class ControlServerTests: XCTestCase {
         XCTAssertTrue(confirmed.ok)
 
         // Idempotency: same key replays the stored result, no re-execution.
+        // Re-assert linked state at point of use: on CI runners the real
+        // CBCentralManager state callback (never poweredOn, reports false)
+        // lands async during the awaits above and flips the manual flag.
+        model.isGattConnected = true
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(first.ok)
