@@ -58,6 +58,8 @@ final class AppModel {
         static let copyReceivedImages = "copyReceivedImages"
         static let previewReceivedPDFs = "previewReceivedPDFs"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
+        static let autoVideoHandover = "autoVideoHandover"
+        static let macMediaMirror = "macMediaMirrorEnabled"
     }
 
     // MARK: - Navigation
@@ -172,6 +174,44 @@ final class AppModel {
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.
     @ObservationIgnored var storageEpoch = 0
+
+    // MARK: - Published state: Mac -> Android video stream
+
+    /// File name currently offered/as streaming to the phone; nil = idle.
+    var activeStreamName: String?
+    var isAutoVideoHandoverEnabled: Bool {
+        didSet {
+            defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
+            applyMediaWatcherState()
+            appendLog("auto video handover \(isAutoVideoHandoverEnabled ? "on" : "off")")
+        }
+    }
+    @ObservationIgnored var streamServer: MacStreamServer?
+    /// True while the active offer is a local-file LAN server stream
+    /// (vs a web-link offer). Observed: Device tab button toggles stop
+    /// only for local streams.
+    var activeStreamIsLocal = false
+    @ObservationIgnored var mediaWatcher = LocalMediaWatcher()
+    @ObservationIgnored var streamAuto = false
+    @ObservationIgnored var streamOpened = false
+    /// Last auto web-link offer (URL sans ?t=) for the 60s pause/resume cooldown.
+    @ObservationIgnored var lastWebOfferURL: String?
+    @ObservationIgnored var lastWebOfferAt = Date.distantPast
+    @ObservationIgnored var streamIdleWork: DispatchWorkItem?
+
+    /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
+    var macMediaState: PhoneMediaState?
+    var isMacMediaMirrorEnabled: Bool {
+        didSet {
+            defaults.set(isMacMediaMirrorEnabled, forKey: Keys.macMediaMirror)
+            applyMacMediaMirrorState()
+            appendLog("mac media mirror \(isMacMediaMirrorEnabled ? "on" : "off")")
+        }
+    }
+    @ObservationIgnored var mediaRemoteSource = MediaRemoteSource()
+    @ObservationIgnored var macMediaKey: String?
+    /// Observed: Device tab stream button gates on `playing`.
+    var lastMediaInfo: MediaRemoteSource.Info?
 
     // MARK: - Published state: Share (ADR-008)
 
@@ -627,10 +667,14 @@ final class AppModel {
             Keys.installSharedApks: true,
             Keys.copyReceivedImages: true,
             Keys.previewReceivedPDFs: true,
-            Keys.aiAgentControlEnabled: false
+            Keys.aiAgentControlEnabled: false,
+            Keys.autoVideoHandover: false,
+            Keys.macMediaMirror: false
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
+        isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
+        isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
         autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
         let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
@@ -764,6 +808,17 @@ final class AppModel {
         ble.onPhoneMediaState = { [weak self] dict in
             self?.handlePhoneMediaState(dict)
         }
+        ble.onMacMediaCommand = { [weak self] cmd in
+            self?.macMediaCommand(cmd)
+        }
+        ble.onStreamOpened = { [weak self] dismissed in
+            guard let self else { return }
+            if dismissed {
+                self.stopStream(sendCancel: false)
+            } else {
+                self.markStreamOpened()
+            }
+        }
         ble.onPhoneScreenState = { [weak self] on in
             self?.updatePhoneScreenState(on)
         }
@@ -791,6 +846,12 @@ final class AppModel {
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
             self?.sendMediaCommand(cmd)
         }
+
+        mediaWatcher.onPause = { [weak self] in self?.offerPausedMedia() }
+        mediaWatcher.onResume = { [weak self] in self?.cancelAutoStreamOffer() }
+        if isAutoVideoHandoverEnabled { mediaWatcher.start() }
+        mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
+        if isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled { mediaRemoteSource.start() }
 
         ble.pairToken = PairToken.bytes
         setup.onAdbUsed = { [weak self] in
@@ -838,6 +899,8 @@ final class AppModel {
             self?.stopCaffeinate(reason: "app quit")
             self?.cancelControlEnsureTimer()
             self?.controlServer?.stop()
+            self?.mediaRemoteSource.stop()
+            self?.stopStream(sendCancel: false)
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
         }

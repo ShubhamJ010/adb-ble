@@ -100,6 +100,9 @@ Mac to phone:
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
 | `0x17` | Send Mac name |
+| `0x18` | Stream offer (local file over LAN HTTP, or web link with `mime=text/html`) |
+| `0x19` | Stream offer cancelled |
+| `0x1A` | Mac media state mirror (`track/artist/playing/pos/dur`, or `clear`); Mac extrapolates `pos` to send time, phone anchors playback-state at receive time (clock-skew safe) |
 
 Phone to Mac:
 
@@ -113,6 +116,8 @@ Phone to Mac:
 | `0x0A` | Media state |
 | `0x0B` | Screen state |
 | `0x0C` | Low battery |
+| `0x0E` | Mac media transport command (`cmd` = play/pause/next/prev) |
+| `0x0F` | Stream offer opened on phone (Mac stops resume-cancel); body `{"dismissed":true}` when the user copies instead of opening (Mac cancels the offer and stops its server) |
 | `0x20` | Config map |
 
 ## LAN HTTP routes
@@ -132,6 +137,8 @@ LAN and L2CAP share one route table (`TransferRoutes`).
 | `/share/<id>` | DELETE | Drops one staged share (pill Cancel/Reject or a cancelled download) |
 
 Auth is the per-install asset token in `X-Phone-Token`, or the `t` query parameter. `HttpAuth` compares it in constant time. The token is 16 random bytes in hex, generated on first use, sent over BLE in CB05 `0x03`.
+
+Separate from this table, the Mac's `MacStreamServer` serves one offered local video file on its own ephemeral Wi-Fi-bound port: `GET|HEAD /stream/<token>/<name>` with HTTP Range/206. The per-offer random token in the path is the auth (no `X-Phone-Token`); web-link offers (`mime=text/html`) use no server — the phone opens the URL directly.
 
 ## Pair token
 

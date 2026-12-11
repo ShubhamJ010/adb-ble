@@ -210,6 +210,7 @@ extension AppModel {
         let wasConnected = isGattConnected
         isGattConnected = connected
         if !connected {
+            stopStream(sendCancel: false)
             stopCaffeinate(reason: "BLE disconnected")
             adbRefreshTimeoutWork?.cancel()
             adbRefreshTimeoutWork = nil
@@ -227,6 +228,7 @@ extension AppModel {
             pullLatestPhoneClipOnReconnect()
         }
         if connected {
+            if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
             ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
             if isAdbConnected {
@@ -245,6 +247,8 @@ extension AppModel {
             isPhoneScreenOn = false
             activeCall = nil
             mediaState = nil
+            macMediaState = nil
+            macMediaKey = nil
             MacNowPlayingBridge.shared.clear()
             resetTelemetry()
             adbState = .unknown

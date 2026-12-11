@@ -525,6 +525,25 @@ public enum ControlCommandSchema {
             result: "{active:false}"
         ),
         ControlCommandDescriptor(
+            method: "stream",
+            cli: "adbble stream <path> [--pos SEC]",
+            summary: "Stream a local Mac video file (or web URL with mime=text/html) to the phone: local files get a token-guarded LAN HTTP Range server; web links open natively on the phone. Posts a tap-to-stream notification (zero copy)",
+            mutating: true,
+            requiresBle: true,
+            params: [
+                ControlCommandParam(name: "path", type: "string", required: true, summary: "Local Mac file path (video ext: mkv/mp4/mov/webm/avi/m4v) or an http(s) web URL"),
+                ControlCommandParam(name: "posSec", type: "int", required: false, summary: "Resume position seconds (default 0)", defaultValue: .int(0), minValue: 0, maxValue: 86400)
+            ],
+            result: "{streaming:true, name, url, posSec}"
+        ),
+        ControlCommandDescriptor(
+            method: "stream.stop",
+            cli: "adbble stream stop",
+            summary: "Stop the active Mac->phone video stream and dismiss the phone banner (idempotent)",
+            mutating: true,
+            result: "{streaming:false}"
+        ),
+        ControlCommandDescriptor(
             method: "schema",
             cli: "adbble schema [method]",
             summary: "Return the typed command schema (same contract the CLI emits offline)",

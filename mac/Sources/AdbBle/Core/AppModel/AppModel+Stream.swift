@@ -1,0 +1,191 @@
+import Foundation
+
+extension AppModel {
+
+    // MARK: - Mac -> Android video stream handover
+
+    func applyMediaWatcherState() {
+        if isAutoVideoHandoverEnabled {
+            mediaWatcher.start()
+        } else {
+            mediaWatcher.stop()
+        }
+        updateMediaRemoteHelper()
+    }
+
+    /// Manual entry: local player file first, else browser tab (async).
+    func streamCurrentVideo(posSec: Int = 0) -> Bool {
+        offerFromPlayer(videoOnly: false, auto: false, posSec: posSec, logMissing: true)
+        return true
+    }
+
+    /// Auto entry (playback paused): local file first, else browser tab.
+    func offerPausedMedia() {
+        guard isAutoVideoHandoverEnabled, !streamOpened else { return }
+        if activeStreamName != nil, streamAuto { return }
+        offerFromPlayer(videoOnly: true, auto: true, posSec: 0, logMissing: false)
+    }
+
+    private func offerFromPlayer(videoOnly: Bool, auto: Bool, posSec: Int, logMissing: Bool) {
+        mediaWatcher.currentVideoFile { [weak self] file in
+            guard let self else { return }
+            if let file {
+                self.startStream(fileURL: file, posSec: posSec, auto: auto)
+                return
+            }
+            self.mediaWatcher.currentBrowserMedia(videoOnly: videoOnly, preferredTitle: self.lastMediaInfo?.title) { [weak self] media in
+                guard let self, let media else {
+                    if logMissing { self?.appendLog("stream · no local video file or browser tab found") }
+                    return
+                }
+                self.startWebLink(url: media.url, title: media.title, posSec: posSec, auto: auto)
+            }
+        }
+    }
+
+    /// Web-page variant of the stream offer: no LAN server, phone opens the
+    /// URL itself (native app / browser). Reuses 0x18 with mime=text/html;
+    /// 0x19 resume-cancel and the 2-min idle TTL apply unchanged.
+    @discardableResult
+    func startWebLink(url: URL, title: String, posSec: Int, auto: Bool) -> Bool {
+        guard isGattConnected else {
+            appendLog("stream · phone BLE not connected")
+            return false
+        }
+        var base = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let baseItems = base?.queryItems?.filter { $0.name != "t" }
+        base?.queryItems = baseItems
+        let baseKey = base?.url?.absoluteString ?? url.absoluteString
+        if auto, lastWebOfferURL == baseKey, Date().timeIntervalSince(lastWebOfferAt) < 60 {
+            appendLog("stream · web offer cooldown · \(title)")
+            return false
+        }
+        // Resume offset only when the mirror agrees this tab is what's playing.
+        var effectivePos = posSec
+        if let playing = lastMediaInfo, playing.posSec > 5, playing.title == title {
+            effectivePos = playing.posSec
+        }
+        var target = url
+        if effectivePos > 5, Self.isTimestampableWebURL(url) {
+            // Replace any stale `t=` from when the tab was opened; the tab
+            // URL's timestamp never advances with playback.
+            if var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                comps.queryItems = (comps.queryItems ?? []).filter { $0.name != "t" }
+                    + [URLQueryItem(name: "t", value: "\(effectivePos)s")]
+                if let stamped = comps.url { target = stamped }
+            }
+        }
+        streamServer?.stop()
+        ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+            "url": target.absoluteString, "title": String(title.prefix(60)),
+            "pos": max(0, effectivePos), "mime": "text/html"
+        ])
+        lastWebOfferURL = baseKey
+        lastWebOfferAt = Date()
+        finishOffer(name: title, auto: auto, isLocal: false)
+        appendLog("stream · offered web \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
+        return true
+    }
+
+    /// YouTube watch pages only — ?t= is meaningless on Shorts loops.
+    private static func isTimestampableWebURL(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        if host == "youtu.be" { return true }
+        return host.contains("youtube.com") && url.path.hasPrefix("/watch")
+    }
+
+    /// Offer bookkeeping: resume-cancel and the 2-min untapped TTL;
+    /// phone ack sets streamOpened.
+    private func finishOffer(name: String, auto: Bool, isLocal: Bool) {
+        streamAuto = auto
+        streamOpened = false
+        activeStreamIsLocal = isLocal
+        activeStreamName = name
+        armStreamIdle(touched: false)
+    }
+
+    /// Phone opened the offered content: Mac resume must no longer cancel it.
+    func markStreamOpened() {
+        guard activeStreamName != nil else { return }
+        streamOpened = true
+        armStreamIdle(touched: true)
+    }
+
+    @discardableResult
+    func startStream(fileURL: URL, posSec: Int, auto: Bool) -> Bool {
+        guard isGattConnected else {
+            appendLog("stream · phone BLE not connected")
+            return false
+        }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            appendLog("stream · missing \(fileURL.lastPathComponent)")
+            return false
+        }
+        let server = streamServer ?? MacStreamServer()
+        streamServer = server
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        server.onFirstStream = { [weak self] in
+            DispatchQueue.main.async {
+                // Every GET is use: re-arm so a long film stays up while the
+                // phone keeps fetching; idle-off fires 5 min after last GET.
+                guard let self else { return }
+                self.streamOpened = true
+                self.armStreamIdle(touched: true)
+            }
+        }
+        do {
+            try server.start(file: fileURL, token: token)
+        } catch {
+            appendLog("stream · \(error.localizedDescription)")
+            return false
+        }
+        guard let url = server.urlString else {
+            appendLog("stream · no LAN URL")
+            server.stop()
+            return false
+        }
+        let mime = MacStreamServer.mime(for: fileURL.path)
+        let title = String(fileURL.lastPathComponent.prefix(60))
+        ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+            "url": url, "title": title, "pos": max(0, posSec), "mime": mime
+        ])
+        finishOffer(name: fileURL.lastPathComponent, auto: auto, isLocal: true)
+        appendLog("stream · offered \(title) \(auto ? "(auto)" : "")")
+        return true
+    }
+
+    func stopStream(sendCancel: Bool = true) {
+        streamIdleWork?.cancel()
+        streamIdleWork = nil
+        guard activeStreamName != nil || streamServer != nil else { return }
+        streamServer?.stop()
+        if sendCancel, isGattConnected {
+            ble.writeNotifCommand(opcode: BleProtocol.streamOpCancel)
+        }
+        activeStreamName = nil
+        activeStreamIsLocal = false
+        streamAuto = false
+        streamOpened = false
+    }
+
+    /// Mac resumed playback: drop an untapped auto offer (phone banner too).
+    func cancelAutoStreamOffer() {
+        guard streamAuto, !streamOpened, activeStreamName != nil else { return }
+        appendLog("stream · auto offer cancelled (Mac resumed)")
+        stopStream(sendCancel: true)
+    }
+
+    private func armStreamIdle(touched: Bool) {
+        streamIdleWork?.cancel()
+        // Untapped offer dies in 2 min; a tapped stream dies 5 min after
+        // its last GET (re-armed per GET), so long films stay up while used.
+        let delay: TimeInterval = touched ? 5 * 60 : 2 * 60
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.appendLog(touched ? "stream · stopped after idle" : "stream · idle offer expired")
+            self.stopStream(sendCancel: true)
+        }
+        streamIdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+}

@@ -526,6 +526,44 @@ extension AppModel {
                 return ControlResponse(id: request.id, ok: false, result: nil, error: err.controlError, meta: ControlMeta(method: request.method))
             }
 
+        case "stream":
+            let rawPath = request.params["path"]?.stringValue ?? ""
+            if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://"),
+               let url = URL(string: rawPath) {
+                let pos = max(0, request.params["posSec"]?.intValue ?? 0)
+                guard startWebLink(url: url, title: rawPath, posSec: pos, auto: false) else {
+                    return .failure(id: request.id, method: request.method, code: "fs_unreachable",
+                                    message: "Stream did not start (see AdbBle logs)", exitCode: 1, retryable: true)
+                }
+                return .success(id: request.id, method: request.method, result: [
+                    "streaming": .bool(true), "name": .string(rawPath), "url": .string(url.absoluteString), "posSec": .int(pos)
+                ], next: ["Tap the notification on the phone to play"])
+            }
+            let path = rawPath as NSString
+            let expanded = path.expandingTildeInPath
+            let ext = (expanded as NSString).pathExtension.lowercased()
+            guard LocalMediaWatcher.videoExts.contains(ext) else {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "Not a streamable video file (mkv/mp4/mov/webm/avi/m4v): \(expanded)", exitCode: 1, retryable: false)
+            }
+            guard FileManager.default.fileExists(atPath: expanded) else {
+                return .failure(id: request.id, method: request.method, code: "file_not_found",
+                                message: "Path does not exist: \(expanded)", exitCode: 1)
+            }
+            let pos = max(0, request.params["posSec"]?.intValue ?? 0)
+            guard startStream(fileURL: URL(fileURLWithPath: expanded), posSec: pos, auto: false),
+                  let url = streamServer?.urlString, let name = activeStreamName else {
+                return .failure(id: request.id, method: request.method, code: "fs_unreachable",
+                                message: "Stream did not start (see AdbBle logs)", exitCode: 1, retryable: true)
+            }
+            return .success(id: request.id, method: request.method, result: [
+                "streaming": .bool(true), "name": .string(name), "url": .string(url), "posSec": .int(pos)
+            ], next: ["Tap the notification on the phone to play"])
+
+        case "stream.stop":
+            stopStream(sendCancel: true)
+            return .success(id: request.id, method: request.method, result: ["streaming": .bool(false)])
+
         case "caffeinate.off":
             stopCaffeinate(reason: "cli")
             return .success(id: request.id, method: request.method, result: [
@@ -667,6 +705,13 @@ extension AppModel {
         }
         if let webdavUrl = storageServer?.loopbackURL {
             result["webdavUrl"] = .string(webdavUrl)
+        }
+        if let macMediaState, !macMediaState.track.isEmpty {
+            result["macMedia"] = .string(macMediaState.track)
+        }
+        if let activeStreamName {
+            result["streamName"] = .string(activeStreamName)
+            result["streaming"] = .bool(true)
         }
         if let errorText {
             result["lastError"] = .string(errorText)

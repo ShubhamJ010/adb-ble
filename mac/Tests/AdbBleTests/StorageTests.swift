@@ -63,6 +63,24 @@ final class StorageTests: XCTestCase {
         XCTAssertNil(WebDavServer.parseRange("items=0-1", size: 1000))
     }
 
+    func testMacStreamServerServesRangeAnd404() async throws {
+        guard MacStreamServer.lanIPv4() != nil else { throw XCTSkip("no Wi-Fi IPv4") }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clip.mp4")
+        try Data("0123456789".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let server = MacStreamServer()
+        defer { server.stop() }
+        try server.start(file: file, token: "tok123")
+        let base = try XCTUnwrap(server.urlString)
+        var ranged = URLRequest(url: URL(string: base)!)
+        ranged.setValue("bytes=2-5", forHTTPHeaderField: "Range")
+        let (body, rangedResponse) = try await URLSession.shared.data(for: ranged)
+        XCTAssertEqual((rangedResponse as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), "2345")
+        let (_, badResponse) = try await URLSession.shared.data(for: URLRequest(url: URL(string: base.replacingOccurrences(of: "tok123", with: "wrong"))!))
+        XCTAssertEqual((badResponse as? HTTPURLResponse)?.statusCode, 404)
+    }
+
     func testDecodesDavPaths() {
         XCTAssertEqual(WebDavServer.decodePath("/DCIM/Camera/"), "/DCIM/Camera")
         XCTAssertEqual(WebDavServer.decodePath("/My%20Photo.jpg"), "/My Photo.jpg")

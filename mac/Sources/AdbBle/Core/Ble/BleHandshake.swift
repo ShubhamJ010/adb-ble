@@ -70,6 +70,10 @@ final class BleHandshake: NSObject {
     var onPhoneNotifRemoved: ((String) -> Void)?
     var onPhoneCallState: (([String: Any]) -> Void)?
     var onPhoneMediaState: (([String: Any]) -> Void)?
+    /// Phone transport command for the Mac media mirror (frame 0x0E).
+    var onMacMediaCommand: ((String) -> Void)?
+    /// Phone ack: stream offer opened (false) or dismissed via Copy (true).
+    var onStreamOpened: ((Bool) -> Void)?
     var onPhoneScreenState: ((Bool) -> Void)?
     var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
@@ -1553,6 +1557,13 @@ extension BleHandshake: CBPeripheralDelegate {
             if let dict = decoded as? [String: Any] { onPhoneCallState?(dict) }
         case 0x0A:
             if let dict = decoded as? [String: Any] { onPhoneMediaState?(dict) }
+        case BleProtocol.macMediaCmdFrame:
+            if let dict = decoded as? [String: Any], let cmd = dict["cmd"] as? String {
+                onMacMediaCommand?(cmd)
+            }
+        case BleProtocol.streamOpenedFrame:
+            let dismissed = (decoded as? [String: Any])?["dismissed"] as? Bool ?? false
+            onStreamOpened?(dismissed)
         case 0x0B:
             if let dict = decoded as? [String: Any], let on = dict["on"] as? Bool {
                 onPhoneScreenState?(on)

@@ -51,4 +51,14 @@ enum BleProtocol {
 
     /// Mac sends its computer name once per GATT connection after discovery.
     static let notifOpMacName: UInt8 = 0x17
+    /// Mac offers a LAN HTTP stream of a local video file (body: url/title/pos/mime).
+    static let streamOpOffer: UInt8 = 0x18
+    /// Mac withdraws a stream offer (untapped auto-offer cancelled / stopped).
+    static let streamOpCancel: UInt8 = 0x19
+    /// Mac media state mirror to phone (body: track/artist/playing/pos/dur/ts, or clear).
+    static let macMediaOpState: UInt8 = 0x1A
+    /// Phone -> Mac frame: transport command for the Mac media mirror.
+    static let macMediaCmdFrame: UInt8 = 0x0E
+    /// Phone -> Mac frame: user opened the stream offer (stop resume-cancel).
+    static let streamOpenedFrame: UInt8 = 0x0F
 }

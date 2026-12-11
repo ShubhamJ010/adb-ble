@@ -447,6 +447,10 @@ extension MenuBarView {
         HStack(spacing: 7) {
             notificationCountBox
             notificationForwardingButton
+            if hasMedia {
+                streamButton
+                    .liquidGlassMatchedTransition()
+            }
             if model.notificationCount > 0 {
                 clearNotificationsButton
                     .liquidGlassMatchedTransition()
@@ -617,6 +621,51 @@ extension MenuBarView {
         .opacity(model.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
         .accessibilityLabel("Clear all notifications on the phone")
+    }
+
+    /// Any Mac media exists (playing **or paused**); an active stream stays
+    /// shown/stoppable even after the source goes away.
+    private var hasMedia: Bool {
+        if model.activeStreamName != nil { return true }
+        let title = model.lastMediaInfo?.title ?? model.macMediaState?.track
+        guard let title, !title.isEmpty, !AppModel.isCallTitle(title) else { return false }
+        return true
+    }
+
+    /// Stream the Mac's current video to the phone, next to the bell.
+    /// Hidden entirely when no Mac media exists (paused counts as media).
+    /// Plain button for web/idle (every tap (re)offers); toggle-to-stop
+    /// only while a local-file server stream is up.
+    var streamButton: some View {
+        let localStreaming = model.activeStreamName != nil && model.activeStreamIsLocal
+        let enabled = localStreaming || model.isGattConnected
+        return Button {
+            if localStreaming {
+                model.stopStream()
+            } else {
+                _ = model.streamCurrentVideo()
+            }
+        } label: {
+            Image(systemName: localStreaming ? "stop.fill" : "play.rectangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(localStreaming ? Color.white : Color.blue)
+                .frame(width: 32, height: 32)
+                .contentShape(notificationPillShape)
+                .liquidGlass(
+                    tint: localStreaming ? .red : .blue,
+                    tintOpacity: localStreaming ? 0.45 : 0.32,
+                    interactive: true,
+                    in: notificationPillShape
+                )
+                .liquidGlassID("notifStream", in: notifRowGlass)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .help(localStreaming
+            ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
+            : "Stream the Mac's current video to the phone")
+        .accessibilityLabel(localStreaming ? "Stop stream to phone" : "Stream current Mac video to phone")
     }
 }
 
