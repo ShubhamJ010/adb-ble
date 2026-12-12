@@ -658,14 +658,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopover() {
+        // Debounce from close start, not didClose: rapid reopen must not race
+        // the pending popoverDidClose (it would clobber the new popover).
+        lastCloseTime = Date()
+        // Content nilled in popoverDidClose only; nil-ing here blanks the
+        // closing animation and orphans the window if reopened fast.
         popover?.performClose(nil)
-        popover?.contentViewController = nil
-        popover = nil
     }
 
     func popoverDidClose(_ notification: Notification) {
+        // Stale close of a replaced popover must not touch the current one.
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
         lastCloseTime = Date()
-        popover?.contentViewController = nil
+        closed.contentViewController = nil
         popover = nil
         refreshCallPill()
     }

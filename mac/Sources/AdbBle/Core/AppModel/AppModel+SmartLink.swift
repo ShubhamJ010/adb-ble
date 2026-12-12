@@ -209,6 +209,8 @@ extension AppModel {
     func handleGattStatus(_ connected: Bool) {
         let wasConnected = isGattConnected
         isGattConnected = connected
+        // MediaRemote helper follows the link: start on connect, stop on drop.
+        updateMediaRemoteHelper()
         if !connected {
             stopStream(sendCancel: false)
             stopCaffeinate(reason: "BLE disconnected")
