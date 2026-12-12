@@ -92,10 +92,35 @@ jobs:
       - name: Build & sign Android APK (pinned release key)
         run: ./scripts/android-build.sh
 
-      - name: Build & ad-hoc sign Mac app (bundles APK)
+      - name: Build & sign Mac app (stable cert, bundles APK)
+        env:
+          MAC_SIGNING_CERT_P12_B64: ${{ secrets.MAC_SIGNING_CERT_P12_B64 }}
+          MAC_SIGNING_CERT_PASS: ${{ secrets.MAC_SIGNING_CERT_PASS }}
         run: |
+          if [[ -z "$MAC_SIGNING_CERT_P12_B64" || -z "$MAC_SIGNING_CERT_PASS" ]]; then
+            echo "::error::MAC_SIGNING_CERT_P12_B64 / MAC_SIGNING_CERT_PASS secrets are required for release."
+            exit 1
+          fi
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          umask 077
+          printf '%s' "$MAC_SIGNING_CERT_P12_B64" | base64 --decode > "$RUNNER_TEMP/adbble-signing.p12"
+          security create-keychain -p "$MAC_SIGNING_CERT_PASS" "$KC"
+          security set-keychain-settings -t 3600 -l "$KC"
+          security unlock-keychain -p "$MAC_SIGNING_CERT_PASS" "$KC"
+          security import "$RUNNER_TEMP/adbble-signing.p12" -P "$MAC_SIGNING_CERT_PASS" -A -t cert -f pkcs12 -k "$KC"
+          rm -f "$RUNNER_TEMP/adbble-signing.p12"
+          if security help 2>/dev/null | grep -q 'set-key-partition-list'; then
+            security set-key-partition-list -S apple-tool:,apple: -k "$MAC_SIGNING_CERT_PASS" "$KC"
+          else
+            security set-keychain-partition-list -S apple-tool:,apple: -k "$MAC_SIGNING_CERT_PASS" "$KC"
+          fi
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user)
+          security find-identity -v -p codesigning "$KC" | grep -q '"AdbBle Signing"'
           ./scripts/mac-build.sh
           codesign --verify --deep --strict --verbose=2 build/mac/AdbBle.app
+          DR=$(codesign -d -r- build/mac/AdbBle.app 2>&1)
+          grep -q 'certificate leaf' <<<"$DR" || { echo "::error::Mac app fell back to ad-hoc signing: $DR"; exit 1; }
+          security delete-keychain "$KC" || true
           rm -f "$HOME/.android/adbble-release.keystore" "$HOME/.android/adbble-release.pass"
 
       - name: Package DMG, ZIP, APK & SHA256SUMS
