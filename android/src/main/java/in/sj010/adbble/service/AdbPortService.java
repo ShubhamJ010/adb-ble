@@ -10,6 +10,7 @@ import in.sj010.adbble.clipboard.ClipboardMonitor;
 import in.sj010.adbble.clipboard.ClipboardSyncActivity;
 import in.sj010.adbble.notify.AdbPortNotifications;
 import in.sj010.adbble.notify.HandoverNotifications;
+import in.sj010.adbble.notify.MacMediaNotifier;
 import in.sj010.adbble.notify.NotificationForwarder;
 import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.transfer.AssetStore;
@@ -86,8 +87,27 @@ public class AdbPortService extends Service {
     private static final long INCOMING_CARD_MIN_BYTES = 256 * 1024;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
+    /** CB06: Mac offers a LAN HTTP stream of a local video (url/title/pos/mime). */
+    private static final byte NOTIF_OP_STREAM_OFFER = 0x18;
+    /** CB06: Mac withdraws a stream offer. */
+    private static final byte NOTIF_OP_STREAM_CANCEL = 0x19;
+    /** CB06: Mac Now Playing state mirror (track/artist/playing/pos/dur/ts or clear). */
+    private static final byte NOTIF_OP_MAC_MEDIA = 0x1A;
     /** CB06 opcode: Mac sends its phone->Mac WebDAV endpoint (ip/port/user/pass). */
-    private static final byte NOTIF_OP_MAC_SHARE = 0x18;
+    private static final byte NOTIF_OP_MAC_SHARE = 0x1B;
+    public static final String ACTION_MAC_MEDIA_CMD = "in.sj010.adbble.MAC_MEDIA_CMD";
+    public static final String ACTION_COPY_LINK = "in.sj010.adbble.COPY_LINK";
+    public static final String EXTRA_COPY_LINK = "url";
+    public static final String EXTRA_MAC_MEDIA_CMD = "cmd";
+    /** CB06 frame: Mac media transport command (phone -> Mac). */
+    public static final byte MSG_MAC_MEDIA_CMD = 0x0E;
+    /** CB06 frame: stream offer opened on the phone (phone -> Mac). */
+    public static final byte MSG_STREAM_OPENED = 0x0F;
+    public static final String ACTION_STREAM_OPEN = "in.sj010.adbble.STREAM_OPEN";
+    public static final String EXTRA_STREAM_URL = "url";
+    public static final String EXTRA_STREAM_MIME = "mime";
+    public static final String EXTRA_STREAM_POS = "pos";
+    public static final String EXTRA_STREAM_TITLE = "stream_title";
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
     private static final byte ADB_OP_PAIR = 0x07;
     /** CB04 opcodes: Mac opens (or wakes) and closes the storage file server (ADR-007). */
@@ -121,6 +141,7 @@ public class AdbPortService extends Service {
     private AdbWifi adbWifi;
     private AdbPortNotifications adbPortNotifications;
     private HandoverNotifications handoverNotifications;
+    private MacMediaNotifier macMediaNotifier;
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Handover work runs off the BLE binder thread: a Shizuku grant can block. */
     private final ExecutorService handoverExecutor = newIdleTimeoutExecutor(1);
@@ -342,6 +363,7 @@ public class AdbPortService extends Service {
         adbWifi = new AdbWifi(this);
         adbPortNotifications = new AdbPortNotifications(this, notificationManager);
         handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor);
+        macMediaNotifier = new MacMediaNotifier(this, notificationManager, HANDOVER_CHANNEL_ID);
         shareStore = new ShareStore(this);
         shareStore.setListener(this::onShareChanged);
         shareStore.setProgressListener(this::onShareProgress);
@@ -358,12 +380,21 @@ public class AdbPortService extends Service {
         // the Mac card only makes its content minimal; it never removes the
         // notification or moves it to a blocked channel.
         Notification silentNotif = buildSilentNotification();
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
-        } else {
-            startForeground(NOTIF_ID, silentNotif);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, silentNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST);
+            } else {
+                startForeground(NOTIF_ID, silentNotif);
+            }
+        } catch (Throwable t) {
+            // Fresh install without BT runtime grants: connectedDevice FGS throws
+            // SecurityException here. Bail instead of crash-restart loop; the
+            // tile/setup grant flow re-starts us once permissions exist.
+            Log.e(TAG, "startForeground failed, stopping (missing permissions?)", t);
+            stopSelf();
+            return;
         }
         AdbTileService.requestListeningState(this);
 
@@ -450,6 +481,8 @@ public class AdbPortService extends Service {
                 macPaired = false;
                 pendingPairProof = null;
                 isMacAdbConnected = false;
+                if (macMediaNotifier != null) macMediaNotifier.cancel();
+                if (handoverNotifications != null) handoverNotifications.cancelStream();
                 notifForwardingRequested = false;
                 // Crash guard: a dropped Mac never leaves a file port open.
                 if (fsServer != null) fsServer.stop();
@@ -573,11 +606,10 @@ public class AdbPortService extends Service {
         bleClipboardServer.setTelemetryProvider(() -> telemetryMonitor.toCborBytes());
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
         bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
-            notifForwardingRequested = hasSubs;
-            NotificationForwarder nf = NotificationForwarder.getInstance();
-            if (nf != null) {
-                nf.setForwardingEnabled(hasSubs && isMacConnected);
+            if (!hasSubs) {
+                notifForwardingRequested = false;
             }
+            applyForwardingGate(true);
             syncImageServerState();
             if (hasSubs && isMacConnected) {
                 usageTracker.refreshIfStale();
@@ -1628,10 +1660,7 @@ public class AdbPortService extends Service {
     }
 
     public void onNotifListenerStateChanged(boolean connected) {
-        NotificationForwarder nf = NotificationForwarder.getInstance();
-        if (nf != null) {
-            nf.setForwardingEnabled(isMacConnected && notifForwardingRequested && connected);
-        }
+        applyForwardingGate(connected);
         if (telemetryMonitor != null) {
             ioExecutor.execute(telemetryMonitor::refreshAccess);
         }
@@ -1689,6 +1718,37 @@ public class AdbPortService extends Service {
         return CborCodec.encode(buildNotifConfigMap());
     }
 
+    // Outbound CB06 frames hop to handoverExecutor: callers run on the main
+    // thread (service intents, MediaSession callbacks), and BLE sends must
+    // not run there. Single thread keeps opened/dismissed/cmd order.
+    private void sendNotifFrame(byte opcode, java.util.Map<String, Object> body) {
+        byte[] frame = CborCodec.encodeFrame(opcode, body);
+        handoverExecutor.execute(() -> {
+            if (bleClipboardServer == null || !isMacConnected) return;
+            bleClipboardServer.sendNotifFrame(frame);
+        });
+    }
+
+    /** Phone media-button tap -> Mac transport command (CB06 frame 0x0E). */
+    public void sendMacMediaCommand(String cmd) {
+        if (cmd == null) return;
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("cmd", cmd);
+        sendNotifFrame(MSG_MAC_MEDIA_CMD, m);
+    }
+
+    /** Stream offer opened on the phone -> Mac stops resume-cancel (frame 0x0F). */
+    public void sendStreamOpened() {
+        sendNotifFrame(MSG_STREAM_OPENED, new java.util.LinkedHashMap<>());
+    }
+
+    /** Stream offer dismissed via Copy -> Mac cancels offer + stops server (frame 0x0F). */
+    public void sendStreamDismissed() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("dismissed", true);
+        sendNotifFrame(MSG_STREAM_OPENED, m);
+    }
+
     private void handleNotifCommand(byte opcode, byte[] cborBody) {
         java.util.Map<String, Object> map = cborBody != null && cborBody.length > 0 ? CborCodec.decodeMap(cborBody) : null;
         if (opcode == 0x03) { // Refresh top-5 apps & broadcast updated config
@@ -1731,6 +1791,39 @@ public class AdbPortService extends Service {
                 nf.emitCurrentScreenState();
             }
             return;
+        } else if (opcode == NOTIF_OP_STREAM_OFFER && map != null) {
+            Object url = map.get("url");
+            if (url != null && handoverNotifications != null) {
+                Object pos = map.get("pos");
+                long posSec = pos instanceof Number ? ((Number) pos).longValue() : 0;
+                Object mime = map.get("mime");
+                String title = map.get("title") != null ? String.valueOf(map.get("title")) : null;
+                String mimeStr = mime != null ? String.valueOf(mime) : null;
+                String urlStr = String.valueOf(url);
+                // Off the BLE binder thread: posting may hit Shizuku/internet checks.
+                handoverExecutor.execute(() -> handoverNotifications.postStream(
+                        urlStr, title, mimeStr, posSec, macDeviceName));
+            }
+            return;
+        } else if (opcode == NOTIF_OP_STREAM_CANCEL) {
+            if (handoverNotifications != null) {
+                handoverExecutor.execute(() -> handoverNotifications.cancelStream());
+            }
+            return;
+        } else if (opcode == NOTIF_OP_MAC_MEDIA) {
+            if (Boolean.TRUE.equals(map == null ? null : map.get("clear"))) {
+                if (macMediaNotifier != null) {
+                    handoverExecutor.execute(() -> macMediaNotifier.cancel());
+                }
+            } else if (map != null && macMediaNotifier != null) {
+                long pos = map.get("pos") instanceof Number ? ((Number) map.get("pos")).longValue() : 0;
+                long dur = map.get("dur") instanceof Number ? ((Number) map.get("dur")).longValue() : 0;
+                String title = map.get("track") != null ? String.valueOf(map.get("track")) : null;
+                String artist = map.get("artist") != null ? String.valueOf(map.get("artist")) : null;
+                boolean playing = Boolean.TRUE.equals(map.get("playing"));
+                handoverExecutor.execute(() -> macMediaNotifier.post(title, artist, playing, pos, dur, macDeviceName));
+            }
+            return;
         } else if (opcode == NOTIF_OP_MAC_NAME && map != null) {
             Object name = map.get("name");
             if (name != null) setMacDeviceName(String.valueOf(name));
@@ -1741,10 +1834,12 @@ public class AdbPortService extends Service {
             Object user = map.get("user");
             Object pass = map.get("pass");
             if (handoverNotifications != null && ip != null && port instanceof Number) {
-                handoverNotifications.postMacShare(
-                        String.valueOf(ip), ((Number) port).intValue(),
-                        user != null ? String.valueOf(user) : "adbble",
-                        pass != null ? String.valueOf(pass) : "");
+                String ipStr = String.valueOf(ip);
+                int portNum = ((Number) port).intValue();
+                String userStr = user != null ? String.valueOf(user) : "adbble";
+                String passStr = pass != null ? String.valueOf(pass) : "";
+                handoverExecutor.execute(() -> handoverNotifications.postMacShare(
+                        ipStr, portNum, userStr, passStr));
             }
             return;
         }
@@ -1755,8 +1850,21 @@ public class AdbPortService extends Service {
         }
     }
 
+    private void applyForwardingGate(boolean listenerConnected) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null) {
+            nf.setForwardingEnabled(notifForwardingRequested && isMacConnected && listenerConnected);
+        }
+    }
+
     private void applyForwarderConfig(java.util.Map<String, Object> map) {
         NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (map.get("forwarding") instanceof Boolean) {
+            // Explicit Mac intent: stop/start forwarding here, in addition to
+            // the CB06 subscription gate.
+            notifForwardingRequested = (Boolean) map.get("forwarding");
+            applyForwardingGate(true);
+        }
         if (nf != null) {
             if (map.get("screenGate") instanceof Boolean) {
                 nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
@@ -1829,6 +1937,50 @@ public class AdbPortService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STREAM_OPEN.equals(intent.getAction())) {
+            sendStreamOpened();
+            String link = intent.getStringExtra(EXTRA_STREAM_URL);
+            if (link != null && !link.isEmpty()) {
+                String mime = intent.getStringExtra(EXTRA_STREAM_MIME);
+                String streamTitle = intent.getStringExtra(EXTRA_STREAM_TITLE);
+                long posSec = intent.getLongExtra(EXTRA_STREAM_POS, 0);
+                Intent open = new Intent(Intent.ACTION_VIEW);
+                if (mime == null || mime.isEmpty() || "text/html".equals(mime)) {
+                    open.setData(android.net.Uri.parse(link));
+                } else {
+                    // Standard external-player intent (MX Player API, adopted
+                    // verbatim by mpv-android): "position" Int ms + "title".
+                    // #t= media fragment additionally covers browser/HTML5
+                    // players. Non-conforming players may ignore all three.
+                    String data = posSec > 0 ? link + "#t=" + posSec : link;
+                    open.setDataAndType(android.net.Uri.parse(data), mime);
+                    if (posSec > 0) {
+                        open.putExtra("position", (int) (posSec * 1000L));
+                    }
+                    if (streamTitle != null && !streamTitle.isEmpty()) {
+                        open.putExtra("title", streamTitle);
+                    }
+                }
+                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { startActivity(open); } catch (Throwable ignored) {}
+            }
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_COPY_LINK.equals(intent.getAction())) {
+            String link = intent.getStringExtra(EXTRA_COPY_LINK);
+            if (link != null && !link.isEmpty()) {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("link", link));
+                sendStreamDismissed();
+                if (handoverNotifications != null) handoverNotifications.cancelStream();
+            }
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_MAC_MEDIA_CMD.equals(intent.getAction())) {
+            sendMacMediaCommand(intent.getStringExtra(EXTRA_MAC_MEDIA_CMD));
+            return START_STICKY;
+        }
         boolean handledSetupExtra = false;
         if (intent != null && intent.hasExtra(EXTRA_PAIR_TOKEN)) {
             handledSetupExtra = true;

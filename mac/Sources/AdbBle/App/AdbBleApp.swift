@@ -55,7 +55,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static func takeSnapshot(to path: String, hasAdb: Bool = false) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let model = AppModel(startsControlServer: false)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
         model.selectedTab = .settings
         let view = MenuBarView(model: model)
@@ -87,7 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static func takeClipSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let model = AppModel(startsControlServer: false)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
         model.selectedTab = .clipboard
@@ -201,8 +207,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.orderOut(nil)
     }
 
+    /// App menu giving ⌘, its standard job: jump straight to the Settings tab.
+    static func makeMainMenu() -> NSMenu {
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "AdbBle"
+        let appMenu = NSMenu(title: appName)
+        appMenu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettingsTab), keyEquivalent: ","))
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = appMenu
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        let editMenuItem = NSMenuItem()
+        editMenuItem.submenu = editMenu
+        let mainMenu = NSMenu()
+        mainMenu.addItem(appMenuItem)
+        mainMenu.addItem(editMenuItem)
+        return mainMenu
+    }
+
+    @objc private func openSettingsTab() {
+        model.selectedTab = .settings
+        if popover?.isShown != true {
+            showPopover()
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.makeMainMenu()
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {

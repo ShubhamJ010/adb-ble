@@ -210,6 +210,7 @@ extension AppModel {
         let wasConnected = isGattConnected
         isGattConnected = connected
         if !connected {
+            stopStream(sendCancel: false)
             stopCaffeinate(reason: "BLE disconnected")
             adbRefreshTimeoutWork?.cancel()
             adbRefreshTimeoutWork = nil
@@ -229,6 +230,7 @@ extension AppModel {
         // Phone→Mac WebDAV share exists only while this BLE link is live.
         syncMacShare()
         if connected {
+            if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
             ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
             if isAdbConnected {
@@ -239,7 +241,7 @@ extension AppModel {
             } else {
                 // The clip ring size shares the config channel; keep it in step
                 // even when notification forwarding is off.
-                ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clipHistoryLimit])
+                ble.writeNotifCommand(opcode: 0x06, body: ["forwarding": false, "clipLimit": clipHistoryLimit])
             }
         } else {
             phoneHttpPort = 0
@@ -248,6 +250,8 @@ extension AppModel {
             setMacSharePhoneScreen(false)
             activeCall = nil
             mediaState = nil
+            macMediaState = nil
+            macMediaKey = nil
             MacNowPlayingBridge.shared.clear()
             resetTelemetry()
             adbState = .unknown

@@ -4,6 +4,7 @@ import in.sj010.adbble.R;
 import in.sj010.adbble.provider.ClipFileProvider;
 import in.sj010.adbble.receiver.MacShareCopyReceiver;
 import in.sj010.adbble.receiver.SaveImageReceiver;
+import in.sj010.adbble.service.AdbPortService;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -33,7 +34,8 @@ public final class HandoverNotifications {
     private static final int HANDOVER_ID = 2001;
     private static final int LINK_ID = 2002;
     private static final int RECEIVED_ID = 2003;
-    private static final int MAC_SHARE_ID = 2004;
+    private static final int STREAM_ID = 2004;
+    private static final int MAC_SHARE_ID = 2006;
 
     private static final String TAG = "HandoverNotifications";
 
@@ -44,6 +46,8 @@ public final class HandoverNotifications {
     private boolean grantAttempted;
     /** Bumped on each clip and on cancel, so a late preview cannot replace a newer notification. */
     private final AtomicInteger linkEpoch = new AtomicInteger();
+    /** Bumped on each stream offer and cancel, so a late preview cannot replace a newer banner. */
+    private final AtomicInteger streamEpoch = new AtomicInteger();
 
     public HandoverNotifications(Context context, NotificationManager manager, String channelId, Executor io) {
         this.context = context;
@@ -54,9 +58,102 @@ public final class HandoverNotifications {
 
     public void cancel() {
         linkEpoch.incrementAndGet();
+        streamEpoch.incrementAndGet();
         if (manager == null) return;
         manager.cancel(HANDOVER_ID);
         manager.cancel(LINK_ID);
+        manager.cancel(STREAM_ID);
+    }
+
+    /**
+     * Stream offer for a Mac-local video (LAN HTTP Range, mime=video/*) or a
+     * browser page (mime=text/html: opens natively, gets a silent thumbnail
+     * upgrade once the link preview lands).
+     */
+    public void postStream(String url, String title, String mime, long posSec, String macName) {
+        if (manager == null || url == null || url.isEmpty()) return;
+        if (!hasPermission() && !grantAttempted) {
+            grantAttempted = true;
+            grantPermissionViaShizuku();
+        }
+        boolean web = "text/html".equals(mime);
+        int epoch = streamEpoch.incrementAndGet();
+        postBuilt(buildStream(url, title, web, mime, posSec, macName, null, false), STREAM_ID, "stream");
+        if (!web || !LinkPreview.isFetchablePublicUrl(url) || !hasInternet()) return;
+        try {
+            io.execute(() -> {
+                LinkPreview preview = LinkPreview.fetch(url);
+                if (epoch != streamEpoch.get() || preview == null || !preview.useful()) return;
+                postBuilt(buildStream(url, title, web, mime, posSec, macName, preview, true),
+                        STREAM_ID, "stream-preview");
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Stream preview fetch not started", t);
+        }
+    }
+
+    private Notification buildStream(String url, String title, boolean web, String mime,
+                                     long posSec, String macName, LinkPreview preview, boolean silentUpgrade) {
+        String name = (title == null || title.isEmpty()) ? (web ? "Link from Mac" : "Video from Mac") : title;
+        String content;
+        if (web) {
+            content = posSec > 0
+                    ? "Tap to open \u00b7 resume " + (posSec / 60) + ":" + String.format("%02d", posSec % 60)
+                    : "Tap to open";
+        } else {
+            content = posSec > 0
+                    ? "Tap to stream \u00b7 resume " + (posSec / 60) + ":" + String.format("%02d", posSec % 60)
+                    : "Tap to stream from Mac";
+        }
+        Notification.Builder builder = baseBuilder();
+        if (silentUpgrade) builder.setOnlyAlertOnce(true);
+        builder.setContentTitle(name).setContentText(content);
+        if (preview != null) {
+            Bitmap picture = decodePreview(preview.image);
+            if (picture != null) {
+                builder.setStyle(new Notification.BigPictureStyle().bigPicture(picture)
+                        .setBigContentTitle(name).setSummaryText(content));
+                builder.setLargeIcon(picture);
+                String site = limit(preview.siteName, 88);
+                if (site != null) builder.setSubText(site);
+            } else {
+                builder.setStyle(new Notification.BigTextStyle().bigText(content));
+            }
+        } else {
+            builder.setStyle(new Notification.BigTextStyle().bigText(content));
+        }
+        if (macName != null && preview == null) builder.setSubText(macName);
+
+        // Route every tap through the service so the Mac learns the offer was
+        // opened (0x0F) before the player launches — local files included,
+        // else Mac resume can cancel the server under a starting player.
+        Intent viaService = new Intent(AdbPortService.ACTION_STREAM_OPEN);
+        viaService.setClass(context, AdbPortService.class);
+        viaService.putExtra(AdbPortService.EXTRA_STREAM_URL, url);
+        viaService.putExtra(AdbPortService.EXTRA_STREAM_MIME,
+                mime == null || mime.isEmpty() ? (web ? "text/html" : "video/*") : mime);
+        viaService.putExtra(AdbPortService.EXTRA_STREAM_POS, posSec);
+        viaService.putExtra(AdbPortService.EXTRA_STREAM_TITLE, name);
+        PendingIntent pi = PendingIntent.getService(
+                context, STREAM_ID, viaService,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        builder.setContentIntent(pi);
+        builder.addAction(new Notification.Action.Builder(null, web ? "Open" : "Play", pi).build());
+        if (web) {
+            Intent copy = new Intent(AdbPortService.ACTION_COPY_LINK);
+            copy.setClass(context, AdbPortService.class);
+            copy.putExtra(AdbPortService.EXTRA_COPY_LINK, url);
+            PendingIntent copyPi = PendingIntent.getService(
+                    context, STREAM_ID + 1, copy,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(null, "Copy", copyPi).build());
+        }
+        return builder.build();
+    }
+
+    public void cancelStream() {
+        streamEpoch.incrementAndGet();
+        if (manager != null) manager.cancel(STREAM_ID);
     }
 
     public static boolean isLink(String text) {

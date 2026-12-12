@@ -649,7 +649,7 @@ private struct HeadlessSyncCard: View {
     private var subtitleRow: some View {
         HStack(spacing: 6) {
             Text(fromText).lineLimit(1)
-            Image(systemName: download ? "arrow.left" : "arrow.right")
+            Image(systemName: "arrow.right")
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(tint.opacity(0.85))
             Text(toText).lineLimit(1)

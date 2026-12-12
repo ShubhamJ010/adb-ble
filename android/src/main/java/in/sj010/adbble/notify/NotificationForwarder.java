@@ -874,10 +874,19 @@ public class NotificationForwarder extends NotificationListenerService {
             try { activeMediaController.unregisterCallback(mediaCallback); } catch (Exception ignored) {}
             activeMediaController = null;
         }
-        if (controllers == null || controllers.isEmpty()) {
+        // Drop our own sessions: MacMediaNotifier's fake session mirrors Mac
+        // playback — forwarding it would echo Mac media back to the Mac.
+        List<MediaController> external = new ArrayList<>();
+        if (controllers != null) {
+            for (MediaController mc : controllers) {
+                if (!getPackageName().equals(mc.getPackageName())) external.add(mc);
+            }
+        }
+        if (external.isEmpty()) {
             emitClearedMediaState();
             return;
         }
+        controllers = external;
         MediaController picked = controllers.get(0);
         for (MediaController mc : controllers) {
             PlaybackState ps = mc.getPlaybackState();

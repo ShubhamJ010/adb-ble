@@ -18,16 +18,16 @@ struct AlertsTabView: View {
                 mediaBar(media)
             }
 
+            // Forwarding off only stops new notifications arriving; the
+            // filters and history stay visible instead of vanishing.
             if !model.isNotifForwardEnabled {
                 enableCard
-            } else {
-                if !model.phoneNotifPermGranted || !model.phoneUsagePermGranted {
-                    permissionStrip
-                }
-                topAppsStrip
-                historyHeader
-                historyList
+            } else if !model.phoneNotifPermGranted || !model.phoneUsagePermGranted {
+                permissionStrip
             }
+            topAppsStrip
+            historyHeader
+            historyList
         }
         .overlay(alignment: .top) {
             pullRefreshBanner

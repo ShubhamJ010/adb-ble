@@ -25,16 +25,15 @@ No account, no cloud, no analytics. Data stays on your devices.
 ## Features
 
 - Clipboard text both ways, 16 KiB per item, ring of 5 to 50 (default 10).
-- Images and screenshot-to-clipboard over short-lived LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
-- Native Finder mount: mount `/sdcard` in Finder over local WebDAV, no MTP client.
-- Agent CLI (`adbble`): JSON control socket for search/transfer/ADB, plus a headless loopback WebDAV URL for rclone folder sync.
-- Mac Drive for Phone: opt-in WebDAV share of Mac folders to Android file managers. LAN port open only while paired phone is Bluetooth-connected.
-- Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
-- Calls and media: call pill, media widget with album art and controls.
-- Battery, charging, ringer, notification count, clear.
-- Screen gate: with `Copy Only When Screen On`, clips wait on the Mac while the phone screen is off.
-- Tile and `Send to Mac` share sheet queue the newest item while the Mac is away.
-- ADB on demand: `Fetch Port`, `Connect`, `Disconnect` for `scrcpy` and dev tools, plus APK updates over a temporary session.
+- Images and screenshot-to-clipboard over token-guarded LAN HTTP or BLE L2CAP (12 MB cap).
+- **Phone storage in Finder & two-way share**: mount `/sdcard` natively over local WebDAV (or `--headless` URL for `rclone` folder sync), drag-drop or Finder Share (`Send to Android`) to phone, and receive Share Sheet batches into `~/Downloads`.
+- **Mac Drive for Phone**: opt-in, BLE-gated WebDAV share of Mac folders (curated, home, or custom; read-only default; screen-lock gate) for Android file managers with one-tap `Send to Phone` credentials.
+- **Stream Mac video & mirror playback**: send local video files (zero-copy LAN HTTP Range) or browser videos to Android with playback resume, auto-offer on pause (`Smart Stream`), and control Mac media from a phone notification (`Mirror Mac Media`).
+- **Agent CLI (`adbble`)**: opt-in `0600` JSON control socket for phone file search/transfer, headless `rclone` sync, stream offers, ADB, and caffeinate.
+- Notifications from chosen apps: inline reply, mark read, dismiss, icons, link previews.
+- Calls and media: Mac call pill and media widget with album art and controls.
+- Screen gate & offline queue: `Copy Only When Screen On` holds clips on Mac; Quick Settings tile and `Send to Mac` queue while disconnected.
+- ADB on demand: `Fetch Port`, `Connect`, `Disconnect` for `scrcpy` and dev tools, persisted endpoint cache, and temporary-session APK updates.
 - Low power: passive advertising, no polling, threads exit after 60 s idle. 1.4 mAh over 11 h. See [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Requirements
@@ -119,10 +118,10 @@ Header: ADB button, phone Bluetooth popover (Android version, missing permission
 
 | Tab | What is there |
 |-----|---------------|
-| Device | Battery, charging, ringer, notification count with a clear button, three-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
+| Device | Battery, charging, ringer, notification count with clear and stream buttons, three-stage link status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
 | Alerts | Forwarded notifications with inline reply, mark read, dismiss; media widget; call pill; history |
 | Clip | Clipboard feed, pull to refresh (`CB02`), push, auto sync, image cards with preview, save, copy, link cards, held-clip popover |
-| Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto app update); `Notification Forwarding` (screen gate, DND sync, quiet hours); `Notification Apps & Sounds`; `Clipboard Sync` (auto sync, screen gate, notify toggles, link previews, image and screenshot sync, history size); `System` (launch at login) |
+| Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto app update); `Notification & Media` (forwarding, screen gate, DND sync, quiet hours, `Smart Stream`, `Mirror Mac Media`); `Notification Apps & Sounds`; `Clipboard Sync`; `Mac Drive for Phone`; `AI Agentic` (`adbble` socket); `System` |
 
 ### Clipboard
 
@@ -193,7 +192,7 @@ CI adds `javac -Xlint:all -Werror`, the Android unit test, SpotBugs, PMD and git
 
 ### Versioning
 
-One version for both apps. `0.0.54` build `54` in three files.
+One version for both apps. `0.0.61` build `61` in three files.
 
 | File | Fields |
 |------|--------|
@@ -235,7 +234,7 @@ Want one sooner? Open an issue.
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Size, memory, CPU, battery, latency |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Link, ADB, clipboard, notifications, build |
 | [spec/adb-integration.md](spec/adb-integration.md) | ADB lifecycle, statuses, validation |
-| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-006 |
+| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-011 |
 | [AGENTS.md](AGENTS.md) | Code rules and verification list |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks, pull request rules |

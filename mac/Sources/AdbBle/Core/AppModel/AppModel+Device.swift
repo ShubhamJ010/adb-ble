@@ -53,6 +53,7 @@ extension AppModel {
         guard isGattConnected else { return .scan }
         if isAdbRefreshing { return .waiting("Refreshing…") }
         if endpoint?.hasAdb == true { return .connect }
+        if usableCachedAdbEndpoint != nil { return .connect }
         if adbState.isSupported { return .fetchEndpoint }
         return .refresh
     }
@@ -256,9 +257,23 @@ extension AppModel {
         appendLog("probe cancelled")
     }
 
+    /// Cached endpoint worth trying: usable, and matching the phone's
+    /// currently known Wi-Fi IP when one is known.
+    var usableCachedAdbEndpoint: Endpoint? {
+        guard let cached = cachedAdbEndpoint, cached.isUsable else { return nil }
+        if endpoint?.isDiscovered == true, cached.ip != endpoint?.ip { return nil }
+        return cached
+    }
+
     func adbConnect(allowRecovery: Bool = true) {
         guard !isOnDemandAdbBusy else { return }
-        guard let endpoint else {
+        var usedCachedEndpoint = false
+        if endpoint?.hasAdb != true, let cached = usableCachedAdbEndpoint {
+            endpoint = cached
+            usedCachedEndpoint = true
+            appendLog("adb connect cached \(cached.address)")
+        }
+        guard let endpoint, endpoint.hasAdb else {
             errorText = "No endpoint yet — connect first"
             return
         }
@@ -279,6 +294,13 @@ extension AppModel {
                 isAdbConnected = false
                 isAdbConnecting = false
                 self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
+                if usedCachedEndpoint, allowRecovery, isGattConnected, !autoConnect {
+                    // Manual flow: the cached port is stale, so fetch a fresh
+                    // one and connect in the same step, like Auto ADB.
+                    appendLog("adb cached endpoint stale · fetching IP & port from phone…")
+                    enableAdb(allowAdbRecovery: false)
+                    return
+                }
                 if allowRecovery {
                     // Auto ADB owns the retry. In the manual flow a stale port
                     // stops with the error and returns to Fetch Port.

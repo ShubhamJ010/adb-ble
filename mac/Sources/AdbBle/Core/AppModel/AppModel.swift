@@ -58,6 +58,8 @@ final class AppModel {
         static let copyReceivedImages = "copyReceivedImages"
         static let previewReceivedPDFs = "previewReceivedPDFs"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
+        static let autoVideoHandover = "autoVideoHandover"
+        static let macMediaMirror = "macMediaMirrorEnabled"
         static let macShareEnabled = "macShareEnabled"
         static let macShareReadOnly = "macShareReadOnly"
         static let macShareRequireUnlocked = "macShareRequireUnlocked"
@@ -81,7 +83,16 @@ final class AppModel {
 
     var isProbing = false
     var probeStarted: Date?
-    var endpoint: Endpoint?
+    var endpoint: Endpoint? {
+        didSet {
+            // Single cache point: every usable endpoint assignment persists
+            // for next launch. Portless resets never overwrite the cache.
+            if let endpoint, endpoint.isUsable, endpoint != oldValue {
+                cachedAdbEndpoint = endpoint
+                AdbEndpointCache.save(endpoint, to: adbEndpointCacheURL)
+            }
+        }
+    }
     var deviceName: String?
     var adbState: AdbState = .unknown
     var isAdbConnected = false
@@ -193,6 +204,52 @@ final class AppModel {
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.
     @ObservationIgnored var storageEpoch = 0
+
+    // MARK: - Published state: Mac -> Android video stream
+
+    /// File name currently offered/as streaming to the phone; nil = idle.
+    var activeStreamName: String?
+    var isAutoVideoHandoverEnabled: Bool {
+        didSet {
+            defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
+            applyMediaWatcherState()
+            appendLog("auto video handover \(isAutoVideoHandoverEnabled ? "on" : "off")")
+        }
+    }
+    @ObservationIgnored var streamServer: MacStreamServer?
+    /// True while the active offer is a local-file LAN server stream
+    /// (vs a web-link offer). Observed: Device tab button toggles stop
+    /// only for local streams.
+    var activeStreamIsLocal = false
+    @ObservationIgnored var mediaWatcher = LocalMediaWatcher()
+    @ObservationIgnored var streamAuto = false
+    @ObservationIgnored var streamOpened = false
+    /// Last auto web-link offer (URL sans ?t=) for the 15s pause/resume cooldown.
+    @ObservationIgnored var lastWebOfferURL: String?
+    @ObservationIgnored var lastWebOfferAt = Date.distantPast
+    @ObservationIgnored var streamIdleWork: DispatchWorkItem?
+    /// A file/tab scan is running for an offer; blocks re-entrant offers.
+    @ObservationIgnored var offerInFlight = false
+    /// Set when auto is turned on (or restored at launch): offer once on the
+    /// first paused emit instead of waiting for a play->pause edge.
+    @ObservationIgnored var pendingAutoOfferCheck = false
+    /// Last non-nil playing value. Survives nil emits (helper death) so a
+    /// respawned helper's first paused emit still counts as an edge.
+    @ObservationIgnored var lastMediaWasPlaying = false
+
+    /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
+    var macMediaState: PhoneMediaState?
+    var isMacMediaMirrorEnabled: Bool {
+        didSet {
+            defaults.set(isMacMediaMirrorEnabled, forKey: Keys.macMediaMirror)
+            applyMacMediaMirrorState()
+            appendLog("mac media mirror \(isMacMediaMirrorEnabled ? "on" : "off")")
+        }
+    }
+    @ObservationIgnored var mediaRemoteSource = MediaRemoteSource()
+    @ObservationIgnored var macMediaKey: String?
+    /// Observed: Device tab media subtitles read current Mac playback here.
+    var lastMediaInfo: MediaRemoteSource.Info?
 
     // MARK: - Published state: Share (ADR-008)
 
@@ -425,7 +482,6 @@ final class AppModel {
     var isNotifForwardEnabled: Bool {
         didSet {
             defaults.set(isNotifForwardEnabled, forKey: Keys.notifForwardEnabled)
-            ble.setNotifForwarding(isNotifForwardEnabled)
             applySmartSyncState()
         }
     }
@@ -677,11 +733,22 @@ final class AppModel {
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
+    let adbEndpointCacheURL: URL
+    /// Last phone-reported ADB endpoint, loaded from `adbEndpointCacheURL` at
+    /// launch so Connect/Auto ADB can try it before asking the phone again.
+    @ObservationIgnored var cachedAdbEndpoint: Endpoint?
     static let maxLogLines = 25
 
-    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard, startsControlServer: Bool = true) {
+    init(
+        adb: AdbRunning = AdbRunner(),
+        defaults: UserDefaults = .standard,
+        startsControlServer: Bool = true,
+        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL
+    ) {
         self.adb = adb
         self.defaults = defaults
+        self.adbEndpointCacheURL = adbEndpointCacheURL
+        cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
@@ -697,6 +764,8 @@ final class AppModel {
             Keys.copyReceivedImages: true,
             Keys.previewReceivedPDFs: true,
             Keys.aiAgentControlEnabled: false,
+            Keys.autoVideoHandover: false,
+            Keys.macMediaMirror: false,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -704,6 +773,8 @@ final class AppModel {
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
+        isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
+        isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
@@ -851,6 +922,17 @@ final class AppModel {
         ble.onPhoneMediaState = { [weak self] dict in
             self?.handlePhoneMediaState(dict)
         }
+        ble.onMacMediaCommand = { [weak self] cmd in
+            self?.macMediaCommand(cmd)
+        }
+        ble.onStreamOpened = { [weak self] dismissed in
+            guard let self else { return }
+            if dismissed {
+                self.stopStream(sendCancel: false)
+            } else {
+                self.markStreamOpened()
+            }
+        }
         ble.onPhoneScreenState = { [weak self] on in
             self?.updatePhoneScreenState(on)
         }
@@ -878,6 +960,18 @@ final class AppModel {
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
             self?.sendMediaCommand(cmd)
         }
+
+        mediaWatcher.onPause = { [weak self] in self?.offerPausedMedia() }
+        mediaWatcher.onResume = { [weak self] in
+            guard let self else { return }
+            self.cancelAutoStreamOffer(matching: self.lastMediaInfo)
+        }
+        if isAutoVideoHandoverEnabled {
+            mediaWatcher.start()
+            pendingAutoOfferCheck = true
+        }
+        mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
+        if isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled { mediaRemoteSource.start() }
 
         ble.pairToken = PairToken.bytes
         setup.onAdbUsed = { [weak self] in
@@ -926,6 +1020,8 @@ final class AppModel {
             self?.stopCaffeinate(reason: "app quit")
             self?.cancelControlEnsureTimer()
             self?.controlServer?.stop()
+            self?.mediaRemoteSource.stop()
+            self?.stopStream(sendCancel: false)
             self?.stopMacShare()
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
@@ -1070,6 +1166,12 @@ final class AppModel {
             }
         } else if endpoint.isDiscovered {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
+            // Try the cached port for this phone's IP before asking the phone
+            // to re-enable wireless ADB; a failed cached connect fetches fresh.
+            if autoConnect, !isAdbConnected, !isAdbConnecting, !isOnDemandAdbBusy,
+               !isAdbAutoConnectBlocked, usableCachedAdbEndpoint?.ip == endpoint.ip {
+                adbConnect()
+            }
         } else {
             appendLog("found Android · \(rssi) dBm")
         }

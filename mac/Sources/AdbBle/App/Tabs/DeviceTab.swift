@@ -447,6 +447,8 @@ extension MenuBarView {
         HStack(spacing: 7) {
             notificationCountBox
             notificationForwardingButton
+            streamButton
+                .liquidGlassMatchedTransition()
             if model.notificationCount > 0 {
                 clearNotificationsButton
                     .liquidGlassMatchedTransition()
@@ -617,6 +619,47 @@ extension MenuBarView {
         .opacity(model.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
         .accessibilityLabel("Clear all notifications on the phone")
+    }
+
+    /// Stream the Mac's current video to the phone, next to the bell.
+    /// Always shown: the tap scans local players and browser tabs itself,
+    /// so it must not depend on the MediaRemote helper, which runs only
+    /// while a Mac-media toggle is on. Two modes. A local stream is a
+    /// toggle: Stop while the Mac server runs. Browser playback is a plain
+    /// button: each tap sends the current tab link, and a web offer never
+    /// turns the button into Stop because no Mac server is running.
+    var streamButton: some View {
+        let stoppable = model.isLocalStreamActive
+        let enabled = stoppable || model.isGattConnected
+        return Button {
+            if stoppable {
+                model.stopStream()
+            } else {
+                model.streamCurrentVideo()
+            }
+        } label: {
+            Image(systemName: stoppable ? "stop.fill" : "play.rectangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(stoppable ? Color.white : Color.blue)
+                .frame(width: 32, height: 32)
+                .contentShape(notificationPillShape)
+                .liquidGlass(
+                    tint: stoppable ? .red : .blue,
+                    tintOpacity: stoppable ? 0.45 : 0.32,
+                    interactive: true,
+                    in: notificationPillShape
+                )
+                .liquidGlassID("notifStream", in: notifRowGlass)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .help(stoppable
+            ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
+            : "Send the Mac's current video to the phone. Browser videos go as a link.")
+        .accessibilityLabel(stoppable
+            ? "Stop stream to phone"
+            : "Send current Mac video to phone")
     }
 }
 

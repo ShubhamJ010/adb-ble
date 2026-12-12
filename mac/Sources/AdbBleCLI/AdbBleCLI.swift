@@ -230,6 +230,49 @@ struct AdbBleCLI {
                 failLocal(code: "unknown_command", message: "Unknown files subcommand '\(sub!)'", format: parsed.format, exitCode: 1)
             }
 
+        case "stream":
+            if wantsHelp(parsed.args) {
+                printSubcommandHelp("stream", format: parsed.format)
+                exit(0)
+            }
+            let rest = Array(parsed.args.dropFirst())
+            if rest.first == "stop" {
+                guard rest.count == 1 else {
+                    failLocal(code: "invalid_params", message: "Usage: adbble stream stop", format: parsed.format, exitCode: 1)
+                }
+                runRequest(ControlRequest(method: "stream.stop"), parsed: parsed)
+            }
+            var posSec = 0
+            var positional: [String] = []
+            var i = 0
+            while i < rest.count {
+                if rest[i] == "--pos" {
+                    guard i + 1 < rest.count, let n = Int(rest[i + 1]), n >= 0 else {
+                        failLocal(code: "invalid_params", message: "--pos requires a non-negative integer (seconds)", format: parsed.format, exitCode: 1)
+                    }
+                    posSec = n
+                    i += 2
+                } else if rest[i].hasPrefix("--pos=") {
+                    guard let n = Int(rest[i].dropFirst("--pos=".count)), n >= 0 else {
+                        failLocal(code: "invalid_params", message: "--pos requires a non-negative integer (seconds)", format: parsed.format, exitCode: 1)
+                    }
+                    posSec = n
+                    i += 1
+                } else if rest[i].hasPrefix("--") {
+                    failLocal(code: "invalid_params", message: "Unknown flag '\(rest[i])'. Usage: adbble stream <path> [--pos SEC]", format: parsed.format, exitCode: 1)
+                } else {
+                    positional.append(rest[i])
+                    i += 1
+                }
+            }
+            guard positional.count == 1 else {
+                failLocal(code: "missing_path", message: "Usage: adbble stream <path> [--pos SEC]  |  adbble stream stop", format: parsed.format, exitCode: 1)
+            }
+            let target = (positional[0].hasPrefix("http://") || positional[0].hasPrefix("https://"))
+                ? positional[0]
+                : URL(fileURLWithPath: (positional[0] as NSString).expandingTildeInPath).path
+            runRequest(ControlRequest(method: "stream", params: ["path": .string(target), "posSec": .int(posSec)]), parsed: parsed)
+
         case "caffeinate":
             let rest = Array(parsed.args.dropFirst())
             if let firstSub = rest.first, firstSub == "--help" || firstSub == "-h" {
@@ -827,6 +870,7 @@ struct AdbBleCLI {
           files           List, search, stat, download, upload phone storage (list, find, stat, download, upload)
           logs            Read recent AdbBle logs (--tail N [default: 40, max: 200])
           caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
+          stream          Stream a local Mac video to the phone (--pos SEC; `stream stop` ends it)
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
           version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
@@ -881,7 +925,7 @@ struct AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("files.") }
-            case "mount", "unmount", "status", "logs", "schema":
+            case "mount", "unmount", "status", "logs", "schema", "stream":
                 filtered = ControlCommandSchema.all.filter { $0.method == group }
             default:
                 filtered = []
@@ -973,6 +1017,12 @@ struct AdbBleCLI {
             print("""
             USAGE:
               adbble schema [method]   Typed command schema; method e.g. adb.connect, files.upload
+            """)
+        case "stream":
+            print("""
+            USAGE:
+              adbble stream <path> [--pos SEC]   Stream a local video file to the phone (tap phone notification to play; zero copy)
+              adbble stream stop                 Stop the active stream
             """)
         case "prompt":
             print(ControlSocketConfig.cavemanPrompt)

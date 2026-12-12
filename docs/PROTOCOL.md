@@ -2,7 +2,7 @@
 
 The contract between the apps. Sequences in [FLOWS.md](FLOWS.md), ADB lifecycle in [spec/adb-integration.md](../spec/adb-integration.md).
 
-Status: current for `0.0.54` build `54`.
+Status: current for `0.0.61` build `61`.
 
 ## Transports
 
@@ -25,7 +25,7 @@ The Mac is the GATT client. The phone is the GATT server.
 | Write clip | Mac to Phone | CB03 | UTF-8 | Write with response. Stages a handover banner when disconnected |
 | ADB control | Both | CB04 | Command byte, 7B status | Ops below. Read or notify `[status 1B][port 2B BE][ip 4B]` |
 | Image sync | Both | CB05 | Binary frame | Notify `0x01` `[port 2B][size 4B][sha256 32B][psm 2B]`. `0x03` `[port 2B][psm 2B][token UTF-8]` |
-| Notification, media, name | Both | CB06 | CBOR, or `[0x80][seq][idx][total]` frames | Chunked above the ATT MTU, 4-byte header, at most 250 chunks. A direct read returns the CBOR config map |
+| Notification, media, name | Both | CB06 | CBOR, or `[0x80][seq][idx][total]` frames | Chunked above the ATT MTU, 4-byte header, at most 250 chunks. Stays subscribed while connected because `0x0E` and `0x0F` ride it even when forwarding is off. A direct read returns the CBOR config map |
 | Telemetry | Phone to Mac | CB07 | CBOR map | Keys below |
 
 Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
@@ -95,11 +95,15 @@ Mac to phone:
 | `0x03` | Refresh top apps, broadcast config |
 | `0x04` | Toggle one app |
 | `0x05` | Pin or unpin one app |
-| `0x06` | Update config flags, including `clipLimit` |
+| `0x06` | Update config flags, including `forwarding` and `clipLimit` |
 | `0x14` | Grant permissions, Shizuku or Android settings |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
 | `0x17` | Send Mac name |
+| `0x18` | Stream offer (local file over LAN HTTP, or web link with `mime=text/html`); body `url/title/pos/mime` — `pos` is resume seconds: explicit CLI/control `posSec` if given, else the Mac's current playback position when the mirror info title matches the offered file/tab, else 0. YouTube watch URLs get `?t=<pos>s` stamped when `pos > 5` |
+| `0x19` | Stream offer cancelled |
+| `0x1A` | Mac media state mirror (`track/artist/playing/pos/dur`, or `clear`); Mac extrapolates `pos` to send time, phone anchors playback-state at receive time (clock-skew safe) |
+| `0x1B` | Send phone→Mac WebDAV share endpoint (`ip/port/user/pass`, ADR-010); phone posts a notification with Copy Host / Copy Pass actions |
 
 Phone to Mac:
 
@@ -113,6 +117,8 @@ Phone to Mac:
 | `0x0A` | Media state |
 | `0x0B` | Screen state |
 | `0x0C` | Low battery |
+| `0x0E` | Mac media transport command (`cmd` = play/pause/next/prev) |
+| `0x0F` | Stream offer opened on phone (Mac stops resume-cancel); body `{"dismissed":true}` when the user copies a web offer instead of opening it (web offers only — local offers have no Copy action; Mac cancels the offer and stops its server) |
 | `0x20` | Config map |
 
 ## LAN HTTP routes
@@ -132,6 +138,10 @@ LAN and L2CAP share one route table (`TransferRoutes`).
 | `/share/<id>` | DELETE | Drops one staged share (pill Cancel/Reject or a cancelled download) |
 
 Auth is the per-install asset token in `X-Phone-Token`, or the `t` query parameter. `HttpAuth` compares it in constant time. The token is 16 random bytes in hex, generated on first use, sent over BLE in CB05 `0x03`.
+
+Separate from this table, the Mac's `MacStreamServer` serves one offered local video file on its own ephemeral Wi-Fi-bound port: `GET|HEAD /stream/<token>/<name>` with HTTP Range/206. The per-offer random token in the path is the auth (no `X-Phone-Token`); web-link offers (`mime=text/html`) use no server — the phone opens the URL directly (its banner may gain a silent link-preview thumbnail upgrade, same as clipboard links).
+
+On tap, the phone service (`ACTION_STREAM_OPEN`) sends `0x0F` first, then launches a standard external-player intent (`ACTION_VIEW`, MX Player API as adopted by mpv-android): `position` Int extra = `pos` in ms and `title` extra for local files, plus a `#t=<pos>` media fragment on the data URI when `pos > 0`. Players ignoring the standard start at 0:00.
 
 ## Pair token
 

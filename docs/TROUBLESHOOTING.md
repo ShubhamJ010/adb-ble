@@ -104,6 +104,15 @@ Overlay fallback for clipboard reads without Shizuku:
 adb shell "appops set in.sj010.adbble SYSTEM_ALERT_WINDOW allow"
 ```
 
+## Stream offer or Mac media mirror does nothing
+
+- No stream button action: the button needs the BLE link. Local file offers also need Mac and phone on the same Wi-Fi (the server binds the Wi-Fi IPv4 only). The Mac log line names the failure (`no LAN URL`, `phone BLE not connected`).
+- No auto offer on pause: `Smart Stream` is off (Settings > Notification and Media), or the paused item is a video call (call sites and titles are excluded), or an offer is already up. Turning the toggle on while already paused offers once, from the helper's next emit.
+- Mirror blank on the phone: `Mirror Mac Media` off (Settings > Notification and Media), phone disconnected, or nothing playing on the Mac. The toggle subtitle says which (`Nothing playing on this Mac`, track name, or mirror off). If the subtitle shows a track but the phone shows nothing, check the Mac log for the helper: it needs `/usr/bin/swift` (Command Line Tools). Without it the mirror stays off and logs unavailable.
+- Video starts at 0:00 on the phone: resume needs the player to honor the standard `position` intent extra (or `#t=` fragment in a browser). Some players and mpv forks ignore both — pick a conforming player in the chooser (vanilla mpv-android, MX Player, browser).
+- Offer vanished: untapped offers expire after 2 minutes, and resuming playback on the Mac cancels an untapped auto offer. Tapping (or Copy) settles it: tap opens and stops resume-cancel, Copy cancels the server at once.
+- Stream stalls or dies mid-film: the server re-arms 5 minutes after the last GET, so a paused player left idle past that stops. Re-tap the offer flow from the Mac.
+
 ## Build fails
 
 - `Android build-tools not found`: install `build-tools;35.0.0` and `platforms;android-35`, or set `BUILD_TOOLS` and `PLATFORM`.

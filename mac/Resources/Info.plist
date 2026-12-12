@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>ADB BLE uses Bluetooth to find your Android's wireless ADB endpoint.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>ADB BLE reads the active browser tab so it can offer the Mac's current video to your phone.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>CFBundleURLTypes</key>

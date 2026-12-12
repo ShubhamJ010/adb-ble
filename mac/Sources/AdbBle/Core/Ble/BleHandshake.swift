@@ -70,6 +70,10 @@ final class BleHandshake: NSObject {
     var onPhoneNotifRemoved: ((String) -> Void)?
     var onPhoneCallState: (([String: Any]) -> Void)?
     var onPhoneMediaState: (([String: Any]) -> Void)?
+    /// Phone transport command for the Mac media mirror (frame 0x0E).
+    var onMacMediaCommand: ((String) -> Void)?
+    /// Phone ack: stream offer opened (false) or dismissed via Copy (true).
+    var onStreamOpened: ((Bool) -> Void)?
     var onPhoneScreenState: ((Bool) -> Void)?
     var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
@@ -934,14 +938,13 @@ final class BleHandshake: NSObject {
 
     // MARK: - CB06 Notification Forwarding
 
-    /// Lazily subscribes/unsubscribes `CB06` and reads initial top-5 config on enable.
+    /// Tracks notification-forwarding preference (`wantsLiveLink`) and refreshes
+    /// CB06 config on enable. CB06 stays subscribed while connected because 0x0E
+    /// (media controls) and 0x0F (stream opened/dismissed) share it.
     func setNotifForwarding(_ enabled: Bool) {
         isNotifForwardSubscribed = enabled
-        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
-        p.setNotifyValue(enabled, for: char)
-        if enabled {
-            p.readValue(for: char)
-        }
+        guard enabled, let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
+        p.readValue(for: char)
     }
 
     func readNotifConfig() {
@@ -1327,7 +1330,7 @@ extension BleHandshake: CBPeripheralDelegate {
         if let char = charImage {
             peripheral.setNotifyValue(true, for: char)
         }
-        if let char = charNotif, isNotifForwardSubscribed {
+        if let char = charNotif {
             peripheral.setNotifyValue(true, for: char)
             peripheral.readValue(for: char)
         }
@@ -1553,6 +1556,13 @@ extension BleHandshake: CBPeripheralDelegate {
             if let dict = decoded as? [String: Any] { onPhoneCallState?(dict) }
         case 0x0A:
             if let dict = decoded as? [String: Any] { onPhoneMediaState?(dict) }
+        case BleProtocol.macMediaCmdFrame:
+            if let dict = decoded as? [String: Any], let cmd = dict["cmd"] as? String {
+                onMacMediaCommand?(cmd)
+            }
+        case BleProtocol.streamOpenedFrame:
+            let dismissed = (decoded as? [String: Any])?["dismissed"] as? Bool ?? false
+            onStreamOpened?(dismissed)
         case 0x0B:
             if let dict = decoded as? [String: Any], let on = dict["on"] as? Bool {
                 onPhoneScreenState?(on)
