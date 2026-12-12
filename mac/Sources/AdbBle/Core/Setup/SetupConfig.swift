@@ -14,8 +14,8 @@ enum SetupConfig {
     /// versionCode of the APK bundled in this build. `scripts/mac-build.sh`
     /// refuses to bundle an APK whose versionCode differs, so the Mac can never
     /// offer an update to a build it does not actually ship.
-    static let bundledAppVersionCode = 62
-    static let bundledAppVersionName = "0.0.62"
+    static let bundledAppVersionCode = 63
+    static let bundledAppVersionName = "0.0.63"
     /// Build fingerprint stamped into Info.plist by `scripts/mac-build.sh`.
     static var bundledAppBuild: String? {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "AdbBleBundledApkBuild") as? String)?

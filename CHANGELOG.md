@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.63 (12 Dec 2026)
+
+- **Stream Button Gate**: The Device tab stream button shows only while Mirror Mac Media has sent current Mac playback (same gate as the mirror send: toggle on, BLE live, non-call, non-echo) or a local stream is active as Stop. Hidden when nothing is playing, when Mirror is off, and on disconnect. No backward compatibility for the always-shown button.
+
 ## 0.0.61 (12 Dec 2026)
 
 - **ADB Endpoint Cache, Stream Button Modes, Notification Forwarding Stop**: Connect and Auto ADB try the last phone-reported endpoint from `~/Library/Application Support/AdbBle/adb-endpoint.json` (survives reinstall/uninstall and reopen) before asking the phone again. Cmd+, opens Settings and an Edit menu is restored. Turning Notification Forwarding off now tells the phone to stop forwarding itself over CB06 and no longer hides the notification/media settings, app list, or history. The Device tab stream button is a plain send-link button for browser playback (YouTube etc.) and a start/stop toggle only for local file streams, which are the only ones that run the Mac LAN server. Manual stream taps fetch a fresh Now Playing sample so resume position (`?t=` for web, `position` for local) reaches the phone even when both media toggles are off.
