@@ -181,7 +181,103 @@ extension MenuBarView {
                         .labelsHidden()
                         .controlSize(.small)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Share Mac with phone",
+                    subtitle: "Let phone file apps browse Mac folders over Wi-Fi",
+                    tooltip: "Starts a web server for apps like Solid Explorer. It runs only while your phone is connected. It stops when the phone disconnects or this Mac sleeps."
+                ) {
+                    Toggle("", isOn: $model.macShareEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .accessibilityLabel("Share Mac with phone")
+                }
+
+                if model.macShareEnabled {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Folders",
+                        subtitle: macShareFoldersSubtitle,
+                        tooltip: "Home shares everything in your home folder except hidden dotfiles. Custom shares one folder you pick."
+                    ) {
+                        Picker("", selection: $model.macShareScopeRaw) {
+                            Text("Curated").tag(LocalMacFs.Scope.curated.rawValue)
+                            Text("Home").tag(LocalMacFs.Scope.home.rawValue)
+                            Text("Custom").tag(LocalMacFs.Scope.custom.rawValue)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 112)
+                        .accessibilityLabel("Shared folders")
+                    }
+
+                    if model.macShareScopeRaw == LocalMacFs.Scope.custom.rawValue {
+                        SettingRow(title: "Folder", subtitle: model.macShareCustomPath ?? "Not picked yet") {
+                            Button("Pick") { pickMacShareFolder() }
+                                .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                                .frame(width: 64)
+                        }
+                    }
+
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Read only",
+                        subtitle: "Phone can look and play files, not change them",
+                        tooltip: "Uploads, deletes and renames from the phone get refused while this is on."
+                    ) {
+                        Toggle("", isOn: $model.macShareReadOnly)
+                            .labelsHidden()
+                            .controlSize(.small)
+                    }
+
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Block when Mac is locked",
+                        tooltip: "While the Mac screen is locked, the phone gets no access at all."
+                    ) {
+                        Toggle("", isOn: $model.macShareRequireUnlocked)
+                            .labelsHidden()
+                            .controlSize(.small)
+                    }
+
+                    SettingDivider()
+
+                    MacShareEndpointRow(
+                        endpointURL: model.macSharePublicURL,
+                        hostIP: model.macShareBindIP,
+                        errorText: model.macShareLastError,
+                        password: model.macShareToken,
+                        isGattConnected: model.isGattConnected,
+                        onSendToPhone: { model.sendMacShareToPhone() })
+                }
             }
+        }
+    }
+
+    private var macShareFoldersSubtitle: String {
+        switch model.macShareScopeRaw {
+        case LocalMacFs.Scope.home.rawValue:
+            return "Everything in your home folder. Hidden files stay hidden."
+        case LocalMacFs.Scope.custom.rawValue:
+            return "One folder you pick."
+        default:
+            return "Downloads, Desktop, Documents and Pictures"
+        }
+    }
+
+    private func pickMacShareFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Share"
+        if panel.runModal() == .OK, let url = panel.url {
+            model.macShareCustomPath = url.path
         }
     }
 
@@ -536,4 +632,68 @@ extension MenuBarView {
         }
     }
 
+}
+
+/// Address and copy buttons for the Mac share rows in Transfer and Mount.
+private struct MacShareEndpointRow: View {
+    let endpointURL: String?
+    /// Bare LAN IP. File-manager forms take hostname and port in separate
+    /// fields (Material Files rejects a full URL there), so Copy host
+    /// copies the IP alone; the port stays visible in endpointURL above.
+    let hostIP: String?
+    let errorText: String?
+    let password: String
+    let isGattConnected: Bool
+    let onSendToPhone: () -> Void
+
+    @State private var copiedHost = false
+    @State private var copiedPass = false
+
+    private var canSend: Bool { endpointURL != nil && isGattConnected }
+
+    private var statusText: String {
+        endpointURL ?? errorText ?? (isGattConnected ? "Starting server..." : "Phone not connected.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(statusText)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
+                Button("Send to phone") { onSendToPhone() }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                    .frame(maxWidth: .infinity)
+                    .disabled(!canSend)
+                    .help("Send the address and password to the phone over Bluetooth")
+
+                Button(copiedHost ? "Copied" : "Copy host") { copy(hostIP, isPass: false) }
+                    .buttonStyle(FlowActionButtonStyle(tint: copiedHost ? .green : .secondary))
+                    .frame(maxWidth: .infinity)
+                    .disabled(hostIP == nil)
+                    .help("Bare IP for the Hostname field. Port is in the address above.")
+
+                Button(copiedPass ? "Copied" : "Copy password") { copy(password, isPass: true) }
+                    .buttonStyle(FlowActionButtonStyle(tint: copiedPass ? .green : .secondary))
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func copy(_ value: String?, isPass: Bool) {
+        guard let value else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        if isPass { copiedPass = true } else { copiedHost = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            if isPass { copiedPass = false } else { copiedHost = false }
+        }
+    }
 }

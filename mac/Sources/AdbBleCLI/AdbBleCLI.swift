@@ -14,6 +14,7 @@ struct ParsedCLI {
     let yes: Bool
     let wait: Bool
     let force: Bool
+    let quiet: Bool
     let idempotencyKey: String?
     /// First invalid `--format` value, if any (validated in `main`).
     let invalidFormat: String?
@@ -104,8 +105,10 @@ struct AdbBleCLI {
                 printSubcommandHelp("mount", format: parsed.format)
                 exit(0)
             }
-            rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble mount", format: parsed.format)
-            runRequest(ControlRequest(method: "mount"), parsed: parsed)
+            let rest = Array(parsed.args.dropFirst())
+            let headless = rest.contains("--headless")
+            rejectUnexpectedArgs(rest.filter { $0 != "--headless" }, usage: "adbble mount [--headless]", format: parsed.format)
+            runRequest(ControlRequest(method: "mount", params: headless ? ["headless": .bool(true)] : [:]), parsed: parsed)
 
         case "unmount":
             if wantsHelp(parsed.args) {
@@ -306,6 +309,7 @@ struct AdbBleCLI {
         var yes = false
         var wait = false
         var force = false
+        var quiet = false
         var invalidFormat: String?
         var idempotencyKey: String?
         var remaining: [String] = []
@@ -314,6 +318,11 @@ struct AdbBleCLI {
             let arg = raw[i]
             if arg == "--json" {
                 format = .json
+            } else if arg == "--quiet" || arg == "-q" {
+                quiet = true
+            } else if arg == "--no-color" {
+                // No-op: this CLI never emits ANSI color (honors NO_COLOR by
+                // construction); accepted so agent harnesses can pass it.
             } else if arg == "--no-input" {
                 // No-op: this CLI never prompts (destructive w/o --yes is a
                 // structured error on any TTY state); accepted for agents.
@@ -355,7 +364,7 @@ struct AdbBleCLI {
         }
         return ParsedCLI(
             args: remaining, format: format, dryRun: dryRun, yes: yes,
-            wait: wait, force: force, idempotencyKey: idempotencyKey, invalidFormat: invalidFormat
+            wait: wait, force: force, quiet: quiet, idempotencyKey: idempotencyKey, invalidFormat: invalidFormat
         )
     }
 
@@ -398,7 +407,7 @@ struct AdbBleCLI {
         if parsed.format == .json {
             printJSON(response)
         } else {
-            printHumanResponse(response)
+            printHumanResponse(response, quiet: parsed.quiet)
         }
 
         if response.ok {
@@ -530,7 +539,7 @@ struct AdbBleCLI {
         .success(id: "cli", method: method, result: result)
     }
 
-    private static func printHumanResponse(_ response: ControlResponse) {
+    private static func printHumanResponse(_ response: ControlResponse, quiet: Bool = false) {
         if response.ok {
             guard let result = response.result else {
                 print("ok")
@@ -553,14 +562,14 @@ struct AdbBleCLI {
                         print(path)
                     }
                 }
-                if let errors = result["errors"]?.arrayValue, !errors.isEmpty {
+                if !quiet, let errors = result["errors"]?.arrayValue, !errors.isEmpty {
                     for item in errors {
                         if let s = item.stringValue {
                             FileHandle.standardError.write(Data("warn: \(s)\n".utf8))
                         }
                     }
                 }
-                if result["truncated"]?.boolValue == true {
+                if !quiet, result["truncated"]?.boolValue == true {
                     FileHandle.standardError.write(Data("note: results truncated (limit, deadline, or unreadable folders)\n".utf8))
                 }
                 return
@@ -751,7 +760,7 @@ struct AdbBleCLI {
     /// full typed schema stays one `adbble schema` call away, so agents do
     /// not pay the whole schema on every discovery call.
     private static func emitHelpIndex() {
-        let index = ControlCommandSchema.all.map { cmd -> JSONValue in
+        var index = ControlCommandSchema.all.map { cmd -> JSONValue in
             .object([
                 "method": .string(cmd.method),
                 "cli": .string(cmd.cli),
@@ -759,9 +768,43 @@ struct AdbBleCLI {
                 "tier": .string(cmd.destructive ? "destructive" : (cmd.mutating ? "mutating" : "read"))
             ])
         }
+        index.append(.object([
+            "method": .string("version"),
+            "cli": .string("adbble -V"),
+            "summary": .string("Print CLI + schema version (-V, --version)"),
+            "tier": .string("read")
+        ]))
+        let flags: [JSONValue] = [
+            ("--json", "Force JSON output (default when piped)", "true"),
+            ("--output format", "Output format: json or text (table = text)", "json when piped, text on a TTY"),
+            ("--format text|json", "Alias of --output", "json when piped, text on a TTY"),
+            ("-q, --quiet", "Suppress text-mode warnings/notes on stderr", "false"),
+            ("-V, --version", "Print CLI + schema version", nil),
+            ("--no-color", "Accepted no-op (never emits ANSI color)", nil),
+            ("--no-input", "Accepted no-op (never prompts)", nil),
+            ("--dry-run", "Validate without executing (mutating commands)", "false"),
+            ("--yes", "Confirm destructive commands", "false"),
+            ("--wait", "Wait server-side for transfer settle (files upload/download)", "false"),
+            ("--force", "Overwrite existing dest (files download/upload)", "false"),
+            ("--idempotency-key KEY", "Replay-safe retries: same key+params returns first result", nil)
+        ].map { name, summary, fallback in
+            var object: [String: JSONValue] = ["name": .string(name), "summary": .string(summary)]
+            if let fallback { object["default"] = .string(fallback) }
+            return .object(object)
+        }
+        let examples: [JSONValue] = [
+            "adbble status",
+            "adbble status --output json",
+            "adbble files find pan --ext jpg,pdf",
+            "adbble files download /Download/report.pdf",
+            "adbble mount --headless",
+            "adbble mount --headless --output json"
+        ].map { .string($0) }
         printJSON(cliSuccess(method: "help", result: [
             "schemaVersion": .string(ControlSocketConfig.schemaVersion),
-            "commands": .array(index)
+            "commands": .array(index),
+            "flags": .array(flags),
+            "examples": .array(examples)
         ]))
     }
 
@@ -779,19 +822,28 @@ struct AdbBleCLI {
         COMMANDS:
           status          BLE, ADB, mount, and share status
           adb             Manage wireless ADB (fetch-port, connect, disconnect)
-          mount           Mount phone /sdcard in Finder (waits, returns path)
+          mount           Mount phone /sdcard in Finder (waits, returns path); --headless = loopback WebDAV URL only, for rclone
           unmount         Unmount phone storage (destructive: --yes)
           files           List, search, stat, download, upload phone storage (list, find, stat, download, upload)
-          logs            Read recent AdbBle logs (--tail N)
-          caffeinate      Keep display awake while BLE connected ([--ttl N] | off)
+          logs            Read recent AdbBle logs (--tail N [default: 40, max: 200])
+          caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
-          version         Print CLI + schema version
+          version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
           prompt          Print terse setup/usage prompt for AI agents
 
+        EXAMPLES:
+          adbble status                                     # machine-readable state (JSON when piped)
+          adbble files find pan --ext jpg,pdf               # search phone photos by name/extension
+          adbble files download /Download/report.pdf        # -> ~/Downloads/report.pdf
+          adbble mount --headless                           # loopback WebDAV URL for rclone, no Finder mount
+          SERIAL=$(adbble adb connect | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['serial'])"); adb -s "$SERIAL" shell ...
+
         GLOBAL FLAGS:
           --json                  Force JSON output (auto-enabled when stdout is not a TTY)
-          --format text|json      Force human-readable or JSON output (--output is an alias; table = text)
+          --format text|json      Force human-readable or JSON output (--output is an alias; table = text) [default: json piped, text TTY]
+          -q, --quiet             Suppress text-mode warnings/notes on stderr (errors still shown)
+          --no-color              Accepted no-op: this CLI never emits ANSI color
           --no-input              Accepted no-op: this CLI never prompts (destructive commands need --yes)
           --dry-run               Validate on the server without executing (mutating commands)
           --yes                   Confirm destructive commands (adb disconnect, unmount)
@@ -900,7 +952,7 @@ struct AdbBleCLI {
         case "mount":
             print("""
             USAGE:
-              adbble mount    Mount phone /sdcard in Finder; waits for the mount, returns path
+              adbble mount [--headless]   Mount phone /sdcard in Finder; waits for the mount, returns path. --headless: no Finder mount, returns loopback WebDAV url+port for rclone (:webdav:)
             """)
         case "unmount":
             print("""

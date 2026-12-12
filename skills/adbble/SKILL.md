@@ -5,7 +5,7 @@ description: Controls paired Android phone via local adbble CLI (wireless ADB, /
 
 # adbble — ADB Rescue + Phone Control
 
-Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths only (no phone-side existence check; preview echoes params + resolved `dest`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts.
+Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths, never executes/wakes phone (files preview: phone stat only if server already serving, 4s cap, HTTP 404 = `missing`, any other failure = `phoneCheckError` + no verdict; mount preview adds `headless`/`alreadyServing`/`url`/`path`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts; `-q`/`--quiet` suppresses text-mode warnings, `--no-color` accepted (never colors).
 
 ## Self-Activation — Don't Wait To Be Named
 
@@ -75,7 +75,7 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble adb fetch-port` | Wake wireless ADB via BLE CB04 `0x01` → `ip`+`port` |
 | `adbble adb connect` | Idempotent fetch-if-needed + connect → `serial` |
 | `adbble caffeinate [--ttl N]` / `off` | Mac awake (def 600s, max 1800s, clamped+signaled) / release |
-| `adbble mount` | Mount `/sdcard` in Finder |
+| `adbble mount [--headless]` | Mount `/sdcard` in Finder; `--headless` = loopback WebDAV URL only (rclone, no Finder mount) → see Folder Sync |
 | `adbble files list <path> [--refresh]` | List dir (5-min cache) |
 | `adbble files find [pat] [--root P] [--ext jpg,pdf]` | Metadata search (`--type/--min-size/--modified-after/--depth/--max-results/--timeout`) |
 | `adbble files stat <path>` | Size/modified/staged bytes |
@@ -83,6 +83,31 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble schema [method]` / `prompt` / `--version` | Typed schema (source of truth) / agent setup prompt / CLI+schema version |
 | `adbble files upload <path...> [--dest /sdcard/path]` | →phone (def `/sdcard/Download`; `--wait`, `--force`) |
 | `adbble logs [--tail N]` | Logs (def 40, max 200) |
+
+**Tiers:** read = status/doctor/schema/logs/files.list|find|stat · write = adb fetch-port/connect, caffeinate, mount, files.download/upload · destructive = unmount, adb disconnect (server-gated `--yes`). rclone `sync`/`bisync` also destructive (see Folder Sync). mount/unmount are state-idempotent — no `--idempotency-key` needed.
+
+## Folder Sync (rclone)
+
+`mount --headless` = loopback WebDAV only. No Finder mount. No `webdavfs_agent`. Port ephemeral — capture per run, never hardcode/persist (config/launchd). Stop with `unmount --yes` **only if** `alreadyServing:false`. `alreadyServing:true` (`servingMode` = `finder|headless|starting`) = someone else's server — never yank.
+
+```bash
+set -euo pipefail
+OUT=$(adbble mount --headless --output json)
+URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;d=json.load(sys.stdin);assert d['ok'] and d['result'].get('url'),d;print(d['result']['url'])")
+ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyServing'])")
+rclone copy :webdav:/Pictures/Nicole ~/Pictures/Nicole --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+rclone copy ~/Music/Navidrome :webdav:/Music --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+if [ "$ALREADY" = "False" ]; then adbble unmount --yes; fi
+```
+
+Traps, all hit in real runs:
+
+- Flags form only. `:webdav,url=…:` config-string breaks — rclone splits on port colon.
+- `--config /dev/null` always. Encrypted user config = password prompt = hang forever in non-interactive shell.
+- `--size-only` always. Phone `PUT` sets mtime = upload time, else every upload re-copies next run.
+- `--exclude '._*'` always. Skips AppleDouble junk.
+- `copy` = safe default, no deletes. `sync`/`bisync` DELETE — rclone `--dry-run` first, confirm direction + both paths with user.
+- Case: Android storage case-insensitive, WebDAV/rclone paths not reliably so. `files stat` accepts any case, returns canonical exact-case full path. Build rclone paths from `files list`/`stat` output verbatim (e.g. `/Pictures/Nicole`), never lowercase-guessed.
 
 ## Destructive (gated `--yes` — not routine, never a rescue fix)
 

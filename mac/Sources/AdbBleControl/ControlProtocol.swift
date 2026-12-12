@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.60"
+    public static let schemaVersion = "0.0.61"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -390,16 +390,19 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "mount",
-            cli: "adbble mount",
-            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path",
+            cli: "adbble mount [--headless]",
+            summary: "Mount phone /sdcard in Finder via WebDAV; waits for the mount and returns its path. With headless=true: start only the loopback WebDAV server (no Finder mount) and return its URL for rclone (:webdav:). State-idempotent: safe to retry without --idempotency-key.",
             mutating: true,
             requiresBle: true,
-            result: "{mounted:true, alreadyMounted, path}"
+            params: [
+                ControlCommandParam(name: "headless", type: "bool", required: false, summary: "Skip the Finder mount; serve WebDAV on loopback only and return url+port")
+            ],
+            result: "{mounted, alreadyMounted, alreadyServing?, servingMode? (finder|headless|starting), path? (Finder), headless?, url?, port?}"
         ),
         ControlCommandDescriptor(
             method: "unmount",
             cli: "adbble unmount",
-            summary: "Unmount phone storage from Finder",
+            summary: "Unmount phone storage from Finder. State-idempotent: safe to retry without --idempotency-key.",
             mutating: true,
             destructive: true,
             result: "{mounted:false}"

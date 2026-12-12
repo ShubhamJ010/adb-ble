@@ -42,6 +42,49 @@ final class ControlServerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
     }
 
+    /// Additive envelope: absent result/error/next stay absent (no nulls),
+    /// so pre-existing consumers never see a shape change.
+    func testControlResponseEnvelopeOmitsAbsentFields() throws {
+        let okJSON = try JSONEncoder().encode(ControlResponse.success(id: "1", method: "status", result: ["a": .int(1)]))
+        let okObj = try XCTUnwrap(JSONSerialization.jsonObject(with: okJSON) as? [String: Any])
+        XCTAssertNil(okObj["error"])
+        XCTAssertNil(okObj["next"])
+        XCTAssertNotNil(okObj["result"])
+
+        let errJSON = try JSONEncoder().encode(ControlResponse.failure(id: "2", method: "status", code: "x", message: "m"))
+        let errObj = try XCTUnwrap(JSONSerialization.jsonObject(with: errJSON) as? [String: Any])
+        XCTAssertNil(errObj["result"])
+        XCTAssertNotNil(errObj["error"])
+        // Round-trip decode still works both ways.
+        XCTAssertTrue(try JSONDecoder().decode(ControlResponse.self, from: okJSON).ok)
+        XCTAssertFalse(try JSONDecoder().decode(ControlResponse.self, from: errJSON).ok)
+    }
+
+    /// Dry-run mount preview names headless mode + live state; dry-run
+    /// files preview never wakes the phone server (no verdict w/o serving).
+    @MainActor
+    func testDryRunMountPreviewAndNoWakeFilesCheck() async {
+        let suiteName = "ControlServerTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = AppModel(defaults: defaults)
+        model.aiAgentControlEnabled = true
+        model.isGattConnected = true
+
+        let mount = await model.handleControlRequest(
+            ControlRequest(method: "mount", params: ["headless": .bool(true)], dryRun: true), caller: "test")
+        XCTAssertTrue(mount.ok)
+        XCTAssertEqual(mount.result?["headless"]?.boolValue, true)
+        XCTAssertEqual(mount.result?["alreadyServing"]?.boolValue, false)
+        XCTAssertNil(mount.result?["url"])
+
+        let dl = await model.handleControlRequest(
+            ControlRequest(method: "files.download", params: ["paths": .array([.string("/Nope.jpg")])], dryRun: true), caller: "test")
+        XCTAssertTrue(dl.ok)
+        XCTAssertNil(dl.result?["phoneExists"])
+        XCTAssertTrue(dl.result?["phoneCheckError"]?.stringValue?.contains("does not wake") == true)
+    }
+
     @MainActor
     func testAppModelControlGatingAndStatus() async {
         let suiteName = "ControlServerTests-\(UUID().uuidString)"
@@ -91,6 +134,7 @@ final class ControlServerTests: XCTestCase {
         model.aiAgentControlEnabled = true
         model.isGattConnected = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
 
         // files.* are read-tier schema entries.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.mutating, false)
@@ -158,6 +202,10 @@ final class ControlServerTests: XCTestCase {
         XCTAssertTrue(confirmed.ok)
 
         // Idempotency: same key replays the stored result, no re-execution.
+        // Re-assert linked state at point of use: on CI runners the real
+        // CBCentralManager state callback (never poweredOn, reports false)
+        // lands async during the awaits above and flips the manual flag.
+        model.isGattConnected = true
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(first.ok)
@@ -184,6 +232,7 @@ final class ControlServerTests: XCTestCase {
         }
         model.aiAgentControlEnabled = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
 
         // 1. BLE disconnected -> fail fast with exitCode 3
         let bleDown = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
@@ -201,6 +250,7 @@ final class ControlServerTests: XCTestCase {
 
         // 3. Acquire with TTL > 1800 -> clamped to 1800
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
         let acquired = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(9999)]),
             caller: "test"
@@ -316,6 +366,7 @@ final class ControlServerTests: XCTestCase {
         // params conflicts instead of silently replaying.
         model.isGattConnected = true
         model.screenLockedProvider = { false }
+        model.caffeinateAssertionProvider = { 4242 }
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(first.ok)

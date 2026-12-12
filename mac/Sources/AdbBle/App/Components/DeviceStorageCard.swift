@@ -18,6 +18,11 @@ struct DeviceStorageCard: View {
     @State private var isHoveringCard = false
 
     private var mounted: Bool { model.isStorageMounted }
+    /// Headless transfers are running or just finished. The card morphs to the
+    /// sync face for those, and back to the compact mount row once settled.
+    private var syncVisible: Bool {
+        model.isStorageHeadless && (model.storageSyncActive || model.storageSyncDone)
+    }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The mount section borrows Finder's Folder colour: buttons read darker,
@@ -48,6 +53,21 @@ struct DeviceStorageCard: View {
                         insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
                         removal: .opacity
                     ))
+                } else if syncVisible {
+                    HeadlessSyncCard(
+                        bytes: model.storageSyncBytes,
+                        folder: model.storageSyncFolder.map { model.storageSyncMulti ? "\($0)…" : $0 },
+                        download: model.storageSyncDownload,
+                        rate: model.storageSyncRate,
+                        isDone: model.storageSyncDone,
+                        url: model.storageServer?.loopbackURL,
+                        isBusy: model.isStorageBusy,
+                        onStop: { model.unmountStorage() })
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.asymmetric(
+                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
+                            removal: .opacity
+                        ))
                 } else {
                     compactMountButton
                         .frame(maxWidth: .infinity)
@@ -63,7 +83,7 @@ struct DeviceStorageCard: View {
             .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted || syncVisible)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             finderFolderTint = Self.readFinderFolderTint()
@@ -552,5 +572,212 @@ struct DeviceStorageCard: View {
             return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
         }
         return String(format: "%.0f KB/s", bytesPerSecond / 1_000)
+    }
+}
+
+/// Storage card face while rclone transfers run over the headless server.
+/// Percent is unknowable here, rclone owns the totals, so the morph shows
+/// bytes moved this session and the live rate instead.
+private struct HeadlessSyncCard: View {
+    let bytes: Int64
+    let folder: String?
+    /// True when the phone sent the file, so data moved phone to Mac.
+    let download: Bool
+    let rate: Double?
+    let isDone: Bool
+    let url: String?
+    let isBusy: Bool
+    let onStop: () -> Void
+
+    @State private var copied = false
+    @State private var anchorHover = false
+    @State private var popoverHover = false
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color { isDone ? .green : .teal }
+    private var folderText: String { folder ?? "/sdcard" }
+    private var fromText: String { download ? folderText : "This Mac" }
+    private var toText: String { download ? "This Mac" : folderText }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Text(isDone ? "Done" : Self.bytes(bytes))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: bytes)
+                Spacer(minLength: 8)
+                stopButton
+            }
+            subtitleRow
+            if isDone {
+                Capsule().fill(tint).frame(height: 5)
+            } else {
+                ProgressView().progressViewStyle(.linear).controlSize(.small)
+            }
+            footerRow
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var stopButton: some View {
+        Button(action: onStop) {
+            HStack(spacing: 5) {
+                Image(systemName: "eject.fill")
+                Text("Stop").lineLimit(1)
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .contentShape(Capsule())
+            .liquidGlass(tint: tint, tintOpacity: 0.55, interactive: true, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+        .help("Stop the headless server")
+        .accessibilityLabel("Stop headless sync")
+    }
+
+    /// Full width row under the header. Hover opens the path and direction detail.
+    private var subtitleRow: some View {
+        HStack(spacing: 6) {
+            Text(fromText).lineLimit(1)
+            Image(systemName: download ? "arrow.left" : "arrow.right")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(tint.opacity(0.85))
+            Text(toText).lineLimit(1)
+            Spacer(minLength: 6)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(.secondary)
+        .onHover { anchorHover = $0 }
+        .popover(isPresented: $shown, arrowEdge: .bottom) {
+            StorageSyncPopover(fromText: fromText, toText: toText, download: download, tint: tint)
+                .onHover { popoverHover = $0 }
+        }
+        .task(id: anchorHover || popoverHover) {
+            if anchorHover || popoverHover {
+                if folder != nil { shown = true }
+            } else {
+                // Grace period so the mouse can cross from the row into the popover.
+                try? await Task.sleep(for: .milliseconds(300))
+                if !anchorHover && !popoverHover { shown = false }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "\(fromText), \(download ? "Phone to Mac" : "Mac to Phone"), \(toText)"))
+    }
+
+    private var footerRow: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: download ? "arrow.down" : "arrow.up")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(tint.opacity(0.9))
+                Text(rateText)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(tint.opacity(0.9))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .liquidGlass(tint: nil, in: Capsule())
+            .help("Current transfer speed")
+            Spacer(minLength: 0)
+            Text("Headless")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+            copyButton
+        }
+    }
+
+    private var rateText: String {
+        guard !isDone, let rate else { return "0 B/s" }
+        return "\(Self.formatter.string(fromByteCount: Int64(rate)))/s"
+    }
+
+    private var copyButton: some View {
+        Button {
+            guard let url else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url, forType: .string)
+            copied = true
+        } label: {
+            Image(systemName: copied ? "checkmark" : "link")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+                .liquidGlass(tint: copied ? .green : nil, tintOpacity: 0.3, interactive: true, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(url == nil)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+        .help("Copy the WebDAV URL")
+        .accessibilityLabel("Copy the WebDAV URL")
+    }
+
+    private static let formatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useMB, .useGB]
+        return formatter
+    }()
+
+    private static func bytes(_ value: Int64) -> String {
+        formatter.string(fromByteCount: value)
+    }
+}
+
+/// Hover detail for the subtitle row. Paths get room here, so the row itself
+/// can stay one short line.
+private struct StorageSyncPopover: View {
+    let fromText: String
+    let toText: String
+    let download: Bool
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            row(label: "From", symbol: download ? "iphone" : "desktopcomputer", value: fromText)
+            row(label: "To", symbol: download ? "desktopcomputer" : "iphone", value: toText)
+            HStack(spacing: 7) {
+                Image(systemName: download ? "arrow.left.circle.fill" : "arrow.right.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(download ? "Phone to Mac" : "Mac to Phone")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+        }
+        .padding(10)
+        .frame(width: 242, alignment: .leading)
+    }
+
+    private func row(label: LocalizedStringKey, symbol: String, value: String) -> some View {
+        HStack(spacing: 7) {
+            Label(label, systemImage: symbol)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 46, alignment: .leading)
+            Text(value)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

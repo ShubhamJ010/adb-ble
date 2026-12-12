@@ -58,6 +58,13 @@ final class AppModel {
         static let copyReceivedImages = "copyReceivedImages"
         static let previewReceivedPDFs = "previewReceivedPDFs"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
+        static let macShareEnabled = "macShareEnabled"
+        static let macShareReadOnly = "macShareReadOnly"
+        static let macShareRequireUnlocked = "macShareRequireUnlocked"
+        static let macShareScope = "macShareScope"
+        static let macShareCustomPath = "macShareCustomPath"
+        static let macShareToken = "macShareToken"
+        static let macSharePort = "macSharePort"
     }
 
     // MARK: - Navigation
@@ -147,6 +154,10 @@ final class AppModel {
     // MARK: - Published state: Android storage mount
 
     var isStorageMounted = false
+    /// Loopback WebDAV server up without a Finder mount (rclone over HTTP).
+    var isStorageHeadless = false
+    /// Loopback WebDAV serving in either mode (Finder mount or headless).
+    var isStorageServing: Bool { isStorageMounted || isStorageHeadless }
     var isStorageBusy = false
     var storageMountPath: String?
     var storageError: String?
@@ -159,6 +170,17 @@ final class AppModel {
     var storagePeakDown: Double?
     var storagePeakUp: Double?
     var isStorageRefreshing = false
+    /// Headless sync state for the storage card morph. Folder, direction, and
+    /// bytes come from completed WebDAV transfers while headless.
+    var storageSyncFolder: String?
+    /// True once a session spans >1 folder/direction; label then shows first
+    /// folder + "…" and completion notice stays direction-free.
+    var storageSyncMulti = false
+    var storageSyncDownload = false
+    var storageSyncBytes: Int64 = 0
+    var storageSyncRate: Double?
+    var storageSyncActive = false
+    var storageSyncDone = false
     // Mount plumbing: not UI state, so it stays out of observation.
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
@@ -166,6 +188,7 @@ final class AppModel {
     @ObservationIgnored var storagePeakKey: String?
     @ObservationIgnored var storageIdleTimer: Timer?
     @ObservationIgnored var storageLastActivity = Date()
+    @ObservationIgnored var storageSyncSettle: Task<Void, Never>?
     /// Bumped by every mount and unmount. An in-flight mount compares it after
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.
@@ -213,6 +236,9 @@ final class AppModel {
     @ObservationIgnored var caffeinateAssertionID: UInt32 = 0
     @ObservationIgnored var caffeinateTimerWork: DispatchWorkItem?
     @ObservationIgnored var screenLockedProvider: () -> Bool = AppModel.defaultScreenLockedCheck
+    /// Assertion factory, injectable so tests never depend on a real
+    /// IOPM assertion succeeding on the host (CI runners can refuse it).
+    @ObservationIgnored var caffeinateAssertionProvider: () -> UInt32? = AppModel.defaultCaffeinateAssertion
     var caffeinateExpiresAt: Date?
 
     /// Automatically download files shared while the phone link is up, instead
@@ -523,7 +549,55 @@ final class AppModel {
         }
     }
 
-    /// Update the Android app when its BLE telemetry shows a newer version ships
+    // MARK: - Mac share (phone→Mac WebDAV, AppModel+MacShare.swift)
+
+    var macShareEnabled: Bool {
+        didSet {
+            defaults.set(macShareEnabled, forKey: Keys.macShareEnabled)
+            syncMacShare()
+        }
+    }
+    var macShareReadOnly: Bool {
+        didSet {
+            defaults.set(macShareReadOnly, forKey: Keys.macShareReadOnly)
+            macShareServer?.isReadOnly = macShareReadOnly
+        }
+    }
+    var macShareRequireUnlocked: Bool {
+        didSet {
+            defaults.set(macShareRequireUnlocked, forKey: Keys.macShareRequireUnlocked)
+            refreshMacShareGate()
+        }
+    }
+    var macShareScopeRaw: String {
+        didSet {
+            defaults.set(macShareScopeRaw, forKey: Keys.macShareScope)
+            restartMacShareIfServing()
+        }
+    }
+    var macShareCustomPath: String? {
+        didSet {
+            defaults.set(macShareCustomPath, forKey: Keys.macShareCustomPath)
+            restartMacShareIfServing()
+        }
+    }
+    /// Stable per-install Basic Auth password. Random hex, never the Mac
+    /// login password, regenerated only if storage is wiped.
+    let macShareToken: String
+    let macSharePort: Int
+    /// Live share state for Settings. Nil URL = not serving.
+    var macSharePublicURL: String?
+    /// Last start failure, shown in the endpoint row until a start succeeds.
+    var macShareLastError: String?
+    @ObservationIgnored var macShareServer: WebDavServer?
+    @ObservationIgnored var macShareStarting = false
+    @ObservationIgnored var macShareBindIP: String?
+    @ObservationIgnored var macShareEpoch = 0
+    /// Lock-screen gate read on the WebDAV queue; lock-protected because
+    /// AppModel state itself is main-thread only.
+    @ObservationIgnored let macShareGate = MacShareGate()
+
+    /// Update the Android app when telemetry shows a newer version ships
     /// in this Mac build. The install runs over a short, temporary ADB session.
     var autoUpdatePhoneApp: Bool {
         didSet {
@@ -622,10 +696,28 @@ final class AppModel {
             Keys.installSharedApks: true,
             Keys.copyReceivedImages: true,
             Keys.previewReceivedPDFs: true,
-            Keys.aiAgentControlEnabled: false
+            Keys.aiAgentControlEnabled: false,
+            Keys.macShareEnabled: false,
+            Keys.macShareReadOnly: true,
+            Keys.macShareRequireUnlocked: true,
+            Keys.macSharePort: 52811
         ])
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
+        macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
+        macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
+        macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
+        macShareScopeRaw = defaults.string(forKey: Keys.macShareScope) ?? LocalMacFs.Scope.curated.rawValue
+        macShareCustomPath = defaults.string(forKey: Keys.macShareCustomPath)
+        if let storedToken = defaults.string(forKey: Keys.macShareToken), storedToken.count >= 16 {
+            macShareToken = storedToken
+        } else {
+            let token = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+            defaults.set(token, forKey: Keys.macShareToken)
+            macShareToken = token
+        }
+        let storedPort = defaults.integer(forKey: Keys.macSharePort)
+        macSharePort = storedPort > 0 ? storedPort : 52811
         autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
         let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
@@ -806,6 +898,7 @@ final class AppModel {
             self.logs = historicalLogs
         }
 
+        refreshMacShareGate()
         appendLog("ready")
 
         // A hard kill skips the unmount, and the orphaned NetFS mount freezes
@@ -833,6 +926,7 @@ final class AppModel {
             self?.stopCaffeinate(reason: "app quit")
             self?.cancelControlEnsureTimer()
             self?.controlServer?.stop()
+            self?.stopMacShare()
             self?.unmountStorage()
             self?.shutdownAdbForQuit()
         }
