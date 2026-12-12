@@ -55,8 +55,7 @@ final class AppModel {
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let installSharedApks = "installSharedApks"
-        static let copyReceivedImages = "copyReceivedImages"
-        static let previewReceivedPDFs = "previewReceivedPDFs"
+        static let previewReceivedFiles = "previewReceivedFiles"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
         static let autoVideoHandover = "autoVideoHandover"
         static let macMediaMirror = "macMediaMirrorEnabled"
@@ -314,14 +313,9 @@ final class AppModel {
         didSet { defaults.set(isInstallSharedApksEnabled, forKey: Keys.installSharedApks) }
     }
 
-    /// Put a shared image on this Mac's clipboard when it lands.
-    var isCopyReceivedImagesEnabled: Bool {
-        didSet { defaults.set(isCopyReceivedImagesEnabled, forKey: Keys.copyReceivedImages) }
-    }
-
-    /// Open a shared PDF in Quick Look when it lands.
-    var isPreviewReceivedPDFsEnabled: Bool {
-        didSet { defaults.set(isPreviewReceivedPDFsEnabled, forKey: Keys.previewReceivedPDFs) }
+    /// Open a shared image or PDF in Quick Look when it lands.
+    var isPreviewReceivedFilesEnabled: Bool {
+        didSet { defaults.set(isPreviewReceivedFilesEnabled, forKey: Keys.previewReceivedFiles) }
     }
 
     // MARK: - Published state: Clipboard
@@ -771,8 +765,7 @@ final class AppModel {
             Keys.autoAcceptShares: true,
             Keys.autoMountStorage: false,
             Keys.installSharedApks: true,
-            Keys.copyReceivedImages: true,
-            Keys.previewReceivedPDFs: true,
+            Keys.previewReceivedFiles: true,
             Keys.aiAgentControlEnabled: false,
             Keys.autoVideoHandover: false,
             Keys.macMediaMirror: false,
@@ -819,8 +812,7 @@ final class AppModel {
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
-        isCopyReceivedImagesEnabled = defaults.object(forKey: Keys.copyReceivedImages) as? Bool ?? true
-        isPreviewReceivedPDFsEnabled = defaults.object(forKey: Keys.previewReceivedPDFs) as? Bool ?? true
+        isPreviewReceivedFilesEnabled = defaults.object(forKey: Keys.previewReceivedFiles) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true

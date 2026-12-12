@@ -161,11 +161,11 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Copy Received Images",
-                    subtitle: "Put a shared image on this Mac’s clipboard",
-                    tooltip: "A single image shared from the phone also goes to the Mac clipboard, ready to paste. The file still lands in Downloads."
+                    title: "Preview Received Images & PDFs",
+                    subtitle: "Open a shared image or PDF in Quick Look",
+                    tooltip: "A single image or PDF shared from the phone opens in Quick Look as soon as it lands. The file still lands in Downloads."
                 ) {
-                    Toggle("", isOn: $model.isCopyReceivedImagesEnabled)
+                    Toggle("", isOn: $model.isPreviewReceivedFilesEnabled)
                         .labelsHidden()
                         .controlSize(.small)
                 }
@@ -173,26 +173,14 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Preview Received PDFs",
-                    subtitle: "Open a shared PDF in Quick Look",
-                    tooltip: "A single PDF shared from the phone opens in Quick Look as soon as it lands. The file still lands in Downloads."
-                ) {
-                    Toggle("", isOn: $model.isPreviewReceivedPDFsEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Share Mac with phone",
-                    subtitle: "Let phone file apps browse Mac folders over Wi-Fi",
-                    tooltip: "Starts a web server for apps like Solid Explorer. It runs only while your phone is connected. It stops when the phone disconnects or this Mac sleeps."
+                    title: "Mac WebDAV Server",
+                    subtitle: "Expose Mac folders to Android file apps over WebDAV",
+                    tooltip: "Runs a local WebDAV server while Android is connected. Stops on disconnect or Mac sleep."
                 ) {
                     Toggle("", isOn: $model.macShareEnabled)
                         .labelsHidden()
                         .controlSize(.small)
-                        .accessibilityLabel("Share Mac with phone")
+                        .accessibilityLabel("Mac WebDAV Server")
                 }
 
                 if model.macShareEnabled {
@@ -226,8 +214,8 @@ extension MenuBarView {
 
                     SettingRow(
                         title: "Read only",
-                        subtitle: "Phone can look and play files, not change them",
-                        tooltip: "Uploads, deletes and renames from the phone get refused while this is on."
+                        subtitle: "Allow browsing and streaming, block writes",
+                        tooltip: "Rejects uploads, deletes, and renames from Android."
                     ) {
                         Toggle("", isOn: $model.macShareReadOnly)
                             .labelsHidden()
@@ -238,7 +226,7 @@ extension MenuBarView {
 
                     SettingRow(
                         title: "Block when Mac is locked",
-                        tooltip: "While the Mac screen is locked, the phone gets no access at all."
+                        tooltip: "Denies all WebDAV access while the Mac screen is locked."
                     ) {
                         Toggle("", isOn: $model.macShareRequireUnlocked)
                             .labelsHidden()

@@ -432,32 +432,17 @@ extension AppModel {
 
     // MARK: - Receive intent
 
-    /// Intent-aware receive: a single image also goes to this Mac's clipboard
-    /// and a single PDF opens in Quick Look, so the file is usable at once.
-    /// Everything still lands in Downloads, so nothing is hidden or moved.
+    /// Intent-aware receive: a single image or PDF opens in Quick Look, so the file
+    /// is usable at once. Everything still lands in Downloads, so nothing is hidden or moved.
     @MainActor
     private func applyReceiveIntent(_ files: [URL], folder: URL?) {
         guard folder == nil, files.count == 1, let file = files.first else { return }
         let type = try? file.resourceValues(forKeys: [.contentTypeKey]).contentType
-        if isCopyReceivedImagesEnabled, type?.conforms(to: .image) == true {
-            if copyImageToPasteboard(file) {
-                appendLog("copied \(file.lastPathComponent) to the clipboard")
-            }
-        }
-        if isPreviewReceivedPDFsEnabled, type?.conforms(to: .pdf) == true {
+        if isPreviewReceivedFilesEnabled,
+           type?.conforms(to: .pdf) == true || type?.conforms(to: .image) == true {
             QuickLookPreview.present(file)
             appendLog("previewing \(file.lastPathComponent)")
         }
-    }
-
-    @MainActor
-    private func copyImageToPasteboard(_ url: URL) -> Bool {
-        guard let image = NSImage(contentsOf: url) else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        guard pasteboard.writeObjects([image]) else { return false }
-        ble.markLocalPasteboardChange()
-        return true
     }
 
     // MARK: - Install
