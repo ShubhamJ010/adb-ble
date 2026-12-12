@@ -52,6 +52,11 @@ extension AppModel {
                         self?.recordStoragePeak(bytesPerSecond, download: download)
                     }
                 }
+                server.onSyncActivity = { [weak self] folder, download, bytes, rate in
+                    Task { @MainActor in
+                        self?.recordStorageSync(folder: folder, download: download, bytes: bytes, rate: rate)
+                    }
+                }
                 try server.start()
                 guard epoch == storageEpoch else {
                     server.stop()
@@ -75,6 +80,7 @@ extension AppModel {
                 // Headless: loopback server only, no Finder mount. rclone (or
                 // curl) talks HTTP straight to it, skipping webdavfs_agent.
                 if headless {
+                    resetStorageSync()
                     isStorageHeadless = true
                     isStorageBusy = false
                     storageLastActivity = Date()
@@ -130,6 +136,10 @@ extension AppModel {
                 isStorageBusy = false
                 storageError = error.localizedDescription
                 errorText = error.localizedDescription
+                if headless {
+                    ClipboardNotifier.shared.notifyText(
+                        title: "Sync failed to start", body: error.localizedDescription)
+                }
                 appendLog("storage mount failed · \(error.localizedDescription)")
             }
         }
@@ -156,6 +166,7 @@ extension AppModel {
         storagePeakKey = nil
         storagePeakDown = nil
         storagePeakUp = nil
+        resetStorageSync()
         isStorageMounted = false
         isStorageHeadless = false
         isStorageBusy = false
@@ -226,6 +237,59 @@ extension AppModel {
 
     private static func storageLinkKey(ip: String, model: String?) -> String {
         "\(ip)|\(model ?? "")"
+    }
+
+    /// One completed headless transfer. The sync card shows while transfers
+    /// keep landing, switches to Done two seconds after the last one, and
+    /// removes itself ten seconds after that.
+    @MainActor
+    func recordStorageSync(folder: String, download: Bool, bytes: Int64, rate: Double?) {
+        guard isStorageHeadless else { return }
+        let started = !storageSyncActive
+        storageSyncFolder = folder
+        storageSyncDownload = download
+        storageSyncBytes += bytes
+        if let rate { storageSyncRate = rate }
+        storageSyncActive = true
+        storageSyncDone = false
+        if started {
+            ClipboardNotifier.shared.notifyText(
+                title: "Sync started",
+                body: download ? "\(folder) to this Mac" : "This Mac to \(folder)")
+        }
+        storageSyncSettle?.cancel()
+        storageSyncSettle = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
+            self.storageSyncActive = false
+            self.storageSyncDone = true
+            ClipboardNotifier.shared.notifyText(
+                title: "Sync complete",
+                body: download
+                    ? "\(Self.syncBytesText(self.storageSyncBytes)) copied from \(folder)"
+                    : "\(Self.syncBytesText(self.storageSyncBytes)) copied to \(folder)")
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
+            self.resetStorageSync()
+        }
+    }
+
+    private static func syncBytesText(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useMB, .useGB]
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    func resetStorageSync() {
+        storageSyncSettle?.cancel()
+        storageSyncSettle = nil
+        storageSyncFolder = nil
+        storageSyncDownload = false
+        storageSyncBytes = 0
+        storageSyncRate = nil
+        storageSyncActive = false
+        storageSyncDone = false
     }
 
     /// Branded name for the card: Finder names the volume after the host, so the

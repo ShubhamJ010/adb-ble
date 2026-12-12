@@ -94,12 +94,14 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 OUT=$(adbble mount --headless)
 URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['url'])")
 ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyMounted'])")
-rclone copy :webdav:/Pictures/nicole ~/Pictures/nicole --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
-rclone copy ~/Music/Navidrome :webdav:/Music --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+rclone copy :webdav:/Pictures/nicole ~/Pictures/nicole --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+rclone copy ~/Music/Navidrome :webdav:/Music --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
 [ "$ALREADY" = "False" ] && adbble unmount --yes
 ```
 
 Flags form, not `:webdav,url=…:` config-string (rclone splits on the port colon). Safety: one-way `copy` (no deletes) = safe default. `sync`/`bisync` DELETE — `--dry-run` first, confirm direction + both paths with user. `--size-only` required (phone `PUT` sets mtime = upload time); `--exclude '._*'` skips AppleDouble. Any phone/local folder pair works — substitute paths freely.
+
+Two traps from real runs: (1) An encrypted rclone config hangs forever on a password prompt in a non-interactive shell. `--config /dev/null` skips the user config entirely, and the flags form needs nothing from it. Always pass it in scripts and agent shells. (2) WebDAV paths are case-sensitive even though Android storage is not. `files stat` accepts any case and now returns the canonical path, so build rclone sources from the exact-case name in `files list` output, for example `/Pictures/Nicole`.
 
 ## Destructive (gated `--yes` — not routine, never a rescue fix)
 

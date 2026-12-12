@@ -36,6 +36,10 @@ final class WebDavServer {
     /// means Finder pulled a file, so the phone sent it. Only transfers big and
     /// long enough to describe the link are reported; a 4 KB read never is.
     var onTransferSpeed: ((_ bytesPerSecond: Double, _ download: Bool) -> Void)?
+    /// A completed GET or PUT, for the headless sync card. Folder is the parent
+    /// folder on the phone. `download` means the phone sent the file, so data
+    /// moved phone to Mac. Rate is nil under the same size floor as above.
+    var onSyncActivity: ((_ folder: String, _ download: Bool, _ bytes: Int64, _ rate: Double?) -> Void)?
     /// Request trace, so a failed mount says which verb macOS gave up on.
     var onLog: ((String) -> Void)?
 
@@ -76,9 +80,23 @@ final class WebDavServer {
         return Double(bytes) / seconds
     }
 
-    private func reportTransfer(bytes: Int64, since start: Date, download: Bool) {
-        guard let rate = Self.transferRate(bytes: bytes, seconds: Date().timeIntervalSince(start)) else { return }
+    private func reportTransfer(bytes: Int64, since start: Date, download: Bool) -> Double? {
+        guard let rate = Self.transferRate(bytes: bytes, seconds: Date().timeIntervalSince(start)) else { return nil }
         onTransferSpeed?(rate, download)
+        return rate
+    }
+
+    /// Exact match first, then case-insensitive. Android storage answers any
+    /// case, so a lowercase WebDAV path must still resolve to the real entry.
+    static func matchEntry(name: String, in entries: [FsEntry]) -> FsEntry? {
+        entries.first { $0.name == name }
+            ?? entries.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Parent folder of a transferred file path. Root files report `/`.
+    static func syncFolder(_ path: String) -> String {
+        let parent = (path as NSString).deletingLastPathComponent
+        return parent.isEmpty ? "/" : parent
     }
 
     func start() throws {
@@ -99,7 +117,10 @@ final class WebDavServer {
             self?.accept(connection)
         }
         listener.start(queue: queue)
+        // A failed listener still has a port. Returning its URL would hand
+        // rclone a dead loopback port, so only a ready listener may pass.
         guard ready.wait(timeout: .now() + 3) != .timedOut,
+              case .ready = listener.state,
               let rawPort = listener.port?.rawValue, rawPort > 0
         else {
             listener.cancel()
@@ -423,7 +444,8 @@ final class WebDavServer {
             connection.cancel()
             return
         }
-        reportTransfer(bytes: received, since: started, download: true)
+        let rate = reportTransfer(bytes: received, since: started, download: true)
+        onSyncActivity?(Self.syncFolder(path), true, received, rate)
         readHead(connection, buffer: Data())
     }
 
@@ -562,7 +584,7 @@ final class WebDavServer {
         let name = (path as NSString).lastPathComponent
         let parent = (path as NSString).deletingLastPathComponent
         let entries = try await list(parent.isEmpty ? "/" : parent)
-        guard let entry = entries.first(where: { $0.name == name }) else {
+        guard let entry = Self.matchEntry(name: name, in: entries) else {
             throw FsError.failed(404)
         }
         return entry
@@ -771,7 +793,8 @@ final class WebDavServer {
                     try await server.fs.write(path, fromFile: file)
                     // Finder hands the body over the loopback socket, so only the
                     // phone write can describe the Wi-Fi link.
-                    server.reportTransfer(bytes: size, since: started, download: false)
+                    let rate = server.reportTransfer(bytes: size, since: started, download: false)
+                    server.onSyncActivity?(WebDavServer.syncFolder(path), false, size, rate)
                     server.invalidateCache()
                     server.onLog?("dav PUT \(path) stored \(size) bytes")
                     server.respond(connection, status: 201)

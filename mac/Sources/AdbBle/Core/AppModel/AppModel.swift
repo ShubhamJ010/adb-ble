@@ -161,6 +161,14 @@ final class AppModel {
     var storagePeakDown: Double?
     var storagePeakUp: Double?
     var isStorageRefreshing = false
+    /// Headless sync state for the storage card morph. Folder, direction, and
+    /// bytes come from completed WebDAV transfers while headless.
+    var storageSyncFolder: String?
+    var storageSyncDownload = false
+    var storageSyncBytes: Int64 = 0
+    var storageSyncRate: Double?
+    var storageSyncActive = false
+    var storageSyncDone = false
     // Mount plumbing: not UI state, so it stays out of observation.
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
@@ -168,6 +176,7 @@ final class AppModel {
     @ObservationIgnored var storagePeakKey: String?
     @ObservationIgnored var storageIdleTimer: Timer?
     @ObservationIgnored var storageLastActivity = Date()
+    @ObservationIgnored var storageSyncSettle: Task<Void, Never>?
     /// Bumped by every mount and unmount. An in-flight mount compares it after
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.

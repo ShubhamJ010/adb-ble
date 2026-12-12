@@ -403,7 +403,7 @@ extension AppModel {
                         "alreadyMounted": .bool(already),
                         "url": .string(storageServer?.loopbackURL ?? ""),
                         "port": .int(Int(storageServer?.port ?? 0))
-                    ], next: ["rclone copy :webdav:<phone-dir> <local-dir> --webdav-url \(storageServer?.loopbackURL ?? "") --webdav-vendor other --transfers 4 --size-only --exclude '._*'"])
+                    ], next: ["rclone copy :webdav:<phone-dir> <local-dir> --config /dev/null --webdav-url \(storageServer?.loopbackURL ?? "") --webdav-vendor other --transfers 4 --size-only --exclude '._*'"])
                 }
                 if storageServer?.loopbackURL != nil {
                     return headlessSuccess(already: true)
@@ -411,13 +411,19 @@ extension AppModel {
                 guard isGattConnected else {
                     return bleFailure(id: request.id, method: request.method)
                 }
-                mountStorage(headless: true)
-                let deadline = Date().addingTimeInterval(30)
-                while isStorageBusy && storageServer?.loopbackURL == nil && Date() < deadline {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-                if storageServer?.loopbackURL != nil {
-                    return headlessSuccess(already: false)
+                // One retry. A mount right after an unmount can lose the race
+                // against the phone file server restarting, and fail fast.
+                for attempt in 0..<2 {
+                    mountStorage(headless: true)
+                    let deadline = Date().addingTimeInterval(30)
+                    while isStorageBusy && storageServer?.loopbackURL == nil && Date() < deadline {
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    if storageServer?.loopbackURL != nil {
+                        return headlessSuccess(already: false)
+                    }
+                    guard attempt == 0, !isStorageBusy else { break }
+                    try? await Task.sleep(for: .milliseconds(500))
                 }
                 return .failure(
                     id: request.id,

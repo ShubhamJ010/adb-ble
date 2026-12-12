@@ -175,9 +175,20 @@ extension AppModel {
         do {
             let fs = try await fsClient()
             let stat = try await fs.stat(path)
+            // Android storage accepts any case and echoes the requested casing
+            // back. Resolve the real name from the parent listing so the path
+            // this returns also works over WebDAV, where case is exact.
+            var canonicalPath = path
+            var canonicalName = (path as NSString).lastPathComponent
+            let parent = (path as NSString).deletingLastPathComponent
+            if let entries = try? await fs.list(parent.isEmpty ? "/" : parent),
+               let entry = entries.first(where: { $0.name.caseInsensitiveCompare(canonicalName) == .orderedSame }) {
+                canonicalName = entry.name
+                canonicalPath = PhoneFs.childPath(parent.isEmpty ? "/" : parent, entry.name)
+            }
             return .success(id: request.id, method: request.method, result: [
-                "path": .string(path),
-                "name": .string((path as NSString).lastPathComponent),
+                "path": .string(canonicalPath),
+                "name": .string(canonicalName),
                 "isDirectory": .bool(stat.isDirectory),
                 "size": .int(Int(stat.size)),
                 "modified": .string(ISO8601DateFormatter().string(from: stat.modified)),

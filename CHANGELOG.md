@@ -5,6 +5,8 @@ All notable changes to ADB BLE are documented in this file.
 ## Unreleased
 
 - **Headless WebDAV for rclone folder sync**: `adbble mount --headless` serves `/sdcard` on a loopback-only WebDAV URL with no Finder mount (skips `webdavfs_agent`), so rclone `sync`/`bisync` can run headless against phone storage. The port is ephemeral per run; stop with `unmount` only when the run started the server. Measured in PERF docs: rclone folder sync over the loopback bridge, no Finder mount involved.
+- **Headless Sync Card**: The storage card morphs into a live sync card while rclone transfers run over the headless server, showing bytes moved, the active phone folder, direction, and live speed, with a hover popover for the full paths. It collapses back to the mount row ten seconds after transfers stop.
+- **Headless Mount Fixes**: A failed loopback listener no longer hands out a dead URL, a headless mount right after unmount retries once instead of failing on the restart race, and `files stat` returns the canonical exact-case path that WebDAV requires.
 
 ## 0.0.60 (11 Dec 2026)
 
