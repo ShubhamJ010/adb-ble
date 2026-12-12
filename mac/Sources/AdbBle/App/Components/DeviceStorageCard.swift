@@ -56,7 +56,7 @@ struct DeviceStorageCard: View {
                 } else if syncVisible {
                     HeadlessSyncCard(
                         bytes: model.storageSyncBytes,
-                        folder: model.storageSyncFolder,
+                        folder: model.storageSyncFolder.map { model.storageSyncMulti ? "\($0)…" : $0 },
                         download: model.storageSyncDownload,
                         rate: model.storageSyncRate,
                         isDone: model.storageSyncDone,

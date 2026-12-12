@@ -80,6 +80,24 @@ final class WebDavServer {
         return Double(bytes) / seconds
     }
 
+    private let activityLock = NSLock()
+    private var lastActivityNote = Date.distantPast
+
+    /// Throttled `onActivity` for mid-transfer chunks: a single file running
+    /// >30 min must not look idle to the mount TTL just because no new
+    /// request head arrived.
+    func noteActivity() {
+        activityLock.lock()
+        let now = Date()
+        guard now.timeIntervalSince(lastActivityNote) >= 30 else {
+            activityLock.unlock()
+            return
+        }
+        lastActivityNote = now
+        activityLock.unlock()
+        onActivity?()
+    }
+
     private func reportTransfer(bytes: Int64, since start: Date, download: Bool) -> Double? {
         guard let rate = Self.transferRate(bytes: bytes, seconds: Date().timeIntervalSince(start)) else { return nil }
         onTransferSpeed?(rate, download)
@@ -438,6 +456,7 @@ final class WebDavServer {
                     return
                 }
                 received += Int64(chunk.count)
+                noteActivity()
             }
         } catch {
             forgetConnection(connection)
@@ -445,7 +464,11 @@ final class WebDavServer {
             return
         }
         let rate = reportTransfer(bytes: received, since: started, download: true)
-        onSyncActivity?(Self.syncFolder(path), true, received, rate)
+        // Ranged/resumed reads (offset > 0) excluded: counting them would
+        // double-count bytes a full GET already reported.
+        if offset == 0 {
+            onSyncActivity?(Self.syncFolder(path), true, received, rate)
+        }
         readHead(connection, buffer: Data())
     }
 
@@ -769,6 +792,7 @@ final class WebDavServer {
                     offset += count
                 }
             }
+            server.noteActivity()
         }
 
         private func finish() {

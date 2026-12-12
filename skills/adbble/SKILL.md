@@ -5,7 +5,7 @@ description: Controls paired Android phone via local adbble CLI (wireless ADB, /
 
 # adbble — ADB Rescue + Phone Control
 
-Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths only (no phone-side existence check; preview echoes params + resolved `dest`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts; `-q`/`--quiet` suppresses text-mode warnings, `--no-color` accepted (never colors).
+Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`, retry only if `retryable:true`. Mutating: `--dry-run` validates params/BLE/local paths, never executes/wakes phone (files preview: phone stat only if server already serving, 4s cap, HTTP 404 = `missing`, any other failure = `phoneCheckError` + no verdict; mount preview adds `headless`/`alreadyServing`/`url`/`path`); `--idempotency-key K` **required on retries** of upload/download/caffeinate/disconnect — replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on a read command = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, CLI never prompts; `-q`/`--quiet` suppresses text-mode warnings, `--no-color` accepted (never colors).
 
 ## Self-Activation — Don't Wait To Be Named
 
@@ -88,20 +88,26 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 
 ## Folder Sync (rclone)
 
-`mount --headless` serves WebDAV on loopback with no Finder mount (skips `webdavfs_agent`). Port is ephemeral — capture per run, never hardcode/persist it in config/launchd. Stop with `unmount` **only if** `alreadyMounted:false` (never yank a live Finder mount):
+`mount --headless` = loopback WebDAV only. No Finder mount. No `webdavfs_agent`. Port ephemeral — capture per run, never hardcode/persist (config/launchd). Stop with `unmount --yes` **only if** `alreadyServing:false`. `alreadyServing:true` (`servingMode` = `finder|headless|starting`) = someone else's server — never yank.
 
 ```bash
-OUT=$(adbble mount --headless)
-URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['url'])")
-ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyMounted'])")
-rclone copy :webdav:/Pictures/nicole ~/Pictures/nicole --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
+set -euo pipefail
+OUT=$(adbble mount --headless --output json)
+URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;d=json.load(sys.stdin);assert d['ok'] and d['result'].get('url'),d;print(d['result']['url'])")
+ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyServing'])")
+rclone copy :webdav:/Pictures/Nicole ~/Pictures/Nicole --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
 rclone copy ~/Music/Navidrome :webdav:/Music --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
-[ "$ALREADY" = "False" ] && adbble unmount --yes
+if [ "$ALREADY" = "False" ]; then adbble unmount --yes; fi
 ```
 
-Flags form, not `:webdav,url=…:` config-string (rclone splits on the port colon). Safety: one-way `copy` (no deletes) = safe default. `sync`/`bisync` DELETE — `--dry-run` first, confirm direction + both paths with user. `--size-only` required (phone `PUT` sets mtime = upload time); `--exclude '._*'` skips AppleDouble. Any phone/local folder pair works — substitute paths freely.
+Traps, all hit in real runs:
 
-Two traps from real runs: (1) An encrypted rclone config hangs forever on a password prompt in a non-interactive shell. `--config /dev/null` skips the user config entirely, and the flags form needs nothing from it. Always pass it in scripts and agent shells. (2) WebDAV paths are case-sensitive even though Android storage is not. `files stat` accepts any case and now returns the canonical path, so build rclone sources from the exact-case name in `files list` output, for example `/Pictures/Nicole`.
+- Flags form only. `:webdav,url=…:` config-string breaks — rclone splits on port colon.
+- `--config /dev/null` always. Encrypted user config = password prompt = hang forever in non-interactive shell.
+- `--size-only` always. Phone `PUT` sets mtime = upload time, else every upload re-copies next run.
+- `--exclude '._*'` always. Skips AppleDouble junk.
+- `copy` = safe default, no deletes. `sync`/`bisync` DELETE — rclone `--dry-run` first, confirm direction + both paths with user.
+- Case: Android storage case-insensitive, WebDAV/rclone paths not reliably so. `files stat` accepts any case, returns canonical exact-case full path. Build rclone paths from `files list`/`stat` output verbatim (e.g. `/Pictures/Nicole`), never lowercase-guessed.
 
 ## Destructive (gated `--yes` — not routine, never a rescue fix)
 

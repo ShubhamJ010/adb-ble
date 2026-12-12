@@ -42,6 +42,49 @@ final class ControlServerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
     }
 
+    /// Additive envelope: absent result/error/next stay absent (no nulls),
+    /// so pre-existing consumers never see a shape change.
+    func testControlResponseEnvelopeOmitsAbsentFields() throws {
+        let okJSON = try JSONEncoder().encode(ControlResponse.success(id: "1", method: "status", result: ["a": .int(1)]))
+        let okObj = try XCTUnwrap(JSONSerialization.jsonObject(with: okJSON) as? [String: Any])
+        XCTAssertNil(okObj["error"])
+        XCTAssertNil(okObj["next"])
+        XCTAssertNotNil(okObj["result"])
+
+        let errJSON = try JSONEncoder().encode(ControlResponse.failure(id: "2", method: "status", code: "x", message: "m"))
+        let errObj = try XCTUnwrap(JSONSerialization.jsonObject(with: errJSON) as? [String: Any])
+        XCTAssertNil(errObj["result"])
+        XCTAssertNotNil(errObj["error"])
+        // Round-trip decode still works both ways.
+        XCTAssertTrue(try JSONDecoder().decode(ControlResponse.self, from: okJSON).ok)
+        XCTAssertFalse(try JSONDecoder().decode(ControlResponse.self, from: errJSON).ok)
+    }
+
+    /// Dry-run mount preview names headless mode + live state; dry-run
+    /// files preview never wakes the phone server (no verdict w/o serving).
+    @MainActor
+    func testDryRunMountPreviewAndNoWakeFilesCheck() async {
+        let suiteName = "ControlServerTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = AppModel(defaults: defaults)
+        model.aiAgentControlEnabled = true
+        model.isGattConnected = true
+
+        let mount = await model.handleControlRequest(
+            ControlRequest(method: "mount", params: ["headless": .bool(true)], dryRun: true), caller: "test")
+        XCTAssertTrue(mount.ok)
+        XCTAssertEqual(mount.result?["headless"]?.boolValue, true)
+        XCTAssertEqual(mount.result?["alreadyServing"]?.boolValue, false)
+        XCTAssertNil(mount.result?["url"])
+
+        let dl = await model.handleControlRequest(
+            ControlRequest(method: "files.download", params: ["paths": .array([.string("/Nope.jpg")])], dryRun: true), caller: "test")
+        XCTAssertTrue(dl.ok)
+        XCTAssertNil(dl.result?["phoneExists"])
+        XCTAssertTrue(dl.result?["phoneCheckError"]?.stringValue?.contains("does not wake") == true)
+    }
+
     @MainActor
     func testAppModelControlGatingAndStatus() async {
         let suiteName = "ControlServerTests-\(UUID().uuidString)"

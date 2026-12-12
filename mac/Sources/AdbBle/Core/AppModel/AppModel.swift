@@ -149,6 +149,8 @@ final class AppModel {
     var isStorageMounted = false
     /// Loopback WebDAV server up without a Finder mount (rclone over HTTP).
     var isStorageHeadless = false
+    /// Loopback WebDAV serving in either mode (Finder mount or headless).
+    var isStorageServing: Bool { isStorageMounted || isStorageHeadless }
     var isStorageBusy = false
     var storageMountPath: String?
     var storageError: String?
@@ -164,6 +166,9 @@ final class AppModel {
     /// Headless sync state for the storage card morph. Folder, direction, and
     /// bytes come from completed WebDAV transfers while headless.
     var storageSyncFolder: String?
+    /// True once a session spans >1 folder/direction; label then shows first
+    /// folder + "…" and completion notice stays direction-free.
+    var storageSyncMulti = false
     var storageSyncDownload = false
     var storageSyncBytes: Int64 = 0
     var storageSyncRate: Double?

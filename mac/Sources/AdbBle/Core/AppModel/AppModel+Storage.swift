@@ -10,7 +10,7 @@ extension AppModel {
         // A mount already in flight: a second toggle would start a second
         // listener and a second mount, and only one of them would be tracked.
         guard !isStorageBusy else { return }
-        if isStorageMounted || isStorageHeadless {
+        if isStorageServing {
             unmountStorage()
         } else {
             mountStorage()
@@ -18,7 +18,7 @@ extension AppModel {
     }
 
     func mountStorage(headless: Bool = false) {
-        guard !isStorageBusy, !isStorageMounted, !isStorageHeadless else { return }
+        guard !isStorageBusy, !isStorageServing else { return }
         guard isGattConnected else {
             errorText = "Connect to the phone before mounting storage"
             appendLog("storage mount blocked · phone not connected")
@@ -68,7 +68,7 @@ extension AppModel {
                 // A mount that never appears, or one a superseded attempt left
                 // behind, must not keep a loopback listener or a mount alive.
                 defer {
-                    if !(isStorageMounted || isStorageHeadless) || epoch != storageEpoch {
+                    if !isStorageServing || epoch != storageEpoch {
                         storageHostAlias?.stop()
                         storageHostAlias = nil
                         server.stop()
@@ -240,14 +240,22 @@ extension AppModel {
     }
 
     /// One completed headless transfer. The sync card shows while transfers
-    /// keep landing, switches to Done two seconds after the last one, and
-    /// removes itself ten seconds after that.
+    /// keep landing, switches to Done after 5s quiet, removes itself 10s
+    /// after that. Label keeps the session's first folder/direction; later
+    /// folders/directions only widen the byte total (`storageSyncMulti`).
     @MainActor
     func recordStorageSync(folder: String, download: Bool, bytes: Int64, rate: Double?) {
-        guard isStorageHeadless else { return }
+        guard isStorageHeadless, bytes > 0 else { return }
+        storageLastActivity = Date()
+        // Transfer after Done = new session. Old total/rate must not leak in.
+        if storageSyncDone { resetStorageSync() }
         let started = !storageSyncActive
-        storageSyncFolder = folder
-        storageSyncDownload = download
+        if started {
+            storageSyncFolder = folder
+            storageSyncDownload = download
+        } else if folder != storageSyncFolder || download != storageSyncDownload {
+            storageSyncMulti = true
+        }
         storageSyncBytes += bytes
         if let rate { storageSyncRate = rate }
         storageSyncActive = true
@@ -259,15 +267,18 @@ extension AppModel {
         }
         storageSyncSettle?.cancel()
         storageSyncSettle = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
             self.storageSyncActive = false
             self.storageSyncDone = true
+            let total = Self.syncBytesText(self.storageSyncBytes)
             ClipboardNotifier.shared.notifyText(
                 title: "Sync complete",
-                body: download
-                    ? "\(Self.syncBytesText(self.storageSyncBytes)) copied from \(folder)"
-                    : "\(Self.syncBytesText(self.storageSyncBytes)) copied to \(folder)")
+                body: self.storageSyncMulti
+                    ? "\(total) copied over headless WebDAV"
+                    : (download
+                        ? "\(total) copied from \(folder)"
+                        : "\(total) copied to \(folder)"))
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
             self.resetStorageSync()
@@ -285,6 +296,7 @@ extension AppModel {
         storageSyncSettle?.cancel()
         storageSyncSettle = nil
         storageSyncFolder = nil
+        storageSyncMulti = false
         storageSyncDownload = false
         storageSyncBytes = 0
         storageSyncRate = nil
@@ -322,7 +334,7 @@ extension AppModel {
         storageIdleTimer?.invalidate()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isStorageMounted || self.isStorageHeadless else { return }
+                guard let self, self.isStorageServing else { return }
                 if Date().timeIntervalSince(self.storageLastActivity) > 30 * 60 {
                     self.appendLog("storage idle 30 min · unmounting")
                     self.unmountStorage()

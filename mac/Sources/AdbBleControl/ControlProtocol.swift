@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.60"
+    public static let schemaVersion = "0.0.61"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -236,22 +236,6 @@ public struct ControlResponse: Codable, Sendable {
         self.meta = meta
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case id, ok, result, error, next, meta
-    }
-
-    /// Consistent envelope shape: success and error both carry
-    /// result/error/next (null when absent) so consumers parse one form.
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(ok, forKey: .ok)
-        try container.encode(result, forKey: .result)
-        try container.encode(error, forKey: .error)
-        try container.encode(next, forKey: .next)
-        try container.encode(meta, forKey: .meta)
-    }
-
     public static func success(
         id: String,
         method: String,
@@ -413,7 +397,7 @@ public enum ControlCommandSchema {
             params: [
                 ControlCommandParam(name: "headless", type: "bool", required: false, summary: "Skip the Finder mount; serve WebDAV on loopback only and return url+port")
             ],
-            result: "{mounted, alreadyMounted, path? (Finder), headless?, url?, port?}"
+            result: "{mounted, alreadyMounted, alreadyServing?, servingMode? (finder|headless|starting), path? (Finder), headless?, url?, port?}"
         ),
         ControlCommandDescriptor(
             method: "unmount",

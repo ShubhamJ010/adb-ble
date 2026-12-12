@@ -2,11 +2,13 @@
 
 All notable changes to ADB BLE are documented in this file.
 
-## Unreleased
+## 0.0.61 (12 Dec 2026)
 
-- **Headless WebDAV for rclone folder sync**: `adbble mount --headless` serves `/sdcard` on a loopback-only WebDAV URL with no Finder mount (skips `webdavfs_agent`), so rclone `sync`/`bisync` can run headless against phone storage. The port is ephemeral per run; stop with `unmount` only when the run started the server. Measured in PERF docs: rclone folder sync over the loopback bridge, no Finder mount involved.
-- **Headless Sync Card**: The storage card morphs into a live sync card while rclone transfers run over the headless server, showing bytes moved, the active phone folder, direction, and live speed, with a hover popover for the full paths. It collapses back to the mount row ten seconds after transfers stop.
-- **Headless Mount Fixes**: A failed loopback listener no longer hands out a dead URL, a headless mount right after unmount retries once instead of failing on the restart race, and `files stat` returns the canonical exact-case path that WebDAV requires.
+- **Headless WebDAV, rclone sync**: `adbble mount --headless` → loopback WebDAV URL, no Finder mount, no `webdavfs_agent`. Port ephemeral per run. Stop (`unmount --yes`) only if `alreadyServing:false` — `servingMode` (`finder|headless|starting`) says who owns live server. Numbers: `docs/PERFORMANCE.md`.
+- **Headless Sync Card**: storage card morphs during headless transfers — session bytes, first folder + direction, live rate, hover popover = full paths, copy-URL + Stop buttons. Done after 5s quiet, card gone 10s after Done. Multi-folder/direction session: label `…`, totals only.
+- **Mount/dry-run fixes**: dead listener never yields URL. Mount right after unmount retries once (headless + Finder; 500ms settle headless→Finder). Mount timeout cancels attempt — no orphan server. `mount --dry-run` preview: `headless`/`alreadyServing`/`url`/`path`. Files dry-run: no phone wake, stat only if already serving, 404 = `missing`, other failure = `phoneCheckError`.
+- **`files stat` canonical path**: any-case input → exact-case full path, every component walked. Safe verbatim for WebDAV/rclone.
+- **CLI**: `-q`/`--quiet`, `--no-color` accepted, richer `--help` (flags/examples/constraints).
 
 ## 0.0.60 (11 Dec 2026)
 

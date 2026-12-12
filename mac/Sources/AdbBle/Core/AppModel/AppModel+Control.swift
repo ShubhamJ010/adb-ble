@@ -143,33 +143,71 @@ extension AppModel {
                 preview["dest"] = .string(request.params["dest"]?.stringValue ?? "/Download")
                 preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
             }
-            // Phone-side existence: one stat per path so a preview never
-            // promises a transfer the phone cannot satisfy. Signaled via
-            // phoneExists/missing; the call itself stays a preview (ok:true).
+            // Mount preview: headless/Finder mode + live URL, so `--dry-run`
+            // distinguishes the two mount shapes before anything starts.
+            if request.method == "mount" {
+                preview["headless"] = .bool(request.params["headless"]?.boolValue ?? false)
+                preview["alreadyServing"] = .bool(storageServer?.loopbackURL != nil)
+                preview["mounted"] = .bool(isStorageMounted)
+                if let url = storageServer?.loopbackURL {
+                    preview["url"] = .string(url)
+                    preview["port"] = .int(Int(storageServer?.port ?? 0))
+                }
+                if let mountPath = storageMountPath {
+                    preview["path"] = .string(mountPath)
+                }
+            }
+            // Phone-side existence, no-wake: stat only through an already
+            // serving `phoneFs`. `fsClient()` would wake the phone server —
+            // executing, which dry-run must never do. Only HTTP 404 counts
+            // as missing; any other failure (incl. the 4s cap) yields
+            // `phoneCheckError` and no verdict. Upload dest is not checked:
+            // the real upload creates it (`ensureCollection`).
             let checkPaths: [String]
             switch request.method {
             case "files.list", "files.stat":
                 checkPaths = [request.params["path"]?.stringValue ?? "/"]
             case "files.download" where request.params["waiting"]?.boolValue != true:
                 checkPaths = (request.params["paths"]?.arrayValue ?? []).compactMap { $0.stringValue }
-            case "files.upload":
-                checkPaths = [request.params["dest"]?.stringValue ?? "/Download"]
             default:
                 checkPaths = []
             }
             if !checkPaths.isEmpty {
-                do {
-                    let fs = try await fsClient()
-                    var missing: [String] = []
-                    for path in checkPaths where (try? await fs.stat(path)) == nil {
-                        missing.append(path)
+                if let fs = phoneFs {
+                    enum CheckOutcome { case done(missing: [String]); case failed(String) }
+                    let outcome: CheckOutcome = await withTaskGroup(of: CheckOutcome.self) { group in
+                        group.addTask { [fs] in
+                            var missing: [String] = []
+                            for path in checkPaths {
+                                do {
+                                    _ = try await fs.stat(path)
+                                } catch FsError.failed(404) {
+                                    missing.append(path)
+                                } catch {
+                                    return .failed(error.localizedDescription)
+                                }
+                            }
+                            return .done(missing: missing)
+                        }
+                        group.addTask {
+                            try? await Task.sleep(for: .seconds(4))
+                            return .failed("phone check timed out after 4s")
+                        }
+                        let first = await group.next() ?? .failed("phone check cancelled")
+                        group.cancelAll()
+                        return first
                     }
-                    preview["phoneExists"] = .bool(missing.isEmpty)
-                    if !missing.isEmpty {
-                        preview["missing"] = .array(missing.map { .string($0) })
+                    switch outcome {
+                    case .done(let missing):
+                        preview["phoneExists"] = .bool(missing.isEmpty)
+                        if !missing.isEmpty {
+                            preview["missing"] = .array(missing.map { .string($0) })
+                        }
+                    case .failed(let message):
+                        preview["phoneCheckError"] = .string(message)
                     }
-                } catch {
-                    preview["phoneCheckError"] = .string(error.localizedDescription)
+                } else {
+                    preview["phoneCheckError"] = .string("phone file server not serving — dry-run does not wake it")
                 }
             }
             return .success(id: request.id, method: request.method, result: preview)
@@ -340,7 +378,7 @@ extension AppModel {
         // Already-satisfied idempotent states stay valid with the link down:
         // adb.connect on a live transport, mount on a live mount.
         let bleExempt = (request.method == "adb.connect" && isAdbConnected && endpoint?.hasAdb == true)
-            || (request.method == "mount" && (isStorageMounted || isStorageHeadless))
+            || (request.method == "mount" && isStorageServing)
         if descriptor.requiresBle, !bleExempt, !isGattConnected {
             return bleFailure(id: request.id, method: request.method)
         }
@@ -395,34 +433,52 @@ extension AppModel {
                 headless = value
             }
             if headless {
-                // Already serving (Finder mount or headless): hand back the URL.
-                func headlessSuccess(already: Bool) -> ControlResponse {
-                    .success(id: request.id, method: request.method, result: [
+                // Already serving (Finder mount, prior headless run, or one
+                // still starting): hand back the live URL + who owns it.
+                // Callers stop the server only when `alreadyServing:false`.
+                func headlessResult(alreadyServing: Bool) -> ControlResponse {
+                    guard let url = storageServer?.loopbackURL, let server = storageServer else {
+                        return .failure(id: request.id, method: request.method, code: "mount_failed",
+                                        message: storageError ?? errorText ?? "Headless storage server did not start",
+                                        exitCode: 1)
+                    }
+                    let mode = isStorageMounted ? "finder" : (isStorageHeadless ? "headless" : "starting")
+                    return .success(id: request.id, method: request.method, result: [
                         "mounted": .bool(isStorageMounted),
                         "headless": .bool(isStorageHeadless),
-                        "alreadyMounted": .bool(already),
-                        "url": .string(storageServer?.loopbackURL ?? ""),
-                        "port": .int(Int(storageServer?.port ?? 0))
-                    ], next: ["rclone copy :webdav:<phone-dir> <local-dir> --config /dev/null --webdav-url \(storageServer?.loopbackURL ?? "") --webdav-vendor other --transfers 4 --size-only --exclude '._*'"])
+                        "alreadyMounted": .bool(alreadyServing),
+                        "alreadyServing": .bool(alreadyServing),
+                        "servingMode": .string(mode),
+                        "url": .string(url),
+                        "port": .int(Int(server.port))
+                    ], next: ["rclone copy :webdav:<phone-dir> <local-dir> --config /dev/null --webdav-url '\(url)' --webdav-vendor other --transfers 4 --size-only --exclude '._*'"])
                 }
                 if storageServer?.loopbackURL != nil {
-                    return headlessSuccess(already: true)
+                    return headlessResult(alreadyServing: true)
                 }
                 guard isGattConnected else {
                     return bleFailure(id: request.id, method: request.method)
                 }
                 // One retry. A mount right after an unmount can lose the race
                 // against the phone file server restarting, and fail fast.
+                // Wait for `busy` to clear (not just a URL): `storageServer`
+                // is assigned before a Finder mount finishes, and that state
+                // must not read as headless success. On deadline timeout,
+                // cancel the attempt so no orphan server outlives the error.
                 for attempt in 0..<2 {
                     mountStorage(headless: true)
                     let deadline = Date().addingTimeInterval(30)
-                    while isStorageBusy && storageServer?.loopbackURL == nil && Date() < deadline {
+                    while isStorageBusy && Date() < deadline {
                         try? await Task.sleep(for: .milliseconds(250))
                     }
-                    if storageServer?.loopbackURL != nil {
-                        return headlessSuccess(already: false)
+                    if !isStorageBusy, storageServer?.loopbackURL != nil {
+                        return headlessResult(alreadyServing: false)
                     }
-                    guard attempt == 0, !isStorageBusy else { break }
+                    if isStorageBusy {
+                        unmountStorage()
+                        break
+                    }
+                    guard attempt == 0 else { break }
                     try? await Task.sleep(for: .milliseconds(500))
                 }
                 return .failure(
@@ -443,20 +499,36 @@ extension AppModel {
             guard isGattConnected else {
                 return bleFailure(id: request.id, method: request.method)
             }
-            if isStorageHeadless { unmountStorage() }
-            mountStorage()
+            // Headless -> Finder: settle 500ms so the phone file server
+            // restart (stop above, start inside mount) does not lose its
+            // race. Retry once below for the same reason headless retries.
+            let wasHeadless = isStorageHeadless
+            if wasHeadless {
+                unmountStorage()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
             // mountStorage is async fire-and-forget; wait for it to settle so
             // agents get a real path or a real failure, never a premature ok.
-            let deadline = Date().addingTimeInterval(30)
-            while isStorageBusy && !isStorageMounted && Date() < deadline {
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-            if isStorageMounted, let mountPath = storageMountPath {
-                return .success(id: request.id, method: request.method, result: [
-                    "mounted": .bool(true),
-                    "alreadyMounted": .bool(false),
-                    "path": .string(mountPath)
-                ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
+            // On deadline timeout, cancel so no orphan mount/server remains.
+            for attempt in 0..<2 {
+                mountStorage()
+                let deadline = Date().addingTimeInterval(30)
+                while isStorageBusy && !isStorageMounted && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                if isStorageMounted, let mountPath = storageMountPath {
+                    return .success(id: request.id, method: request.method, result: [
+                        "mounted": .bool(true),
+                        "alreadyMounted": .bool(false),
+                        "path": .string(mountPath)
+                    ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
+                }
+                if isStorageBusy {
+                    unmountStorage()
+                    break
+                }
+                guard attempt == 0 else { break }
+                try? await Task.sleep(for: .milliseconds(500))
             }
             return .failure(
                 id: request.id,
