@@ -38,6 +38,18 @@ extension AppModel {
     func offerPausedMedia() {
         guard isAutoVideoHandoverEnabled, !streamOpened else { return }
         if activeStreamName != nil, streamAuto { return }
+        // CoreAudio edge can beat the helper's paused emit: without a sample,
+        // the offer goes out at pos=0. One fetch lands the sample first
+        // (handleMediaRemoteInfo also fires from that emit; offer guards
+        // above keep it to one offer).
+        if lastMediaInfo == nil {
+            mediaRemoteSource.fetchOnce { [weak self] info in
+                guard let self else { return }
+                // nil = no MR origin (local player): offer anyway, pos stays 0.
+                if info != nil { self.offerPausedMedia() } else { self.offerFromPlayer(videoOnly: true, auto: true, posSec: 0, logMissing: false) }
+            }
+            return
+        }
         offerFromPlayer(videoOnly: true, auto: true, posSec: 0, logMissing: false)
     }
 
@@ -60,7 +72,7 @@ extension AppModel {
                 self.startStream(fileURL: file, posSec: posSec, auto: auto)
                 return
             }
-            self.mediaWatcher.currentBrowserMedia(videoOnly: videoOnly, preferredTitle: self.lastMediaInfo?.title) { [weak self] media in
+            self.mediaWatcher.currentBrowserMedia(videoOnly: videoOnly, preferredTitle: self.lastMediaInfo?.title, preferredArtist: self.lastMediaInfo?.artist) { [weak self] media in
                 guard let self else { return }
                 self.offerInFlight = false
                 guard let media else {
@@ -86,13 +98,16 @@ extension AppModel {
         let baseItems = base?.queryItems?.filter { $0.name != "t" }
         base?.queryItems = baseItems
         let baseKey = base?.url?.absoluteString ?? url.absoluteString
-        if auto, lastWebOfferURL == baseKey, Date().timeIntervalSince(lastWebOfferAt) < 60 {
+        // 15s not 60s: a deliberate re-pause after checking the phone must
+        // re-offer; 15s still eats spacebar-bounce double edges.
+        if auto, lastWebOfferURL == baseKey, Date().timeIntervalSince(lastWebOfferAt) < 15 {
             appendLog("stream · web offer cooldown · \(title)")
             return false
         }
         // Resume offset only when the mirror agrees this tab is what's playing.
         var effectivePos = posSec
-        if let playing = lastMediaInfo, playing.posSec > 5, LocalMediaWatcher.titlesMatch(playing.title, title) {
+        if let playing = lastMediaInfo, playing.posSec > 5,
+           LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
             effectivePos = playing.posSec
         }
         var target = url
@@ -215,8 +230,14 @@ extension AppModel {
     }
 
     /// Mac resumed playback: drop an untapped auto offer (phone banner too).
-    func cancelAutoStreamOffer() {
+    /// `matching` gates out other-source resumes (a second browser/tab or a
+    /// system sound must not kill this offer); nil = unconditional. Full
+    /// Info, not just title: MR splits series into artist, episode into
+    /// title, and the offered tab name carries the series.
+    func cancelAutoStreamOffer(matching: MediaRemoteSource.Info? = nil) {
         guard streamAuto, !streamOpened, activeStreamName != nil else { return }
+        if let matching, let name = activeStreamName,
+           !LocalMediaWatcher.matchesPreferred(tabTitle: name, title: matching.title, artist: matching.artist) { return }
         appendLog("stream · auto offer cancelled (Mac resumed)")
         stopStream(sendCancel: true)
     }

@@ -51,7 +51,7 @@ extension AppModel {
         guard isAutoVideoHandoverEnabled else { return }
         if gated?.playing == true {
             pendingAutoOfferCheck = false
-            cancelAutoStreamOffer()
+            cancelAutoStreamOffer(matching: gated)
         } else if gated?.playing == false {
             if pendingAutoOfferCheck {
                 pendingAutoOfferCheck = false

@@ -875,7 +875,10 @@ final class AppModel {
         }
 
         mediaWatcher.onPause = { [weak self] in self?.offerPausedMedia() }
-        mediaWatcher.onResume = { [weak self] in self?.cancelAutoStreamOffer() }
+        mediaWatcher.onResume = { [weak self] in
+            guard let self else { return }
+            self.cancelAutoStreamOffer(matching: self.lastMediaInfo)
+        }
         if isAutoVideoHandoverEnabled {
             mediaWatcher.start()
             pendingAutoOfferCheck = true

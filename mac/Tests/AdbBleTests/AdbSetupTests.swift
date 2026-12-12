@@ -477,6 +477,63 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertNil(model.activeStreamName)
     }
 
+    @MainActor
+    func testAutoOfferCancelIsTitleGated() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false)
+        model.isGattConnected = true
+        XCTAssertTrue(model.startWebLink(
+            url: URL(string: "https://www.youtube.com/watch?v=abc")!,
+            title: "The Gulf Wars [No AI]", posSec: 30, auto: true))
+        // Other-source resume must not kill this offer.
+        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+            title: "Some Other Video", artist: "Other", playing: true, posSec: 0, durSec: 0))
+        XCTAssertNotNil(model.activeStreamName)
+        // The offered media itself resuming withdraws it.
+        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+            title: "The Gulf Wars [No AI] - YouTube", artist: "Historically", playing: true, posSec: 0, durSec: 0))
+        XCTAssertNil(model.activeStreamName)
+        // MR split title/artist (Cinejoy shape): episode title alone misses
+        // the tab name, artist rescues the cancel.
+        XCTAssertTrue(model.startWebLink(
+            url: URL(string: "https://cinejoy.pk/watch/tv/1/1/1")!,
+            title: "Supernatural S1:E2 - Cinejoy", posSec: 80, auto: true))
+        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+            title: "S1 E2 – Wendigo", artist: "Supernatural", playing: true, posSec: 81, durSec: 2595))
+        XCTAssertNil(model.activeStreamName)
+    }
+
+    @MainActor
+    func testWebOfferCooldownWindow() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false)
+        model.isGattConnected = true
+        let url = URL(string: "https://www.youtube.com/watch?v=abc")!
+        XCTAssertTrue(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+        model.stopStream(sendCancel: false)
+        // Immediate re-offer of same URL within cooldown is suppressed...
+        XCTAssertFalse(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+        // ...but after the window it offers again.
+        model.lastWebOfferAt = Date().addingTimeInterval(-16)
+        XCTAssertTrue(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+    }
+
+    func testMatchesPreferredCinejoyArtistRescue() {
+        // MR splits episode into title, series into artist; tab carries series.
+        XCTAssertTrue(LocalMediaWatcher.matchesPreferred(
+            tabTitle: "The Wonderfully Weird World of Gumball S1:E1 - Cinejoy",
+            title: "S1 E1 – The Burger", artist: "The Wonderfully Weird World of Gumball"))
+        XCTAssertTrue(LocalMediaWatcher.matchesPreferred(
+            tabTitle: "The Gulf Wars [No AI]",
+            title: "The Gulf Wars [No AI] - YouTube", artist: "Historically"))
+        XCTAssertFalse(LocalMediaWatcher.matchesPreferred(
+            tabTitle: "Local News - Example", title: "S1 E1 – The Burger", artist: "The Wonderfully Weird World of Gumball"))
+        XCTAssertFalse(LocalMediaWatcher.matchesPreferred(
+            tabTitle: "Anything", title: nil, artist: nil))
+    }
+
     func testStreamTitlesMatchAcrossSuffixes() {
         XCTAssertTrue(LocalMediaWatcher.titlesMatch(
             "Why the Internet is Dying. - YouTube",

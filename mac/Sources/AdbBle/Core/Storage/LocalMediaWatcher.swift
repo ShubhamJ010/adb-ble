@@ -95,9 +95,20 @@ final class LocalMediaWatcher {
         ("dev.serafim.fast", #"tell application "Yab" to return {URL of active tab of front window, title of active tab of front window}"#),
     ]
 
-    /// Active tab of a running browser. `preferredTitle` (Now Playing title,
-    /// when known) wins over tab order. Completion fires on main queue.
-    func currentBrowserMedia(videoOnly: Bool, preferredTitle: String? = nil,
+    /// Tab matches the paused Now Playing item. Title normally suffices;
+    /// artist rescues sites whose MR title is an episode/track name while
+    /// the tab (and MR artist) carry the series/show name.
+    /// shortcut: artist-only match can false-offer a same-artist tab when
+    /// music pauses; upgrade: read MR media type and require video.
+    static func matchesPreferred(tabTitle: String, title: String?, artist: String?) -> Bool {
+        if let title, !title.isEmpty, titlesMatch(tabTitle, title) { return true }
+        if let artist, !artist.isEmpty, titlesMatch(tabTitle, artist) { return true }
+        return false
+    }
+
+    /// Active tab of a running browser. `preferredTitle`/`preferredArtist`
+    /// (Now Playing, when known) win over tab order. Completion fires on main queue.
+    func currentBrowserMedia(videoOnly: Bool, preferredTitle: String? = nil, preferredArtist: String? = nil,
                              completion: @escaping ((url: URL, title: String)?) -> Void) {
         queue.async {
             let running = NSWorkspace.shared.runningApplications
@@ -117,11 +128,11 @@ final class LocalMediaWatcher {
                 candidates.append((url, title))
             }
             var result: (url: URL, title: String)?
-            if let preferredTitle, !preferredTitle.isEmpty {
-                result = candidates.first { candidate in
-                    (!videoOnly || Self.isVideoURL(candidate.url))
-                        && (candidate.title.localizedCaseInsensitiveContains(preferredTitle)
-                            || preferredTitle.localizedCaseInsensitiveContains(candidate.title) && !candidate.title.isEmpty)
+            // MR title/artist match beats the host allowlist: paused media
+            // naming this tab is stronger evidence than the site's domain.
+            if preferredTitle != nil || preferredArtist != nil {
+                result = candidates.first {
+                    Self.matchesPreferred(tabTitle: $0.title, title: preferredTitle, artist: preferredArtist)
                 }
             }
             if result == nil, videoOnly {
