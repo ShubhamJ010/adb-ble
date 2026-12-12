@@ -529,6 +529,13 @@ final class AppModel {
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
     var isPhoneScreenOn = false
+    /// True once a screen state arrived this link; `isPhoneScreenOn` alone
+    /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
+    var phoneScreenStateKnown = false
+    /// Frontmost / previous distinct package from CB07 telemetry (nil
+    /// without phone Usage Access). Exposed via CLI `status`.
+    var phoneForegroundApp: String?
+    var phonePreviousApp: String?
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0

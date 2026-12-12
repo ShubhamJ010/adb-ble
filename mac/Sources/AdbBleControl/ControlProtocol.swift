@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.61"
+    public static let schemaVersion = "0.0.62"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -352,16 +352,16 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "status",
             cli: "adbble status",
-            summary: "Return BLE, ADB, storage mount, and pending share state",
+            summary: "Return BLE, ADB, storage mount, pending share, and phone screen/foreground-app state",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, transfer?, lastError?}"
+            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?} — screenOn/foregroundApp/previousApp omitted while unknown (no telemetry yet / no phone Usage Access); foregroundApp = frontmost (last-resumed) package, previousApp = distinct package before it; not visible while screenOn=false"
         ),
         ControlCommandDescriptor(
             method: "doctor",
             cli: "adbble doctor",
             summary: "Setup check: CLI verifies socket file locally, then calls this method for app/BLE/ADB state (same payload as status)",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, transfer?, lastError?}",
+            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?}",
             since: "0.0.58"
         ),
         ControlCommandDescriptor(

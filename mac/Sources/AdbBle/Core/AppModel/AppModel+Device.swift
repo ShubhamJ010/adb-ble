@@ -455,6 +455,10 @@ extension AppModel {
         if let screenOn = telemetry.isScreenOn {
             updatePhoneScreenState(screenOn)
         }
+        // Whole-map payload: absence means the phone reports unknown
+        // (no Usage Access), so clear rather than keep a stale app.
+        phoneForegroundApp = telemetry.foregroundApp
+        phonePreviousApp = telemetry.previousApp
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false
             appendLog("phone notifications cleared")
@@ -490,6 +494,9 @@ extension AppModel {
         isCharging = false
         ringerMode = nil
         notificationCount = 0
+        phoneScreenStateKnown = false
+        phoneForegroundApp = nil
+        phonePreviousApp = nil
     }
 
     /// Single point of dispatch for clipboard and rich link notifications.

@@ -38,6 +38,8 @@ Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
 | `nc` | int | Active notification count |
 | `name` | string | Phone name |
 | `scr` | bool | Screen interactive. Drives the screen gate |
+| `fg` | string | Frontmost (most recently resumed) package; needs Usage Access. Last-resumed while screen off |
+| `prev` | string | Distinct package resumed before `fg` |
 | `vc`, `ver`, `bld` | int, string, string | Version code, version name, APK build tag |
 | `perm` | map | `bt`, `notif`, `media`, `shizuku`, `overlay`, `listener`, `usage`, `battery` |
 

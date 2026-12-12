@@ -116,6 +116,8 @@ final class AdbSetupTests: XCTestCase {
             "nc": 2,
             "name": "OnePlus 8T",
             "scr": true,
+            "fg": "com.example.chat",
+            "prev": "com.example.mail",
             "vc": 50,
             "ver": "0.0.50",
             "bld": "32c6586a",
@@ -127,6 +129,9 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertEqual(telemetry?.appBuild, "32c6586a")
         XCTAssertEqual(telemetry?.permissions, ["bt": true, "shizuku": false])
         XCTAssertEqual(telemetry?.ringerMode, .vibrate)
+        XCTAssertEqual(telemetry?.foregroundApp, "com.example.chat")
+        XCTAssertEqual(telemetry?.previousApp, "com.example.mail")
+        XCTAssertEqual(telemetry?.isScreenOn, true)
 
         XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 49, phoneBuild: "abcd1234", bundledVersionCode: 50, bundledBuild: "abcd1234"))
         XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: nil, bundledVersionCode: 50, bundledBuild: "32c6586a"))

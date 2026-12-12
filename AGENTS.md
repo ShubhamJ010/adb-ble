@@ -6,7 +6,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Clip
 - No backward compat. Ship both sides together. No shims/legacy paths.
 - Reuse existing logic. No new characteristic/UUID/service/timer where one exists.
 - Android cheap: no polling/wake-locks/extra threads/work in BLE callback. Mac owns retry+liveness; phone answers.
-- Version trio must match: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift` (+`schemaVersion` in `ControlProtocol.swift`). Now `0.0.61` build `61`. Enforced: `scripts/check-version.sh`.
+- Version trio must match: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift` (+`schemaVersion` in `ControlProtocol.swift`). Now `0.0.62` build `62`. Enforced: `scripts/check-version.sh`.
 
 ## Commands
 | Task | Command |

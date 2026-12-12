@@ -755,6 +755,18 @@ extension AppModel {
         if let battery = batteryPct {
             result["batteryPercent"] = .int(battery)
         }
+        // Phone screen/foreground state (CB07 telemetry): omitted while
+        // unknown, like batteryPercent. foregroundApp is the last-resumed
+        // package — not visible while screenOn is false.
+        if phoneScreenStateKnown {
+            result["screenOn"] = .bool(isPhoneScreenOn)
+        }
+        if let phoneForegroundApp {
+            result["foregroundApp"] = .string(phoneForegroundApp)
+        }
+        if let phonePreviousApp {
+            result["previousApp"] = .string(phonePreviousApp)
+        }
         if let endpoint {
             result["ip"] = .string(endpoint.ip)
             result["port"] = .int(endpoint.port)
