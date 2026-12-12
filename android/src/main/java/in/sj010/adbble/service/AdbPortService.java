@@ -115,6 +115,8 @@ public class AdbPortService extends Service {
     private static final byte FS_OP_STOP = 0x09;
     /** CB04 opcode: Mac asks whether a share batch is waiting (ADR-008). */
     private static final byte SHARE_OP_MANIFEST = 0x0A;
+    /** CB04 opcode: Mac asks to install an APK the transfer layer just PUT. */
+    private static final byte INSTALL_OP_APK = 0x0B;
     /** Cancel action on the ongoing card, only while a share is waiting. */
     public static final String ACTION_CANCEL_SHARE = "in.sj010.adbble.CANCEL_SHARE";
     /** Cancel action while the Mac is pushing: aborts the PUT body here. */
@@ -160,6 +162,7 @@ public class AdbPortService extends Service {
     private BleAdbServer bleServer;
 
     private BroadcastReceiver bluetoothReceiver;
+    private BroadcastReceiver packageInstallReceiver;
     private final Runnable reinitBleRunnable = new Runnable() {
         @Override
         public void run() {
@@ -402,6 +405,7 @@ public class AdbPortService extends Service {
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
+        registerPackageInstallReceiver();
         registerWifiMonitor();
 
         // Start BLE Clipboard GATT Server and Monitor
@@ -936,6 +940,10 @@ public class AdbPortService extends Service {
             handler.post(this::notifyShareManifest);
             return;
         }
+        if (opcode == INSTALL_OP_APK) {
+            installApkFromTransfer(payload);
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
@@ -989,6 +997,88 @@ public class AdbPortService extends Service {
             // The Mac sent this over GATT, so it is already connected. No burst needed.
             publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
         });
+    }
+
+    /**
+     * CB04 0x0B: install an APK the transfer layer just PUT under /Download,
+     * with Shizuku `pm install` — no adb transport involved, so this also
+     * works while the phone dozes (the FsServer wake already proved the
+     * radio path). Runs on ioExecutor, never the BLE thread; the temp copy
+     * is deleted either way and the Mac gets one reply frame.
+     */
+    private void installApkFromTransfer(byte[] payload) {
+        ioExecutor.execute(() -> {
+            boolean ok = false;
+            String error = null;
+            java.io.File apkFile = null;
+            try {
+                String rel = new String(payload, 1, payload.length - 1,
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (!rel.startsWith("Download/") || !rel.endsWith(".apk")
+                        || rel.contains("..") || !rel.matches("[A-Za-z0-9._/-]+")) {
+                    throw new IllegalArgumentException("bad install path");
+                }
+                apkFile = new java.io.File(Environment.getExternalStorageDirectory(), rel);
+                String root = Environment.getExternalStorageDirectory().getCanonicalPath();
+                if (!apkFile.getCanonicalPath().startsWith(root + java.io.File.separator)
+                        || !apkFile.isFile()) {
+                    throw new IllegalArgumentException("install file not found");
+                }
+                if (!Shizuku.pingBinder()) {
+                    error = "Shizuku not running";
+                } else {
+                    IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+                    if (service == null) {
+                        error = "Shizuku not running";
+                    } else {
+                        // system_server cannot read /sdcard (FUSE) files, so
+                        // stage the APK under /data/local/tmp where pm can.
+                        // Output goes to a file, not the process pipes:
+                        // Shizuku pipe reads proved lossy (SIGPIPE deaths).
+                        String tmp = "/data/local/tmp/adbble-install.apk";
+                        String outFile = "/data/local/tmp/adbble-pm.out";
+                        String cmd = "cp '" + apkFile.getAbsolutePath() + "' " + tmp
+                                + " && pm install -r -g " + tmp
+                                + " > " + outFile + " 2>&1"
+                                + "; ec=$?; rm -f " + tmp + "; exit $ec";
+                        IRemoteProcess p = service.newProcess(
+                                new String[]{"sh", "-c", cmd}, null, null);
+                        int code = p.waitFor();
+                        String combined = readProcessFile(outFile).trim();
+                        ok = combined.contains("Success");
+                        if (!ok) {
+                            String last = "";
+                            for (String line : combined.split("\n")) {
+                                String trimmed = line.trim();
+                                if (!trimmed.isEmpty()) last = trimmed;
+                            }
+                            error = last.isEmpty() ? "pm install failed (" + code + ")" : last;
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "transfer install failed", t);
+                error = t.getMessage() != null ? t.getMessage() : "install failed";
+            } finally {
+                if (apkFile != null) apkFile.delete();
+            }
+            Log.i(TAG, "transfer install · ok=" + ok + (error != null ? " · " + error : ""));
+            if (bleClipboardServer != null) bleClipboardServer.notifyInstallResult(ok, error);
+        });
+    }
+
+    private static String readProcessFile(String path) {
+        try {
+            byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            try {
+                java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(path));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /**
@@ -2159,6 +2249,58 @@ public class AdbPortService extends Service {
         }
     }
 
+    /**
+     * Confirms an install the Mac just pushed: the on-demand ADB session is
+     * invisible on the phone, so PACKAGE_ADDED/REPLACED posts the banner.
+     * Only shell-installed (adb) packages notify — Play and manual
+     * installer-UI installs already confirm themselves. No polling: the
+     * system sends this broadcast exactly once per completed install.
+     */
+    private void registerPackageInstallReceiver() {
+        packageInstallReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getData() == null) return;
+                String pkg = intent.getData().getSchemeSpecificPart();
+                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) return;
+                String installer = null;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        installer = getPackageManager().getInstallSourceInfo(pkg)
+                                .getInstallingPackageName();
+                    } else {
+                        installer = getPackageManager().getInstallerPackageName(pkg);
+                    }
+                } catch (Throwable ignored) {
+                }
+                // Shizuku/adb pm installs record a null or shell installer;
+                // Play and installer-UI installs name their package.
+                if (installer != null && !"com.android.shell".equals(installer)) return;
+                boolean replacing = Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction())
+                        || intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                String label = pkg;
+                try {
+                    label = String.valueOf(getPackageManager().getApplicationLabel(
+                            getPackageManager().getApplicationInfo(pkg, 0)));
+                } catch (Throwable ignored) {
+                }
+                Log.i(TAG, "install completed · " + pkg);
+                if (handoverNotifications != null) {
+                    handoverNotifications.postInstalled(label, replacing, pkg, macDeviceName);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_PACKAGE_ADDED);
+        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addDataScheme("package");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(packageInstallReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(packageInstallReceiver, filter);
+        }
+    }
+
     private void handleBluetoothStateChange(int state) {
         switch (state) {
             case BluetoothAdapter.STATE_TURNING_OFF:
@@ -2253,6 +2395,12 @@ public class AdbPortService extends Service {
                 unregisterReceiver(bluetoothReceiver);
             } catch (Exception ignored) {}
             bluetoothReceiver = null;
+        }
+        if (packageInstallReceiver != null) {
+            try {
+                unregisterReceiver(packageInstallReceiver);
+            } catch (Exception ignored) {}
+            packageInstallReceiver = null;
         }
         handler.removeCallbacks(reinitBleRunnable);
         try {

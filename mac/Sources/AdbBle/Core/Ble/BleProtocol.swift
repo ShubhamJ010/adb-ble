@@ -46,6 +46,11 @@ enum BleProtocol {
     /// Mac asks whether a Share Sheet batch waits (ADR-008). The Android answers
     /// on CB04 with `[0x0A][count]` and pushes the same frame when it changes.
     static let shareOpManifest: UInt8 = 0x0A
+    /// Mac asks the Android to install an APK already on the phone (the
+    /// transfer layer just PUT it under `/Download`): payload is the opcode
+    /// followed by the `/sdcard`-relative UTF-8 path. The Android replies on
+    /// CB04 with `[0x0B][0x00]` or `[0x0B][0x01][UTF-8 error]`.
+    static let installOpApk: UInt8 = 0x0B
 
     // MARK: - CB06 Command Opcodes
 

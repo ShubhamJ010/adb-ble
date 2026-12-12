@@ -13,6 +13,8 @@ struct TransferState: Equatable, Identifiable {
     enum Phase: Equatable {
         /// Bytes are moving; `fraction` drives the progress bar.
         case progress
+        /// An on-demand ADB install is running; no byte progress to show.
+        case installing
         /// Offline batch waits for the user to accept or reject it.
         case awaitingAcceptance
         case succeeded
@@ -38,7 +40,7 @@ struct TransferState: Equatable, Identifiable {
     }
 
     var isActive: Bool {
-        phase == .progress
+        phase == .progress || phase == .installing
     }
 
     var isIncoming: Bool {
@@ -51,6 +53,8 @@ struct TransferState: Equatable, Identifiable {
             let verb = direction == .incoming ? "Receiving" : "Sending"
             guard totalBytes > 0 else { return "\(verb)…" }
             return "\(verb) · \(Int((fraction * 100).rounded()))%"
+        case .installing:
+            return "Installing…"
         case .awaitingAcceptance:
             let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
             return itemCount > 1 ? "\(itemCount) items · \(size)" : size

@@ -57,8 +57,9 @@ Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
 | `0x08` | Mac to phone | `[0x08]` | Open or wake the phone file server; phone notifies `[0x08][port 2B BE][ip 4B][token UTF-8]` |
 | `0x09` | Mac to phone | `[0x09]` | Close the phone file server |
 | `0x0A` | Mac to phone | `[0x0A]` | Ask how many shared files wait; phone notifies `[0x0A][count 1B]` |
+| `0x0B` | Mac to phone | `[0x0B][UTF-8 path]` | Install the APK at this `/sdcard`-relative path (phone `pm install -r -g` via Shizuku, temp file deleted); phone notifies `[0x0B][0x00]` or `[0x0B][0x01][error UTF-8]` |
 
-CB04 also carries two fixed notify shapes: `[0x08][port 2B BE][ip 4B][token UTF-8]` for the file server, and `[0x0A][count 1B]` for the share slot. The phone pushes `0x0A` on GATT connect and whenever the slot changes, so a reconnecting Mac never polls.
+CB04 also carries fixed notify shapes: `[0x08][port 2B BE][ip 4B][token UTF-8]` for the file server, `[0x0A][count 1B]` for the share slot, and `[0x0B][status][error?]` for transfer-layer installs. The phone pushes `0x0A` on GATT connect and whenever the slot changes, so a reconnecting Mac never polls.
 
 CB04 status notify payload:
 

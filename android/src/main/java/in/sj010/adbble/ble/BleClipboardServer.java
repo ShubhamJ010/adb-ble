@@ -749,6 +749,25 @@ public class BleClipboardServer {
         Log.i(TAG, "Notified share manifest (count=" + count + ")");
     }
 
+    /**
+     * Transfer-layer install result: `[0x0B][0x00]` or `[0x0B][0x01][error]`.
+     * Trimmed to one short line so the frame stays inside one ATT notify.
+     */
+    public synchronized void notifyInstallResult(boolean ok, String message) {
+        if (gattServer == null || charControl == null) return;
+        byte[] msg = new byte[0];
+        if (!ok && message != null && !message.isEmpty()) {
+            String cut = message.length() > 200 ? message.substring(0, 200) : message;
+            msg = cut.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        byte[] payload = new byte[2 + msg.length];
+        payload[0] = 0x0B;
+        payload[1] = (byte) (ok ? 0x00 : 0x01);
+        System.arraycopy(msg, 0, payload, 2, msg.length);
+        notifySubscribers(subscribedControlDevices, charControl, payload);
+        Log.i(TAG, "Notified install result (ok=" + ok + ")");
+    }
+
     public synchronized boolean isAlive() {
         return gattServer != null;
     }

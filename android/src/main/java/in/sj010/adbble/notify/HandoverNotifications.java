@@ -36,6 +36,7 @@ public final class HandoverNotifications {
     private static final int RECEIVED_ID = 2003;
     private static final int STREAM_ID = 2004;
     private static final int MAC_SHARE_ID = 2006;
+    private static final int INSTALLED_ID = 2007;
 
     private static final String TAG = "HandoverNotifications";
 
@@ -380,6 +381,32 @@ public final class HandoverNotifications {
                     copyPendingIntent(pass, "Password copied", 202)).build());
         }
         postBuilt(builder.build(), MAC_SHARE_ID, "mac-share");
+    }
+
+    /**
+     * One banner when an ADB-originated install finishes on the phone (the
+     * Mac installs silently from the desk; Android itself confirms). Tapping
+     * opens the newly installed app when it has a launcher entry.
+     */
+    public void postInstalled(String label, boolean replacing, String pkg, String macName) {
+        if (manager == null || label == null || label.isEmpty()) return;
+        String text = replacing ? "Updated" : "Installed";
+        Notification.Builder builder = baseBuilder();
+        builder.setContentTitle(label).setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text));
+        if (macName != null) builder.setSubText(macName);
+        try {
+            Intent launch = context.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                builder.setContentIntent(PendingIntent.getActivity(
+                        context, 7, launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+        } catch (Throwable ignored) {
+            // No launcher entry: the banner still confirms the install.
+        }
+        postBuilt(builder.build(), INSTALLED_ID, "installed");
     }
 
     private PendingIntent copyPendingIntent(String value, String label, int requestCode) {

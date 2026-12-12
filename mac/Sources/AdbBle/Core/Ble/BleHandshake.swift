@@ -160,6 +160,7 @@ final class BleHandshake: NSObject {
     private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
     private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
     private var pendingFsQueue: [PendingOp<(ip: String, port: Int, token: String)>] = []
+    private var pendingInstallQueue: [PendingOp<Bool>] = []
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -298,6 +299,13 @@ final class BleHandshake: NSObject {
         let fsOps = pendingFsQueue
         pendingFsQueue.removeAll()
         fsOps.forEach {
+            $0.workItem.cancel()
+            $0.completion(.failure(error))
+        }
+
+        let installOps = pendingInstallQueue
+        pendingInstallQueue.removeAll()
+        installOps.forEach {
             $0.workItem.cancel()
             $0.completion(.failure(error))
         }
@@ -872,6 +880,44 @@ final class BleHandshake: NSObject {
                 self.pendingFsQueue.append(PendingOp(id: opId, completion: completion, workItem: workItem))
                 p.writeValue(Data([BleProtocol.fsOpStart]), for: char, type: .withResponse)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: workItem)
+            }
+        }
+    }
+
+    /// Asks the Android to install an APK it already holds at a
+    /// `/sdcard`-relative path (transfer-layer install, CB04 0x0B). The
+    /// Android installs via Shizuku `pm install` and replies on CB04.
+    func installApkAtPath(_ path: String) async throws -> Bool {
+        try await withCheckedThrowingContinuation { continuation in
+            writeInstallApk(path: path) { continuation.resume(with: $0) }
+        }
+    }
+
+    private func writeInstallApk(
+        path: String,
+        completion: @escaping (Result<Bool, Error>) -> Void
+    ) {
+        ensureGattConnected { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success:
+                guard let char = self.charControl, let p = self.activePeripheral else {
+                    completion(.failure(BleError.characteristicNotFound))
+                    return
+                }
+                let opId = UUID()
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    if let index = self.pendingInstallQueue.firstIndex(where: { $0.id == opId }) {
+                        let op = self.pendingInstallQueue.remove(at: index)
+                        op.completion(.failure(BleError.timeout("installing on Android")))
+                    }
+                }
+                self.pendingInstallQueue.append(PendingOp(id: opId, completion: completion, workItem: workItem))
+                p.writeValue(Data([BleProtocol.installOpApk]) + Data(path.utf8), for: char, type: .withResponse)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 180, execute: workItem)
             }
         }
     }
@@ -1454,6 +1500,20 @@ extension BleHandshake: CBPeripheralDelegate {
                 return
             }
 
+            // Install result reply reuses CB04: [0x0B][0x00] or [0x0B][0x01][error UTF-8].
+            if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.installOpApk {
+                let message = data.count > 2 ? String(decoding: data[2...], as: UTF8.self) : ""
+                let result: Result<Bool, Error> = data[1] == 0
+                    ? .success(true)
+                    : .failure(BleError.adbFailed(message.isEmpty ? "Android install failed" : message))
+                if !pendingInstallQueue.isEmpty {
+                    let op = pendingInstallQueue.removeFirst()
+                    op.workItem.cancel()
+                    op.completion(result)
+                }
+                return
+            }
+
             // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
             if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
                 let port = Int(data[1]) << 8 | Int(data[2])
@@ -1650,6 +1710,12 @@ extension BleHandshake: CBPeripheralDelegate {
                 let fsOps = pendingFsQueue
                 pendingFsQueue.removeAll()
                 fsOps.forEach {
+                    $0.workItem.cancel()
+                    $0.completion(.failure(error))
+                }
+                let installOps = pendingInstallQueue
+                pendingInstallQueue.removeAll()
+                installOps.forEach {
                     $0.workItem.cancel()
                     $0.completion(.failure(error))
                 }

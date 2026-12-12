@@ -394,11 +394,13 @@ extension AppModel {
         into parent: String,
         fs: PhoneFs,
         base: Int64,
-        run: UUID
+        run: UUID,
+        share: Bool = true,
+        remoteName: String? = nil
     ) async throws -> Int64 {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
         let values = try url.resourceValues(forKeys: keys)
-        let destination = "\(parent)/\(Self.safeShareName(url))"
+        let destination = "\(parent)/\(remoteName ?? Self.safeShareName(url))"
         if values.isDirectory == true, values.isSymbolicLink != true {
             try await fs.ensureCollection(destination)
             let children = try FileManager.default.contentsOfDirectory(
@@ -408,7 +410,7 @@ extension AppModel {
             )
             var total: Int64 = 0
             for child in children {
-                total += try await upload(child, into: destination, fs: fs, base: base + total, run: run)
+                total += try await upload(child, into: destination, fs: fs, base: base + total, run: run, share: share)
             }
             return total
         }
@@ -416,13 +418,13 @@ extension AppModel {
         // reports them in stat, so a retry sends only the tail.
         var resumeFrom: Int64 = 0
         let knownSize = Int64(values.fileSize ?? 0)
-        if knownSize > 0,
+        if share, knownSize > 0,
            let stat = try? await fs.stat(destination),
            stat.partSize > 0, stat.partSize < knownSize {
             resumeFrom = stat.partSize
             appendLog("resuming \(url.lastPathComponent) at \(resumeFrom) bytes")
         }
-        try await fs.write(destination, fromFile: url, share: true, resumeFrom: resumeFrom) { [weak self] sent in
+        try await fs.write(destination, fromFile: url, share: share, resumeFrom: resumeFrom) { [weak self] sent in
             self?.publishTransferProgress(base + sent, run: run)
         }
         return knownSize
@@ -460,25 +462,110 @@ extension AppModel {
 
     // MARK: - Install
 
-    /// The pill's Install action: one on-demand ADB session, then the phone's
-    /// app is replaced in place. Reuses the update path, not a second session.
+    /// The pill's Install action: the same transfer-layer install as a Finder
+    /// double-click (re-uploads to /Download, then CB04 0x0B installs it).
     @MainActor
     func installSharedAPK() {
         guard let url = transfer?.installURL else { return }
         transfer?.installURL = nil
+        installAPK(url)
+    }
+
+    /// Installs an APK file (Finder double-click, or the share pill above)
+    /// over the transfer layer: pill shows Sending % for the PUT, then
+    /// Installing… for the phone-side `pm install`, then the usual
+    /// succeeded/failed capsule. The phone app is replaced in place.
+    @MainActor
+    func installAPK(_ url: URL) {
+        guard transfer?.isActive != true else {
+            appendLog("install blocked · transfer in progress")
+            return
+        }
         let name = url.lastPathComponent
+        // A Play base APK whose config splits are not in this file can never
+        // install (INSTALL_FAILED_MISSING_SPLIT): fail in the pill at once
+        // instead of after a full on-demand ADB round-trip.
+        if let metadata = try? ApkMetadata.read(url: url),
+           let required = metadata.requiredSplitTypes, !required.isEmpty,
+           required.contains("__abi"), metadata.architectures.isEmpty {
+            transfer = TransferState(
+                direction: .outgoing,
+                displayName: name,
+                isFolder: false,
+                itemCount: 1,
+                totalBytes: 0,
+                completedBytes: 0,
+                phase: .failed("Split APK · base file only, splits missing"),
+                installURL: url
+            )
+            appendLog("install blocked · \(name) requires splits (\(required)) but ships no native libs; install the full bundle")
+            return
+        }
+        // Transfer-layer install: PUT the APK to /Download over the share
+        // engine (pill shows Sending %), then CB04 0x0B makes the Android
+        // `pm install` it via Shizuku (pill shows Installing…). No adb
+        // transport at any point, so a dozing phone still installs.
+        transfer = TransferState(
+            direction: .outgoing,
+            displayName: name,
+            isFolder: false,
+            itemCount: 1,
+            totalBytes: 0,
+            completedBytes: 0,
+            phase: .progress,
+            // Kept only so a failed pill's Retry can re-run this install;
+            // cleared on success, before the chip renders.
+            installURL: url
+        )
         appendLog("installing \(name) on the Android…")
-        Task { @MainActor [weak self] in
+        transferProgressGate.reset()
+        shareStartedAt = Date()
+        let run = UUID()
+        shareRun = run
+        shareTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                try await self.runOnDemandAdb(label: "APK install") { serial in
-                    _ = try await self.adb.installApp(atPath: url.path, serial: serial)
+            defer {
+                if self.shareRun == run {
+                    self.shareRun = nil
+                    self.shareTask = nil
                 }
+            }
+            do {
+                let total = await Self.totalByteCount([url])
+                guard self.shareRun == run else { return }
+                self.transfer?.totalBytes = total
+                let fs = try await self.shareClient()
+                guard self.shareRun == run else { return }
+                for level in Self.pathLevels("/Download") {
+                    try await fs.ensureCollection(level)
+                    guard self.shareRun == run else { return }
+                }
+                let tempName = "adbble-install-\(UUID().uuidString.prefix(8)).apk"
+                _ = try await self.upload(
+                    url,
+                    into: "/Download",
+                    fs: fs,
+                    base: 0,
+                    run: run,
+                    share: false,
+                    remoteName: tempName
+                )
+                guard self.shareRun == run else { return }
+                self.transfer?.phase = .installing
+                _ = try await self.ble.installApkAtPath("Download/\(tempName)")
+                guard self.shareRun == run else { return }
                 self.appendLog("installed \(name) on the Android")
+                self.transfer?.installURL = nil
                 self.completeTransfer(.succeeded, reveal: url)
             } catch {
-                self.failTransfer("Install failed · \(error.localizedDescription)")
-                self.appendLog("APK install failed · \(error.localizedDescription)")
+                guard self.shareRun == run else { return }
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    self.finishCancelledTransfer(.outgoing)
+                    self.appendLog("install cancelled")
+                } else {
+                    self.failTransfer("Install failed · \(error.localizedDescription)")
+                    self.appendLog("APK install failed · \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -528,7 +615,13 @@ extension AppModel {
         case .outgoing:
             let urls = pendingSendURLs
             guard !urls.isEmpty else {
-                transfer = nil
+                // A failed install keeps its URL on the pill: Retry re-installs.
+                if let url = current.installURL {
+                    transfer = nil
+                    installAPK(url)
+                } else {
+                    transfer = nil
+                }
                 return
             }
             let batch = pendingSendBatch
@@ -564,6 +657,10 @@ extension AppModel {
             rejectPendingShares()
         case .progress:
             cancelTransfer()
+        case .installing:
+            // The ADB session keeps running detached; its completion no-ops
+            // once the pill is gone.
+            transfer = nil
         case .succeeded:
             transfer = nil
         case .failed:

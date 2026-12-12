@@ -112,6 +112,41 @@ if [[ -f "$SHARE_SRC/ShareViewController.swift" ]]; then
   chmod +x "$SHARE_APPEX/Contents/MacOS/AdbBleShare"
 fi
 
+# APK Quick Look extensions: the preview card and the Finder thumbnail that
+# carries the APK's own icon. Built with swiftc for the same reason as the share
+# extension, and signed on their own with sandbox entitlements.
+APK_QL_SRC="$ROOT/mac/APKQuickLook"
+APK_CORE="$ROOT/mac/Sources/AdbBle/Core/APK"
+build_apk_appex() {
+  local name="$1" plist="$2" main="$3"; shift 3
+  local appex="$APP/Contents/PlugIns/$name.appex"
+  rm -rf "$appex"
+  mkdir -p "$appex/Contents/MacOS"
+  cp "$APK_QL_SRC/$plist" "$appex/Contents/Info.plist"
+  xcrun swiftc -O -parse-as-library -application-extension \
+    -target "$(uname -m)-apple-macos14.0" \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework AppKit "$@" \
+    -o "$appex/Contents/MacOS/$name" \
+    "$APK_QL_SRC/$main" \
+    "$APK_CORE/ApkMetadata.swift" \
+    "$APK_CORE/ApkVectorIcon.swift" \
+    "$APK_CORE/FrameworkColors.swift" \
+    "$APK_CORE/ApkIconRenderer.swift"
+  chmod +x "$appex/Contents/MacOS/$name"
+}
+if [[ -f "$APK_QL_SRC/APKPreview.swift" || -f "$APK_QL_SRC/APKThumbnail.swift" ]]; then
+  echo "🔎 [2/3] apk quick look extensions"
+  if [[ -f "$APK_QL_SRC/APKPreview.swift" ]]; then
+    build_apk_appex AdbBleAPKPreview Preview-Info.plist APKPreview.swift \
+      -framework SwiftUI -framework QuickLookUI
+  fi
+  if [[ -f "$APK_QL_SRC/APKThumbnail.swift" ]]; then
+    build_apk_appex AdbBleAPKThumbnail Thumbnail-Info.plist APKThumbnail.swift \
+      -framework QuickLookThumbnailing
+  fi
+fi
+
 # The release APK ships inside the bundle, so the app signature covers it.
 # Refuse any APK whose signer is not the pinned release key.
 APK_SRC="$ROOT/build/android/adb-ble.apk"
@@ -176,6 +211,13 @@ fi
 echo "   apk bundled: release signer ${PINNED:0:12}…, version $APK_VERSION_NAME ($APK_VERSION) [${APK_BUILD_TAG:-none}], Mac $MAC_VERSION ($MAC_BUILD)"
 chmod +x "$APP/Contents/MacOS/AdbBle" "$APP/Contents/Helpers/adbble"
 
+# Extensions follow the app version, so a release cannot ship stale plists.
+for plist in "$APP"/Contents/PlugIns/*.appex/Contents/Info.plist; do
+  [[ -f "$plist" ]] || continue
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $MAC_VERSION" "$plist" >/dev/null
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $MAC_BUILD" "$plist" >/dev/null
+done
+
 resolve_sign_identity() {
   if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     echo "$SIGN_IDENTITY"
@@ -203,6 +245,13 @@ if [[ -d "$APP/Contents/PlugIns/AdbBleShare.appex" ]]; then
     --entitlements "$SHARE_SRC/AdbBleShare.entitlements" \
     "$APP/Contents/PlugIns/AdbBleShare.appex"
 fi
+for name in AdbBleAPKPreview AdbBleAPKThumbnail; do
+  if [[ -d "$APP/Contents/PlugIns/$name.appex" ]]; then
+    codesign --force --sign "$IDENTITY" \
+      --entitlements "$APK_QL_SRC/AdbBleAPK.entitlements" \
+      "$APP/Contents/PlugIns/$name.appex"
+  fi
+done
 codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/adbble"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"

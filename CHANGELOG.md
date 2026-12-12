@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## 0.0.63 (12 Dec 2026)
 
+- **APK Quick Look and Finder Icons**: `.apk` files no longer read as plain zip archives. Spacebar now opens a card with the app's own icon, label, package id, version (name and code), required and target Android versions, CPU architectures, signing schemes, file size, modified date, and DEX/permission counts. Finder and Open panels show the APK's own Android icon through a Quick Look thumbnail extension. Adaptive icons stack their background and foreground the way a launcher does, vector icons render as art, and APKs with no usable icon get a stable letter tile. The APK is read directly (zip, binary `AndroidManifest.xml`, `resources.arsc`) so it works with no Android SDK, no `aapt` and no network. Double-clicking an APK (AdbBle is the default opener) installs it on the phone over the transfer layer — the APK is PUT to `/Download` by the share engine, then the phone installs it locally via Shizuku (`pm install`), so no wireless-ADB transport is needed and a sleeping phone still installs — with pill feedback: `Sending %`, then `Installing…`, then the succeeded chip or the failure row instead of silence. Android posts its own `Installed`/`Updated` notification when an ADB-pushed install completes on the phone (Play/manual installs stay silent); tapping it opens the new app.
+
 - **Stream Button Gate**: The Device tab stream button shows only while Mirror Mac Media has sent current Mac playback (same gate as the mirror send: toggle on, BLE live, non-call, non-echo) or a local stream is active as Stop. Hidden when nothing is playing, when Mirror is off, and on disconnect. No backward compatibility for the always-shown button.
 
 ## 0.0.61 (12 Dec 2026)

@@ -654,6 +654,7 @@ extension AppModel {
         var phaseError: String?
         switch transfer.phase {
         case .progress: phaseName = "progress"
+        case .installing: phaseName = "installing"
         case .awaitingAcceptance: phaseName = "awaitingAcceptance"
         case .succeeded: phaseName = "succeeded"
         case .failed(let message):
@@ -708,7 +709,7 @@ extension AppModel {
                         message: message.isEmpty ? "Transfer failed" : message,
                         exitCode: 1, retryable: false
                     )
-                case .progress, .awaitingAcceptance:
+                case .progress, .installing, .awaitingAcceptance:
                     break
                 }
             } else if Date().timeIntervalSince(waitStarted) > 15 {

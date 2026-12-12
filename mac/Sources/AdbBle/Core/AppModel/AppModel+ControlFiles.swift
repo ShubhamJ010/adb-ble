@@ -473,7 +473,7 @@ extension AppModel {
         }
         // Honest start: shareToPhone silently no-ops while a transfer is
         // active, so refuse here instead of returning a lying `started`.
-        if transfer?.phase == .progress || transfer?.phase == .awaitingAcceptance {
+        if transfer?.isActive == true || transfer?.phase == .awaitingAcceptance {
             return .failure(id: request.id, method: request.method, code: "transfer_busy",
                             message: "Another transfer is still in progress", exitCode: 1, retryable: true)
         }

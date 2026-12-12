@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
 @main
@@ -16,6 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var callPill: CallPillPanelController?
     /// Floating share transfer pill, allocated only while a transfer is visible.
     private var transferPill: TransferPillPanelController?
+    /// Finder custom icons for APKs (the Quick Look thumbnail only fills a
+    /// corner of the document card).
+    private let apkIcons = ApkIconWatcher()
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -269,6 +273,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
         _ = ClipboardNotifier.shared
+        apkIcons.start()
+        claimAPKDefaultHandler()
+    }
+
+    /// Once per install: make AdbBle the default opener for `.apk` files
+    /// (double-click installs on the phone) instead of an archive app.
+    /// One-time only, so a later user choice in Get Info is respected.
+    private func claimAPKDefaultHandler() {
+        let key = "didClaimAPKDefaultHandler"
+        guard !UserDefaults.standard.bool(forKey: key),
+              let bundleID = Bundle.main.bundleIdentifier else { return }
+        // Persist only on success, so a failed first-launch claim retries next launch.
+        let statuses = ["com.android.package-archive", "public.archive.apk"].map {
+            LSSetDefaultRoleHandlerForContentType($0 as CFString, .all, bundleID as CFString)
+        }
+        if statuses.contains(noErr) { UserDefaults.standard.set(true, forKey: key) }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -299,6 +319,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
+            // Finder double-click on an .apk: install it on the phone.
+            if url.isFileURL {
+                if url.pathExtension.lowercased() == "apk" {
+                    model.installAPK(url)
+                }
+                continue
+            }
             switch url.host {
             case "pull":
                 model.pullClipboard()
