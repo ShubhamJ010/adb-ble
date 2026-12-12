@@ -40,20 +40,34 @@ enum PhoneHttp {
         return (httpCooldownUntil[key] ?? .distantPast) > now
     }
 
-    /// 2xx and 404 (endpoint alive, asset absent) reset the breaker; transport
-    /// errors (nil status) and other statuses (401/5xx…) count as failures, so
-    /// a persistently failing endpoint trips the breaker instead of resetting it.
+    /// 2xx, 404 (endpoint alive, asset absent), and 401 (endpoint alive,
+    /// token rejected — tripping HTTP would only move the same failure to
+    /// the slower L2CAP transport, which carries the same token) reset the
+    /// breaker. Transport errors (nil status) and 5xx count as failures.
     static func recordHttpStatus(_ key: String, status: Int?, now: Date = Date()) {
-        let reachable = status.map { (200...299).contains($0) || $0 == 404 } ?? false
+        let reachable = status.map { (200...299).contains($0) || $0 == 404 || $0 == 401 } ?? false
         recordHttp(key, reachable: reachable, now: now)
     }
 
     static func recordHttp(_ key: String, reachable: Bool, now: Date = Date()) {
         lock.lock()
         defer { lock.unlock() }
+        let cooldown = httpCooldownUntil[key]
+        let coolingDown = (cooldown ?? .distantPast) > now
         if reachable {
+            // A success from a request started before the trip must not
+            // close a breaker the trip just opened; only a post-cooldown
+            // probe (or no trip at all) resets.
+            guard !coolingDown else { return }
             httpFailures[key] = 0
             httpCooldownUntil[key] = nil
+            return
+        }
+        if cooldown != nil, !coolingDown {
+            // Half-open probe failed: re-trip immediately instead of
+            // requiring a fresh pair of failures.
+            httpFailures[key] = 2
+            httpCooldownUntil[key] = now.addingTimeInterval(30)
             return
         }
         let failures = (httpFailures[key] ?? 0) + 1

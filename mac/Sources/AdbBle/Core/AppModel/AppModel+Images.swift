@@ -31,10 +31,10 @@ extension AppModel {
         phoneL2capPsm = psm
         let effectivePsm = psm
 
+        let httpKey = PhoneHttp.httpKey(ip: endpoint?.ip ?? "", port: port)
         if let endpoint = self.endpoint, endpoint.isDiscovered, port > 0,
-           !PhoneHttp.shouldSkipHttp(PhoneHttp.httpKey(ip: endpoint.ip, port: port)),
+           !PhoneHttp.shouldSkipHttp(httpKey),
            let url = URL(string: "http://\(endpoint.ip):\(port)/clip/image") {
-            let httpKey = PhoneHttp.httpKey(ip: endpoint.ip, port: port)
             appendLog("downloading image from phone (\(size / 1024) KB)…")
             var request = URLRequest(url: url)
             request.timeoutInterval = PhoneHttp.idleTimeout
@@ -49,7 +49,12 @@ extension AppModel {
                     let mime = Self.detectImageMime(at: downloadedURL)
                     let stagedURL = Self.persistTempImageFile(from: downloadedURL, mimeType: mime)
                     DispatchQueue.main.async {
-                        guard self.isCurrentImageDownload(sha256) else { return }
+                        guard self.isCurrentImageDownload(sha256) else {
+                            // Superseded while downloading: the staged copy
+                            // was already persisted above — delete it.
+                            if let stagedURL { try? FileManager.default.removeItem(at: stagedURL) }
+                            return
+                        }
                         self.clearImageDownloadIfCurrent(sha256)
                         if let stagedURL {
                             self.lastSyncedImageSha256 = sha256
@@ -86,6 +91,9 @@ extension AppModel {
 
     func downloadImageViaL2cap(psm: Int, size: Int, sha256: String) {
         guard psm > 0 else { return }
+        // Never spawn an orphaned fetch for a superseded image: its handle
+        // would be lost and it would compete over L2CAP to completion.
+        guard isCurrentImageDownload(sha256) else { return }
         let started = Date()
         let task = Task {
             guard let data = await ble.fetchViaL2cap(
@@ -108,12 +116,17 @@ extension AppModel {
                 let stagedURL = Self.persistTempImageFile(from: tmp, mimeType: mime)
                 let elapsed = Date().timeIntervalSince(started)
                 await MainActor.run {
-                    guard isCurrentImageDownload(sha256) else { return }
+                    guard isCurrentImageDownload(sha256) else {
+                        try? FileManager.default.removeItem(at: tmp)
+                        if let stagedURL { try? FileManager.default.removeItem(at: stagedURL) }
+                        return
+                    }
                     clearImageDownloadIfCurrent(sha256)
                     if let stagedURL {
                         lastSyncedImageSha256 = sha256
                         applyDownloadedImageFile(stagedURL, wireSha256: sha256, mimeType: mime, via: "BLE L2CAP (\(String(format: "%.1fs", elapsed)))")
                     } else {
+                        try? FileManager.default.removeItem(at: tmp)
                         appendLog("BLE L2CAP image download failed: empty payload")
                     }
                 }
@@ -128,9 +141,10 @@ extension AppModel {
         }
         if isCurrentImageDownload(sha256) {
             inFlightImageDownload?.l2capTask = task
-        } else if inFlightImageDownload == nil {
-            // Mismatched entry belongs to a newer download; never clobber it.
-            inFlightImageDownload = (sha256, nil, task)
+        } else {
+            // Superseded between the entry guard and here; never clobber the
+            // newer download's slot, and don't let this fetch run orphaned.
+            task.cancel()
         }
     }
 
@@ -309,8 +323,9 @@ extension AppModel {
 
     func pushImageToPhone(_ imageData: Data, mimeType: String = "image/png", sha256: String, isRetry: Bool = false) {
         // Fast path: cached port/psm from notif-config / last image-notify. A stale
-        // port fails the upload and the existing !isRetry chain re-requests fresh
-        // port/psm over BLE exactly once (isRetry=true skips this path).
+        // port fails HTTP, falls back to L2CAP with the cached PSM, and only if
+        // that also fails does retryAfterReconnect re-request fresh port/psm
+        // (isRetry=true skips this path).
         if !isRetry {
             if let endpoint = self.endpoint, endpoint.isDiscovered, phoneHttpPort > 0 {
                 uploadImageToPhone(
@@ -375,7 +390,9 @@ extension AppModel {
         PhoneHttp.authorize(&request)
 
         URLSession.shared.uploadTask(with: request, from: imageData) { [weak self] _, response, error in
-            PhoneHttp.recordHttpStatus(httpKey, status: (response as? HTTPURLResponse)?.statusCode)
+            if (error as NSError?)?.code != NSURLErrorCancelled {
+                PhoneHttp.recordHttpStatus(httpKey, status: (response as? HTTPURLResponse)?.statusCode)
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {

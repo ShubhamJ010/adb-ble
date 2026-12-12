@@ -2,6 +2,27 @@ import AppKit
 import Foundation
 import UserNotifications
 
+/// Once-resume continuation box for `valueWithin`'s deadline race: the
+/// first of {task finishes, deadline fires, caller cancelled} wins.
+private final class OnceResumeBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<(value: T?, timedOut: Bool), Never>?
+
+    func set(_ cont: CheckedContinuation<(value: T?, timedOut: Bool), Never>) {
+        lock.lock()
+        self.cont = cont
+        lock.unlock()
+    }
+
+    func resume(_ outcome: (value: T?, timedOut: Bool)) {
+        lock.lock()
+        let cont = self.cont
+        self.cont = nil
+        lock.unlock()
+        cont?.resume(returning: outcome)
+    }
+}
+
 /// Sound options assignable per Android app on macOS notifications.
 enum NotifSound: String, CaseIterable, Codable, Identifiable {
     case `default` = "Default"
@@ -234,25 +255,30 @@ final class NotificationForwarder {
                 return result
             }
 
-            let primary = await primaryTask.value
+            // Don't stall the banner on slow attachments: primary and
+            // BigPicture share one 600ms grace window measured from post
+            // start. Anything still pending posts without it, then updates
+            // in place when it lands (same request identifier replaces the
+            // delivered notification).
+            let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+            let remaining = Duration.milliseconds(max(0, 600 - elapsedMs))
+            let primaryOutcome = await Self.valueWithin(primaryTask, deadline: remaining)
+            let primary = primaryOutcome.value ?? nil
+            let primaryPending = primaryOutcome.timedOut
 
-            // Don't stall the banner on a slow BigPicture: it gets whatever is
-            // left of a 600ms grace window measured from post start, then the
-            // banner posts without it and updates in place when it lands
-            // (same request identifier replaces the delivered notification).
             var firstImageURL: URL?
             var imagePending = false
             if let imgKey = entry.imageKey {
                 if let cachedURL = IconCache.shared.cachedNotifImageURL(for: imgKey) {
                     firstImageURL = cachedURL
                 } else {
-                    let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
-                    let remainingMs = max(0, 600 - elapsedMs)
-                    if remainingMs > 0 {
+                    // Primary may have won early, leaving grace for BigPicture.
+                    let leftMs = max(0, 600 - Int(Date().timeIntervalSince(startedAt) * 1000))
+                    if leftMs > 0 {
                         let imageOutcome = await Self.valueWithin(
-                            imageTask, deadline: .milliseconds(remainingMs)
+                            imageTask, deadline: .milliseconds(leftMs)
                         )
-                        firstImageURL = imageOutcome.imageURL
+                        firstImageURL = imageOutcome.value ?? nil
                         imagePending = imageOutcome.timedOut
                     } else {
                         imagePending = true
@@ -267,8 +293,10 @@ final class NotificationForwarder {
 
             // Rebuild attachments from source URLs: the OS may have consumed the
             // temp files backing the first post's attachments.
-            if imagePending, let imgURL = await imageTask.value {
-                let updated = buildAttachments(primary: primary, imageURL: imgURL)
+            if primaryPending || imagePending {
+                let latePrimary = primaryPending ? await primaryTask.value : primary
+                let lateImageURL = imagePending ? await imageTask.value : firstImageURL
+                let updated = buildAttachments(primary: latePrimary, imageURL: lateImageURL)
                 await MainActor.run {
                     self.postBanner(entry: entry, sound: .none, attachments: updated)
                 }
@@ -310,20 +338,29 @@ final class NotificationForwarder {
         center.add(req, withCompletionHandler: nil)
     }
 
-    /// Races `task` against a deadline. The unstructured `task` itself is not
-    /// cancelled by the timeout, so callers can still await it afterwards.
-    private static func valueWithin(
-        _ task: Task<URL?, Never>, deadline: Duration
-    ) async -> (imageURL: URL?, timedOut: Bool) {
-        await withTaskGroup(of: (imageURL: URL?, timedOut: Bool).self) { group in
-            group.addTask { (await task.value, false) }
-            group.addTask {
-                try? await Task.sleep(for: deadline)
-                return (nil, true)
+    /// Races `task` against a deadline. A task group can't do this — leaving
+    /// its scope awaits every child, and the child awaiting the unstructured
+    /// `task.value` ignores cancellation, so the deadline never bounded
+    /// anything. Here the loser is simply abandoned (still running, still
+    /// awaitable by the caller afterwards); a once-resume box guarantees the
+    /// continuation fires exactly once.
+    static func valueWithin<T: Sendable>(
+        _ task: Task<T, Never>, deadline: Duration
+    ) async -> (value: T?, timedOut: Bool) {
+        let box = OnceResumeBox<T>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<(value: T?, timedOut: Bool), Never>) in
+                box.set(cont)
+                Task {
+                    box.resume((await task.value, false))
+                }
+                Task {
+                    try? await Task.sleep(for: deadline)
+                    box.resume((nil, true))
+                }
             }
-            let first = await group.next() ?? (nil, true)
-            group.cancelAll()
-            return first
+        } onCancel: {
+            box.resume((nil, true))
         }
     }
 

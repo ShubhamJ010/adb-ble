@@ -124,6 +124,7 @@ final class BleHandshake: NSObject {
     private var stalePairingResetAt: Date?
     /// Pending L2CAP CoC opens, keyed by PSM so a late reply resumes its own request.
     private struct PendingL2capOpen {
+        let id: UUID
         let psm: CBL2CAPPSM
         let continuation: CheckedContinuation<CBL2CAPChannel?, Never>
     }
@@ -970,8 +971,12 @@ final class BleHandshake: NSObject {
             dropL2capPsm()
             return nil
         }
-        // Channel open ignores cancellation; bail before starting the exchange.
-        guard !Task.isCancelled else { return nil }
+        // Bail before starting the exchange — and close the channel the
+        // cancelled open just produced, or it leaks.
+        guard !Task.isCancelled else {
+            Self.closeL2capChannel(channel)
+            return nil
+        }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "GET",
@@ -1012,6 +1017,10 @@ final class BleHandshake: NSObject {
             dropL2capPsm()
             return nil
         }
+        guard !Task.isCancelled else {
+            Self.closeL2capChannel(channel)
+            return nil
+        }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "POST",
@@ -1024,6 +1033,13 @@ final class BleHandshake: NSObject {
             return nil
         }
         return res.body
+    }
+
+    /// `CBL2CAPChannel` has no close; closing its streams ends the channel
+    /// (same teardown `L2capSession.runLoopMain` uses).
+    private static func closeL2capChannel(_ channel: CBL2CAPChannel) {
+        channel.inputStream.close()
+        channel.outputStream.close()
     }
 
     /// Cached PSM is only valid for the current listen socket; drop it on failure.
@@ -1041,9 +1057,28 @@ final class BleHandshake: NSObject {
     private func openL2capChannel(psm: UInt16) async -> CBL2CAPChannel? {
         guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
         let requested = CBL2CAPPSM(psm)
-        return await withCheckedContinuation { cont in
-            self.pendingL2capOpens.append(PendingL2capOpen(psm: requested, continuation: cont))
-            p.openL2CAPChannel(requested)
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                self.pendingL2capOpens.append(PendingL2capOpen(id: id, psm: requested, continuation: cont))
+                if Task.isCancelled {
+                    if let idx = self.pendingL2capOpens.firstIndex(where: { $0.id == id }) {
+                        self.pendingL2capOpens.remove(at: idx).continuation.resume(returning: nil)
+                    }
+                    return
+                }
+                p.openL2CAPChannel(requested)
+            }
+        } onCancel: {
+            // Hop to the main actor: the pending list is main-actor state.
+            // Whoever removes the entry resumes it, so didOpen and this race
+            // exactly once; a channel arriving after removal is closed by
+            // `peripheral(_:didOpen:)`'s no-waiter path.
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let idx = self.pendingL2capOpens.firstIndex(where: { $0.id == id }) else { return }
+                self.pendingL2capOpens.remove(at: idx).continuation.resume(returning: nil)
+            }
         }
     }
 
@@ -1590,7 +1625,11 @@ extension BleHandshake: CBPeripheralDelegate {
         let index = pendingL2capOpens.firstIndex { open in
             requested.map { $0 == open.psm } ?? false
         } ?? pendingL2capOpens.indices.first
-        guard let index else { return }
+        guard let index else {
+            // No waiter (cancelled open): close the late channel instead of leaking it.
+            if let channel { Self.closeL2capChannel(channel) }
+            return
+        }
         let open = pendingL2capOpens.remove(at: index)
         open.continuation.resume(returning: error == nil ? channel : nil)
     }

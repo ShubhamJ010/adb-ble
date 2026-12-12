@@ -174,7 +174,10 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
             if output.hasSpaceAvailable {
                 requestData.withUnsafeBytes { raw in
                     guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                    while writeOffset < requestData.count && output.hasSpaceAvailable {
+                    // `finished` (set by cancel()) must stop the pump too:
+                    // resuming the caller alone left it writing the full
+                    // request onto the abandoned channel.
+                    while writeOffset < requestData.count && output.hasSpaceAvailable && !finished {
                         let chunk = min(16384, requestData.count - writeOffset)
                         let n = output.write(base.advanced(by: writeOffset), maxLength: chunk)
                         if n > 0 {

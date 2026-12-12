@@ -414,7 +414,9 @@ final class IconCache {
 
         let encoded = pkg.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pkg
         let path = "/app/icon?pkg=\(encoded)"
-        guard let png = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher),
+        // Version in the coalesce key: concurrent callers expecting different
+        // versions must not share a fetch and stamp the wrong version.
+        guard let png = await fetchAsset(path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher, coalesceSuffix: "|v\(versionCode)"),
               png.count > 16
         else { return nil }
 
@@ -503,8 +505,15 @@ final class IconCache {
             path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
         ), data.count > 16 else { return nil }
         return queue.sync {
-            if FileManager.default.fileExists(atPath: destURL.path) { return destURL }
-            try? data.write(to: destURL, options: .atomic)
+            if FileManager.default.fileExists(atPath: destURL.path) {
+                afterStore?(data)
+                return destURL
+            }
+            do {
+                try data.write(to: destURL, options: .atomic)
+            } catch {
+                return nil
+            }
             afterStore?(data)
             return destURL
         }
@@ -551,19 +560,23 @@ final class IconCache {
         path: String,
         endpoint: Endpoint?,
         httpPort: Int,
-        l2capFetcher: ((String) async -> Data?)?
+        l2capFetcher: ((String) async -> Data?)?,
+        coalesceSuffix: String = ""
     ) async -> Data? {
+        // Transport identity is part of the key: a caller with a fresh
+        // endpoint must not join a fetch aimed at a stale one.
+        let key = "\(endpoint?.ip ?? "-"):\(httpPort)|\(path)\(coalesceSuffix)"
         let (task, isOwner) = queue.sync { () -> (Task<Data?, Never>, Bool) in
-            if let existing = inFlightFetches[path] { return (existing, false) }
+            if let existing = inFlightFetches[key] { return (existing, false) }
             let created = Task { await self.fetchAssetUncoalesced(
                 path: path, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
             ) }
-            inFlightFetches[path] = created
+            inFlightFetches[key] = created
             return (created, true)
         }
         let data = await task.value
         if isOwner {
-            queue.sync { _ = inFlightFetches.removeValue(forKey: path) }
+            queue.sync { _ = inFlightFetches.removeValue(forKey: key) }
         }
         return data
     }
@@ -591,7 +604,11 @@ final class IconCache {
                         return data
                     }
                 } catch {
-                    PhoneHttp.recordHttp(key, reachable: false)
+                    // Cancellation is not a transport failure; counting it
+                    // would trip the breaker for work nobody wants anymore.
+                    if (error as NSError?)?.code != NSURLErrorCancelled {
+                        PhoneHttp.recordHttp(key, reachable: false)
+                    }
                 }
             }
         }

@@ -1,0 +1,29 @@
+import XCTest
+@testable import AdbBle
+
+final class NotificationForwarderTests: XCTestCase {
+    /// The deadline must actually bound the wait: a task-group race would
+    /// return only after the slow task finished (it awaits every child).
+    func testValueWithinTimesOutPromptly() async {
+        let slow = Task<URL?, Never> {
+            try? await Task.sleep(for: .seconds(2))
+            return URL(fileURLWithPath: "/tmp/slow")
+        }
+        let started = Date()
+        let outcome = await NotificationForwarder.valueWithin(slow, deadline: .milliseconds(100))
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertTrue(outcome.timedOut)
+        XCTAssertNil(outcome.value ?? nil)
+        XCTAssertLessThan(elapsed, 1.0)
+        // The abandoned task is still awaitable afterwards.
+        let lateValue = await slow.value
+        XCTAssertNotNil(lateValue)
+    }
+
+    func testValueWithinReturnsFastValue() async {
+        let fast = Task<String, Never> { "done" }
+        let outcome = await NotificationForwarder.valueWithin(fast, deadline: .seconds(5))
+        XCTAssertFalse(outcome.timedOut)
+        XCTAssertEqual(outcome.value, "done")
+    }
+}
