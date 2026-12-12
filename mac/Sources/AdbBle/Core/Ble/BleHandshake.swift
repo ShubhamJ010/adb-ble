@@ -938,14 +938,13 @@ final class BleHandshake: NSObject {
 
     // MARK: - CB06 Notification Forwarding
 
-    /// Lazily subscribes/unsubscribes `CB06` and reads initial top-5 config on enable.
+    /// Tracks notification-forwarding preference (`wantsLiveLink`) and refreshes
+    /// CB06 config on enable. CB06 stays subscribed while connected because 0x0E
+    /// (media controls) and 0x0F (stream opened/dismissed) share it.
     func setNotifForwarding(_ enabled: Bool) {
         isNotifForwardSubscribed = enabled
-        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
-        p.setNotifyValue(enabled, for: char)
-        if enabled {
-            p.readValue(for: char)
-        }
+        guard enabled, let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
+        p.readValue(for: char)
     }
 
     func readNotifConfig() {
@@ -1331,7 +1330,7 @@ extension BleHandshake: CBPeripheralDelegate {
         if let char = charImage {
             peripheral.setNotifyValue(true, for: char)
         }
-        if let char = charNotif, isNotifForwardSubscribed {
+        if let char = charNotif {
             peripheral.setNotifyValue(true, for: char)
             peripheral.readValue(for: char)
         }

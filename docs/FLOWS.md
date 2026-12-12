@@ -157,8 +157,7 @@ toggle arms a one-shot check against the helper's next emit, so toggling on
 while already paused offers without waiting for the next pause. Helper
 emits that are echoes of phone media mirrored into Mac Now Playing by
 `MacNowPlayingBridge` (matching phone media title + artist) are gated to
-nil at entry: they never stash as Mac media, re-mirror, show the stream
-button, or drive handover edges.
+nil at entry: they never stash as Mac media, re-mirror, or drive handover edges.
 
 Source: [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md).
 

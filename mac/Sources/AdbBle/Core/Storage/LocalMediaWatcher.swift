@@ -125,6 +125,7 @@ final class LocalMediaWatcher {
                       url.scheme == "http" || url.scheme == "https",
                       !Self.isCallSite(url) else { continue }
                 let title = Self.cleanedTabTitle(desc.atIndex(2)?.stringValue ?? "")
+                guard !Self.isCallTitle(title) else { continue }
                 candidates.append((url, title))
             }
             var result: (url: URL, title: String)?
@@ -158,6 +159,12 @@ final class LocalMediaWatcher {
                         "clickmeeting.com", "demio.com"]
         if suffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return true }
         return host == "discord.com" && url.path.hasPrefix("/channels/")
+    }
+
+    static func isCallTitle(_ title: String) -> Bool {
+        let t = title.lowercased()
+        return t.hasPrefix("meet -") || t.hasPrefix("google meet") || t.hasPrefix("zoom")
+            || t.contains("microsoft teams") || t.hasPrefix("webex") || t.hasPrefix("jitsi meet")
     }
 
     static func isVideoURL(_ url: URL) -> Bool {

@@ -2,7 +2,7 @@
 
 The contract between the apps. Sequences in [FLOWS.md](FLOWS.md), ADB lifecycle in [spec/adb-integration.md](../spec/adb-integration.md).
 
-Status: current for `0.0.60` build `60`.
+Status: current for `0.0.61` build `61`.
 
 ## Transports
 
@@ -25,7 +25,7 @@ The Mac is the GATT client. The phone is the GATT server.
 | Write clip | Mac to Phone | CB03 | UTF-8 | Write with response. Stages a handover banner when disconnected |
 | ADB control | Both | CB04 | Command byte, 7B status | Ops below. Read or notify `[status 1B][port 2B BE][ip 4B]` |
 | Image sync | Both | CB05 | Binary frame | Notify `0x01` `[port 2B][size 4B][sha256 32B][psm 2B]`. `0x03` `[port 2B][psm 2B][token UTF-8]` |
-| Notification, media, name | Both | CB06 | CBOR, or `[0x80][seq][idx][total]` frames | Chunked above the ATT MTU, 4-byte header, at most 250 chunks. A direct read returns the CBOR config map |
+| Notification, media, name | Both | CB06 | CBOR, or `[0x80][seq][idx][total]` frames | Chunked above the ATT MTU, 4-byte header, at most 250 chunks. Stays subscribed while connected because `0x0E` and `0x0F` ride it even when forwarding is off. A direct read returns the CBOR config map |
 | Telemetry | Phone to Mac | CB07 | CBOR map | Keys below |
 
 Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
@@ -95,7 +95,7 @@ Mac to phone:
 | `0x03` | Refresh top apps, broadcast config |
 | `0x04` | Toggle one app |
 | `0x05` | Pin or unpin one app |
-| `0x06` | Update config flags, including `clipLimit` |
+| `0x06` | Update config flags, including `forwarding` and `clipLimit` |
 | `0x14` | Grant permissions, Shizuku or Android settings |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |

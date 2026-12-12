@@ -606,7 +606,9 @@ public class AdbPortService extends Service {
         bleClipboardServer.setTelemetryProvider(() -> telemetryMonitor.toCborBytes());
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
         bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
-            notifForwardingRequested = hasSubs;
+            if (!hasSubs) {
+                notifForwardingRequested = false;
+            }
             applyForwardingGate(true);
             syncImageServerState();
             if (hasSubs && isMacConnected) {
@@ -1832,10 +1834,12 @@ public class AdbPortService extends Service {
             Object user = map.get("user");
             Object pass = map.get("pass");
             if (handoverNotifications != null && ip != null && port instanceof Number) {
-                handoverNotifications.postMacShare(
-                        String.valueOf(ip), ((Number) port).intValue(),
-                        user != null ? String.valueOf(user) : "adbble",
-                        pass != null ? String.valueOf(pass) : "");
+                String ipStr = String.valueOf(ip);
+                int portNum = ((Number) port).intValue();
+                String userStr = user != null ? String.valueOf(user) : "adbble";
+                String passStr = pass != null ? String.valueOf(pass) : "";
+                handoverExecutor.execute(() -> handoverNotifications.postMacShare(
+                        ipStr, portNum, userStr, passStr));
             }
             return;
         }

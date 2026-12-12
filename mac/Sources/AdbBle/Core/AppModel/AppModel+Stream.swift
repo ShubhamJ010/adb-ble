@@ -104,9 +104,9 @@ extension AppModel {
             appendLog("stream · web offer cooldown · \(title)")
             return false
         }
-        // Resume offset only when the mirror agrees this tab is what's playing.
+        // Resume offset: explicit pos wins, else mirror agrees this tab is what's playing.
         var effectivePos = posSec
-        if let playing = lastMediaInfo, playing.posSec > 5,
+        if effectivePos <= 0, let playing = lastMediaInfo, playing.posSec > 5,
            LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
             effectivePos = playing.posSec
         }
@@ -201,7 +201,7 @@ extension AppModel {
         // Resume offset: explicit pos wins, else mirror's current position
         // when it agrees this file is what's playing (web path parity).
         var effectivePos = posSec
-        if effectivePos <= 5, let playing = lastMediaInfo, playing.posSec > 5 {
+        if effectivePos <= 0, let playing = lastMediaInfo, playing.posSec > 5 {
             let stem = fileURL.deletingPathExtension().lastPathComponent
             if LocalMediaWatcher.titlesMatch(playing.title, fileName) || LocalMediaWatcher.titlesMatch(playing.title, stem) {
                 effectivePos = playing.posSec

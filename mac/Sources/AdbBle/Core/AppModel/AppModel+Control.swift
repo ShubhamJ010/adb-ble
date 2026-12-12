@@ -432,6 +432,27 @@ extension AppModel {
                 }
                 headless = value
             }
+            // One retry: a mount right after an unmount can lose the race
+            // against the phone file server restarting. On deadline timeout,
+            // cancel so no orphan server/mount outlives the error.
+            @MainActor
+            func mountWithRetry(headless: Bool, isReady: () -> Bool) async -> Bool {
+                for attempt in 0..<2 {
+                    mountStorage(headless: headless)
+                    let deadline = Date().addingTimeInterval(30)
+                    while isStorageBusy && (headless || !isReady()) && Date() < deadline {
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    if (!headless || !isStorageBusy), isReady() { return true }
+                    if isStorageBusy {
+                        unmountStorage()
+                        break
+                    }
+                    guard attempt == 0 else { break }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                return false
+            }
             if headless {
                 // Already serving (Finder mount, prior headless run, or one
                 // still starting): hand back the live URL + who owns it.
@@ -459,27 +480,8 @@ extension AppModel {
                 guard isGattConnected else {
                     return bleFailure(id: request.id, method: request.method)
                 }
-                // One retry. A mount right after an unmount can lose the race
-                // against the phone file server restarting, and fail fast.
-                // Wait for `busy` to clear (not just a URL): `storageServer`
-                // is assigned before a Finder mount finishes, and that state
-                // must not read as headless success. On deadline timeout,
-                // cancel the attempt so no orphan server outlives the error.
-                for attempt in 0..<2 {
-                    mountStorage(headless: true)
-                    let deadline = Date().addingTimeInterval(30)
-                    while isStorageBusy && Date() < deadline {
-                        try? await Task.sleep(for: .milliseconds(250))
-                    }
-                    if !isStorageBusy, storageServer?.loopbackURL != nil {
-                        return headlessResult(alreadyServing: false)
-                    }
-                    if isStorageBusy {
-                        unmountStorage()
-                        break
-                    }
-                    guard attempt == 0 else { break }
-                    try? await Task.sleep(for: .milliseconds(500))
+                if await mountWithRetry(headless: true, isReady: { self.storageServer?.loopbackURL != nil }) {
+                    return headlessResult(alreadyServing: false)
                 }
                 return .failure(
                     id: request.id,
@@ -501,34 +503,19 @@ extension AppModel {
             }
             // Headless -> Finder: settle 500ms so the phone file server
             // restart (stop above, start inside mount) does not lose its
-            // race. Retry once below for the same reason headless retries.
+            // race.
             let wasHeadless = isStorageHeadless
             if wasHeadless {
                 unmountStorage()
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            // mountStorage is async fire-and-forget; wait for it to settle so
-            // agents get a real path or a real failure, never a premature ok.
-            // On deadline timeout, cancel so no orphan mount/server remains.
-            for attempt in 0..<2 {
-                mountStorage()
-                let deadline = Date().addingTimeInterval(30)
-                while isStorageBusy && !isStorageMounted && Date() < deadline {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-                if isStorageMounted, let mountPath = storageMountPath {
-                    return .success(id: request.id, method: request.method, result: [
-                        "mounted": .bool(true),
-                        "alreadyMounted": .bool(false),
-                        "path": .string(mountPath)
-                    ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
-                }
-                if isStorageBusy {
-                    unmountStorage()
-                    break
-                }
-                guard attempt == 0 else { break }
-                try? await Task.sleep(for: .milliseconds(500))
+            if await mountWithRetry(headless: false, isReady: { self.isStorageMounted && self.storageMountPath != nil }),
+               let mountPath = storageMountPath {
+                return .success(id: request.id, method: request.method, result: [
+                    "mounted": .bool(true),
+                    "alreadyMounted": .bool(false),
+                    "path": .string(mountPath)
+                ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
             }
             return .failure(
                 id: request.id,

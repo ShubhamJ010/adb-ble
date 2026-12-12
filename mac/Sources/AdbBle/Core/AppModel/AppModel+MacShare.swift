@@ -47,7 +47,7 @@ extension AppModel {
 
     func startMacShare() {
         guard macShareServer == nil, !macShareStarting else { return }
-        guard let ip = Self.localIPv4() else {
+        guard let ip = MacStreamServer.lanIPv4() else {
             macShareLastError = "No Wi-Fi address found."
             appendLog("mac share failed · no LAN IPv4")
             return
@@ -125,7 +125,7 @@ extension AppModel {
         macShareGate.blocked = macShareRequireUnlocked && locked
     }
 
-    /// Push endpoint + credentials to the phone (CB06 0x18). The phone
+    /// Push endpoint + credentials to the phone (CB06 0x1B). The phone
     /// shows a quiet notification with Copy Host / Copy Password actions.
     func sendMacShareToPhone() {
         guard let server = macShareServer, let ip = macShareBindIP, isGattConnected else { return }
@@ -136,28 +136,5 @@ extension AppModel {
             "pass": macShareToken
         ])
         appendLog("mac share sent to phone · \(ip):\(server.port)")
-    }
-
-    /// First non-loopback IPv4, preferring en0 (built-in Wi-Fi) then en1.
-    static func localIPv4() -> String? {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
-        defer { freeifaddrs(ifaddr) }
-        var fallback: String?
-        var pointer: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = pointer {
-            pointer = current.pointee.ifa_next
-            guard let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
-            let name = String(cString: current.pointee.ifa_name)
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
-                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let ip = String(cString: host)
-            guard ip != "127.0.0.1" else { continue }
-            if name == "en0" { return ip }
-            if name == "en1", fallback == nil { fallback = ip }
-            if fallback == nil { fallback = ip }
-        }
-        return fallback
     }
 }

@@ -224,7 +224,7 @@ final class AppModel {
     @ObservationIgnored var mediaWatcher = LocalMediaWatcher()
     @ObservationIgnored var streamAuto = false
     @ObservationIgnored var streamOpened = false
-    /// Last auto web-link offer (URL sans ?t=) for the 60s pause/resume cooldown.
+    /// Last auto web-link offer (URL sans ?t=) for the 15s pause/resume cooldown.
     @ObservationIgnored var lastWebOfferURL: String?
     @ObservationIgnored var lastWebOfferAt = Date.distantPast
     @ObservationIgnored var streamIdleWork: DispatchWorkItem?

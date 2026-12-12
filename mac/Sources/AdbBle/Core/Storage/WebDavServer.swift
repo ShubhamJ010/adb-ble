@@ -489,15 +489,16 @@ final class WebDavServer {
                 respond(connection, status: 405)
             }
         } catch {
-            let status = (error as? FsError).map { fsError in
-                switch fsError {
-                case .needsPermission: return 403
-                case .failed(let code) where (400..<600).contains(code): return code
-                default: return 500
-                }
-            } ?? 500
-            respond(connection, status: status, headers: ["Content-Type": "text/plain"],
+            respond(connection, status: Self.httpStatus(for: error), headers: ["Content-Type": "text/plain"],
                     body: Data("\(error.localizedDescription)\n".utf8))
+        }
+    }
+
+    private static func httpStatus(for error: Error) -> Int {
+        switch error as? FsError {
+        case .needsPermission: return 403
+        case .failed(let code) where (400..<600).contains(code): return code
+        default: return 500
         }
     }
 
@@ -944,7 +945,7 @@ final class WebDavServer {
                     server.respond(connection, status: 201)
                 } catch {
                     server.onLog?("dav PUT \(path) failed after \(size) bytes: \(error)")
-                    server.respond(connection, status: 500)
+                    server.respond(connection, status: WebDavServer.httpStatus(for: error))
                 }
                 try? FileManager.default.removeItem(at: file)
             }

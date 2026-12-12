@@ -78,8 +78,8 @@ On connect: start telemetry, mark the clipboard monitor Mac-connected, evaluate 
 | Clipboard screen gate | One held clip while the gate is on and the screen is off, released on screen on or gate off | No CB03 write and no upload while the phone cannot paste |
 | ADB independence | ADB starts on Auto ADB, a manual request or an on-demand task | No idle daemon, no surprise reconnect, no half-open ADB after a BLE drop |
 | Battery warning | Battery saver on and battery at 20% or less appends one line to the ongoing notification | No receiver, no polling, no wakeup |
-| Stream offer | One active offer at most; untapped dies at 2 min, tapped re-arms 5 min per GET; Mac resume cancels an untapped auto offer; `pos` carries the Mac playback position (explicit, else mirror match), launched via standard `position`/`title` intent extras + `#t=` | A dead offer never keeps a LAN listener or a phone banner alive |
-| Media mirror | MediaRemote change events only, helper runs only while mirror or auto-handover is on | No polling either direction; phone media is filtered out of forwarding so the mirror cannot echo, and bridge echoes in Mac Now Playing are gated out of mirror, stream-button gate, and handover edges |
+| Stream offer | One active offer at most; untapped dies at 2 min, tapped re-arms 5 min per GET; Mac resume cancels an untapped auto offer; `pos` carries the Mac playback position (explicit, else mirror match), launched via standard `position`/`title` intent extras + `#t=`. Device tab button stays shown (local = toggle Stop, web = send link) | A dead offer never keeps a LAN listener or a phone banner alive |
+| Media mirror | MediaRemote change events only, helper runs only while mirror or auto-handover is on | No polling either direction; phone media is filtered out of forwarding so the mirror cannot echo, and bridge echoes in Mac Now Playing are gated out of mirror and handover edges |
 
 Costs are measured in [PERFORMANCE.md](PERFORMANCE.md).
 
@@ -119,17 +119,17 @@ mac/Sources/AdbBle/
 │   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
 │                    NotifHistoryControls, NotifHistoryRow
 └── Core/
-    ├── Adb/         AdbDevice, AdbRunner, Endpoint
-    ├── AppModel/    AppModel plus Clipboard, Device, Images, MediaMirror,
-    │                Notifications, OnDemand, SmartLink, Stream
+    ├── Adb/         AdbDevice, AdbEndpointCache, AdbRunner, Endpoint
+    ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
+    │                Notifications, OnDemand, SmartLink, Storage, Stream
     ├── Ble/         BleHandshake, BleProtocol, L2capClient
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
     ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, MediaRemoteSource,
     │                NotificationForwarder
     ├── Protocol/    CborCodec
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
-    ├── Storage/     LocalMediaWatcher, MacStreamServer, PhoneFs, StorageMount,
-    │                WebDavServer
+    ├── Storage/     LocalMacFs, LocalMediaWatcher, MacStreamServer, PhoneFs,
+    │                StorageMount, WebDavServer
     ├── Support/     LaunchAtLogin, Log
     └── Transfer/    IconCache, LinkPreviewCache, PhoneHttp
 ```

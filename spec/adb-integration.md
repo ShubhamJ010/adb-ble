@@ -132,7 +132,7 @@ The header ADB control exposes exactly one next action, computed from state:
 5. Mac verifies `adb get-state` returns `device`.
 6. `Disconnect` closes the session.
 
-A failed manual connect returns to `Fetch Port`. It does not silently refetch and reconnect.
+A failed manual connect returns to `Fetch Port`. It does not silently refetch and reconnect — except when connecting with a persisted `AdbEndpointCache` endpoint, which falls back to fetching a fresh port once if the cached port is stale.
 
 ## Automatic flow, Auto ADB on
 

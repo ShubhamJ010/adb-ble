@@ -427,9 +427,12 @@ final class AdbSetupTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
 
         // Cached value was tried first, then the flow fell back to fetching
-        // and connecting in the same step (isAdbConnecting, not fetching).
+        // and connecting in the same step (connectAfter: true). Check logs
+        // rather than `isAdbConnecting`, which settles back to false on CI
+        // runners that lack Bluetooth hardware.
         XCTAssertEqual(adb.connectedAddresses, ["192.168.1.80:41929"])
-        XCTAssertTrue(model.isAdbConnecting)
+        XCTAssertTrue(model.logs.contains { $0.text.contains("fetching IP & port from phone") })
+        XCTAssertTrue(model.logs.contains { $0.text.contains("requesting ADB from Android") })
         XCTAssertFalse(model.isAdbFetching)
         XCTAssertEqual(model.endpoint?.port, 0)
     }
@@ -471,6 +474,18 @@ final class AdbSetupTests: XCTestCase {
 
         model.activeStreamIsLocal = true
         XCTAssertTrue(model.isLocalStreamActive)
+
+        // Explicit posSec must win over mirror position.
+        model.lastMediaInfo = MediaRemoteSource.Info(
+            title: "Video", artist: "", playing: true, posSec: 45, durSec: 200)
+        XCTAssertTrue(model.startWebLink(
+            url: URL(string: "https://www.youtube.com/watch?v=abc")!,
+            title: "Video", posSec: 120, auto: false))
+        XCTAssertTrue(model.logs.last?.text.contains("pos=120") ?? false)
+
+        // Call titles are excluded from stream offers.
+        XCTAssertTrue(LocalMediaWatcher.isCallTitle("Zoom Meeting"))
+        XCTAssertFalse(LocalMediaWatcher.isCallTitle("The Gulf Wars"))
 
         model.stopStream(sendCancel: false)
         XCTAssertFalse(model.isLocalStreamActive)

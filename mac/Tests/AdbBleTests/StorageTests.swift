@@ -713,6 +713,11 @@ final class StorageTests: XCTestCase {
         blocked = true
         let (_, locked) = try await request("PROPFIND", path: "/", auth: true)
         XCTAssertEqual(locked.statusCode, 403)
+
+        blocked = false
+        server.isReadOnly = false
+        let (_, dotPut) = try await request("PUT", path: "/.hidden", auth: true)
+        XCTAssertEqual(dotPut.statusCode, 404)
     }
 
     /// Regression: root/child getlastmodified must be identical across

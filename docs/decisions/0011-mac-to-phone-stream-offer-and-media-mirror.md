@@ -89,20 +89,19 @@ Bridge echo gate: `MacNowPlayingBridge` mirrors phone media into Mac Now
 Playing, so MediaRemote reads it straight back. Emits matching the current
 phone media state (title + artist) are gated to nil at the
 `handleMediaRemoteInfo` entry — they must not be stashed as Mac media,
-re-mirrored to the phone, satisfy the stream button's media gate, or
-drive auto-handover play/pause edges.
+re-mirrored to the phone, or drive auto-handover play/pause edges.
 
 ### 5. Both features are opt-in toggles in Settings > Notification and Media
 
 Smart Stream (auto stream handover) and Mirror Mac Media default off. They first shipped
 on the Device tab next to the stream button; placement moved to the
-Settings "Notification and Media" section, with the stream button staying
-on the Device tab. Turning Auto off withdraws an untapped auto offer.
-Turning Mirror on re-sends current playback immediately. The manual stream
-button shows only while Mac media is known to exist (the helper reports it
-while either toggle is on, and an active stream stays shown; phone-bridge
-echoes are gated out per decision 4); its tap runs the player/tab scan on
-demand.
+Settings "Notification and Media" section (with the "Now: …" media subtitle),
+while the manual stream button stays on the Device tab. Turning Auto off
+withdraws an untapped auto offer. Turning Mirror on re-sends current playback
+immediately. The manual stream button is always shown on the Device tab
+(a local stream turns it into Stop; browser playback keeps it a plain
+send-link button): each tap fetches one Now Playing sample for resume
+offset and scans running players / browser tabs on demand.
 
 Auto-handover detection is event-only: `LocalMediaWatcher` listens for the
 CoreAudio device-running flip and screen sleep (debounced), then looks once
@@ -139,8 +138,8 @@ Video-call sites and titles are excluded on both paths.
 
 ### Put the toggles in Settings with the other preferences
 - **Initially rejected** (Device tab placement shipped first), **later
-  adopted**: toggles now live in Settings > Notification and Media
-  (decision 5, amended). The stream button and media subtitle remain on
+  adopted**: toggles and the media subtitle now live in Settings > Notification
+  and Media (decision 5, amended). The always-shown stream button remains on
   the Device tab.
 
 ## Consequences

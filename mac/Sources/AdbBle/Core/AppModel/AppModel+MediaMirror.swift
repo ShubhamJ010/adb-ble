@@ -62,12 +62,9 @@ extension AppModel {
         }
     }
 
-    /// Video-call apps: never mirror, never show stream button for these.
-    /// (URL-side guard for browser tabs is LocalMediaWatcher.isCallSite.)
+    /// Video-call apps: never mirror.
     static func isCallTitle(_ title: String) -> Bool {
-        let t = title.lowercased()
-        return t.hasPrefix("meet -") || t.hasPrefix("google meet") || t.hasPrefix("zoom")
-            || t.contains("microsoft teams") || t.hasPrefix("webex") || t.hasPrefix("jitsi meet")
+        LocalMediaWatcher.isCallTitle(title)
     }
 
     func handleMacMediaInfo(_ info: MediaRemoteSource.Info?) {
