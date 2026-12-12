@@ -447,10 +447,8 @@ extension MenuBarView {
         HStack(spacing: 7) {
             notificationCountBox
             notificationForwardingButton
-            if hasMedia {
-                streamButton
-                    .liquidGlassMatchedTransition()
-            }
+            streamButton
+                .liquidGlassMatchedTransition()
             if model.notificationCount > 0 {
                 clearNotificationsButton
                     .liquidGlassMatchedTransition()
@@ -623,38 +621,31 @@ extension MenuBarView {
         .accessibilityLabel("Clear all notifications on the phone")
     }
 
-    /// Any Mac media exists (playing **or paused**), as reported by the
-    /// helper that only runs while a Mac-media toggle below is on. An
-    /// active stream stays shown/stoppable even after the source goes away.
-    private var hasMedia: Bool {
-        if model.activeStreamName != nil { return true }
-        let title = model.lastMediaInfo?.title ?? model.macMediaState?.track
-        guard let title, !title.isEmpty, !AppModel.isCallTitle(title) else { return false }
-        return true
-    }
-
     /// Stream the Mac's current video to the phone, next to the bell.
-    /// Shown only when `hasMedia`. While any offer is up the button stops
-    /// it, for web offers too: re-offering would reset the opened flag and
-    /// let Mac resume cancel a stream the phone already opened.
+    /// Always shown: the tap scans local players and browser tabs itself,
+    /// so it must not depend on the MediaRemote helper, which runs only
+    /// while a Mac-media toggle is on. Two modes. A local stream is a
+    /// toggle: Stop while the Mac server runs. Browser playback is a plain
+    /// button: each tap sends the current tab link, and a web offer never
+    /// turns the button into Stop because no Mac server is running.
     var streamButton: some View {
-        let streaming = model.activeStreamName != nil
-        let enabled = streaming || model.isGattConnected
+        let stoppable = model.isLocalStreamActive
+        let enabled = stoppable || model.isGattConnected
         return Button {
-            if streaming {
+            if stoppable {
                 model.stopStream()
             } else {
                 model.streamCurrentVideo()
             }
         } label: {
-            Image(systemName: streaming ? "stop.fill" : "play.rectangle.fill")
+            Image(systemName: stoppable ? "stop.fill" : "play.rectangle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(streaming ? Color.white : Color.blue)
+                .foregroundStyle(stoppable ? Color.white : Color.blue)
                 .frame(width: 32, height: 32)
                 .contentShape(notificationPillShape)
                 .liquidGlass(
-                    tint: streaming ? .red : .blue,
-                    tintOpacity: streaming ? 0.45 : 0.32,
+                    tint: stoppable ? .red : .blue,
+                    tintOpacity: stoppable ? 0.45 : 0.32,
                     interactive: true,
                     in: notificationPillShape
                 )
@@ -663,10 +654,12 @@ extension MenuBarView {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
-        .help(streaming
+        .help(stoppable
             ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
-            : "Stream the Mac's current video to the phone")
-        .accessibilityLabel(streaming ? "Stop stream to phone" : "Stream current Mac video to phone")
+            : "Send the Mac's current video to the phone. Browser videos go as a link.")
+        .accessibilityLabel(stoppable
+            ? "Stop stream to phone"
+            : "Send current Mac video to phone")
     }
 }
 

@@ -205,78 +205,76 @@ extension MenuBarView {
                     .controlSize(.small)
                 }
 
-                if model.isNotifForwardEnabled {
-                    SettingDivider()
+                SettingDivider()
 
-                    SettingRow(
-                        title: "Screen-State Gate",
-                        tooltip: "Skip forwarding notifications while your phone screen is ON."
-                    ) {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { model.isScreenGateEnabled },
-                                set: { model.setScreenGateEnabled($0) }
-                            )
+                SettingRow(
+                    title: "Screen-State Gate",
+                    tooltip: "Skip forwarding notifications while your phone screen is ON."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isScreenGateEnabled },
+                            set: { model.setScreenGateEnabled($0) }
                         )
-                        .labelsHidden()
-                        .controlSize(.small)
-                    }
-
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Sync Phone DND",
-                        tooltip: "Respect Android Do Not Disturb filter before forwarding notifications."
-                    ) {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { model.isDndSyncEnabled },
-                                set: { model.setDndSyncEnabled($0) }
-                            )
-                        )
-                        .labelsHidden()
-                        .controlSize(.small)
-                    }
-
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Quiet Hours",
-                        tooltip: "Batch non-urgent notifications silently during configured night hours."
-                    ) {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { model.isQuietHoursEnabled },
-                                set: { model.setQuietHoursEnabled($0) }
-                            )
-                        )
-                        .labelsHidden()
-                        .controlSize(.small)
-                    }
-
-                    if model.isQuietHoursEnabled {
-                        HStack(spacing: 12) {
-                            Stepper(value: $model.quietStartHour, in: 0...23) {
-                                Text("From \(model.quietStartHour):00")
-                                    .font(.system(size: 12))
-                                    .monospacedDigit()
-                            }
-                            .controlSize(.small)
-                            Stepper(value: $model.quietEndHour, in: 0...23) {
-                                Text("To \(model.quietEndHour):00")
-                                    .font(.system(size: 12))
-                                    .monospacedDigit()
-                            }
-                            .controlSize(.small)
-                        }
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 2)
-                    }
-
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Sync Phone DND",
+                    tooltip: "Respect Android Do Not Disturb filter before forwarding notifications."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isDndSyncEnabled },
+                            set: { model.setDndSyncEnabled($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Quiet Hours",
+                    tooltip: "Batch non-urgent notifications silently during configured night hours."
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { model.isQuietHoursEnabled },
+                            set: { model.setQuietHoursEnabled($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                if model.isQuietHoursEnabled {
+                    HStack(spacing: 12) {
+                        Stepper(value: $model.quietStartHour, in: 0...23) {
+                            Text("From \(model.quietStartHour):00")
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.small)
+                        Stepper(value: $model.quietEndHour, in: 0...23) {
+                            Text("To \(model.quietEndHour):00")
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 2)
+                }
+
 
                 SettingDivider()
 
@@ -295,66 +293,58 @@ extension MenuBarView {
                 .padding(.bottom, 2)
 
             SettingCard {
-                if model.isNotifForwardEnabled {
-                    SettingRow(
-                        title: "Apps to forward",
-                        subtitle: "Ranked by phone activity",
-                        tooltip: "Choose how many of your most-used Android apps are included."
+                SettingRow(
+                    title: "Apps to forward",
+                    subtitle: "Ranked by phone activity",
+                    tooltip: "Choose how many of your most-used Android apps are included."
+                ) {
+                    Stepper(
+                        value: Binding(
+                            get: { model.topAppLimit },
+                            set: { model.setTopAppLimit($0) }
+                        ),
+                        in: 1...12
                     ) {
-                        Stepper(
-                            value: Binding(
-                                get: { model.topAppLimit },
-                                set: { model.setTopAppLimit($0) }
-                            ),
-                            in: 1...12
-                        ) {
-                            Text("\(model.topAppLimit)")
-                                .font(.system(size: 12, weight: .medium))
-                                .monospacedDigit()
-                        }
-                        .controlSize(.regular)
+                        Text("\(model.topAppLimit)")
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
                     }
+                    .controlSize(.regular)
+                }
 
-                    SettingDivider()
+                SettingDivider()
 
-                    if !model.topApps.isEmpty {
-                        HStack {
-                            Text("Top \(model.topAppLimit) apps")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Refresh") { model.refreshTopApps() }
-                                .font(.system(size: 12))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.blue)
-                        }
-                        .padding(.top, 4)
-
-                        ForwardedAppsList(model: model)
-                    } else {
-                        Text(model.isGattConnected
-                             ? "No Android apps available yet."
-                             : "Connect your phone to load its apps.")
-                            .font(.system(size: 12))
+                if !model.topApps.isEmpty {
+                    HStack {
+                        Text("Top \(model.topAppLimit) apps")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 12)
+                        Spacer()
+                        Button("Refresh") { model.refreshTopApps() }
+                            .font(.system(size: 12))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.blue)
                     }
+                    .padding(.top, 4)
 
-                    if model.isGattConnected, !model.disabledTopApps.isEmpty {
-                        SettingDivider()
-                        HiddenAppsSection(
-                            apps: model.disabledTopApps,
-                            epoch: model.iconCacheEpoch,
-                            onToggle: { model.toggleTopApp($0) }
-                        )
-                    }
+                    ForwardedAppsList(model: model)
                 } else {
-                    Text("Turn on Notification Forwarding above to manage app alerts.")
+                    Text(model.isGattConnected
+                         ? "No Android apps available yet."
+                         : "Connect your phone to load its apps.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 12)
+                }
+
+                if model.isGattConnected, !model.disabledTopApps.isEmpty {
+                    SettingDivider()
+                    HiddenAppsSection(
+                        apps: model.disabledTopApps,
+                        epoch: model.iconCacheEpoch,
+                        onToggle: { model.toggleTopApp($0) }
+                    )
                 }
             }
         }

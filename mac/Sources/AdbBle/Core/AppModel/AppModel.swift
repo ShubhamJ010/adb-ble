@@ -76,7 +76,16 @@ final class AppModel {
 
     var isProbing = false
     var probeStarted: Date?
-    var endpoint: Endpoint?
+    var endpoint: Endpoint? {
+        didSet {
+            // Single cache point: every usable endpoint assignment persists
+            // for next launch. Portless resets never overwrite the cache.
+            if let endpoint, endpoint.isUsable, endpoint != oldValue {
+                cachedAdbEndpoint = endpoint
+                AdbEndpointCache.save(endpoint, to: adbEndpointCacheURL)
+            }
+        }
+    }
     var deviceName: String?
     var adbState: AdbState = .unknown
     var isAdbConnected = false
@@ -452,7 +461,6 @@ final class AppModel {
     var isNotifForwardEnabled: Bool {
         didSet {
             defaults.set(isNotifForwardEnabled, forKey: Keys.notifForwardEnabled)
-            ble.setNotifForwarding(isNotifForwardEnabled)
             applySmartSyncState()
         }
     }
@@ -656,11 +664,22 @@ final class AppModel {
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
+    let adbEndpointCacheURL: URL
+    /// Last phone-reported ADB endpoint, loaded from `adbEndpointCacheURL` at
+    /// launch so Connect/Auto ADB can try it before asking the phone again.
+    @ObservationIgnored var cachedAdbEndpoint: Endpoint?
     static let maxLogLines = 25
 
-    init(adb: AdbRunning = AdbRunner(), defaults: UserDefaults = .standard, startsControlServer: Bool = true) {
+    init(
+        adb: AdbRunning = AdbRunner(),
+        defaults: UserDefaults = .standard,
+        startsControlServer: Bool = true,
+        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL
+    ) {
         self.adb = adb
         self.defaults = defaults
+        self.adbEndpointCacheURL = adbEndpointCacheURL
+        cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
@@ -1055,6 +1074,12 @@ final class AppModel {
             }
         } else if endpoint.isDiscovered {
             appendLog("found \(endpoint.ip) · \(rssi) dBm")
+            // Try the cached port for this phone's IP before asking the phone
+            // to re-enable wireless ADB; a failed cached connect fetches fresh.
+            if autoConnect, !isAdbConnected, !isAdbConnecting, !isOnDemandAdbBusy,
+               !isAdbAutoConnectBlocked, usableCachedAdbEndpoint?.ip == endpoint.ip {
+                adbConnect()
+            }
         } else {
             appendLog("found Android · \(rssi) dBm")
         }

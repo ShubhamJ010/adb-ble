@@ -239,7 +239,7 @@ extension AppModel {
             } else {
                 // The clip ring size shares the config channel; keep it in step
                 // even when notification forwarding is off.
-                ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clipHistoryLimit])
+                ble.writeNotifCommand(opcode: 0x06, body: ["forwarding": false, "clipLimit": clipHistoryLimit])
             }
         } else {
             phoneHttpPort = 0

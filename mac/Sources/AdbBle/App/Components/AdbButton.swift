@@ -133,6 +133,7 @@ struct AdbButton: View {
 
     private var transportText: String {
         if let ep = model.endpoint, ep.hasAdb { return ep.address }
+        if let cached = model.usableCachedAdbEndpoint { return "\(cached.address) (cached)" }
         return "—"
     }
 
@@ -142,6 +143,7 @@ struct AdbButton: View {
         if model.isAdbConnecting { return "Connecting…" }
         if model.isAdbHeldForScreenOn { return "Waiting for phone screen" }
         if model.endpoint?.hasAdb == true { return "Port ready" }
+        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
         if case .active = model.adbState { return "Listening" }
         if case .ready = model.adbState { return "Ready" }
         return "Disconnected"
@@ -190,17 +192,21 @@ struct AdbButton: View {
                 .frame(maxWidth: .infinity)
                 .disabled(action.isBusy)
 
-                if action != .refresh && !model.isAdbRefreshing && model.isGattConnected {
+                if action != .refresh && model.isGattConnected {
                     Button {
                         model.refreshAdb()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        if model.isAdbRefreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
                     .buttonStyle(FlowActionButtonStyle(tint: .secondary))
                     .frame(width: 28)
-                    .disabled(action.isBusy)
-                    .help("Refresh ADB state & check connected devices")
-                    .accessibilityLabel("Refresh ADB")
+                    .disabled(action.isBusy || model.isAdbRefreshing)
+                    .help("Refresh ADB state and check for an existing adb connection. This does not fetch a new port.")
+                    .accessibilityLabel("Refresh ADB state")
                 }
             }
         }

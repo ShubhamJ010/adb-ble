@@ -39,7 +39,7 @@ extension AppModel {
     func handleMediaRemoteInfo(_ info: MediaRemoteSource.Info?) {
         let wasPlaying = lastMediaWasPlaying
         // Gate bridge echo before stash/handover: phone media must neither
-        // satisfy the stream-button hasMedia gate nor drive auto offers.
+        // drive auto offers nor supply a resume position for them.
         let gated: MediaRemoteSource.Info? = info.flatMap {
             Self.isPhoneMediaEcho($0, phone: mediaState) ? nil : $0
         }

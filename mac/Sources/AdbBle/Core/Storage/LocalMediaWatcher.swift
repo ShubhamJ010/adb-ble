@@ -161,6 +161,18 @@ final class LocalMediaWatcher {
         return false
     }
 
+    /// Now Playing titles carry suffixes the cleaned tab title drops
+    /// (" - YouTube"), so resume matching is fuzzy, not exact. Substring
+    /// matches need 4+ chars on the short side, or "Up" matches everything.
+    static func titlesMatch(_ a: String, _ b: String) -> Bool {
+        let x = cleanedTabTitle(a)
+        let y = cleanedTabTitle(b)
+        if x == y { return !x.isEmpty }
+        guard min(x.count, y.count) >= 4 else { return false }
+        return x.localizedCaseInsensitiveContains(y)
+            || y.localizedCaseInsensitiveContains(x)
+    }
+
     static func cleanedTabTitle(_ title: String) -> String {
         var t = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if let range = t.range(of: #"^\(\d+\)\s*"#, options: .regularExpression) {

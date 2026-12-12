@@ -605,10 +605,7 @@ public class AdbPortService extends Service {
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
         bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
             notifForwardingRequested = hasSubs;
-            NotificationForwarder nf = NotificationForwarder.getInstance();
-            if (nf != null) {
-                nf.setForwardingEnabled(hasSubs && isMacConnected);
-            }
+            applyForwardingGate(true);
             syncImageServerState();
             if (hasSubs && isMacConnected) {
                 usageTracker.refreshIfStale();
@@ -1659,10 +1656,7 @@ public class AdbPortService extends Service {
     }
 
     public void onNotifListenerStateChanged(boolean connected) {
-        NotificationForwarder nf = NotificationForwarder.getInstance();
-        if (nf != null) {
-            nf.setForwardingEnabled(isMacConnected && notifForwardingRequested && connected);
-        }
+        applyForwardingGate(connected);
         if (telemetryMonitor != null) {
             ioExecutor.execute(telemetryMonitor::refreshAccess);
         }
@@ -1838,8 +1832,21 @@ public class AdbPortService extends Service {
         }
     }
 
+    private void applyForwardingGate(boolean listenerConnected) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null) {
+            nf.setForwardingEnabled(notifForwardingRequested && isMacConnected && listenerConnected);
+        }
+    }
+
     private void applyForwarderConfig(java.util.Map<String, Object> map) {
         NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (map.get("forwarding") instanceof Boolean) {
+            // Explicit Mac intent: stop/start forwarding here, in addition to
+            // the CB06 subscription gate.
+            notifForwardingRequested = (Boolean) map.get("forwarding");
+            applyForwardingGate(true);
+        }
         if (nf != null) {
             if (map.get("screenGate") instanceof Boolean) {
                 nf.setScreenGateEnabled((Boolean) map.get("screenGate"));

@@ -29,9 +29,14 @@ extension AppModel {
         guard enabled != isNotifForwardEnabled else { return }
         isNotifForwardEnabled = enabled
         if enabled {
+            ble.setNotifForwarding(true)
             ClipboardNotifier.shared.requestAuthorization()
             syncPhoneNotifSettings()
         } else {
+            // Config write first, unsubscribe second, so the phone stops
+            // forwarding itself even if the unsubscribe lands first.
+            syncPhoneNotifSettings()
+            ble.setNotifForwarding(false)
             activeCall = nil
             mediaState = nil
             MacNowPlayingBridge.shared.clear()
@@ -245,6 +250,7 @@ extension AppModel {
 
     func syncPhoneNotifSettings() {
         ble.writeNotifCommand(opcode: 0x06, body: [
+            "forwarding": isNotifForwardEnabled,
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
             "maxApps": topAppLimit,

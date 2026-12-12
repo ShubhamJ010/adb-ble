@@ -23,8 +23,15 @@ extension AppModel {
     }
 
     /// Manual entry: local player file first, else browser tab (async).
+    /// Fetches one fresh NowPlaying sample first so resume position works
+    /// even when both media toggles are off and the helper is stopped.
+    /// The helper state is restored from the toggles right after.
     func streamCurrentVideo(posSec: Int = 0) {
-        offerFromPlayer(videoOnly: false, auto: false, posSec: posSec, logMissing: true)
+        mediaRemoteSource.fetchOnce { [weak self] _ in
+            guard let self else { return }
+            self.offerFromPlayer(videoOnly: false, auto: false, posSec: posSec, logMissing: true)
+            self.updateMediaRemoteHelper()
+        }
     }
 
     /// Auto entry (playback paused): local file first, else browser tab.
@@ -85,7 +92,7 @@ extension AppModel {
         }
         // Resume offset only when the mirror agrees this tab is what's playing.
         var effectivePos = posSec
-        if let playing = lastMediaInfo, playing.posSec > 5, playing.title == title {
+        if let playing = lastMediaInfo, playing.posSec > 5, LocalMediaWatcher.titlesMatch(playing.title, title) {
             effectivePos = playing.posSec
         }
         var target = url
@@ -115,6 +122,12 @@ extension AppModel {
         let host = (url.host ?? "").lowercased()
         if host == "youtu.be" { return true }
         return host.contains("youtube.com") && url.path.hasPrefix("/watch")
+    }
+
+    /// True only while a local-file LAN stream is up. Web-link offers run
+    /// no Mac server, so the Device tab shows Stop only for this state.
+    var isLocalStreamActive: Bool {
+        activeStreamName != nil && activeStreamIsLocal
     }
 
     /// Offer bookkeeping: resume-cancel and the 2-min untapped TTL;
@@ -175,7 +188,7 @@ extension AppModel {
         var effectivePos = posSec
         if effectivePos <= 5, let playing = lastMediaInfo, playing.posSec > 5 {
             let stem = fileURL.deletingPathExtension().lastPathComponent
-            if playing.title == fileName || playing.title == stem || playing.title == title {
+            if LocalMediaWatcher.titlesMatch(playing.title, fileName) || LocalMediaWatcher.titlesMatch(playing.title, stem) {
                 effectivePos = playing.posSec
             }
         }

@@ -63,6 +63,7 @@ final class MediaRemoteSource {
                 self.stdoutHandle?.readabilityHandler = nil
                 self.stdoutHandle = nil
                 self.onInfo?(nil)
+                self.drainPendingFetches(with: nil)
                 if self.shouldRun {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                         guard let self, self.shouldRun, self.process == nil else { return }
@@ -110,6 +111,36 @@ final class MediaRemoteSource {
         writeLine("fetch")
     }
 
+    private struct PendingFetch {
+        let id: UUID
+        let completion: (Info?) -> Void
+    }
+
+    // Main queue only, like the rest of this type's callers.
+    private var pendingFetches: [PendingFetch] = []
+
+    /// One fresh emit, starting the helper if needed. Completion fires once
+    /// with the next info (nil on timeout). Lets a manual stream tap get a
+    /// resume position while both media toggles are off.
+    func fetchOnce(completion: @escaping (Info?) -> Void) {
+        let id = UUID()
+        pendingFetches.append(PendingFetch(id: id, completion: completion))
+        if process == nil { start() }
+        refresh()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self,
+                  let idx = self.pendingFetches.firstIndex(where: { $0.id == id })
+            else { return }
+            self.pendingFetches.remove(at: idx).completion(nil)
+        }
+    }
+
+    private func drainPendingFetches(with info: Info?) {
+        let pending = pendingFetches
+        pendingFetches.removeAll()
+        pending.forEach { $0.completion(info) }
+    }
+
     private func writeLine(_ line: String) {
         lock.lock()
         let input = stdin
@@ -130,7 +161,12 @@ final class MediaRemoteSource {
             let line = Data(buffer[..<nl])
             buffer.removeSubrange(0..<(nl + 1))
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            DispatchQueue.main.async { [weak self] in self?.onInfo?(Self.parse(obj)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let info = Self.parse(obj)
+                self.onInfo?(info)
+                self.drainPendingFetches(with: info)
+            }
         }
         if buffer.count > 64 * 1024 { buffer.removeAll() }
     }

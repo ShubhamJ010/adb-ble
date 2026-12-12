@@ -13,12 +13,14 @@ private final class MockAdbRunner: AdbRunning {
     var shellErrorForCommand: ((_ cmd: [String]) -> Error?)?
 
     private(set) var shellCommands: [[String]] = []
+    private(set) var connectedAddresses: [String] = []
     private(set) var disconnectedEndpoints: [Endpoint] = []
     private(set) var killServerCount = 0
 
     func pair(endpoint: Endpoint, code: String) async throws -> String { "Successfully paired" }
 
     func connect(to endpoint: Endpoint) async throws -> String {
+        connectedAddresses.append(endpoint.address)
         if let connectError { throw connectError }
         return "connected to \(endpoint.address)"
     }
@@ -174,7 +176,7 @@ final class AdbSetupTests: XCTestCase {
 
         let adb = MockAdbRunner()
         adb.connectError = AdbRunner.AdbError.failed("Wireless ADB refused the connection")
-        let model = AppModel(adb: adb, defaults: defaults)
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.autoConnect = false
         model.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 41929)
@@ -264,7 +266,7 @@ final class AdbSetupTests: XCTestCase {
             AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
             AdbDevice(serial: "192.168.1.80:39959", model: "KB2001", state: "device"),
         ]
-        let model = AppModel(adb: adb, defaults: defaults)
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.autoConnect = false
         model.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
@@ -314,7 +316,7 @@ final class AdbSetupTests: XCTestCase {
             AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
             AdbDevice(serial: "192.168.1.80:42131", model: "KB2001", state: "device"),
         ]
-        let model = AppModel(adb: adb, defaults: defaults)
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.autoConnect = false
         model.isGattConnected = true
         model.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
@@ -324,7 +326,7 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
         XCTAssertEqual(model.adbNextAction, .disconnect)
 
-        let mismatchModel = AppModel(adb: adb, defaults: defaults)
+        let mismatchModel = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         mismatchModel.autoConnect = false
         mismatchModel.isGattConnected = true
         mismatchModel.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
@@ -348,7 +350,7 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
 
         // Different IP on Mac must never be adopted.
-        let model2 = AppModel(adb: adb, defaults: defaults)
+        let model2 = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model2.autoConnect = false
         model2.isGattConnected = true
         adb.devicesToList = [
@@ -363,5 +365,145 @@ final class AdbSetupTests: XCTestCase {
         let noPermPayload: [UInt8] = [0x05, 0x00, 0x00, 192, 168, 1, 80]
         XCTAssertEqual(AdbState(controlPayload: Data(noPermPayload)), .shizukuNoPermission)
         XCTAssertEqual(AdbState.wifiIp(controlPayload: Data(noPermPayload)), "192.168.1.80")
+    }
+
+    private func tempCacheURL() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("adb-endpoint-\(UUID().uuidString).json")
+    }
+
+    func testAdbEndpointCacheRoundTrip() {
+        let url = tempCacheURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        XCTAssertNil(AdbEndpointCache.load(from: url))
+        let endpoint = Endpoint(ip: "192.168.1.80", port: 41929)
+        AdbEndpointCache.save(endpoint, to: url)
+        XCTAssertEqual(AdbEndpointCache.load(from: url), endpoint)
+        // A portless discovery must never overwrite the cached endpoint.
+        AdbEndpointCache.save(Endpoint(ip: "192.168.1.80", port: 0), to: url)
+        XCTAssertEqual(AdbEndpointCache.load(from: url), endpoint)
+    }
+
+    @MainActor
+    func testCachedAdbEndpointConnectsWithoutFetch() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = tempCacheURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        AdbEndpointCache.save(Endpoint(ip: "192.168.1.80", port: 41929), to: url)
+
+        let adb = MockAdbRunner()
+        adb.readySerials = ["192.168.1.80:41929"]
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
+        model.autoConnect = false
+        model.isGattConnected = true
+        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+
+        XCTAssertEqual(model.adbNextAction, .connect)
+        model.adbConnect()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertEqual(adb.connectedAddresses, ["192.168.1.80:41929"])
+    }
+
+    @MainActor
+    func testCachedAdbEndpointFailureFetchesFreshPort() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = tempCacheURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        AdbEndpointCache.save(Endpoint(ip: "192.168.1.80", port: 41929), to: url)
+
+        let adb = MockAdbRunner()
+        adb.connectError = AdbRunner.AdbError.failed("connection refused")
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
+        model.autoConnect = false
+        model.isGattConnected = true
+        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+
+        model.adbConnect()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        // Cached value was tried first, then the flow fell back to fetching
+        // and connecting in the same step (isAdbConnecting, not fetching).
+        XCTAssertEqual(adb.connectedAddresses, ["192.168.1.80:41929"])
+        XCTAssertTrue(model.isAdbConnecting)
+        XCTAssertFalse(model.isAdbFetching)
+        XCTAssertEqual(model.endpoint?.port, 0)
+    }
+
+    @MainActor
+    func testCachedAdbEndpointIgnoredWhenPhoneIpDiffers() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = tempCacheURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        AdbEndpointCache.save(Endpoint(ip: "192.168.1.80", port: 41929), to: url)
+
+        let model = AppModel(defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
+        model.endpoint = Endpoint(ip: "10.0.0.5", port: 0)
+
+        XCTAssertNil(model.usableCachedAdbEndpoint)
+        XCTAssertNotEqual(model.adbNextAction, .connect)
+    }
+
+    @MainActor
+    func testWebLinkOfferIsNotLocalStoppableStream() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = tempCacheURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
+        model.isGattConnected = true
+
+        let offered = model.startWebLink(
+            url: URL(string: "https://www.youtube.com/watch?v=abc")!,
+            title: "Video",
+            posSec: 0,
+            auto: false
+        )
+        XCTAssertTrue(offered)
+        XCTAssertNotNil(model.activeStreamName)
+        XCTAssertFalse(model.activeStreamIsLocal)
+        XCTAssertFalse(model.isLocalStreamActive)
+
+        model.activeStreamIsLocal = true
+        XCTAssertTrue(model.isLocalStreamActive)
+
+        model.stopStream(sendCancel: false)
+        XCTAssertFalse(model.isLocalStreamActive)
+        XCTAssertNil(model.activeStreamName)
+    }
+
+    func testStreamTitlesMatchAcrossSuffixes() {
+        XCTAssertTrue(LocalMediaWatcher.titlesMatch(
+            "Why the Internet is Dying. - YouTube",
+            "Why the Internet is Dying."
+        ))
+        XCTAssertTrue(LocalMediaWatcher.titlesMatch("Movie.mkv", "Movie"))
+        XCTAssertFalse(LocalMediaWatcher.titlesMatch("Other video - YouTube", "Why the Internet is Dying."))
+        XCTAssertFalse(LocalMediaWatcher.titlesMatch("", "Why the Internet is Dying."))
+        XCTAssertFalse(LocalMediaWatcher.titlesMatch("Up", "Up in Smoke"))
+        XCTAssertTrue(LocalMediaWatcher.titlesMatch("Up", "Up"))
+    }
+
+    @MainActor
+    func testMacMediaMirrorDefaultsOff() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertFalse(model.isMacMediaMirrorEnabled)
+    }
+
+    func testSettingsMenuItemUsesCommandComma() {
+        let menu = AppDelegate.makeMainMenu()
+        let items = menu.items.flatMap { [$0] + ($0.submenu?.items ?? []) }
+        let settings = items.first { $0.title == "Settings…" }
+        XCTAssertNotNil(settings)
+        XCTAssertEqual(settings?.keyEquivalent, ",")
+        XCTAssertTrue(settings?.keyEquivalentModifierMask.contains(.command) ?? false)
     }
 }
