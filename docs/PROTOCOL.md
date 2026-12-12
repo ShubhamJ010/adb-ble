@@ -103,6 +103,7 @@ Mac to phone:
 | `0x18` | Stream offer (local file over LAN HTTP, or web link with `mime=text/html`); body `url/title/pos/mime` — `pos` is resume seconds: explicit CLI/control `posSec` if given, else the Mac's current playback position when the mirror info title matches the offered file/tab, else 0. YouTube watch URLs get `?t=<pos>s` stamped when `pos > 5` |
 | `0x19` | Stream offer cancelled |
 | `0x1A` | Mac media state mirror (`track/artist/playing/pos/dur`, or `clear`); Mac extrapolates `pos` to send time, phone anchors playback-state at receive time (clock-skew safe) |
+| `0x1B` | Send phone→Mac WebDAV share endpoint (`ip/port/user/pass`, ADR-010); phone posts a notification with Copy Host / Copy Pass actions |
 
 Phone to Mac:
 

@@ -121,14 +121,19 @@ Same phone/Wi-Fi, 128 MiB: `tobychui/smbsrv` (pure Go, MIT, no cgo) cross-compil
 
 ### Headless WebDAV for rclone (2026-12-11)
 
-`adbble mount --headless` starts the same `WebDavServer` + `PhoneFs` wake path but skips the NetFS Finder mount, returning the loopback URL (`http://127.0.0.1:<port>/<share>/`) over `control.sock` for rclone's `:webdav:` backend (`vendor = other`, no auth — server ignores it). Stop with `adbble unmount --yes`; the 30-min idle TTL applies as for a mount. Same OnePlus 8T / Wi-Fi as the WebDAV rerun pattern above:
+Path: `adbble mount --headless` → same `WebDavServer` + `PhoneFs` wake, no NetFS Finder mount. Returns loopback URL (`http://127.0.0.1:<port>/<share>/`) over `control.sock`. rclone `:webdav:`, `vendor=other`, no auth (server ignores). Stop: `unmount --yes`, only if `alreadyServing:false`. 30-min idle TTL same as mount; mid-transfer chunks refresh activity, long single file safe. Same OnePlus 8T/Wi-Fi as above:
 
-| Operation | Via Finder mount (`webdavfs_agent`) | Headless direct HTTP |
+| Operation | Finder mount (`webdavfs_agent`) | Headless HTTP |
 | :--- | :--- | :--- |
-| `rclone copy Pictures/Nicole` (153.5 MiB, 134 files) | 19.20 s, 8.4 MB/s, 11 size-padding errors then retry OK | **11.79 s, 13.7 MB/s, rc=0, no errors** |
-| `rclone copyto` 32 MiB -> phone `/Download` | — | 2.35 s, 14.3 MB/s, md5 verified on download-back |
+| `rclone copy Pictures/Nicole` (153.5 MiB, 134 files) | 19.20 s, 8.4 MB/s, 11 size-padding errors, retry OK | **11.79 s, 13.7 MB/s, rc=0, no errors** |
+| `rclone copyto` 32 MiB -> phone `/Download` | — | 2.35 s, 14.3 MB/s, md5 OK on download-back |
 
-Destination bytes identical both ways (160,938,831 B). Mac app peak during the copy: 107.3 MB RSS, 47.2% CPU (upload: 119.0 MB). Skipping `webdavfs_agent` removes both the 2 MiB padding corruption and the Finder-hang surface during sync. Caveats: Mac -> phone still needs `--size-only` (`PUT /fs/raw` sets phone `mtime` to upload time); a normal Finder mount issued immediately after a headless stop can race the phone server restart (retry succeeds).
+Bytes identical both ways: 160,938,831 B. Mac app peak: 107.3 MB RSS, 47.2% CPU (upload: 119.0 MB). No `webdavfs_agent` → no 2 MiB padding corruption, no Finder-hang surface.
+
+Caveats, still:
+
+- Mac->phone: `--size-only` required. Phone `PUT` sets `mtime` = upload time.
+- Finder mount right after headless stop: phone server restart race. Mitigated: 500ms settle + 1 retry in control path. Manual retry if still unlucky.
 
 ### Share transfer (`FsServer` + `PhoneFs`, ADR-008)
 

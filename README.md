@@ -28,9 +28,10 @@ No account, no cloud, no analytics. Data stays on your devices.
 - Images and screenshot-to-clipboard over short-lived LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
 - Native Finder mount: mount `/sdcard` in Finder over local WebDAV, no MTP client.
 - Agent CLI (`adbble`): JSON control socket for search/transfer/ADB, plus a headless loopback WebDAV URL for rclone folder sync.
+- Mac Drive for Phone: opt-in WebDAV share of Mac folders to Android file managers. LAN port open only while paired phone is Bluetooth-connected.
 - Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
 - Calls and media: call pill, media widget with album art and controls.
-- Mac media handover (ADR-010): stream the Mac's current video to the phone (tap-to-stream, zero copy over LAN, resumes at the Mac playback position in players honoring the standard `position` extra), auto-offer on pause, and mirror Mac playback as a phone media notification with working transport controls. Toggles in Settings > Notification and Media, both off by default.
+- Mac media handover (ADR-011): stream the Mac's current video to the phone (tap-to-stream, zero copy over LAN, resumes at the Mac playback position in players honoring the standard `position` extra), auto-offer on pause, and mirror Mac playback as a phone media notification with working transport controls. Toggles in Settings > Notification and Media, both off by default.
 - Battery, charging, ringer, notification count, clear.
 - Screen gate: with `Copy Only When Screen On`, clips wait on the Mac while the phone screen is off.
 - Tile and `Send to Mac` share sheet queue the newest item while the Mac is away.
@@ -235,7 +236,7 @@ Want one sooner? Open an issue.
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Size, memory, CPU, battery, latency |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Link, ADB, clipboard, notifications, build |
 | [spec/adb-integration.md](spec/adb-integration.md) | ADB lifecycle, statuses, validation |
-| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-010 |
+| [docs/decisions/](docs/decisions/) | ADR-001 to ADR-011 |
 | [AGENTS.md](AGENTS.md) | Code rules and verification list |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, checks, pull request rules |

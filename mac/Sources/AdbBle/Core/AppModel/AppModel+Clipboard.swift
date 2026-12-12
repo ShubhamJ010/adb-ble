@@ -141,6 +141,7 @@ extension AppModel {
     func updatePhoneScreenState(_ on: Bool) {
         let wasOn = isPhoneScreenOn
         isPhoneScreenOn = on
+        setMacSharePhoneScreen(on)
         if on && !wasOn {
             flushHeldPhoneClip()
             flushHeldAdbConnect()

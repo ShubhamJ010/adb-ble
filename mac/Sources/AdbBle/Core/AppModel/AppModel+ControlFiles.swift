@@ -175,9 +175,15 @@ extension AppModel {
         do {
             let fs = try await fsClient()
             let stat = try await fs.stat(path)
+            // Android storage accepts any case and echoes the requested casing
+            // back. Canonicalize every component (not just the leaf) by
+            // walking listings, so the returned path works verbatim over
+            // WebDAV/rclone. A level that fails to list keeps requested
+            // casing for the remainder (stat already succeeded case-folded).
+            let (canonicalPath, canonicalName) = await Self.canonicalPhonePath(fs: fs, path: path)
             return .success(id: request.id, method: request.method, result: [
-                "path": .string(path),
-                "name": .string((path as NSString).lastPathComponent),
+                "path": .string(canonicalPath),
+                "name": .string(canonicalName),
                 "isDirectory": .bool(stat.isDirectory),
                 "size": .int(Int(stat.size)),
                 "modified": .string(ISO8601DateFormatter().string(from: stat.modified)),
@@ -186,6 +192,29 @@ extension AppModel {
         } catch {
             return filesFailure(id: request.id, method: request.method, error: error)
         }
+    }
+
+    /// Exact-case path for `path`: each component resolved against its
+    /// parent listing (exact match first, then case-insensitive — same rule
+    /// as WebDAV). Stops canonicalizing at the first unlistable level.
+    static func canonicalPhonePath(fs: PhoneFs, path: String) async -> (path: String, name: String) {
+        let components = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !components.isEmpty else { return ("/", "/") }
+        var resolved: [String] = []
+        var current = "/"
+        for component in components {
+            guard let entries = try? await fs.list(current),
+                  let entry = WebDavServer.matchEntry(name: component, in: entries)
+            else { break }
+            resolved.append(entry.name)
+            current = PhoneFs.childPath(current, entry.name)
+        }
+        if resolved.count == components.count {
+            return (current, resolved.last ?? "/")
+        }
+        let remainder = components[resolved.count...]
+        let prefix = resolved.isEmpty ? "" : "/" + resolved.joined(separator: "/")
+        return (prefix + "/" + remainder.joined(separator: "/"), components.last ?? "/")
     }
 
     /// Per-path error entry for multi-download, mirroring `filesFailure` codes.

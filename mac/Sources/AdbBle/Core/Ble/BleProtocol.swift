@@ -57,6 +57,9 @@ enum BleProtocol {
     static let streamOpCancel: UInt8 = 0x19
     /// Mac media state mirror to phone (body: track/artist/playing/pos/dur/ts, or clear).
     static let macMediaOpState: UInt8 = 0x1A
+    /// Mac sends its phone→Mac WebDAV endpoint ({ip, port, user, pass}) so the
+    /// phone can offer one-tap copy into a third-party file manager.
+    static let notifOpMacShare: UInt8 = 0x1B
     /// Phone -> Mac frame: transport command for the Mac media mirror.
     static let macMediaCmdFrame: UInt8 = 0x0E
     /// Phone -> Mac frame: user opened the stream offer (stop resume-cancel).

@@ -1,4 +1,4 @@
-# ADR-010: Mac to Phone Stream Offer and Media Mirror
+# ADR-011: Mac to Phone Stream Offer and Media Mirror
 
 ## Status
 Accepted

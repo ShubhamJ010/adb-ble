@@ -227,6 +227,8 @@ extension AppModel {
         if connected, isSmartAutoSync {
             pullLatestPhoneClipOnReconnect()
         }
+        // Phone→Mac WebDAV share exists only while this BLE link is live.
+        syncMacShare()
         if connected {
             if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
             ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
@@ -245,6 +247,7 @@ extension AppModel {
             phoneHttpPort = 0
             phoneL2capPsm = 0
             isPhoneScreenOn = false
+            setMacSharePhoneScreen(false)
             activeCall = nil
             mediaState = nil
             macMediaState = nil

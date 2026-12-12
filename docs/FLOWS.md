@@ -160,7 +160,7 @@ emits that are echoes of phone media mirrored into Mac Now Playing by
 nil at entry: they never stash as Mac media, re-mirror, show the stream
 button, or drive handover edges.
 
-Source: [ADR-010](decisions/0010-mac-to-phone-stream-offer-and-media-mirror.md).
+Source: [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md).
 
 ## Clipboard routing
 

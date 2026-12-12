@@ -134,6 +134,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Mac Share copy actions (host/password from notification) -->
+        <receiver
+            android:name=".receiver.MacShareCopyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="in.sj010.adbble.COPY_MAC_SHARE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Image Clip File Provider for sharing/pasting images -->
         <provider
             android:name=".provider.ClipFileProvider"

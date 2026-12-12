@@ -157,4 +157,5 @@ mac/Sources/AdbBle/
 - [ADR-007](decisions/0007-native-mac-storage-mount-via-webdav-and-ble.md) native storage mount via WebDAV and BLE
 - [ADR-008](decisions/0008-bidirectional-share-flow.md) bidirectional share flow
 - [ADR-009](decisions/0009-ai-agentic-local-cli-control.md) AI agentic local CLI control
-- [ADR-010](decisions/0010-mac-to-phone-stream-offer-and-media-mirror.md) Mac to phone stream offer and media mirror
+- [ADR-010](decisions/0010-phone-to-mac-webdav-share.md) phone-to-Mac WebDAV share, BLE-gated LAN server
+- [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md) Mac to phone stream offer and media mirror

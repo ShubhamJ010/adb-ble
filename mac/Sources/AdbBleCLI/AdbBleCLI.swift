@@ -818,22 +818,30 @@ struct AdbBleCLI {
             "tier": .string("read")
         ]))
         let flags: [JSONValue] = [
-            "--json": "Force JSON output (default when piped)",
-            "--format text|json": "Force output format (--output alias; table = text)",
-            "-q, --quiet": "Suppress text-mode warnings/notes on stderr",
-            "--no-color": "Accepted no-op (never emits ANSI color)",
-            "--no-input": "Accepted no-op (never prompts)",
-            "--dry-run": "Validate without executing (mutating commands)",
-            "--yes": "Confirm destructive commands",
-            "--wait": "Wait server-side for transfer settle (files upload/download)",
-            "--force": "Overwrite existing dest (files download/upload)",
-            "--idempotency-key KEY": "Replay-safe retries: same key+params returns first result"
-        ].map { .object(["name": .string($0.key), "summary": .string($0.value)]) }
+            ("--json", "Force JSON output (default when piped)", "true"),
+            ("--output format", "Output format: json or text (table = text)", "json when piped, text on a TTY"),
+            ("--format text|json", "Alias of --output", "json when piped, text on a TTY"),
+            ("-q, --quiet", "Suppress text-mode warnings/notes on stderr", "false"),
+            ("-V, --version", "Print CLI + schema version", nil),
+            ("--no-color", "Accepted no-op (never emits ANSI color)", nil),
+            ("--no-input", "Accepted no-op (never prompts)", nil),
+            ("--dry-run", "Validate without executing (mutating commands)", "false"),
+            ("--yes", "Confirm destructive commands", "false"),
+            ("--wait", "Wait server-side for transfer settle (files upload/download)", "false"),
+            ("--force", "Overwrite existing dest (files download/upload)", "false"),
+            ("--idempotency-key KEY", "Replay-safe retries: same key+params returns first result", nil)
+        ].map { name, summary, fallback in
+            var object: [String: JSONValue] = ["name": .string(name), "summary": .string(summary)]
+            if let fallback { object["default"] = .string(fallback) }
+            return .object(object)
+        }
         let examples: [JSONValue] = [
             "adbble status",
+            "adbble status --output json",
             "adbble files find pan --ext jpg,pdf",
             "adbble files download /Download/report.pdf",
-            "adbble mount --headless"
+            "adbble mount --headless",
+            "adbble mount --headless --output json"
         ].map { .string($0) }
         printJSON(cliSuccess(method: "help", result: [
             "schemaVersion": .string(ControlSocketConfig.schemaVersion),

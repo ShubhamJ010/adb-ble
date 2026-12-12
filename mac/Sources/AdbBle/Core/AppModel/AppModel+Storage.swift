@@ -10,7 +10,7 @@ extension AppModel {
         // A mount already in flight: a second toggle would start a second
         // listener and a second mount, and only one of them would be tracked.
         guard !isStorageBusy else { return }
-        if isStorageMounted || isStorageHeadless {
+        if isStorageServing {
             unmountStorage()
         } else {
             mountStorage()
@@ -18,7 +18,7 @@ extension AppModel {
     }
 
     func mountStorage(headless: Bool = false) {
-        guard !isStorageBusy, !isStorageMounted, !isStorageHeadless else { return }
+        guard !isStorageBusy, !isStorageServing else { return }
         guard isGattConnected else {
             errorText = "Connect to the phone before mounting storage"
             appendLog("storage mount blocked · phone not connected")
@@ -52,6 +52,11 @@ extension AppModel {
                         self?.recordStoragePeak(bytesPerSecond, download: download)
                     }
                 }
+                server.onSyncActivity = { [weak self] folder, download, bytes, rate in
+                    Task { @MainActor in
+                        self?.recordStorageSync(folder: folder, download: download, bytes: bytes, rate: rate)
+                    }
+                }
                 try server.start()
                 guard epoch == storageEpoch else {
                     server.stop()
@@ -63,7 +68,7 @@ extension AppModel {
                 // A mount that never appears, or one a superseded attempt left
                 // behind, must not keep a loopback listener or a mount alive.
                 defer {
-                    if !(isStorageMounted || isStorageHeadless) || epoch != storageEpoch {
+                    if !isStorageServing || epoch != storageEpoch {
                         storageHostAlias?.stop()
                         storageHostAlias = nil
                         server.stop()
@@ -75,6 +80,7 @@ extension AppModel {
                 // Headless: loopback server only, no Finder mount. rclone (or
                 // curl) talks HTTP straight to it, skipping webdavfs_agent.
                 if headless {
+                    resetStorageSync()
                     isStorageHeadless = true
                     isStorageBusy = false
                     storageLastActivity = Date()
@@ -130,6 +136,10 @@ extension AppModel {
                 isStorageBusy = false
                 storageError = error.localizedDescription
                 errorText = error.localizedDescription
+                if headless {
+                    ClipboardNotifier.shared.notifyText(
+                        title: "Sync failed to start", body: error.localizedDescription)
+                }
                 appendLog("storage mount failed · \(error.localizedDescription)")
             }
         }
@@ -156,6 +166,7 @@ extension AppModel {
         storagePeakKey = nil
         storagePeakDown = nil
         storagePeakUp = nil
+        resetStorageSync()
         isStorageMounted = false
         isStorageHeadless = false
         isStorageBusy = false
@@ -228,6 +239,71 @@ extension AppModel {
         "\(ip)|\(model ?? "")"
     }
 
+    /// One completed headless transfer. The sync card shows while transfers
+    /// keep landing, switches to Done after 5s quiet, removes itself 10s
+    /// after that. Label keeps the session's first folder/direction; later
+    /// folders/directions only widen the byte total (`storageSyncMulti`).
+    @MainActor
+    func recordStorageSync(folder: String, download: Bool, bytes: Int64, rate: Double?) {
+        guard isStorageHeadless, bytes > 0 else { return }
+        storageLastActivity = Date()
+        // Transfer after Done = new session. Old total/rate must not leak in.
+        if storageSyncDone { resetStorageSync() }
+        let started = !storageSyncActive
+        if started {
+            storageSyncFolder = folder
+            storageSyncDownload = download
+        } else if folder != storageSyncFolder || download != storageSyncDownload {
+            storageSyncMulti = true
+        }
+        storageSyncBytes += bytes
+        if let rate { storageSyncRate = rate }
+        storageSyncActive = true
+        storageSyncDone = false
+        if started {
+            ClipboardNotifier.shared.notifyText(
+                title: "Sync started",
+                body: download ? "\(folder) to this Mac" : "This Mac to \(folder)")
+        }
+        storageSyncSettle?.cancel()
+        storageSyncSettle = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
+            self.storageSyncActive = false
+            self.storageSyncDone = true
+            let total = Self.syncBytesText(self.storageSyncBytes)
+            ClipboardNotifier.shared.notifyText(
+                title: "Sync complete",
+                body: self.storageSyncMulti
+                    ? "\(total) copied over headless WebDAV"
+                    : (download
+                        ? "\(total) copied from \(folder)"
+                        : "\(total) copied to \(folder)"))
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
+            self.resetStorageSync()
+        }
+    }
+
+    private static func syncBytesText(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useMB, .useGB]
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    func resetStorageSync() {
+        storageSyncSettle?.cancel()
+        storageSyncSettle = nil
+        storageSyncFolder = nil
+        storageSyncMulti = false
+        storageSyncDownload = false
+        storageSyncBytes = 0
+        storageSyncRate = nil
+        storageSyncActive = false
+        storageSyncDone = false
+    }
+
     /// Branded name for the card: Finder names the volume after the host, so the
     /// phone's own model is what the UI shows instead.
     var storageDisplayName: String {
@@ -258,7 +334,7 @@ extension AppModel {
         storageIdleTimer?.invalidate()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isStorageMounted || self.isStorageHeadless else { return }
+                guard let self, self.isStorageServing else { return }
                 if Date().timeIntervalSince(self.storageLastActivity) > 30 * 60 {
                     self.appendLog("storage idle 30 min · unmounting")
                     self.unmountStorage()

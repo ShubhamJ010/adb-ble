@@ -93,6 +93,8 @@ public class AdbPortService extends Service {
     private static final byte NOTIF_OP_STREAM_CANCEL = 0x19;
     /** CB06: Mac Now Playing state mirror (track/artist/playing/pos/dur/ts or clear). */
     private static final byte NOTIF_OP_MAC_MEDIA = 0x1A;
+    /** CB06 opcode: Mac sends its phone->Mac WebDAV endpoint (ip/port/user/pass). */
+    private static final byte NOTIF_OP_MAC_SHARE = 0x1B;
     public static final String ACTION_MAC_MEDIA_CMD = "in.sj010.adbble.MAC_MEDIA_CMD";
     public static final String ACTION_COPY_LINK = "in.sj010.adbble.COPY_LINK";
     public static final String EXTRA_COPY_LINK = "url";
@@ -1823,6 +1825,18 @@ public class AdbPortService extends Service {
         } else if (opcode == NOTIF_OP_MAC_NAME && map != null) {
             Object name = map.get("name");
             if (name != null) setMacDeviceName(String.valueOf(name));
+            return;
+        } else if (opcode == NOTIF_OP_MAC_SHARE && map != null) {
+            Object ip = map.get("ip");
+            Object port = map.get("port");
+            Object user = map.get("user");
+            Object pass = map.get("pass");
+            if (handoverNotifications != null && ip != null && port instanceof Number) {
+                handoverNotifications.postMacShare(
+                        String.valueOf(ip), ((Number) port).intValue(),
+                        user != null ? String.valueOf(user) : "adbble",
+                        pass != null ? String.valueOf(pass) : "");
+            }
             return;
         }
 
