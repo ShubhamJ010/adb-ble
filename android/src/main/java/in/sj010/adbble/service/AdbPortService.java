@@ -167,13 +167,23 @@ public class AdbPortService extends Service {
         @Override
         public void run() {
             Log.i(TAG, "Re-initializing BLE stack after Bluetooth turned ON");
+            BluetoothAdapter btNow = BluetoothAdapter.getDefaultAdapter();
+            Log.i(TAG, "BLE re-init state: btEnabled=" + (btNow != null && btNow.isEnabled())
+                    + " macConnected=" + isMacConnected + " bleServer=" + (bleServer != null));
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
             syncImageServerState();
             if (bleServer != null && !isMacConnected) {
-                bleServer.startPassiveBeacon();
+                // Fast burst first (same as post-update), then passive fallback
+                // built into burstAdvertise — Mac finds us in seconds, not a
+                // minute of LOW_POWER beacon vs its 60s sleeping probe.
+                bleServer.burstAdvertise(5_000L);
             }
+            // Notification + tile still show the old "Bluetooth off" text;
+            // rebuild them now that the adapter is back.
+            refreshSilentNotification();
+            AdbTileService.requestListeningState(AdbPortService.this);
             if (isMacConnected) {
                 refreshEndpointAsync(false);
             }
@@ -287,7 +297,7 @@ public class AdbPortService extends Service {
             if (telemetryMonitor != null) {
                 runOnIo(telemetryMonitor::refreshAccess);
             }
-            refreshEndpointAsync(false, true);
+            refreshEndpointAsync(true);
         } else if (adbPortNotifications != null) {
             handler.post(() -> adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM));
         }
@@ -320,7 +330,6 @@ public class AdbPortService extends Service {
     /** Collapses overlapping refresh triggers (boot, Wi-Fi callback, Shizuku binder) into one run. */
     private final java.util.concurrent.atomic.AtomicBoolean refreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final String SERVICE_PREFS = "adbble_prefs";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
@@ -469,7 +478,7 @@ public class AdbPortService extends Service {
                 }
                 rehookClipboardMonitorIfNeeded();
                 syncImageServerState();
-                refreshEndpointAsync(false, true);
+                refreshEndpointAsync(true);
                 // Mac awake & connected: clear any pending handover banners.
                 if (handoverNotifications != null) {
                     handoverNotifications.cancel();
@@ -958,7 +967,7 @@ public class AdbPortService extends Service {
         ioExecutor.execute(() -> {
             if (opcode == 0x02) {
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-                publishSnapshot(snap, false, true);
+                publishSnapshot(snap, true);
                 return;
             }
             if (opcode == 0x03) {
@@ -966,7 +975,7 @@ public class AdbPortService extends Service {
                 Log.i(TAG, "ADB off requested by Mac; disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(false);
-                publishSnapshot(snap, false, false);
+                publishSnapshot(snap, false);
                 return;
             }
             if (opcode != 0x01) {
@@ -977,7 +986,7 @@ public class AdbPortService extends Service {
             Log.i(TAG, "ADB on-demand request: status=" + initial.status + " ip=" + initial.ip);
             if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
                 Log.w(TAG, "ADB on-demand unavailable (status=" + initial.status + ")");
-                publishSnapshot(initial, false, true);
+                publishSnapshot(initial, true);
                 return;
             }
 
@@ -988,14 +997,14 @@ public class AdbPortService extends Service {
                 // adb_wifi was enabled above but Wi-Fi dropped; turn it back off so it never stays exposed.
                 Log.w(TAG, "ADB on-demand: no Wi-Fi address, disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
-                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), false, true);
+                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), true);
                 return;
             }
             int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
             Log.i(TAG, "ADB on-demand endpoint " + freshIp + ":" + port + " (status=" + status + ")");
             // The Mac sent this over GATT, so it is already connected. No burst needed.
-            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
+            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true);
         });
     }
 
@@ -1169,7 +1178,7 @@ public class AdbPortService extends Service {
             }
             try {
                 if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                    refreshEndpointAsync(false, true);
+                    refreshEndpointAsync(true);
                     return;
                 }
                 if (adbPortNotifications != null) {
@@ -1182,21 +1191,15 @@ public class AdbPortService extends Service {
         });
     }
 
-    public void refreshEndpointAsync(boolean triggerBurst) {
-        refreshEndpointAsync(triggerBurst, false);
-    }
-
     /**
      * Single-flight refresh of ADB capability, Wi-Fi IP, and port without
      * blocking on multi-second polling loops. Skips background probing while
-     * the Mac is disconnected unless forced (e.g. burst or tile tap).
+     * the Mac is disconnected unless forced. Never bursts — beacon bursts are
+     * owned by explicit service triggers (fast_advertise, Bluetooth-on).
      */
-    public void refreshEndpointAsync(boolean triggerBurst, boolean force) {
-        if (!force && !triggerBurst && !isMacConnected) {
+    public void refreshEndpointAsync(boolean force) {
+        if (!force && !isMacConnected) {
             return;
-        }
-        if (triggerBurst) {
-            refreshQueuedBurst.set(true);
         }
         if (!refreshInFlight.compareAndSet(false, true)) {
             refreshQueued.set(true);
@@ -1206,14 +1209,13 @@ public class AdbPortService extends Service {
             try {
                 do {
                     refreshQueued.set(false);
-                    boolean burst = refreshQueuedBurst.getAndSet(false) || triggerBurst;
                     AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-                    publishSnapshot(snap, burst);
+                    publishSnapshot(snap, false);
                 } while (refreshQueued.get());
             } finally {
                 refreshInFlight.set(false);
                 if (refreshQueued.getAndSet(false)) {
-                    refreshEndpointAsync(refreshQueuedBurst.getAndSet(false), true);
+                    refreshEndpointAsync(true);
                 }
             }
         });
@@ -1221,13 +1223,9 @@ public class AdbPortService extends Service {
 
     /**
      * Publishes ADB status + endpoint to CB04, BLE beacon, service state,
-     * tile and notifications only when state changed or burst was requested.
+     * tile and notifications only when state changed.
      */
-    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst) {
-        publishSnapshot(snap, triggerBurst, false);
-    }
-
-    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst, boolean showStatusPrompt) {
+    private void publishSnapshot(AdbWifi.Snapshot snap, boolean showStatusPrompt) {
 
         boolean endpointChanged = snap.status != lastPublishedStatus
                 || snap.port != lastPublishedPort
@@ -1251,9 +1249,6 @@ public class AdbPortService extends Service {
 
             if (bleServer != null) {
                 bleServer.setEndpoint(currentIp, currentPort);
-                if (triggerBurst) {
-                    bleServer.burstAdvertise(5000);
-                }
             }
             if (endpointChanged && stateListener != null) {
                 stateListener.onEndpointChanged(currentIp, currentPort);

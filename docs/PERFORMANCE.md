@@ -64,7 +64,7 @@ Measured via `top` and `vmmap -summary` on `PID 85899`:
 | 500 Bytes | 10 | 54.1 ms | 87.2 ms | 141.4 ms | 146.6 ms | 100% |
 | Overall | 30 | 54.9 ms | 69.4 ms | 124.4 ms | 146.6 ms | 100% (30/30) |
 
-* Reconnect latency: ~3s to 9s cold and wake discovery on passive `0xADB0` (`ADVERTISE_MODE_LOW_POWER` + `TX_POWER_MEDIUM`), measured at ~4s on Mac wake (`13:47:23` to `13:47:27`, `-86` to `-77 dBm`). Quick Settings tile `BURST` switches to `ADVERTISE_MODE_LOW_LATENCY` + `TX_POWER_HIGH` for 5s.
+* Reconnect latency: ~3s to 9s cold and wake discovery on passive `0xADB0` (`ADVERTISE_MODE_LOW_POWER` + `TX_POWER_MEDIUM`), measured at ~4s on Mac wake (`13:47:23` to `13:47:27`, `-86` to `-77 dBm`). The service bursts (`ADVERTISE_MODE_BALANCED` + `TX_POWER_HIGH`, 5s) after install/update/setup and on Bluetooth-on (measured ~2s reconnect after Bluetooth toggle-on); the Quick Settings tile is display-only and never bursts.
 * GATT MTU: 517 bytes negotiated (512 byte payload). `ClipboardHistory.clampUtf8` caps each item at 16 KiB (16384 UTF-8 bytes) without splitting multi-byte characters. A clip above 512 bytes answers a CB01 read with the 1-byte `0x00` overflow marker, and the Mac fetches `/clip/latest` over L2CAP.
 * Prepared writes: `BleClipboardServer` buffers multi-chunk GATT prepared writes per device until `onExecuteWrite`.
 

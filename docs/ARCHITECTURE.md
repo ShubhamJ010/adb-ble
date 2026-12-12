@@ -33,7 +33,7 @@ graph TD
     subgraph Android
         Boot["BootReceiver, RestartReceiver, AdbTileService"]
         Service["AdbPortService, foreground service"]
-        Beacon["BleAdbServer, passive 0xADB0 and tile burst"]
+        Beacon["BleAdbServer, passive 0xADB0 and service burst"]
         GATT["BleClipboardServer, CB00 with CB01..CB07"]
         HTTP["ClipImageServer, MiniHttpServer, token auth"]
         L2_And["L2capAssetServer, BLE CoC fallback"]

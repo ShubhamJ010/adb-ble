@@ -19,7 +19,7 @@ The Mac is the GATT client. The phone is the GATT server.
 
 | Type | Dir | UUID / ID | Payload | Notes |
 |------|-----|-----------|---------|-------|
-| Beacon | Phone to Mac | `0xADB0` | 6B `[IPv4 4B][port 2B BE]` | `LOW_POWER` sends `0.0.0.0:0` while disconnected, stops on connect. A tile tap sends a short `BALANCED` or `HIGH` burst with the live endpoint |
+| Beacon | Phone to Mac | `0xADB0` | 6B `[IPv4 4B][port 2B BE]` | `LOW_POWER` sends `0.0.0.0:0` while disconnected, stops on connect. The service sends a short `BALANCED`/`TX_POWER_HIGH` burst with the live endpoint after install/update/setup (`fast_advertise`) and on Bluetooth-on; the Quick Settings tile is display-only and never bursts |
 | Latest clip | Phone to Mac | CB01 | UTF-8 | Read, or notify on phone copy. Clamped to 16 KiB with an ellipsis. Above 512 B on a read, or above the ATT notify payload on a copy, the phone sends the 1-byte `0x00` marker once L2CAP is ready, and the Mac fetches `/clip/latest`. Otherwise GATT carries the text by offset |
 | History | Phone to Mac | CB02 | `0x1E` delimited UTF-8 | Ring of 5 to 50 items (default 10), 16 KiB each. `0x1E` keeps multiline clips |
 | Write clip | Mac to Phone | CB03 | UTF-8 | Write with response. Stages a handover banner when disconnected |

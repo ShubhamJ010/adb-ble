@@ -10,6 +10,7 @@ private final class MockAdbRunner: AdbRunning {
     var readySerials: Set<String> = []
     var installedPackages: Set<String> = []
     var shellOutputs: [String: String] = [:]
+    var shellFallbackOutput = ""
     var shellErrorForCommand: ((_ cmd: [String]) -> Error?)?
 
     private(set) var shellCommands: [[String]] = []
@@ -49,7 +50,7 @@ private final class MockAdbRunner: AdbRunning {
     func shell(_ command: [String], serial: String) async throws -> String {
         shellCommands.append(command)
         if let err = shellErrorForCommand?(command) { throw err }
-        return shellOutputs[command.joined(separator: " ")] ?? ""
+        return shellOutputs[command.joined(separator: " ")] ?? shellFallbackOutput
     }
 }
 
@@ -219,42 +220,14 @@ final class AdbSetupTests: XCTestCase {
     }
 
     func testBatchedGrantAppAccessParsesFailures() async {
-        let adb = MockAdbRunner()
-        adb.shellErrorForCommand = nil
-        let scriptOutput = "FAIL:POST_NOTIFICATIONS\nFAIL:Usage access\n"
-        // Match any single batched script command.
-        final class ScriptMock: AdbRunning {
-            var hasExecutable = true
-            let out: String
-            private(set) var callCount = 0
-            private(set) var lastScript = ""
-            init(_ out: String) { self.out = out }
-            func pair(endpoint: Endpoint, code: String) async throws -> String { "" }
-            func connect(to endpoint: Endpoint) async throws -> String { "" }
-            func disconnect(_ endpoint: Endpoint) async throws -> String { "" }
-            func isReady(serial: String) async -> Bool { true }
-            func killServer() async {}
-            func killServerSync() {}
-            func getConnectedEndpoints() async -> [Endpoint] { [] }
-            func trackDevices(onChange: @escaping @Sendable ([Endpoint]) -> Void) -> Task<Void, Never> { Task {} }
-            func listDevices() async -> [AdbDevice] { [] }
-            func hardwareIdentifier(serial: String) async -> String? { nil }
-            func isPackageInstalled(_ package: String, serial: String) async -> Bool { true }
-            func installApp(atPath path: String, serial: String) async throws -> String { "" }
-            func uninstallApp(_ package: String, serial: String) async throws -> String { "" }
-            func shell(_ command: [String], serial: String) async throws -> String {
-                callCount += 1
-                lastScript = command.joined(separator: " ")
-                return out
-            }
-        }
-        let mock = ScriptMock(scriptOutput)
+        let mock = MockAdbRunner()
+        mock.shellFallbackOutput = "FAIL:POST_NOTIFICATIONS\nFAIL:Usage access\n"
         let failures = await mock.grantAppAccess(serial: "192.168.1.80:40477")
-        XCTAssertEqual(mock.callCount, 1)
-        XCTAssertTrue(mock.lastScript.contains("fast_advertise true"))
-        XCTAssertTrue(mock.lastScript.contains("SYSTEM_ALERT_WINDOW allow"))
+        XCTAssertEqual(mock.shellCommands.count, 1)
+        let script = mock.shellCommands.first?.joined(separator: " ") ?? ""
+        XCTAssertTrue(script.contains("fast_advertise true"))
+        XCTAssertTrue(script.contains("SYSTEM_ALERT_WINDOW allow"))
         XCTAssertEqual(failures, ["POST_NOTIFICATIONS", "Usage access"])
-        _ = adb
     }
 
     @MainActor
@@ -272,6 +245,7 @@ final class AdbSetupTests: XCTestCase {
             AdbDevice(serial: "192.168.1.80:39959", model: "KB2001", state: "device"),
         ]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
+        model.adbPortBleTimeout = 0.2 // no radio in CI: fail the GATT waits fast, don't burn 8s each
         model.autoConnect = false
         model.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)

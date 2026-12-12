@@ -734,6 +734,9 @@ final class AppModel {
     // MARK: - Dependencies
 
     let ble = BleHandshake()
+    /// GATT wait for on-demand ADB port fetch/close. Production default 8s;
+    /// tests shrink it so a missing radio fails fast instead of burning CI time.
+    var adbPortBleTimeout: TimeInterval = 8
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults

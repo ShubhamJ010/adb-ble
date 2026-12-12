@@ -6,7 +6,9 @@ final class NotificationForwarderTests: XCTestCase {
     /// return only after the slow task finished (it awaits every child).
     func testValueWithinTimesOutPromptly() async {
         let slow = Task<URL?, Never> {
-            try? await Task.sleep(for: .seconds(2))
+            // 350ms >> 100ms deadline, but awaiting the abandoned task below
+            // then costs ~250ms instead of ~1.9s of dead CI time.
+            try? await Task.sleep(for: .milliseconds(350))
             return URL(fileURLWithPath: "/tmp/slow")
         }
         let started = Date()

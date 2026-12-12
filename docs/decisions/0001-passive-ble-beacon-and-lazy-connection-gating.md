@@ -1,7 +1,7 @@
 # ADR-001: Passive BLE beacon discovery, connection-gated services, and lazy asset materialization
 
 ## Status
-Accepted
+Accepted — burst triggers superseded: tile no longer bursts (display-only). Bursts are service-owned (`fast_advertise` after install/update/setup, Bluetooth-on re-init), `BALANCED`/`TX_POWER_HIGH` for 5s with no low-latency taper. Decision below kept as history.
 
 ## Date
 2026-11-26

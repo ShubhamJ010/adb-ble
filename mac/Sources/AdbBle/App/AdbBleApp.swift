@@ -515,6 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = image
         }
 
+        button.appearsDisabled = style.dimmed
         button.imagePosition = .imageLeading
 
         if let title = style.title {
@@ -549,23 +550,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let key = "\(motion.rawValue):\(symbol)"
         if let cached = frameCache[key] { return cached }
 
-        let frames: [NSImage]
-        switch motion {
-        case .spin:
-            frames = (0..<30).compactMap { index in
-                MenuBarSymbolFrames.rotated(
-                    symbol,
-                    angle: CGFloat(index) / 30 * 2 * .pi
-                )
-            }
-        case .pulse:
-            frames = (0..<30).compactMap { index in
-                let phase = CGFloat(index) / 30 * 2 * .pi
-                return MenuBarSymbolFrames.scaled(
-                    symbol,
-                    scale: 0.90 + 0.10 * (0.5 + 0.5 * sin(phase))
-                )
-            }
+        // 4-frame breathing cycle at the 2fps timer below — enough to read
+        // as "scanning", 15x fewer replicant redraws than the old 30fps spin.
+        let frames: [NSImage] = [0.88, 0.94, 1.0, 0.94].compactMap { scale in
+            MenuBarSymbolFrames.scaled(symbol, scale: scale)
         }
 
         frameCache[key] = frames
@@ -591,7 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         animationFrameIndex = 0
         button.image = frames[0]
 
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak button] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak button] _ in
             guard let self, let button, !self.currentFrames.isEmpty else { return }
             self.animationFrameIndex = (self.animationFrameIndex + 1) % self.currentFrames.count
             button.image = self.currentFrames[self.animationFrameIndex]
@@ -772,26 +760,28 @@ private enum MenuBarIconStyle {
         let symbol: String
         let title: String?
         let tintColor: NSColor?
+        /// Native dimmed look (button.appearsDisabled) for waiting states —
+        /// macOS menu-bar convention, no custom tint/animation needed.
+        let dimmed: Bool
 
-        init(symbol: String, title: String?, tintColor: NSColor? = nil) {
+        init(symbol: String, title: String?, tintColor: NSColor? = nil, dimmed: Bool = false) {
             self.symbol = symbol
             self.title = title
             self.tintColor = tintColor
+            self.dimmed = dimmed
         }
     }
 
     enum Motion: String {
-        case spin
         case pulse
     }
 
-    /// Which status-item glyph should animate, if any.
+    /// Which status-item glyph should animate, if any. Only active scans
+    /// pulse; backoff waits stay static (30fps swaps cost ~36% CPU via
+    /// NSStatusItem replicant redraws — measured).
     static func motion(for model: AppModel) -> Motion? {
         guard model.bluetoothOK else { return nil }
         if model.isProbing { return .pulse }
-        if model.isSmartAutoSync, !model.isGattConnected, model.smartLinkPhase == .reconnecting {
-            return .spin
-        }
         return nil
     }
 
@@ -801,20 +791,25 @@ private enum MenuBarIconStyle {
         }
 
         if model.isProbing {
-            return Style(symbol: "dot.radiowaves.left.and.right", title: "Scanning…")
+            return Style(symbol: "dot.radiowaves.left.and.right", title: nil)
         }
 
         if model.isSmartAutoSync {
             switch model.smartLinkPhase {
             case .reconnecting:
                 if !model.isGattConnected {
-                    return Style(symbol: "arrow.triangle.2.circlepath", title: "Linking")
+                    return Style(
+                        symbol: "dot.radiowaves.left.and.right",
+                        title: model.isAdbConnected ? "ADB" : nil,
+                        dimmed: true
+                    )
                 }
             case .sleeping, .off:
                 if !model.isGattConnected {
                     return Style(
                         symbol: "antenna.radiowaves.left.and.right.slash",
-                        title: model.isAdbConnected ? "ADB" : nil
+                        title: model.isAdbConnected ? "ADB" : nil,
+                        dimmed: true
                     )
                 }
             case .connected:
@@ -824,7 +819,8 @@ private enum MenuBarIconStyle {
             // Still useful over Wi-Fi only, so say so instead of going blank.
             return Style(
                 symbol: "antenna.radiowaves.left.and.right.slash",
-                title: model.isAdbConnected ? "ADB" : nil
+                title: model.isAdbConnected ? "ADB" : nil,
+                dimmed: true
             )
         }
 
@@ -873,24 +869,9 @@ private enum MenuBarIconStyle {
 
 // MARK: - SF Symbol frame rendering
 
-/// Renders rotated and scaled SF Symbol frames for the status item. Every frame
+/// Renders scaled SF Symbol frames for the status item. Every frame
 /// is a template image, so the menu bar keeps the system tint.
 private enum MenuBarSymbolFrames {
-    static func rotated(_ name: String, angle: CGFloat) -> NSImage? {
-        guard let symbol = baseSymbol(name) else { return nil }
-        return canvasImage { rect, context in
-            context.translateBy(x: rect.midX, y: rect.midY)
-            context.rotate(by: angle)
-            let size = symbol.size
-            symbol.draw(in: NSRect(
-                x: -size.width / 2,
-                y: -size.height / 2,
-                width: size.width,
-                height: size.height
-            ))
-        }
-    }
-
     static func scaled(_ name: String, scale: CGFloat) -> NSImage? {
         guard let symbol = baseSymbol(name) else { return nil }
         return canvasImage { rect, _ in

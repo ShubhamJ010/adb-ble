@@ -794,8 +794,8 @@ final class BleHandshake: NSObject {
         p.writeValue(Data([connected ? 0x04 : 0x05]), for: char, type: .withResponse)
     }
 
-    func requestAdbPort(completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
+    func requestAdbPort(timeout: TimeInterval = 8, completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
+        ensureGattConnected(timeout: timeout) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let err):
@@ -816,7 +816,7 @@ final class BleHandshake: NSObject {
                 let op = PendingOp(id: opId, completion: completion, workItem: workItem)
                 self.pendingAdbPortQueue.append(op)
                 p.writeValue(Data([0x01]), for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: workItem)
             }
         }
     }
