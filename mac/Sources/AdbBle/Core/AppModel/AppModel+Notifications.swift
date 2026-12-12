@@ -532,6 +532,9 @@ extension AppModel {
         // is wanted, or a vanished `control.sock` stays missing.
         ensureControlServer()
         guard wantsLiveLink else { return }
+        // Sleep stopped the Mac share; wake restarts it when still wanted
+        // (the isGattConnected early return below would otherwise skip it).
+        syncMacShare()
         if isGattConnected {
             cancelReconnect()
             backoffStep = 0
@@ -563,6 +566,7 @@ extension AppModel {
             Task { @MainActor in
                 self?.stopCaffeinate(reason: "Mac sleep")
                 self?.unmountStorage(notifyPhone: false)
+                self?.stopMacShare()
             }
         }
         center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -576,7 +580,17 @@ extension AppModel {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.stopCaffeinate(reason: "screen locked") }
+            Task { @MainActor in
+                self?.stopCaffeinate(reason: "screen locked")
+                self?.setMacShareScreenLocked(true)
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.setMacShareScreenLocked(false) }
         }
         center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.handleSystemWake("screen wake") }
@@ -586,6 +600,8 @@ extension AppModel {
         }
         center.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
+                self?.setMacShareScreenLocked(false)
+                self?.syncMacShare()
                 self?.handleSystemWake("Mac unlock")
                 if let self, !self.isInQuietHours {
                     NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)

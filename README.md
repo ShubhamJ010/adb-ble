@@ -28,6 +28,7 @@ No account, no cloud, no analytics. Data stays on your devices.
 - Images and screenshot-to-clipboard over short-lived LAN HTTP with a token, or BLE L2CAP. 12 MB cap.
 - Native Finder mount: mount `/sdcard` in Finder over local WebDAV, no MTP client.
 - Agent CLI (`adbble`): JSON control socket for search/transfer/ADB, plus a headless loopback WebDAV URL for rclone folder sync.
+- Mac Drive for Phone: opt-in WebDAV share of Mac folders to Android file managers. LAN port open only while paired phone is Bluetooth-connected.
 - Notifications from chosen apps: reply, mark read, dismiss, icons, link previews.
 - Calls and media: call pill, media widget with album art and controls.
 - Battery, charging, ringer, notification count, clear.

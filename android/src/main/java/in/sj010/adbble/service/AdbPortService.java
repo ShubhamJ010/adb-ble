@@ -86,6 +86,8 @@ public class AdbPortService extends Service {
     private static final long INCOMING_CARD_MIN_BYTES = 256 * 1024;
     /** CB06 opcode: Mac sends its computer name once per GATT connection. */
     private static final byte NOTIF_OP_MAC_NAME = 0x17;
+    /** CB06 opcode: Mac sends its phone->Mac WebDAV endpoint (ip/port/user/pass). */
+    private static final byte NOTIF_OP_MAC_SHARE = 0x18;
     /** CB04 opcode: Mac proves it knows the pair token written over ADB at setup. */
     private static final byte ADB_OP_PAIR = 0x07;
     /** CB04 opcodes: Mac opens (or wakes) and closes the storage file server (ADR-007). */
@@ -1732,6 +1734,18 @@ public class AdbPortService extends Service {
         } else if (opcode == NOTIF_OP_MAC_NAME && map != null) {
             Object name = map.get("name");
             if (name != null) setMacDeviceName(String.valueOf(name));
+            return;
+        } else if (opcode == NOTIF_OP_MAC_SHARE && map != null) {
+            Object ip = map.get("ip");
+            Object port = map.get("port");
+            Object user = map.get("user");
+            Object pass = map.get("pass");
+            if (handoverNotifications != null && ip != null && port instanceof Number) {
+                handoverNotifications.postMacShare(
+                        String.valueOf(ip), ((Number) port).intValue(),
+                        user != null ? String.valueOf(user) : "adbble",
+                        pass != null ? String.valueOf(pass) : "");
+            }
             return;
         }
 

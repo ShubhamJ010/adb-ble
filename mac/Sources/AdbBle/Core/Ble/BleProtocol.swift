@@ -51,4 +51,7 @@ enum BleProtocol {
 
     /// Mac sends its computer name once per GATT connection after discovery.
     static let notifOpMacName: UInt8 = 0x17
+    /// Mac sends its phone→Mac WebDAV endpoint ({ip, port, user, pass}) so the
+    /// phone can offer one-tap copy into a third-party file manager.
+    static let notifOpMacShare: UInt8 = 0x18
 }

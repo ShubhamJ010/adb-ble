@@ -1,6 +1,29 @@
 import Foundation
 import Network
 
+/// File verbs the WebDAV engine needs. `PhoneFs` (Mac→phone mount) and
+/// `LocalMacFs` (phone→Mac share) are the two backends; everything above
+/// this line (verbs, keep-alive, Range, LOCK) is shared, written once.
+protocol WebDavBackend: AnyObject {
+    func list(_ path: String) async throws -> [FsEntry]
+    func stream(_ path: String, offset: Int64, length: Int64) async throws -> (AsyncThrowingStream<Data, Error>, HTTPURLResponse)
+    func write(_ path: String, fromFile file: URL) async throws
+    func delete(_ path: String) async throws
+    func makeCollection(_ path: String) async throws
+    func move(_ from: String, to: String) async throws
+}
+
+extension PhoneFs: WebDavBackend {
+    // Witnesses pin the unlabeled/defaulted variants to protocol shape.
+    func list(_ path: String) async throws -> [FsEntry] {
+        try await list(path, useCache: true)
+    }
+
+    func write(_ path: String, fromFile file: URL) async throws {
+        try await write(path, fromFile: file, share: false, resumeFrom: 0, onProgress: nil)
+    }
+}
+
 /// Loopback WebDAV server that turns Finder and Terminal into calls on the
 /// phone's `/fs/*` API (ADR-007). No kext, no extension, no extra process.
 ///
@@ -9,19 +32,60 @@ import Network
 /// kills the upload mid-body. Sockets that go quiet for `idleTimeout` are closed
 /// instead of pooling forever. The phone side is one request per connection.
 final class WebDavServer {
-    private let fs: PhoneFs
+    private let backend: any WebDavBackend
     private let mountPrefix: String
     private let rootDisplayName: String
+    /// Non-loopback bind for the Mac share (`nil` = loopback only, ADR-007).
+    private let bindHost: NWEndpoint.Host?
+    private let bindHostString: String?
+    private let preferredPort: UInt16
+
+    /// Config written on the main actor, read on the server queue: locked.
+    private let configLock = NSLock()
+    private var _requiredAuth: String?
+    private var _isReadOnly = false
+    private var _listingCacheTTL: TimeInterval = 3
+
+    /// Expected `Authorization` header value (`Basic <base64>`), or nil for
+    /// no auth. Only the phone→Mac LAN share sets this; Finder mount never.
+    var requiredAuth: String? {
+        get { configLock.lock(); defer { configLock.unlock() }; return _requiredAuth }
+        set { configLock.lock(); _requiredAuth = newValue; configLock.unlock() }
+    }
+    /// When true, every request gets 403 (Mac screen locked gate).
+    /// Set once before start; the closure itself reads locked state.
+    var isBlocked: (() -> Bool)?
+    /// When true, PUT/DELETE/MKCOL/MOVE get 403.
+    var isReadOnly: Bool {
+        get { configLock.lock(); defer { configLock.unlock() }; return _isReadOnly }
+        set { configLock.lock(); _isReadOnly = newValue; configLock.unlock() }
+    }
+    /// Listing/stat cache lifetime. Finder mount: 3s. Phone→Mac share: 15s
+    /// while phone screen open, so polling revalidates at most every 15s.
+    var listingCacheTTL: TimeInterval {
+        get { configLock.lock(); defer { configLock.unlock() }; return _listingCacheTTL }
+        set { configLock.lock(); _listingCacheTTL = newValue; configLock.unlock() }
+    }
+    /// Live client sockets, cancelled wholesale by stop().
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
     private let queue = DispatchQueue(label: "in.sj010.adbble.webdav", qos: .userInitiated)
     private var listener: NWListener?
     private(set) var port: UInt16 = 0
+    /// Root collection mtime, fixed at init. A fresh `Date()` per PROPFIND
+    /// made polling clients (Material Files) reload in a loop.
+    private let rootModifiedAt = Date()
 
     /// Loopback base URL including the share prefix, for HTTP clients
     /// (rclone `:webdav:`) that talk to the server without a Finder mount.
-    var loopbackURL: String? {
+    var loopbackURL: String? { urlString(host: "127.0.0.1") }
+
+    /// URL on the bound LAN host (phone→Mac share). Falls back to loopback.
+    var publicURL: String? { urlString(host: bindHostString ?? "127.0.0.1") }
+
+    private func urlString(host: String) -> String? {
         guard port > 0 else { return nil }
         let prefix = mountPrefix.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? mountPrefix
-        return "http://127.0.0.1:\(port)\(prefix)/"
+        return "http://\(host):\(port)\(prefix)/"
     }
 
     /// How long a socket waits for its next request. WebDAVFS pools sockets, so
@@ -43,7 +107,7 @@ final class WebDavServer {
     /// Request trace, so a failed mount says which verb macOS gave up on.
     var onLog: ((String) -> Void)?
 
-    /// 3s listing/stat cache; every write clears it. Finder repeats PROPFIND
+    /// Listing/stat cache (`listingCacheTTL`); every write clears it. Finder repeats PROPFIND
     /// for the same folder while scrolling and each miss would be another trip.
     private var cache: [String: (expiry: Date, entries: [FsEntry])] = [:]
     private let cacheLock = NSLock()
@@ -65,10 +129,24 @@ final class WebDavServer {
     private var idleGenerations: [ObjectIdentifier: Int] = [:]
 
     init(fs: PhoneFs, shareName: String? = nil) {
-        self.fs = fs
+        self.backend = fs
+        self.bindHost = nil
+        self.bindHostString = nil
+        self.preferredPort = 0
         let trimmed = (shareName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         self.mountPrefix = trimmed.isEmpty ? "" : "/\(trimmed)"
         self.rootDisplayName = trimmed.isEmpty ? "sdcard" : trimmed
+    }
+
+    /// Phone→Mac share: LAN bind, fixed preferred port, root named for UI.
+    init(backend: any WebDavBackend, bindIP: String, preferredPort: UInt16, rootName: String) {
+        self.backend = backend
+        self.bindHost = IPv4Address(bindIP).map { NWEndpoint.Host.ipv4($0) } ?? .ipv4(.loopback)
+        self.bindHostString = bindIP
+        self.preferredPort = preferredPort
+        let trimmed = rootName.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.mountPrefix = ""
+        self.rootDisplayName = trimmed.isEmpty ? "Mac" : trimmed
     }
 
     // MARK: - Lifecycle
@@ -119,9 +197,27 @@ final class WebDavServer {
 
     func start() throws {
         guard listener == nil else { return }
+        // Preferred port first (stable phone bookmark), ephemeral fallback.
+        var attempts: [NWEndpoint.Port] = []
+        if preferredPort > 0, let preferred = NWEndpoint.Port(rawValue: preferredPort) {
+            attempts.append(preferred)
+        }
+        attempts.append(.any)
+        for attempt in attempts {
+            if let started = try? tryStart(port: attempt) {
+                listener = started.listener
+                port = started.port
+                onLog?("dav listening · \(bindHostString ?? "127.0.0.1"):\(started.port)")
+                return
+            }
+        }
+        throw FsError.unreachable("WebDAV listener did not start")
+    }
+
+    private func tryStart(port: NWEndpoint.Port) throws -> (listener: NWListener, port: UInt16)? {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: bindHost ?? .ipv4(.loopback), port: port)
         let listener = try NWListener(using: parameters)
 
         let ready = DispatchSemaphore(value: 0)
@@ -142,11 +238,9 @@ final class WebDavServer {
               let rawPort = listener.port?.rawValue, rawPort > 0
         else {
             listener.cancel()
-            throw FsError.unreachable("WebDAV listener did not start")
+            return nil
         }
-        self.listener = listener
-        port = rawPort
-        onLog?("dav listening · 127.0.0.1:\(rawPort)")
+        return (listener, rawPort)
     }
 
     func stop() {
@@ -158,7 +252,12 @@ final class WebDavServer {
         uploads.removeAll()
         ephemeralFiles.removeAll()
         ephemeralBytes = 0
+        let live = Array(connections.values)
+        connections.removeAll()
         stateLock.unlock()
+        // Keep-alive sockets outlive the listener otherwise: clients could
+        // keep browsing after toggle-off, sleep, or BLE drop.
+        live.forEach { $0.cancel() }
         invalidateCache()
     }
 
@@ -209,6 +308,7 @@ final class WebDavServer {
         let key = ObjectIdentifier(connection)
         stateLock.lock()
         idleGenerations.removeValue(forKey: key)
+        connections.removeValue(forKey: key)
         stateLock.unlock()
     }
 
@@ -221,6 +321,9 @@ final class WebDavServer {
     // MARK: - Connection handling
 
     private func accept(_ connection: NWConnection) {
+        stateLock.lock()
+        connections[ObjectIdentifier(connection)] = connection
+        stateLock.unlock()
         connection.start(queue: queue)
         readHead(connection, buffer: Data())
     }
@@ -265,6 +368,30 @@ final class WebDavServer {
         }
         let method = String(requestParts[0]).uppercased()
         let decodedPath = Self.decodePath(String(requestParts[1]))
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
+                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+
+        // LAN share gates (nil/false on the Finder mount path): auth first,
+        // so an unauthenticated OPTIONS probe learns 401 + realm, not 200.
+        if let requiredAuth, headers["authorization"] != requiredAuth {
+            respond(connection, status: 401, headers: ["WWW-Authenticate": "Basic realm=\"AdbBle\""],
+                    closeAfterSend: method == "PUT")
+            return
+        }
+        if isBlocked?() == true {
+            respond(connection, status: 403, closeAfterSend: method == "PUT")
+            return
+        }
+        if isReadOnly, ["PUT", "DELETE", "MKCOL", "MOVE"].contains(method) {
+            respond(connection, status: 403, closeAfterSend: method == "PUT")
+            return
+        }
+
         if method == "OPTIONS", decodedPath == "/" {
             respond(connection, status: 200, headers: Self.davHeaders)
             return
@@ -273,19 +400,12 @@ final class WebDavServer {
             respond(connection, status: 404)
             return
         }
-
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
-                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
         onActivity?()
         onLog?("dav \(method) \(path)")
 
         if method == "PUT" {
             if let blockedStatus = Self.blockedSystemPath(path) {
-                respond(connection, status: blockedStatus)
+                respond(connection, status: blockedStatus, closeAfterSend: true)
                 return
             }
             // webdavfs streams writes: it may wait for an interim 100 before the
@@ -334,11 +454,11 @@ final class WebDavServer {
             case "GET", "HEAD":
                 try await get(path: path, headers: headers, head: method == "HEAD", connection: connection)
             case "DELETE":
-                try await fs.delete(path)
+                try await backend.delete(path)
                 invalidateCache()
                 respond(connection, status: 204)
             case "MKCOL":
-                try await fs.makeCollection(path)
+                try await backend.makeCollection(path)
                 invalidateCache()
                 respond(connection, status: 201)
             case "MOVE":
@@ -349,7 +469,7 @@ final class WebDavServer {
                     respond(connection, status: 400)
                     return
                 }
-                try await fs.move(path, to: targetPath)
+                try await backend.move(path, to: targetPath)
                 invalidateCache()
                 respond(connection, status: 201)
             case "LOCK":
@@ -387,7 +507,7 @@ final class WebDavServer {
         var results: [(href: String, entry: FsEntry)] = []
         if path == "/" {
             results.append((Self.href(prefix: mountPrefix, path: "/", name: nil, isDirectory: true),
-                            FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: Date())))
+                            FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: rootModifiedAt)))
             if depth > 0 {
                 for entry in try await list("/") {
                     results.append((Self.href(prefix: mountPrefix, path: path, name: entry.name, isDirectory: entry.isDirectory), entry))
@@ -437,7 +557,7 @@ final class WebDavServer {
         // Start before the stream request so a short ranged read includes its
         // setup instead of reporting a near-instant, inflated peak.
         let started = Date()
-        let (chunks, response) = try await fs.stream(path, offset: offset, length: length)
+        let (chunks, response) = try await backend.stream(path, offset: offset, length: length)
         guard response.statusCode == 200 || response.statusCode == 206 else {
             throw FsError.failed(response.statusCode)
         }
@@ -581,7 +701,7 @@ final class WebDavServer {
 
     private func list(_ path: String) async throws -> [FsEntry] {
         if let hit = cachedEntries(path) { return hit }
-        let entries = try await fs.list(path)
+        let entries = try await backend.list(path)
         storeEntries(path, entries)
         return entries
     }
@@ -596,13 +716,13 @@ final class WebDavServer {
 
     private func storeEntries(_ path: String, _ entries: [FsEntry]) {
         cacheLock.lock()
-        cache[path] = (Date().addingTimeInterval(3), entries)
+        cache[path] = (Date().addingTimeInterval(listingCacheTTL), entries)
         cacheLock.unlock()
     }
 
     private func stat(_ path: String) async throws -> FsEntry {
         if path == "/" {
-            return FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: Date())
+            return FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: rootModifiedAt)
         }
         let name = (path as NSString).lastPathComponent
         let parent = (path as NSString).deletingLastPathComponent
@@ -814,7 +934,7 @@ final class WebDavServer {
             Task {
                 do {
                     let started = Date()
-                    try await server.fs.write(path, fromFile: file)
+                    try await server.backend.write(path, fromFile: file)
                     // Finder hands the body over the loopback socket, so only the
                     // phone write can describe the Wi-Fi link.
                     let rate = server.reportTransfer(bytes: size, since: started, download: false)
@@ -843,16 +963,21 @@ final class WebDavServer {
 
     // MARK: - Responses
 
-    private func respond(_ connection: NWConnection, status: Int, headers: [String: String] = [:], body: Data = Data()) {
+    private func respond(_ connection: NWConnection, status: Int, headers: [String: String] = [:], body: Data = Data(), closeAfterSend: Bool = false) {
         var merged = headers
         if merged["Content-Length"] == nil {
             merged["Content-Length"] = String(body.count)
+        }
+        if closeAfterSend {
+            merged["Connection"] = "close"
         }
         var data = Data(Self.headString(status: status, headers: merged, length: nil).utf8)
         data.append(body)
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
-            if error != nil {
+            if error != nil || closeAfterSend {
+                // Rejected PUT: body bytes remain unread. Closing stops them
+                // being parsed as the next request on a keep-alive socket.
                 self.forgetConnection(connection)
                 connection.cancel()
                 return
@@ -1025,6 +1150,7 @@ final class WebDavServer {
         case 206: return "Partial Content"
         case 207: return "Multi-Status"
         case 400: return "Bad Request"
+        case 401: return "Unauthorized"
         case 403: return "Forbidden"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"

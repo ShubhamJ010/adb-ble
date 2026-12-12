@@ -4,6 +4,11 @@ All notable changes to ADB BLE are documented in this file.
 
 ## 0.0.61 (12 Dec 2026)
 
+- **Mac Drive for Phone**: Settings → Mac Drive for Phone shares Mac folders to third-party Android file managers (Solid Explorer, MiXplorer, Cx) over WebDAV. Server binds LAN only while paired phone BLE link is live. Port closes on disconnect, Mac sleep, or toggle off.
+- Scopes: curated (Downloads, Desktop, Documents, Pictures), home folder, or one picked folder. Dotfiles hidden. Read-only on by default. Requests blocked while Mac screen locked when gate on.
+- Random per-install password, user `adbble`. Not your Mac login password. Send to Phone pushes host and password over Bluetooth. Phone notification has Copy Host and Copy Pass actions. Paste into file manager once, save bookmark.
+- Same WebDAV engine as Finder mount. New `LocalMacFs` backend, jailed to chosen root. See ADR-010.
+
 - **Headless WebDAV, rclone sync**: `adbble mount --headless` → loopback WebDAV URL, no Finder mount, no `webdavfs_agent`. Port ephemeral per run. Stop (`unmount --yes`) only if `alreadyServing:false` — `servingMode` (`finder|headless|starting`) says who owns live server. Numbers: `docs/PERFORMANCE.md`.
 - **Headless Sync Card**: storage card morphs during headless transfers — session bytes, first folder + direction, live rate, hover popover = full paths, copy-URL + Stop buttons. Done after 5s quiet, card gone 10s after Done. Multi-folder/direction session: label `…`, totals only.
 - **Mount/dry-run fixes**: dead listener never yields URL. Mount right after unmount retries once (headless + Finder; 500ms settle headless→Finder). Mount timeout cancels attempt — no orphan server. `mount --dry-run` preview: `headless`/`alreadyServing`/`url`/`path`. Files dry-run: no phone wake, stat only if already serving, 404 = `missing`, other failure = `phoneCheckError`.

@@ -516,7 +516,9 @@ public class BleClipboardServer {
         if (value == null || value.length == 0 || notifCommandListener == null) return;
         byte opcode = value[0];
         byte[] body = value.length > 1 ? Arrays.copyOfRange(value, 1, value.length) : new byte[0];
-        notifCommandListener.onNotifCommand(device, opcode, body);
+        // Off the GATT callback thread: decode + notification IPC must not
+        // run inline before sendResponse (Android stays cheap).
+        handler.post(() -> notifCommandListener.onNotifCommand(device, opcode, body));
     }
 
     private void dispatchClipboardPayload(byte[] value) {

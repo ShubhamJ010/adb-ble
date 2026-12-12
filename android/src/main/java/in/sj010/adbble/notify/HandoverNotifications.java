@@ -2,6 +2,7 @@ package in.sj010.adbble.notify;
 
 import in.sj010.adbble.R;
 import in.sj010.adbble.provider.ClipFileProvider;
+import in.sj010.adbble.receiver.MacShareCopyReceiver;
 import in.sj010.adbble.receiver.SaveImageReceiver;
 
 import android.app.Notification;
@@ -32,6 +33,7 @@ public final class HandoverNotifications {
     private static final int HANDOVER_ID = 2001;
     private static final int LINK_ID = 2002;
     private static final int RECEIVED_ID = 2003;
+    private static final int MAC_SHARE_ID = 2004;
 
     private static final String TAG = "HandoverNotifications";
 
@@ -255,6 +257,41 @@ public final class HandoverNotifications {
         builder.setContentIntent(pi);
         builder.addAction(new Notification.Action.Builder(null, "Open", pi).build());
         postBuilt(builder.build(), RECEIVED_ID, "received");
+    }
+
+    /**
+     * Mac Drive ready card for third-party file managers. Password stays out
+     * of the visible text; Copy Host / Copy Pass actions stage each value.
+     * Host copies the bare IP: standard file-manager forms (Material Files,
+     * Solid, MiXplorer) take hostname and port in separate fields and
+     * reject a full URL in Hostname.
+     */
+    public void postMacShare(String ip, int port, String user, String pass) {
+        if (ip == null || ip.trim().isEmpty()) return;
+        String hostUrl = "http://" + ip + ":" + port + "/";
+        Notification.Builder builder = baseBuilder();
+        builder.setContentTitle("Mac Drive ready")
+                .setContentText(hostUrl)
+                .setStyle(new Notification.BigTextStyle().bigText(
+                        hostUrl + "\nHost: " + ip + "\nPort: " + port
+                                + "\nUsername: " + user + "\nUse Copy Pass for the password."));
+        builder.setAutoCancel(false);
+        builder.addAction(new Notification.Action.Builder(null, "Copy Host",
+                copyPendingIntent(ip, "Host copied", 201)).build());
+        if (pass != null && !pass.isEmpty()) {
+            builder.addAction(new Notification.Action.Builder(null, "Copy Pass",
+                    copyPendingIntent(pass, "Password copied", 202)).build());
+        }
+        postBuilt(builder.build(), MAC_SHARE_ID, "mac-share");
+    }
+
+    private PendingIntent copyPendingIntent(String value, String label, int requestCode) {
+        Intent copy = new Intent(context, MacShareCopyReceiver.class);
+        copy.setAction(MacShareCopyReceiver.ACTION_COPY);
+        copy.putExtra(MacShareCopyReceiver.EXTRA_VALUE, value);
+        copy.putExtra(MacShareCopyReceiver.EXTRA_LABEL, label);
+        return PendingIntent.getBroadcast(context, requestCode, copy,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     /** Content URI via {@link ClipFileProvider} so any viewer/installer can open the file. */
