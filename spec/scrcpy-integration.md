@@ -23,7 +23,7 @@ Out of scope:
 - Clipboard autosync (off; BLE clipboard owns sync).
 - Non-5.x scrcpy versions (fail loud, §Version gate).
 - Multi-mirror / multi-phone. One mirror per window.
-- Pinch zoom (implemented, broken on device — §Known limitations).
+- Pinch zoom (dropped — no magnify handling; trackpad pinch does nothing in mirror).
 
 ## Roles
 
@@ -97,7 +97,7 @@ All big-endian. Verified vs server 5.0.1 `ControlMessageReader`. Encoders: `Scrc
 
 Coordinate rule: `x = round(unitX × decodedW)`, clamped `[0, W-1]` (same Y). Server drops positional events with `screenW/H ≠ decoded size` → send exact decoded size always. Input dropped as no-op until control socket + video size known.
 
-Pointer ids: generic finger `-2`, pinch second finger `-3`. Mouse id `-1` never used. Pressure: `0xFFFF` down/move, `0` up.
+Pointer id: generic finger `-2`. Mouse id `-1` never used. Pressure: `0xFFFF` down/move, `0` up.
 
 Scroll units: wire `i16 = units × 2048` (1/16 fixed point), clamped i16.
 
@@ -111,7 +111,6 @@ Monitors: local `NSEvent` monitors in `MirrorPanelController`, installed on show
 | Click-hold-drag | One-pointer down/move/up; moves clamped to video rect |
 | Trackpad 2-finger | Finger-swipe replay: down@origin → moves → up@last (gain 1.6 video-px/pt, X inverted — device-verified; 6px slop gate → tap stays silent; momentumPhase dropped) |
 | Classic wheel | Scroll units: precise pts/50, wheel notch 1:1, cap ±2/event, <0.01 dropped; negative v = content up |
-| Trackpad pinch | 2-pointer apart/together — **broken**, §Known limitations |
 | Glass strip (frame) | Window drag. Not input. |
 
 Video rect = content bounds inset 8pt glass padding, aspect-fit to device size (`wm size` fetched on open). Pointer outside video on scroll → center (0.5, 0.5).
@@ -141,7 +140,7 @@ Shortcut translation (`MirrorKeyboard.modifierByte(from:for:)`):
 
 Caps sync: when `flags.capsLock` differs from last-sent state, tap usage 57 once before main report. Caps key itself = usage 57 slot while held.
 
-Window keys never reach translator: `Esc` (down, no modifiers), `⌘W`, `⌘R` handled locally (close/restart). Known quirk: their key-ups forward as usages (Esc up = usage 41) — harmless in practice.
+System keys (monitor-consumed, both edges, never HID): `Esc` → `KEYCODE_BACK`=4 inject-keycode (not live → hide window; HID usage 41 rejected, app-dependent) · `⌘W` → `KEYCODE_HOME`=3 inject-keycode (HID 74 = cursor Home, wrong) · `⌘Esc` → quit session+close window (pre-guard any-window while visible; no menu equivalent) · `⌘Q` → normal app quit · `⌥↑`/`⌥↓` → `cmd statusbar expand-notifications/collapse` via adb shell (protocol types 5/7 reach server but OxygenOS silently ignores reflection call — verified on device) · `⌘R` → restart (local; key-up swallowed). Inject-keycode revived for Back/Home only.
 
 ### Enter contract (universal, no per-app gate)
 
@@ -163,7 +162,7 @@ Gotcha: never parse full `dumpsys` via `AdbRunner` — pipe drains only at exit,
 
 ## Window contract
 
-Frameless non-resizable `NSPanel`, `.floating` level, height 540 aspect-fit to device (`wm size` on open), glass 8pt frame, video fills inner rect edge-to-edge (no letterbox). Auto-start on open (`startWhenReady`); Esc/⌘W close, ⌘R restart. Draggable by frame strip only (`MirrorHostingView` manual tracking; interior pass-through to monitors). ADB-gated tile: dimmed without transport, always tappable → starts `enableAdb()`, window auto-opens on connect (30s pending).
+Frameless non-resizable `NSPanel`, `.floating` level, height 540 aspect-fit to device (`wm size` on open), glass 8pt frame, video fills inner rect edge-to-edge (no letterbox). Auto-start on open (`startWhenReady`); ⌘Esc quits session (monitor pre-guard while visible; no menu equivalent to beat), ⌘R restart, Esc=Back/⌘W=Home per §Keyboard HID, ⌘Q = normal app quit. Panel is activating (click activates app) — nonactivating left keys landing on frontmost app beneath. Draggable by frame strip only (`MirrorHostingView` manual tracking; interior pass-through to monitors). ADB-gated tile: dimmed without transport, always tappable → starts `enableAdb()`, window auto-opens on connect (30s pending).
 
 CLI: `adbble mirror [--close]` → control method `mirror` `{open: bool}` → `AppDelegate.mirrorWindowRequest` closure (window owned by delegate, not `AppModel`) → `{open, adbConnected}`.
 
@@ -194,7 +193,7 @@ Known gap: app killed by signal → cleanup may not run → orphan server proces
 
 ## Known limitations
 
-- **Pinch broken on device:** `.magnify` events reach app, phone never zooms. Suspect 2nd-pointer down ordering/slot vs server 5.0.1. Diagnostics (`TODO(pinch)` logs in `MirrorSession.handlePinch`) stay until fixed. Spec'd behavior above is target, not current reality.
+- **No pinch zoom:** dropped after on-device failure investigation (events dispatched, session call never entered — root cause unresolved). All pinch code removed; `.magnify` events unconsumed.
 - US layout assumed: HID usages are position-based; Android maps via its hardware layout. Non-US Mac layouts mislabel punctuation.
 - Termux-class apps flip under Enter contract (above).
 - Caps sync approximate (toggle-tap on change detection only).

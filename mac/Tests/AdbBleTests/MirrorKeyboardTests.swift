@@ -94,6 +94,16 @@ final class MirrorKeyboardTests: XCTestCase {
             MirrorKeyboard.hidReport(modifierByte: 0, usages: [4, 5, 6, 7, 8, 9, 10]).count, 8)
     }
 
+    /// Back/Home revival: type=0, action, BE keycode 4/3, repeat 0, meta 0.
+    func testSystemKeyWireFormat() {
+        XCTAssertEqual(
+            [UInt8](ScrcpyControlMessage.keycode(action: 0, keycode: 4, repeatCount: 0, metaState: 0)),
+            [0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(
+            [UInt8](ScrcpyControlMessage.keycode(action: 1, keycode: 3, repeatCount: 0, metaState: 0)),
+            [0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0])
+    }
+
     func testUhidInputWireFormat() {
         // type=13, BE u16 id=1, BE u16 len=8, report bytes.
         let data = ScrcpyControlMessage.uhidInput(

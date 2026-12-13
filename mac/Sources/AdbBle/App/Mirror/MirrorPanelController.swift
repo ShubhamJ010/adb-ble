@@ -1,6 +1,22 @@
 import AppKit
 import SwiftUI
 
+/// Exact-equality on modifier flags is fragile (Caps Lock bit breaks it):
+/// classify by relevant bits only, ignoring caps/numericPad/function.
+private extension NSEvent.ModifierFlags {
+    var isOnlyCommand: Bool {
+        contains(.command) && !contains(.control) && !contains(.option) && !contains(.shift)
+    }
+
+    var isOnlyOption: Bool {
+        contains(.option) && !contains(.command) && !contains(.control) && !contains(.shift)
+    }
+
+    var isPlain: Bool {
+        !contains(.command) && !contains(.control) && !contains(.option) && !contains(.shift)
+    }
+}
+
 /// The mirror window: one fixed-size borderless glass panel. No chrome —
 /// Esc/⌘W closes it, and the mirror auto-starts on open.
 final class MirrorPanelController: NSObject {
@@ -16,17 +32,17 @@ final class MirrorPanelController: NSObject {
     private var mouseMonitor: Any?
     /// Current drag position (nil = no drag in progress).
     private var dragUnitPoint: CGPoint?
-    /// Local pinch monitor: trackpad pinch becomes a two-finger phone pinch.
-    private var magnifyMonitor: Any?
     /// Local key monitor: the Mac keyboard types into the phone.
     private var keyMonitor: Any?
 
     init(session: MirrorSession) {
         self.session = session
 
+        // Activating panel on purpose: a nonactivating panel never activates
+        // AdbBle on click, so keys land on the frontmost app beneath.
         let panel = MirrorPanel(
             contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
@@ -53,10 +69,8 @@ final class MirrorPanelController: NSObject {
         self.panel = panel
         super.init()
         panel.delegate = self
-
         let hosting = MirrorHostingView(rootView: MirrorWindowView(session: session))
         hosting.sizingOptions = []
-        hosting.onEscape = { [weak self] in self?.hide() }
         hosting.onRestart = { [weak self] in self?.session.restart() }
         panel.contentView = hosting
 
@@ -78,7 +92,6 @@ final class MirrorPanelController: NSObject {
         NSApp.activate()
         installScrollMonitor()
         installMouseMonitor()
-        installMagnifyMonitor()
         installKeyMonitor()
         Task { [weak self] in await self?.fitToDevice() }
     }
@@ -140,23 +153,56 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    /// Esc and ⌘W/⌘R stay local (window keys). Everything else goes to the
-    /// phone as UHID HID reports. Modifier-only changes arrive as
-    /// flagsChanged (never keyDown) and refresh the report's modifier byte.
+    /// System keys handled here (both edges consumed, no HID leak):
+    /// Esc = Android Back (hide when not live), ⌘Esc = quit session,
+    /// ⌘W = phone Home, ⌥↑/⌥↓ = notification shade/collapse.
+    /// ⌘R stays local via hosting performKeyEquivalent (down only;
+    /// its up is swallowed here). Everything else → UHID HID reports.
+    /// Modifier-only changes arrive as flagsChanged (never keyDown).
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
-            guard let self, event.window === self.panel else { return event }
+            guard let self else { return event }
+            // ⌘Esc first, any AdbBle window: while mirror visible it quits the
+            // session. No menu equivalent exists for ⌘Esc, so nothing to beat.
+            if event.type != .flagsChanged {
+                let preFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if preFlags.isOnlyCommand, event.keyCode == 53, self.panel.isVisible {
+                    if event.type == .keyDown { self.hide() }
+                    return nil
+                }
+            }
+            guard event.window === self.panel else { return event }
             if event.type == .flagsChanged {
                 self.session.handleModifierFlags(event.modifierFlags)
                 return nil
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let isWindowKey = event.type == .keyDown
-                && ((flags == .command && (event.keyCode == 13 || event.keyCode == 15))
-                    || (flags.isEmpty && event.keyCode == 53))
-            guard !isWindowKey else { return event }
+            let isDown = event.type == .keyDown
+            if flags.isPlain, event.keyCode == 53 { // Esc -> Android Back
+                if self.session.phase == .live {
+                    self.session.pressBack(isDown: isDown)
+                } else if isDown {
+                    self.hide()
+                }
+                return nil
+            }
+            if flags.isOnlyCommand, event.keyCode == 13 { // ⌘W -> phone Home
+                self.session.pressHome(isDown: isDown)
+                return nil
+            }
+            if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
+                return isDown ? event : nil
+            }
+            if flags.isOnlyOption, event.keyCode == 0x7E { // ⌥↑ shade
+                if isDown { self.session.expandNotifications() }
+                return nil
+            }
+            if flags.isOnlyOption, event.keyCode == 0x7D { // ⌥↓ collapse
+                if isDown { self.session.collapsePanels() }
+                return nil
+            }
             if event.type == .keyDown || event.type == .keyUp {
                 self.session.handleKey(
                     isDown: event.type == .keyDown,
@@ -169,43 +215,6 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    private func installMagnifyMonitor() {
-        guard magnifyMonitor == nil else { return }
-        magnifyMonitor = NSEvent.addLocalMonitorForEvents(matching: .magnify) { [weak self] event in
-            guard let self else { return event }
-            let samePanel = event.window === self.panel
-            PersistentLogStore.shared.log("mirror · magnify win=\(samePanel ? "panel" : (event.window == nil ? "nil" : "other")) phase=\(event.phase.rawValue) mag=\(String(format: "%.3f", event.magnification))")
-            guard samePanel else { return event }
-            self.handleMagnify(event)
-            return nil
-        }
-    }
-
-    /// Trackpad pinch -> two-finger phone pinch.
-    private func handleMagnify(_ event: NSEvent) {
-        guard session.phase == .live else { return }
-        if event.phase.contains(.began) {
-            PersistentLogStore.shared.log("mirror · pinch began")
-        }
-        let gesture: MirrorSession.TrackpadGesture
-        if event.phase.contains(.began) {
-            gesture = .magnifyBegan
-        } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            gesture = .magnifyEnded
-        } else {
-            gesture = .magnifyChanged
-        }
-        session.handleTrackpadGesture(
-            gesture,
-            deltaX: 0,
-            deltaY: 0,
-            inverted: event.isDirectionInvertedFromDevice,
-            precise: true,
-            magnification: Double(event.magnification),
-            unitPoint: videoUnitPoint(for: event)
-        )
-    }
-
     private func removeInputMonitors() {
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
@@ -215,10 +224,6 @@ final class MirrorPanelController: NSObject {
             NSEvent.removeMonitor(mouseMonitor)
         }
         mouseMonitor = nil
-        if let magnifyMonitor {
-            NSEvent.removeMonitor(magnifyMonitor)
-        }
-        magnifyMonitor = nil
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
         }
@@ -335,23 +340,22 @@ final class MirrorPanelController: NSObject {
 }
 
 extension MirrorPanelController: NSWindowDelegate {
-    /// Esc/⌘W hide the panel; any other close path must still stop scrcpy.
+    /// Any close path must still stop scrcpy + monitors.
     func windowWillClose(_ notification: Notification) {
         removeInputMonitors()
         session.stop()
     }
 }
 
-/// A borderless panel that can become key without activating the app.
+/// Borderless panel that can become key.
 final class MirrorPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
 /// Hosts the SwiftUI content and owns the AppKit seam SwiftUI cannot give
-/// us: Esc/⌘W/⌘R key equivalents.
+/// us: the ⌘R key equivalent (Esc/⌘W/⌘Esc live in the panel key monitor).
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
-    var onEscape: (() -> Void)?
     var onRestart: (() -> Void)?
 
 
@@ -413,15 +417,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.isEmpty, event.charactersIgnoringModifiers == "\u{1b}" {
-            onEscape?()
-            return true
-        }
-        if flags == .command, event.keyCode == 13 { // ⌘W
-            onEscape?()
-            return true
-        }
-        if flags == .command, event.keyCode == 15 { // ⌘R
+        if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R
             onRestart?()
             return true
         }

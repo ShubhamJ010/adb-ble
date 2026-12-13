@@ -11,6 +11,7 @@ import Foundation
 /// match the decoded video size, so the caller must pass the exact video
 /// pixel size.
 enum ScrcpyControlMessage {
+    static let injectKeycodeType: UInt8 = 0
     static let injectScrollType: UInt8 = 3
     static let injectTouchType: UInt8 = 2
     static let uhidCreateType: UInt8 = 12
@@ -29,8 +30,6 @@ enum ScrcpyControlMessage {
     /// mouse, which needs button edge events). A fixed id keeps one drag's
     /// down/move/up in a single Android pointer.
     static let genericFingerPointerId: Int64 = -2
-    /// Second finger of a pinch: same finger semantics, separate pointer id.
-    static let secondFingerPointerId: Int64 = -3
     /// Full pressure as u16 fixed point, for touch down/move.
     static let fullPressure: UInt16 = .max
 
@@ -61,6 +60,23 @@ enum ScrcpyControlMessage {
         appendBE(pressure, to: &data)
         appendBE(UInt32(clamping: actionButton), to: &data)
         appendBE(UInt32(clamping: buttons), to: &data)
+        return data
+    }
+
+    /// Key event (Back/Home only): `type=0`, action u8, BE u32 key code,
+    /// BE u32 repeat, BE u32 meta state.
+    static func keycode(
+        action: UInt8,
+        keycode: Int,
+        repeatCount: Int = 0,
+        metaState: Int32
+    ) -> Data {
+        var data = Data(capacity: 13)
+        data.append(injectKeycodeType)
+        data.append(action)
+        appendBE(UInt32(clamping: keycode), to: &data)
+        appendBE(UInt32(clamping: repeatCount), to: &data)
+        appendBE(UInt32(bitPattern: metaState), to: &data)
         return data
     }
 

@@ -60,8 +60,6 @@ final class MirrorSession {
     @ObservationIgnored private let scrollMapper = MirrorScrollMapper()
     /// In-flight two-finger swipe replay (nil between gestures).
     @ObservationIgnored private var swipe: SwipeState?
-    /// In-flight pinch replay (nil between gestures).
-    @ObservationIgnored private var pinch: PinchState?
     /// Mac keys currently held (HID slot keys only; modifiers ride flags).
     @ObservationIgnored private var pressedKeys: Set<UInt16> = []
     /// Caps Lock state last toggled on the phone UHID device.
@@ -168,7 +166,6 @@ final class MirrorSession {
         guard isMirroring else { return }
         runID = UUID()
         swipe = nil
-        pinch = nil
         pressedKeys.removeAll()
         capsSent = false
         frameGate.reset()
@@ -183,7 +180,6 @@ final class MirrorSession {
         startWhenReady = false
         runID = UUID()
         swipe = nil
-        pinch = nil
         pressedKeys.removeAll()
         capsSent = false
         frameGate.reset()
@@ -212,16 +208,6 @@ final class MirrorSession {
         case changed
         case ended
         case wheel
-        case magnifyBegan
-        case magnifyChanged
-        case magnifyEnded
-    }
-
-    /// In-flight pinch: where the two phone fingers live (video pixels) and
-    /// how far the trackpad pinch has scaled them.
-    private struct PinchState {
-        let center: CGPoint
-        var scale: Double
     }
 
     /// Swipe replay state: where the finger went down (video pixels), where
@@ -246,19 +232,9 @@ final class MirrorSession {
         deltaY: Double,
         inverted: Bool,
         precise: Bool,
-        magnification: Double = 0,
         unitPoint: CGPoint
     ) {
         guard phase == .live, let engine else { return }
-
-        switch gesture {
-        case .magnifyBegan, .magnifyChanged, .magnifyEnded:
-            PersistentLogStore.shared.log("mirror · magnify gesture=\(gesture)")
-            handlePinch(gesture, magnification: magnification, unitPoint: unitPoint, engine: engine)
-            return
-        default:
-            break
-        }
 
         if gesture == .wheel {
             let units = scrollMapper.units(
@@ -312,68 +288,9 @@ final class MirrorSession {
             guard state.active else { return }
             engine.sendTouch(.up, atUnitPoint: clampedUnitPoint(for: state.pixel, in: size))
 
-        case .wheel, .magnifyBegan, .magnifyChanged, .magnifyEnded:
+        case .wheel:
             break
         }
-    }
-
-    /// Trackpad pinch -> two Android fingers moving apart or together around
-    /// the pointer. Both fingers stay down for the whole gesture, so apps see
-    /// a true pinch (map zoom, photo zoom) instead of two taps.
-    ///
-    /// TODO(pinch): NOT WORKING on device. The `.magnify` event reaches the
-    /// app (`mirror · pinch began`), but no zoom happens on the phone. The
-    /// multi-pointer touch sequence (down, down, moves, up, up) needs to be
-    /// checked against what the scrcpy server expects for a second pointer —
-    /// probably the pointer-down ordering or the pointer slot index. Keep the
-    /// diagnostics until this is fixed.
-    private func handlePinch(
-        _ gesture: TrackpadGesture,
-        magnification: Double,
-        unitPoint: CGPoint,
-        engine: ScrcpyStreamEngine
-    ) {
-        let diagSize = engine.videoPixelSize
-        PersistentLogStore.shared.log("mirror · pinch diag gesture=\(gesture) phase=\(phase) size=\(diagSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil")")
-        guard let size = engine.videoPixelSize, size.width > 0, size.height > 0 else { return }
-        let firstId = ScrcpyControlMessage.genericFingerPointerId
-        let secondId = ScrcpyControlMessage.secondFingerPointerId
-        let baseHalf = MirrorScrollMapper.pinchBaseHalfPixels
-
-        switch gesture {
-        case .magnifyBegan:
-            PersistentLogStore.shared.log("mirror · pinch sent \(Int(size.width))x\(Int(size.height))")
-            let center = CGPoint(x: unitPoint.x * size.width, y: unitPoint.y * size.height)
-            pinch = PinchState(center: center, scale: 1)
-            let half = clampedHalf(baseHalf, center: center, size: size)
-            engine.sendTouch(.down, pointerId: firstId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: center.x - half, y: center.y), in: size))
-            engine.sendTouch(.down, pointerId: secondId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: center.x + half, y: center.y), in: size))
-
-        case .magnifyChanged:
-            guard var state = pinch else { return }
-            state.scale = min(max(state.scale * (1 + magnification), MirrorScrollMapper.pinchMinScale), MirrorScrollMapper.pinchMaxScale)
-            pinch = state
-            let half = clampedHalf(baseHalf * state.scale, center: state.center, size: size)
-            engine.sendTouch(.move, pointerId: firstId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: state.center.x - half, y: state.center.y), in: size))
-            engine.sendTouch(.move, pointerId: secondId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: state.center.x + half, y: state.center.y), in: size))
-
-        case .magnifyEnded:
-            guard let state = pinch else { return }
-            pinch = nil
-            let half = clampedHalf(baseHalf * state.scale, center: state.center, size: size)
-            engine.sendTouch(.up, pointerId: firstId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: state.center.x - half, y: state.center.y), in: size))
-            engine.sendTouch(.up, pointerId: secondId, atUnitPoint: clampedUnitPoint(for: CGPoint(x: state.center.x + half, y: state.center.y), in: size))
-
-        default:
-            break
-        }
-    }
-
-    /// Keep both pinch fingers inside the video: the half-distance never
-    /// exceeds the room left and right of the pinch center.
-    private func clampedHalf(_ half: Double, center: CGPoint, size: CGSize) -> Double {
-        let room = min(Double(center.x), Double(size.width - center.x))
-        return max(8, min(half, room))
     }
 
     /// Video pixel point -> normalized video point, clamped inside the frame.
@@ -413,6 +330,34 @@ final class MirrorSession {
         }
         syncCaps(engine: engine, modifiers: modifiers)
         sendHidReport(engine: engine, modifiers: modifiers, currentKey: macKeyCode)
+    }
+
+    /// Android system Back/Home via inject-keycode (Esc / ⌘W in window).
+    func pressBack(isDown: Bool) {
+        guard phase == .live, let engine else { return }
+        if isDown { PersistentLogStore.shared.log("mirror · system key back") }
+        engine.sendKey(action: isDown ? 0 : 1, keycode: 4, repeatCount: 0, metaState: 0)
+    }
+
+    func pressHome(isDown: Bool) {
+        guard phase == .live, let engine else { return }
+        if isDown { PersistentLogStore.shared.log("mirror · system key home") }
+        engine.sendKey(action: isDown ? 0 : 1, keycode: 3, repeatCount: 0, metaState: 0)
+    }
+
+    /// Notification shade down/up (⌥↑ / ⌥↓ in window). Via `cmd statusbar`:
+    /// protocol types 5/7 reach the server handler but OxygenOS/Android 14
+    /// silently ignores its reflection call (verified on device; cmd works).
+    func expandNotifications() {
+        guard phase == .live, let serial = serial() else { return }
+        PersistentLogStore.shared.log("mirror · shade expand")
+        Task { [adb] in _ = try? await adb.shell(["cmd statusbar expand-notifications"], serial: serial) }
+    }
+
+    func collapsePanels() {
+        guard phase == .live, let serial = serial() else { return }
+        PersistentLogStore.shared.log("mirror · shade collapse")
+        Task { [adb] in _ = try? await adb.shell(["cmd statusbar collapse"], serial: serial) }
     }
 
     /// Modifier press/release (flagsChanged): re-send the report with the

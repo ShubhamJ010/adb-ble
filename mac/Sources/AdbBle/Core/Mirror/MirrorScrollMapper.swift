@@ -34,12 +34,6 @@ struct MirrorScrollMapper {
     /// silent instead of becoming a stray touch.
     static let swipeSlopPixels = 6.0
 
-    /// Pinch: starting half-distance between the two phone fingers, in video
-    /// pixels, and the limits of the scale the trackpad pinch can reach.
-    static let pinchBaseHalfPixels = 110.0
-    static let pinchMinScale = 0.3
-    static let pinchMaxScale = 5.0
-
     /// One trackpad/scroll event to phone scroll units. `inverted` is
     /// `NSEvent.isDirectionInvertedFromDevice`.
     func units(

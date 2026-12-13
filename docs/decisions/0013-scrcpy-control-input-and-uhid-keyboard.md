@@ -8,7 +8,7 @@
 
 ADR-0012: mirror view-only. `ScrcpyStreamEngine` runs scrcpy-server 5.0.1, decodes H.264 in-window, plays audio. Control socket silent → phone gets zero input.
 
-Want: click=tap, drag=swipe, trackpad 2-finger=swipe, wheel=scroll, pinch=2-finger pinch; Mac keyboard types, ⌘C/V/X/A/Z work; Enter=send, Shift+Enter=newline in chat; soft IME hidden.
+Want: click=tap, drag=swipe, trackpad 2-finger=swipe, wheel=scroll; Mac keyboard types, ⌘C/V/X/A/Z work; Enter=send, Shift+Enter=newline in chat; soft IME hidden.
 
 Constraints: no Android code, no new BLE characteristic, no phone polling. All rides existing server process (ADR-0012).
 
@@ -20,7 +20,7 @@ Constraints: no Android code, no new BLE characteristic, no phone polling. All r
 
 2. **Touch + scroll.** Point normalized 0…1 in aspect-fit video rect → exact decoded-video pixels (server drops size-mismatch events). Click=down/up tap. Drag=down/move/up, pointer id -2. Trackpad 2-finger = swipe replay (down@origin, moves, up; 6px slop → tap stays silent; gain/caps in `MirrorScrollMapper`); momentum dropped. Wheel=scroll units (1 unit=50pts, capped/event).
 
-3. **Pinch.** Two pointers (-2/-3) apart/together around pointer. Broken on device — see Consequences. Diagnostics kept (`MirrorSession.handlePinch`).
+3. **Pinch: dropped.** Implemented, never worked on device (magnify events dispatched, session handler never entered — unresolved). All pinch code since removed.
 
 4. **Keyboard = UHID HID reports** (native `scrcpy -K`). UHID id 1 "AdbBle Keyboard" created on control-connect, boot 8-byte descriptor, destroyed on teardown. `MirrorSession` held-key set → full report per change. Modifier byte from flags (left bits); `flagsChanged` monitor refreshes (macOS modifiers = flagsChanged, never keyDown) → no stuck modifier. Caps: usage-57 tap when Mac caps toggles. Table (`MirrorKeyboard.hidUsage`) + wire format locked by `MirrorKeyboardTests`.
 
@@ -63,6 +63,22 @@ Constraints: no Android code, no new BLE characteristic, no phone polling. All r
 - Input loss ≠ stream death (fire-and-forget); failure via stream path only.
 - Enter: universal signal, per-app outcome. Chat=send, multiline=newline, single-line=submit. Tradeoff: Termux binds Ctrl+Enter=newline → Enter/Shift+Enter flipped there.
 - US layout assumed (HID position-based; Android applies its layout). Caps sync approximate.
-- Pinch broken on device: `.magnify` events arrive, zero zoom on phone. Suspect multi-pointer sequence/slot vs server 5.0.1. `TODO(pinch)` diagnostics stay till fixed.
+- Pinch dropped: `.magnify` events arrived and dispatched, session call never entered (0/300+ attempts, scroll path same fn fine). Root cause unresolved; feature removed rather than shipped broken.
 - Gotcha: no full dumpsys via `AdbRunner` — pipe drains at exit only, >64KB output deadlocks writer till timeout. Grep on-device (`dismissSoftKeyboardIfShown`).
 - Tests lock past bugs: B usage, bracket order, ⌘→Ctrl swap, Enter byte, UHID wire format.
+
+## Amendment 2026-12-14 — system keys
+
+Window keys moved from local-close to phone-system actions, all consumed in the panel key monitor (both edges, no HID leak):
+
+- `Esc` → Android Back (`KEYCODE_BACK`=4 via inject-keycode; HID usage 41 rejected — app-dependent). Not live → hide window.
+- `⌘W` → phone Home (`KEYCODE_HOME`=3, same channel; HID usage 74 = cursor Home, wrong).
+- `⌘Esc` → quit mirror session + close window. (`⌘Q` reverted to normal app quit — see routing note below.)
+- `⌥↑`/`⌥↓` → `cmd statusbar expand-notifications/collapse` via adb shell. Protocol types 5/7 tried first: bytes reach server handler, but OxygenOS/Android 14 silently ignores its reflection call (no error in server log; `cmd statusbar` verified working on device).
+- `⌘R` restart unchanged (hosting `performKeyEquivalent`; its key-up now swallowed).
+
+Inject-keycode encoder revived for Back/Home only. Keyboard still HID-only.
+
+⌘Q routing fix (same day): App-menu Quit equivalent beat the keyDown monitor, and the `.nonactivatingPanel` style meant clicks never activated AdbBle — ⌘Q landed on the frontmost app beneath. Panel now activating; ⌘Q claimed in `MirrorPanel.performKeyEquivalent` (key window beats main menu) plus a monitor pre-guard for any-window while panel visible.
+
+⌘Q replaced by ⌘Esc (same day): menu-equivalent clearing worked but fragile. ⌘Esc has no menu/system binding (Force Quit is ⌘⌥Esc — avoid that combo), so a plain monitor pre-guard suffices; panel activating kept. ⌘Q back to standard app quit.

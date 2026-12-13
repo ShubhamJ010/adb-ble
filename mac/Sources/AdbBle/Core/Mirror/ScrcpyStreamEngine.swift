@@ -521,6 +521,13 @@ final class ScrcpyStreamEngine {
         sendControl(ScrcpyControlMessage.uhidInput(report: report))
     }
 
+    /// Inject-keycode event. Only Android Back/Home use this: no HID usage
+    /// maps to KEYCODE_BACK/HOME (usage 74 = cursor Home, not phone Home).
+    func sendKey(action: UInt8, keycode: Int, repeatCount: Int, metaState: Int32) {
+        sendControl(ScrcpyControlMessage.keycode(
+            action: action, keycode: keycode, repeatCount: repeatCount, metaState: metaState))
+    }
+
     /// One-shot at run start: if the soft IME is already shown (latched
     /// before the UHID keyboard attached / setting flipped), dismiss it.
     /// Runs after the control socket connects (UHID create rides it):
