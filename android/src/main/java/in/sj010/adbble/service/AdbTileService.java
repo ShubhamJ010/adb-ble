@@ -66,9 +66,9 @@ public class AdbTileService extends TileService {
             return;
         }
 
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service == null) {
-            Intent intent = new Intent(this, AdbPortService.class);
+            Intent intent = new Intent(this, AdbBleService.class);
             startForegroundService(intent);
             updateTile(Tile.STATE_INACTIVE, linkLabel(), "Starting…", false);
             handler.removeCallbacks(startTimeout);
@@ -117,7 +117,7 @@ public class AdbTileService extends TileService {
             return;
         }
 
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service == null) {
             updateTile(Tile.STATE_INACTIVE, linkLabel(), "Tap to start", false);
             return;
@@ -130,17 +130,17 @@ public class AdbTileService extends TileService {
     }
 
     private String linkLabel() {
-        return linkLabel(AdbPortService.getInstance());
+        return linkLabel(AdbBleService.getInstance());
     }
 
-    private String linkLabel(AdbPortService service) {
+    private String linkLabel(AdbBleService service) {
         String name = service != null ? service.getMacDeviceName() : null;
         if (name == null || name.trim().isEmpty()) return FALLBACK_LABEL;
         String trimmed = name.trim();
         return trimmed.length() > 20 ? trimmed.substring(0, 19) + "…" : trimmed;
     }
 
-    private String statusText(AdbPortService service) {
+    private String statusText(AdbBleService service) {
         if (service.isAdbConnected()) return "Connected · ADB";
         if (service.isMacConnected()) return "Connected";
         return "Not connected";

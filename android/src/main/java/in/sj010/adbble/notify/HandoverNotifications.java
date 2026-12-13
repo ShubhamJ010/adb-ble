@@ -5,7 +5,7 @@ import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.provider.ClipFileProvider;
 import in.sj010.adbble.receiver.MacShareCopyReceiver;
 import in.sj010.adbble.receiver.SaveImageReceiver;
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -168,12 +168,12 @@ public final class HandoverNotifications {
         // Route every tap through the service so the Mac learns the offer was
         // opened (0x0F) before the player launches — local files included,
         // else Mac resume can cancel the server under a starting player.
-        PendingIntent open = servicePending(STREAM_ID, AdbPortService.ACTION_STREAM_OPEN, intent -> {
-            intent.putExtra(AdbPortService.EXTRA_STREAM_URL, url);
-            intent.putExtra(AdbPortService.EXTRA_STREAM_MIME,
+        PendingIntent open = servicePending(STREAM_ID, AdbBleService.ACTION_STREAM_OPEN, intent -> {
+            intent.putExtra(AdbBleService.EXTRA_STREAM_URL, url);
+            intent.putExtra(AdbBleService.EXTRA_STREAM_MIME,
                     blank(mime) ? (web ? HTML : VIDEO) : mime);
-            intent.putExtra(AdbPortService.EXTRA_STREAM_POS, posSec);
-            intent.putExtra(AdbPortService.EXTRA_STREAM_TITLE, name);
+            intent.putExtra(AdbBleService.EXTRA_STREAM_POS, posSec);
+            intent.putExtra(AdbBleService.EXTRA_STREAM_TITLE, name);
         });
         Banner banner = new Banner(name, content, content)
                 .sub(preview != null ? limit(preview.siteName, 88) : macName)
@@ -182,8 +182,8 @@ public final class HandoverNotifications {
                 .action(web ? "Open" : "Play", open);
         if (preview != null) banner.quiet();
         if (web) {
-            banner.action("Copy", servicePending(STREAM_ID + 1, AdbPortService.ACTION_COPY_LINK,
-                    intent -> intent.putExtra(AdbPortService.EXTRA_COPY_LINK, url)));
+            banner.action("Copy", servicePending(STREAM_ID + 1, AdbBleService.ACTION_COPY_LINK,
+                    intent -> intent.putExtra(AdbBleService.EXTRA_COPY_LINK, url)));
         }
         return banner;
     }
@@ -396,7 +396,7 @@ public final class HandoverNotifications {
     }
 
     private PendingIntent servicePending(int requestCode, String action, Consumer<Intent> fill) {
-        Intent intent = new Intent(action).setClass(context, AdbPortService.class);
+        Intent intent = new Intent(action).setClass(context, AdbBleService.class);
         fill.accept(intent);
         return PendingIntent.getService(context, requestCode, intent, PI_FLAGS);
     }

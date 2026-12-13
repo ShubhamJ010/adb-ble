@@ -32,7 +32,7 @@ graph TD
 
     subgraph Android
         Boot["BootReceiver, RestartReceiver, AdbTileService"]
-        Service["AdbPortService, foreground service"]
+        Service["AdbBleService, foreground service"]
         Beacon["BleAdbServer, passive 0xADB0 and service burst"]
         GATT["BleClipboardServer, CB00 with CB01..CB07"]
         HTTP["ClipImageServer, MiniHttpServer, token auth"]
@@ -59,7 +59,7 @@ graph TD
 
 ## Connection gating
 
-`AdbPortService` switches all optional work on GATT state.
+`AdbBleService` switches all optional work on GATT state.
 
 On connect: start telemetry, mark the clipboard monitor Mac-connected, evaluate the image servers, ask for a fresh ADB endpoint when wanted. On disconnect or `BluetoothAdapter.STATE_OFF`: clear the Mac flags, stop forwarding, telemetry and L2CAP, stop HTTP through `syncImageServerState()`, and disable the clipboard monitor. Forced endpoint refreshes stop with no Mac attached.
 
@@ -98,7 +98,7 @@ android/src/main/java/in/sj010/adbble/
 ├── protocol/     CborCodec
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
-├── service/      AdbPortService, AdbTileService, DeviceTelemetryMonitor
+├── service/      AdbBleService, AdbTileService, DeviceTelemetryMonitor
 ├── transfer/     AssetStore, ClipImageServer, HttpAuth, L2capAssetServer,
 │                 LanAddress, MiniHttpServer, NotifAssets, TransferRoutes
 └── usage/        UsageTracker
@@ -145,7 +145,7 @@ mac/Sources/AdbBle/
 | Clipboard ring | Android `ClipboardHistory`, mirrored in the Mac feed | Service lifetime. Kill or reboot clears it |
 | Offline tile or share item | `pendingOfflineClip`, `pendingOfflineImage`, newest wins, image in `cache/clip_images` | Reconnect or service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Pruned by the image cache |
-| Log | `LogStore.swift`, logcat tag `AdbPortService` | Per session |
+| Log | `LogStore.swift`, logcat tag `AdbBleService` | Per session |
 
 ## Design records
 

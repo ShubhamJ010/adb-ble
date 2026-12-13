@@ -79,8 +79,8 @@ import rikka.shizuku.Shizuku;
  * Observes Global Settings (`adb_wifi_enabled`) and queries open TCP sockets via Shizuku
  * to extract the active ADB pairing/connection port.
  */
-public class AdbPortService extends Service {
-    private static final String TAG = "AdbPortService";
+public class AdbBleService extends Service {
+    private static final String TAG = "AdbBleService";
     private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
@@ -138,7 +138,7 @@ public class AdbPortService extends Service {
     public static final String ACTION_REQUEST_SHIZUKU_PERM = "in.sj010.adbble.REQUEST_SHIZUKU_PERM";
     private static final int SHIZUKU_PERM_REQUEST_CODE = 1001;
 
-    private static AdbPortService sInstance;
+    private static AdbBleService sInstance;
 
     private NotificationManager notificationManager;
     private AdbWifi adbWifi;
@@ -184,7 +184,7 @@ public class AdbPortService extends Service {
             // Notification + tile still show the old "Bluetooth off" text;
             // rebuild them now that the adapter is back.
             refreshSilentNotification();
-            AdbTileService.requestListeningState(AdbPortService.this);
+            AdbTileService.requestListeningState(AdbBleService.this);
             if (isMacConnected) {
                 refreshEndpointAsync(false);
             }
@@ -350,13 +350,13 @@ public class AdbPortService extends Service {
 
     /** Local binder for in-process binding from Activities. */
     public class LocalBinder extends Binder {
-        public AdbPortService getService() {
-            return AdbPortService.this;
+        public AdbBleService getService() {
+            return AdbBleService.this;
         }
     }
 
     /** Returns active service instance if running. */
-    public static AdbPortService getInstance() {
+    public static AdbBleService getInstance() {
         return sInstance;
     }
 
@@ -832,7 +832,7 @@ public class AdbPortService extends Service {
 
         if (waitingShare != null) {
             // One slot, one way out: cancelling frees the Android cache immediately.
-            Intent cancelIntent = new Intent(this, AdbPortService.class);
+            Intent cancelIntent = new Intent(this, AdbBleService.class);
             cancelIntent.setAction(ACTION_CANCEL_SHARE);
             PendingIntent cancelPi = PendingIntent.getService(
                     this, 106, cancelIntent,
@@ -843,7 +843,7 @@ public class AdbPortService extends Service {
 
         if (incomingActive) {
             // Aborts the PUT on this side; the Mac's pill turns into Retry.
-            Intent cancelIncoming = new Intent(this, AdbPortService.class);
+            Intent cancelIncoming = new Intent(this, AdbBleService.class);
             cancelIncoming.setAction(ACTION_CANCEL_INCOMING);
             PendingIntent cancelPi = PendingIntent.getService(
                     this, 107, cancelIncoming,
@@ -1386,7 +1386,7 @@ public class AdbPortService extends Service {
                 .setClass(context, ClipboardSyncActivity.class)
                 .putExtra(ClipboardSyncActivity.EXTRA_RELAUNCHED, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.handler.postDelayed(() -> {
                 try {
@@ -1406,13 +1406,13 @@ public class AdbPortService extends Service {
     public static void queueOfflineClip(Context context, String text) {
         String clean = text != null ? text.trim() : "";
         if (clean.isEmpty()) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.queueOfflineClip(clean);
             return;
         }
         sPendingOfflineClip = clean;
-        Intent intent = new Intent(context, AdbPortService.class);
+        Intent intent = new Intent(context, AdbBleService.class);
         context.startForegroundService(intent);
     }
 
@@ -1452,7 +1452,7 @@ public class AdbPortService extends Service {
      */
     public static void pushManualShare(Context context, List<ShareStore.Input> inputs) {
         if (inputs == null || inputs.isEmpty()) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.stageShare(inputs);
             return;
@@ -1460,7 +1460,7 @@ public class AdbPortService extends Service {
         synchronized (sPendingShareLock) {
             sPendingShareInputs = inputs;
         }
-        Intent intent = new Intent(context, AdbPortService.class);
+        Intent intent = new Intent(context, AdbBleService.class);
         intent.setAction(ACTION_STAGE_SHARE);
         context.startForegroundService(intent);
     }
@@ -1511,7 +1511,7 @@ public class AdbPortService extends Service {
     public static void pushManualImage(Context context, InputStream openedStream, Uri uri,
                                        String mimeType, boolean isShare) {
         if (openedStream == null && uri == null) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.processManualImage(openedStream, uri, mimeType, isShare);
             return;
@@ -1522,7 +1522,7 @@ public class AdbPortService extends Service {
             }
             sPendingImageRequest = new PendingRawImage(openedStream, uri, mimeType, isShare);
         }
-        Intent intent = new Intent(context, AdbPortService.class);
+        Intent intent = new Intent(context, AdbBleService.class);
         context.startForegroundService(intent);
     }
 
@@ -2355,7 +2355,7 @@ public class AdbPortService extends Service {
     public static void forceStopAndRestart(Context context) {
         Log.i(TAG, "Executing force-stop and auto-restart...");
         final String pkg = context.getPackageName();
-        final String serviceClass = AdbPortService.class.getName();
+        final String serviceClass = AdbBleService.class.getName();
 
         try {
             if (Shizuku.pingBinder()) {
@@ -2377,7 +2377,7 @@ public class AdbPortService extends Service {
 
         // Fallback without Shizuku: AlarmManager + killProcess
         try {
-            Intent restartIntent = new Intent(context, AdbPortService.class);
+            Intent restartIntent = new Intent(context, AdbBleService.class);
             int flags = PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getForegroundService(context, 999, restartIntent, flags);
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);

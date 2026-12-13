@@ -22,7 +22,7 @@ enum SetupConfig {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw?.isEmpty == false ? raw : nil
     }
-    static let serviceComponent = "in.sj010.adbble/.service.AdbPortService"
+    static let serviceComponent = "in.sj010.adbble/.service.AdbBleService"
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
     static let tileComponent = "in.sj010.adbble/.service.AdbTileService"
     static let systemUI = "com.android.systemui"

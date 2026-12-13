@@ -1,7 +1,7 @@
 package in.sj010.adbble.notify;
 
 import in.sj010.adbble.protocol.CborCodec;
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.transfer.NotifAssets;
 import in.sj010.adbble.usage.UsageTracker;
 
@@ -143,7 +143,7 @@ public class NotificationForwarder extends NotificationListenerService {
         super.onListenerConnected();
         listenerConnected = true;
         Log.i(TAG, "NotificationListenerService connected");
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(true);
             notifyDeviceChange();
@@ -156,7 +156,7 @@ public class NotificationForwarder extends NotificationListenerService {
         media.teardown();
         unregisterSystemReceivers();
         Log.i(TAG, "NotificationListenerService disconnected");
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(false);
             notifyDeviceChange();
@@ -285,7 +285,7 @@ public class NotificationForwarder extends NotificationListenerService {
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
         if (isSuppressedPost(sbn, n, isCall)) return;
 
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         String pkg = sbn.getPackageName();
         UsageTracker tracker = svc != null ? svc.getUsageTracker() : null;
         recordPosted(sbn, n, pkg, tracker, isCall);
@@ -347,7 +347,7 @@ public class NotificationForwarder extends NotificationListenerService {
         return false;
     }
 
-    private void routePostedNotification(StatusBarNotification sbn, Notification n, String pkg, AdbPortService svc, UsageTracker tracker) {
+    private void routePostedNotification(StatusBarNotification sbn, Notification n, String pkg, AdbBleService svc, UsageTracker tracker) {
         Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
         String title = NotificationMeta.safeStr(extras.getCharSequence(Notification.EXTRA_TITLE));
         CharSequence bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
@@ -402,7 +402,7 @@ public class NotificationForwarder extends NotificationListenerService {
         worker.execute(() -> buildAndQueueNotification(sbnRef, svc, tracker));
     }
 
-    private void buildAndQueueNotification(StatusBarNotification sbn, AdbPortService svc, UsageTracker tracker) {
+    private void buildAndQueueNotification(StatusBarNotification sbn, AdbBleService svc, UsageTracker tracker) {
         Notification n = sbn.getNotification();
         Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
         String pkg = sbn.getPackageName();
@@ -481,7 +481,7 @@ public class NotificationForwarder extends NotificationListenerService {
         String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : cachedPkg;
         notifyDeviceChange();
 
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (pkg != null && svc != null) {
             if (reason == REASON_CLICK) {
                 recordInteractionAndMaybePush(svc, pkg, 5);
@@ -511,7 +511,7 @@ public class NotificationForwarder extends NotificationListenerService {
                 if (nk != null) {
                     ActiveNotifRecord rec = activeNotifs.remove(nk);
                     String pkg = rec != null ? rec.pkg : seenNotifPkgs.remove(nk);
-                    AdbPortService svc = AdbPortService.getInstance();
+                    AdbBleService svc = AdbBleService.getInstance();
                     if (pkg != null && svc != null && svc.getUsageTracker() != null) {
                         svc.getUsageTracker().recordDismiss(pkg, 1);
                     }
@@ -562,7 +562,7 @@ public class NotificationForwarder extends NotificationListenerService {
             }
             RemoteInput.addResultsToIntent(inputs, fill, results);
             rec.replyAction.actionIntent.send(this, 0, fill);
-            recordInteractionAndMaybePush(AdbPortService.getInstance(), rec.pkg, 6);
+            recordInteractionAndMaybePush(AdbBleService.getInstance(), rec.pkg, 6);
             Log.i(TAG, "Sent inline reply via RemoteInput for key=" + notifKey);
         } catch (Throwable t) {
             Log.w(TAG, "Failed sending RemoteInput reply", t);
@@ -576,7 +576,7 @@ public class NotificationForwarder extends NotificationListenerService {
             try {
                 rec.markReadAction.actionIntent.send(this, 0, null);
                 activeNotifs.remove(notifKey);
-                recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
+                recordInteractionAndMaybePush(AdbBleService.getInstance(), pkg, 4);
                 Log.i(TAG, "Fired mark-read action for key=" + notifKey);
                 return;
             } catch (Throwable t) {
@@ -587,11 +587,11 @@ public class NotificationForwarder extends NotificationListenerService {
         // do not cancelNotification() so notifications kept on the phone stay intact.
         activeNotifs.remove(notifKey);
         if (pkg != null) {
-            recordInteractionAndMaybePush(AdbPortService.getInstance(), pkg, 4);
+            recordInteractionAndMaybePush(AdbBleService.getInstance(), pkg, 4);
         }
     }
 
-    private void recordInteractionAndMaybePush(AdbPortService svc, String pkg, int weight) {
+    private void recordInteractionAndMaybePush(AdbBleService svc, String pkg, int weight) {
         if (svc == null || pkg == null) return;
         UsageTracker tracker = svc.getUsageTracker();
         if (tracker == null) return;
@@ -787,7 +787,7 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     void emitFrame(byte msgType, Object payload) {
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (svc == null) return;
         byte[] frame = CborCodec.encodeFrame(msgType, payload);
         svc.sendNotifFrameToMac(frame);
@@ -809,7 +809,7 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     private void notifyDeviceChange() {
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (svc != null && svc.isMacConnected()) svc.onDeviceNotificationsChanged();
     }
 

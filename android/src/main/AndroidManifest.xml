@@ -60,7 +60,7 @@
         <!-- Foreground Service (Silent notification) -->
         <!-- Exported so the documented `am start-foreground-service` bootstrap works. -->
         <service
-            android:name=".service.AdbPortService"
+            android:name=".service.AdbBleService"
             android:label="ADB BLE Service"
             android:foregroundServiceType="connectedDevice"
             android:exported="true" />

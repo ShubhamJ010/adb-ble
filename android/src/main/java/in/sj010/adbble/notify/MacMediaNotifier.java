@@ -16,7 +16,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import in.sj010.adbble.R;
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 
 /**
  * Mirror of the Mac's system Now Playing (any app: browser tabs, Spotify,
@@ -61,7 +61,7 @@ public final class MacMediaNotifier {
     }
 
     private void command(String cmd) {
-        AdbPortService svc = AdbPortService.getInstance();
+        AdbBleService svc = AdbBleService.getInstance();
         if (svc != null) svc.sendMacMediaCommand(cmd);
     }
 
@@ -120,9 +120,9 @@ public final class MacMediaNotifier {
     }
 
     private Notification.Action actionIntent(String cmd, int icon, String label) {
-        Intent intent = new Intent(AdbPortService.ACTION_MAC_MEDIA_CMD);
-        intent.setClass(context, AdbPortService.class);
-        intent.putExtra(AdbPortService.EXTRA_MAC_MEDIA_CMD, cmd);
+        Intent intent = new Intent(AdbBleService.ACTION_MAC_MEDIA_CMD);
+        intent.setClass(context, AdbBleService.class);
+        intent.putExtra(AdbBleService.EXTRA_MAC_MEDIA_CMD, cmd);
         PendingIntent pi = PendingIntent.getService(context, cmd.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Action.Builder(icon, label, pi).build();

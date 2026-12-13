@@ -1,7 +1,7 @@
 package in.sj010.adbble.clipboard;
 
 import in.sj010.adbble.provider.ClipFileProvider;
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.transfer.ClipImageServer;
 import in.sj010.adbble.transfer.ShareStore;
 
@@ -169,7 +169,7 @@ public class ClipboardSyncActivity extends Activity {
         int src = intent.getIntExtra(EXTRA_SOURCE, SOURCE_TILE);
         if (isFinishing()) {
             if (!intent.getBooleanExtra(EXTRA_RELAUNCHED, false)) {
-                AdbPortService.relaunchClipSyncActivity(this, intent);
+                AdbBleService.relaunchClipSyncActivity(this, intent);
             } else if (src == SOURCE_MAC_PULL) {
                 completePull(intent.getLongExtra(EXTRA_PULL_ID, 0L), null);
             }
@@ -431,7 +431,7 @@ public class ClipboardSyncActivity extends Activity {
     // --- delivery ------------------------------------------------------------
 
     private void completePull(long pullId, String text) {
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service != null) {
             service.completeFreshClip(pullId, text);
         }
@@ -470,7 +470,7 @@ public class ClipboardSyncActivity extends Activity {
             toast("Nothing to send");
             return;
         }
-        AdbPortService.pushManualShare(this, inputs);
+        AdbBleService.pushManualShare(this, inputs);
         toast("Waiting for Mac");
     }
 
@@ -481,7 +481,7 @@ public class ClipboardSyncActivity extends Activity {
         }
         // Open the input stream before this activity finishes so temporary URI
         // read grants from the share sheet or clipboard stay valid on ioExecutor.
-        AdbPortService.pushManualImage(this, openSharedImageStream(uri), uri, mimeType, isShare);
+        AdbBleService.pushManualImage(this, openSharedImageStream(uri), uri, mimeType, isShare);
     }
 
     private InputStream openSharedImageStream(Uri uri) {
@@ -521,9 +521,9 @@ public class ClipboardSyncActivity extends Activity {
             toast(emptyToast);
             return;
         }
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service == null || !service.isMacConnected()) {
-            AdbPortService.queueOfflineClip(this, clean);
+            AdbBleService.queueOfflineClip(this, clean);
             toast("Saved for Mac");
             return;
         }

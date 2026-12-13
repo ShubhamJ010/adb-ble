@@ -2,7 +2,7 @@ package in.sj010.adbble.notify;
 
 import in.sj010.adbble.R;
 import in.sj010.adbble.adb.AdbWifi;
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -95,8 +95,8 @@ public final class AdbPortNotifications {
     }
 
     private PendingIntent permissionPendingIntent() {
-        Intent intent = new Intent(context, AdbPortService.class);
-        intent.setAction(AdbPortService.ACTION_REQUEST_SHIZUKU_PERM);
+        Intent intent = new Intent(context, AdbBleService.class);
+        intent.setAction(AdbBleService.ACTION_REQUEST_SHIZUKU_PERM);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getService(context, PERM_REQUEST_CODE, intent, flags);
     }

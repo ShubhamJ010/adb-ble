@@ -100,7 +100,7 @@ public class BleAdbServer {
      * Broadcasts a balanced-rate beacon burst for durationMs, then falls back to
      * passive low-power advertising if still wanted, or stops. No low-latency
      * (100 ms) mode is used anywhere. Burst responsibility lives in
-     * AdbPortService only: post-install/setup (fast_advertise) and Bluetooth-on
+     * AdbBleService only: post-install/setup (fast_advertise) and Bluetooth-on
      * re-init call this; the Quick Settings tile never bursts. A Mac already
      * on GATT never needs it.
      */
