@@ -29,6 +29,8 @@ final class MirrorStreamLiveTests: XCTestCase {
         final class FrameBox: @unchecked Sendable {
             private let lock = NSLock()
             private(set) var count = 0
+            private(set) var audioCount = 0
+            private(set) var audioBytes = 0
             private(set) var width = 0
             private(set) var height = 0
             private(set) var exitMessage: String?
@@ -42,6 +44,13 @@ final class MirrorStreamLiveTests: XCTestCase {
                 lock.unlock()
             }
 
+            func recordAudio(_ data: Data) {
+                lock.lock()
+                audioCount += 1
+                audioBytes += data.count
+                lock.unlock()
+            }
+
             func recordExit(_ message: String?) {
                 lock.lock()
                 exited = true
@@ -49,10 +58,10 @@ final class MirrorStreamLiveTests: XCTestCase {
                 lock.unlock()
             }
 
-            var snapshot: (count: Int, width: Int, height: Int, exited: Bool, exitMessage: String?) {
+            var snapshot: (count: Int, audioCount: Int, audioBytes: Int, width: Int, height: Int, exited: Bool, exitMessage: String?) {
                 lock.lock()
                 defer { lock.unlock() }
-                return (count, width, height, exited, exitMessage)
+                return (count, audioCount, audioBytes, width, height, exited, exitMessage)
             }
         }
 
@@ -62,7 +71,8 @@ final class MirrorStreamLiveTests: XCTestCase {
             install: install,
             serial: serial,
             onExit: { box.recordExit($0) },
-            onFrame: { box.record($0) })
+            onFrame: { box.record($0) },
+            onAudio: { box.recordAudio($0) })
 
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
@@ -76,5 +86,9 @@ final class MirrorStreamLiveTests: XCTestCase {
         XCTAssertGreaterThan(snap.width, 0)
         XCTAssertGreaterThan(snap.height, 0)
         XCTAssertNil(snap.exitMessage)
+        // Audio packets flow only while the phone plays sound; when it
+        // does they must be whole stereo frames (4-byte aligned).
+        print("live mirror: audioPackets=\(snap.audioCount) audioBytes=\(snap.audioBytes)")
+        XCTAssertEqual(snap.audioBytes % 4, 0)
     }
 }

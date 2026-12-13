@@ -9,33 +9,62 @@ enum ScrcpyPacket: Equatable {
     case media(Data, ptsUs: UInt64, keyFrame: Bool)
 }
 
-/// Incremental parser for the scrcpy server stream (verified against
-/// scrcpy-server 5.0.1):
-/// - handshake: 80 bytes (device name, codec id, width/height tail) — skipped
+/// Incremental parser for one scrcpy-server socket stream (verified
+/// against scrcpy-server 5.0.1):
+/// - handshake — skipped: 80 bytes on the video socket (device name,
+///   codec id, session meta), 4 bytes (codec id) on the audio socket
 /// - packets: BE u64 pts-and-flags + BE u32 size + payload. The top nibble
-///   flags the packet: 4 = config, 2 = key frame, 0 = normal.
+///   flags the packet: 8 = session, 4 = config, 2 = key frame, 0 = normal.
 ///
 /// Feeds may split anywhere; incomplete bytes wait for the next feed.
+///
+/// Header sizes are untrusted wire bytes: a packet claiming more than
+/// `maxPacketSize` fails the parser instead of buffering forever waiting
+/// for bytes that will never arrive. Consumed bytes advance a cursor —
+/// `removeFirst` per packet is O(n) over everything still buffered.
 final class ScrcpyStreamParser {
-    private static let handshakeLength = 80
+    static let maxPacketSize = 4 * 1024 * 1024
+    /// Video socket handshake: 64B device name + codec id + session meta.
+    /// Audio socket handshake: 4B codec id only. Same packet framing after.
+    static let videoHandshakeLength = 80
+    static let audioHandshakeLength = 4
     private static let headerLength = 12
+    /// Compact the consumed prefix only once it is worth the memmove.
+    private static let compactionThreshold = 64 * 1024
 
+    private let handshakeLength: Int
+
+    private(set) var failure: String?
     private var buffer: [UInt8] = []
+    private var offset = 0
     private var handshakeSkipped = false
 
+    init(handshakeLength: Int = ScrcpyStreamParser.videoHandshakeLength) {
+        self.handshakeLength = handshakeLength
+    }
+
     func feed(_ data: Data) -> [ScrcpyPacket] {
+        guard failure == nil else { return [] }
         buffer.append(contentsOf: data)
         var packets: [ScrcpyPacket] = []
         if !handshakeSkipped {
-            guard buffer.count >= Self.handshakeLength else { return packets }
+            guard buffer.count - offset >= handshakeLength else { return packets }
             handshakeSkipped = true
-            buffer.removeFirst(Self.handshakeLength)
+            offset += handshakeLength
         }
-        while buffer.count >= Self.headerLength {
-            let ptsAndFlags = Self.be64(buffer, at: 0)
-            let size = Int(Self.be32(buffer, at: 8))
-            guard buffer.count >= Self.headerLength + size else { break }
-            let payload = Data(buffer[Self.headerLength..<(Self.headerLength + size)])
+        while buffer.count - offset >= Self.headerLength {
+            let ptsAndFlags = Self.be64(buffer, at: offset)
+            let size = Self.be32(buffer, at: offset + 8)
+            guard Int(size) <= Self.maxPacketSize else {
+                failure = "oversized packet (\(size) bytes)"
+                buffer.removeAll(keepingCapacity: true)
+                offset = 0
+                return packets
+            }
+            let packetLength = Self.headerLength + Int(size)
+            guard buffer.count - offset >= packetLength else { break }
+            let payloadStart = offset + Self.headerLength
+            let payload = Data(buffer[payloadStart..<(payloadStart + Int(size))])
             switch ptsAndFlags >> 60 {
             case 0x4:
                 packets.append(.config(payload))
@@ -48,9 +77,20 @@ final class ScrcpyStreamParser {
                     keyFrame: (ptsAndFlags >> 60) == 0x2
                 ))
             }
-            buffer.removeFirst(Self.headerLength + size)
+            offset += packetLength
         }
+        compact()
         return packets
+    }
+
+    private func compact() {
+        if offset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            offset = 0
+        } else if offset >= Self.compactionThreshold {
+            buffer.removeFirst(offset)
+            offset = 0
+        }
     }
 
     private static func be32(_ bytes: [UInt8], at offset: Int) -> UInt32 {

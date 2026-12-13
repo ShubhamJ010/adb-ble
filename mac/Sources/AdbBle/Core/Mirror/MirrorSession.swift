@@ -48,6 +48,13 @@ final class MirrorSession {
     @ObservationIgnored private(set) var deviceSize: (width: Int, height: Int)?
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var hasLocated = false
+    /// Decoded frames arrive at stream rate (up to 60/s); publishing every
+    /// one invalidates SwiftUI + re-renders via CIContext each time.
+    /// Coalesce to display rate — dropped frames are simply never shown,
+    /// the next decoded frame replaces them. Same gate transfers use.
+    @ObservationIgnored private let frameGate = TransferProgressGate(interval: 1.0 / 60.0)
+    /// Raw-PCM sink for the audio socket; silent unless packets arrive.
+    @ObservationIgnored private let audioPlayer = MirrorAudioPlayer()
 
     init(
         adb: AdbRunning,
@@ -101,23 +108,38 @@ final class MirrorSession {
         let run = UUID()
         runID = run
         latestFrame = nil
+        frameGate.reset()
         phase = .starting
 
+        let onAudio: (Data) -> Void = { [weak self] data in
+            self?.audioPlayer.enqueue(data)
+        }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
             self.engine = nil
+            self.audioPlayer.stop()
             self.latestFrame = nil
             self.phase = error.map { Phase.failed($0) } ?? .idle
         }
         let onFrame: (CVPixelBuffer) -> Void = { [weak self] buffer in
             guard let self, self.runID == run else { return }
+            // ADB gate is continuous, not start-only: a dropped (or
+            // re-ported) transport kills the run here on the main thread
+            // instead of leaving the window showing a frozen last frame.
+            guard self.serial() == serial else {
+                self.handleAdbDisconnect()
+                return
+            }
+            guard self.phase == .starting || self.frameGate.admits() else { return }
             self.latestFrame = buffer
             if self.phase == .starting { self.phase = .live }
         }
         let engine = ScrcpyStreamEngine(adb: adb)
         self.engine = engine
         do {
-            try engine.start(install: install, serial: serial, onExit: onExit, onFrame: onFrame)
+            try engine.start(
+                install: install, serial: serial,
+                onExit: onExit, onFrame: onFrame, onAudio: onAudio)
         } catch {
             self.engine = nil
             phase = .failed(error.localizedDescription)
@@ -127,9 +149,25 @@ final class MirrorSession {
     /// User stop, window close and app quit all land here: kill the engine
     /// now (no grace period to wait out) and cancel any pending locate, so
     /// a closed window cannot spring back to life when scrcpy is found.
+    /// Transport dropped mid-run (AppModel tracking reports it; the app
+    /// delegate forwards it while the window is open). Tears down now
+    /// with the reason shown — no silent freeze, no auto-retry.
+    func handleAdbDisconnect() {
+        guard isMirroring else { return }
+        runID = UUID()
+        frameGate.reset()
+        audioPlayer.stop()
+        latestFrame = nil
+        engine?.stop()
+        engine = nil
+        phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
+    }
+
     func stop() {
         startWhenReady = false
         runID = UUID()
+        frameGate.reset()
+        audioPlayer.stop()
         locateTask?.cancel()
         locateTask = nil
         engine?.stop()

@@ -20,6 +20,14 @@ struct ScrcpyInstall: Sendable {
         return FileManager.default.fileExists(atPath: jar.path) ? jar.path : nil
     }
 
+    /// The stream parser/wire arguments are verified against scrcpy 5.x
+    /// only. An unknown or other-major version must fail loudly — guessing
+    /// server arguments (the old `"unknown" -> "5.0.1"` fallback) breaks
+    /// silently on any other release.
+    var isSupportedVersion: Bool {
+        version.split(separator: ".").first.flatMap { Int($0) } == 5
+    }
+
 }
 
 /// Finds `scrcpy`. `$SCRCPY` wins, then the usual Mac install paths, so a new

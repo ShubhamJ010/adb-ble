@@ -364,6 +364,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// feedback was the bug. The pending open times out after 30s so a
     /// failed connect cannot pop the window up minutes later.
     private var mirrorAfterAdb = false
+    private var mirrorAdbObservationArmed = false
 
     private func showMirrorWindow() {
         guard model.isAdbConnected else {
@@ -380,19 +381,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         openMirrorWindow()
     }
 
+    /// One observation serves both mirror ADB gates: the pending open
+    /// (tap with ADB down) and a live run whose transport drops. Re-arms
+    /// while either is wanted; `openMirrorWindow` arms the live half.
     private func observeMirrorAdb() {
+        guard !mirrorAdbObservationArmed else { return }
+        mirrorAdbObservationArmed = true
         withObservationTracking {
             _ = model.isAdbConnected
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.mirrorAdbObservationArmed = false
                 if self.model.isAdbConnected {
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false
                         self.openMirrorWindow()
                     }
-                } else if self.mirrorAfterAdb {
-                    self.observeMirrorAdb()
+                } else {
+                    if self.mirrorSession.isMirroring {
+                        self.mirrorSession.handleAdbDisconnect()
+                    }
+                    if self.mirrorAfterAdb || self.mirrorSession.isMirroring {
+                        self.observeMirrorAdb()
+                    }
                 }
             }
         }
@@ -403,6 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession)
         mirrorPanel = controller
         controller.show()
+        observeMirrorAdb()
     }
 
     private func observeMenuIcon() {

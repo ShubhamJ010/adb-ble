@@ -60,6 +60,45 @@ final class ScrcpyStreamParserTests: XCTestCase {
         XCTAssertEqual(packets, expected)
     }
 
+    func testOversizedPacketFailsParserInsteadOfBufferingForever() {
+        let parser = ScrcpyStreamParser()
+        var data = handshake()
+        // Header claims more than the cap: fail now, don't wait for bytes.
+        data.append(contentsOf: be64(0))
+        data.append(contentsOf: be32(UInt32(ScrcpyStreamParser.maxPacketSize + 1)))
+        XCTAssertTrue(parser.feed(data).isEmpty)
+        XCTAssertNotNil(parser.failure)
+        // A failed parser stays failed — later bytes never revive it.
+        XCTAssertTrue(parser.feed(stream()).isEmpty)
+    }
+
+    func testManyPacketsAcrossCompactionBoundary() {
+        var data = handshake()
+        for i in 0..<3000 {
+            data.append(packet(ptsAndFlags: UInt64(i), payload: [UInt8](repeating: 0x41, count: 32)))
+        }
+        let packets = ScrcpyStreamParser().feed(data)
+        XCTAssertEqual(packets.count, 3000)
+        XCTAssertNil(ScrcpyStreamParser().failure)
+    }
+
+    func testChunkedFeedsAcrossCompactionBoundary() {
+        var data = handshake()
+        for i in 0..<3000 {
+            data.append(packet(ptsAndFlags: UInt64(i), payload: [UInt8](repeating: 0x41, count: 32)))
+        }
+        let expected = ScrcpyStreamParser().feed(data)
+        let parser = ScrcpyStreamParser()
+        var packets: [ScrcpyPacket] = []
+        var index = data.startIndex
+        while index < data.endIndex {
+            let next = data.index(index, offsetBy: 1000, limitedBy: data.endIndex) ?? data.endIndex
+            packets.append(contentsOf: parser.feed(Data(data[index..<next])))
+            index = next
+        }
+        XCTAssertEqual(packets, expected)
+    }
+
     func testIncompletePacketWaitsForMoreBytes() {
         let parser = ScrcpyStreamParser()
         var data = handshake()
