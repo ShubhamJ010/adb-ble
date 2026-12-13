@@ -108,7 +108,7 @@ final class MacNotificationHub: NSObject, UNUserNotificationCenterDelegate {
 
     /// Displays an image received notification with preview attachment and "Save to Downloads" action.
     func notifyImage(tempFileURL: URL, source: String, sizeBytes: Int) {
-        guard let center else { return }
+        guard center != nil else { return }
         let content = UNMutableNotificationContent()
         content.title = "Image from \(source)"
         content.subtitle = "\(sizeBytes / 1024) KB • Copied to clipboard"
