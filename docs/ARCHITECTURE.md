@@ -93,7 +93,7 @@ android/src/main/java/in/sj010/adbble/
 ├── ble/          BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
 ├── clipboard/    ClipboardEchoGuard, ClipboardHistory, ClipboardMonitor, ClipboardSyncActivity
 ├── notify/       ActiveNotifRecord, AdbPortNotifications, HandoverNotifications,
-│                 LinkPreview, MacMediaNotifier, MediaSessionRelay,
+│                 LinkPreview, MacMediaNotifier, MediaSessionRelay, InstalledNotifier,
 │                 NotificationForwarder, NotificationMeta
 ├── protocol/     CborCodec
 ├── provider/     ClipFileProvider

@@ -1039,82 +1039,7 @@ final class AppModel {
 
     // MARK: - Derived UI state
 
-    var menuIcon: String {
-        if !bluetoothOK {
-            return "bluetooth.slash"
-        }
-        if isSmartAutoSync {
-            switch smartLinkPhase {
-            case .connected:
-                return "arrow.triangle.2.circlepath.circle.fill"
-            case .reconnecting:
-                return "arrow.triangle.2.circlepath"
-            case .sleeping, .off:
-                return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
-            }
-        }
-        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
-    }
 
-    var statusText: String {
-        if isProbing { return "Searching…" }
-        if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
-        if isGattConnected { return "Connected" }
-        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
-        return "No Android yet"
-    }
-
-    var bluetoothText: String {
-        switch bluetoothState {
-        case .poweredOn: return "on"
-        case .poweredOff: return "off"
-        case .unauthorized: return "denied"
-        case .unsupported: return "unsupported"
-        case .resetting: return "resetting"
-        default: return "unknown"
-        }
-    }
-
-    var bluetoothOK: Bool { bluetoothState == .poweredOn }
-
-    /// Clipboard list: freshest Android clip first, then de-duplicated history.
-    var clipboardEntries: [ClipEntry] {
-        var seen = Set<String>()
-        var texts: [String] = []
-
-        let candidates = ([phoneClipboard] + clipboardHistory)
-        for raw in candidates {
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            if filterMacPushes && isMacPushed(text) {
-                continue
-            }
-            guard seen.insert(text).inserted else { continue }
-            texts.append(text)
-        }
-
-        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
-    }
-
-    /// One chronological feed: text, links, and images share the same list and
-    /// the same limit. The newest card is always first.
-    var clipFeed: [ClipFeedItem] {
-        var items: [ClipFeedItem] = []
-        items.reserveCapacity(clipboardEntries.count + clipFeedImages.count)
-
-        for (index, entry) in clipboardEntries.enumerated() {
-            let date = clipTextDates[entry.text]
-                ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
-            items.append(.clip(entry.text, date: date))
-        }
-        items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
-
-        items.sort { lhs, rhs in
-            if lhs.date == rhs.date { return lhs.id < rhs.id }
-            return lhs.date > rhs.date
-        }
-        return Array(items.prefix(clipHistoryLimit))
-    }
 
     // MARK: - Settings Commands
 
@@ -1294,55 +1219,6 @@ final class AppModel {
         probeStarted = nil
     }
 
-    // MARK: - Pasteboard Helpers
-
-    func recordHistoryEntry(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var items = clipboardHistory.filter { $0 != trimmed }
-        items.insert(trimmed, at: 0)
-        clipboardHistory = Array(items.prefix(clipHistoryLimit))
-        clipTextDates[trimmed] = Date()
-        prefetchLinkPreviewIfNeeded(for: trimmed)
-        trimFeedCaches()
-    }
-
-    /// Changes the feed size and tells the Android how many clips to keep. The
-    /// Android persists the number, so its history survives a disconnected Mac.
-    func setClipHistoryLimit(_ value: Int) {
-        let clamped = min(50, max(5, value))
-        guard clamped != clipHistoryLimit else { return }
-        clipHistoryLimit = clamped
-        defaults.set(clamped, forKey: Keys.clipHistoryLimit)
-        clipboardHistory = Array(clipboardHistory.prefix(clamped))
-        trimFeedCaches()
-        if isNotifForwardEnabled {
-            syncPhoneNotifSettings()
-        } else {
-            ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clamped])
-        }
-        appendLog("clip history size \(clamped)")
-    }
-
-    /// Drops dates and image files that fell out of the feed's window.
-    func trimFeedCaches() {
-        let keep = Set(clipboardEntries.map(\.text))
-        if clipTextDates.count > clipHistoryLimit * 2 {
-            clipTextDates = clipTextDates.filter { keep.contains($0.key) }
-        }
-        guard clipFeedImages.count > clipHistoryLimit else { return }
-        let removed = clipFeedImages.suffix(from: clipHistoryLimit)
-        clipFeedImages = Array(clipFeedImages.prefix(clipHistoryLimit))
-        for image in removed {
-            try? FileManager.default.removeItem(at: image.fileURL)
-        }
-    }
-
-    func copyToMacPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        ble.markLocalPasteboardChange()
-    }
 
     func appendLog(_ text: String) {
         let entry = LogEntry(time: Date(), text: text)

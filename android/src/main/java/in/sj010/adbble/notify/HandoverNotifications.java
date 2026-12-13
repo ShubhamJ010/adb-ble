@@ -42,9 +42,9 @@ public final class HandoverNotifications {
     private static final int RECEIVED_ID = 2003;
     private static final int STREAM_ID = 2004;
     private static final int MAC_SHARE_ID = 2006;
-    private static final int INSTALLED_ID = 2007;
+    static final int INSTALLED_ID = 2007;
 
-    private static final String TAG = "HandoverNotifications";
+    static final String TAG = "HandoverNotifications";
     private static final String HTML = "text/html";
     private static final String VIDEO = "video/*";
     private static final int CLIP_PREVIEW_CHARS = 300;
@@ -52,11 +52,12 @@ public final class HandoverNotifications {
     private static final int PI_FLAGS =
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
 
-    private final Context context;
+    final Context context;
     private final NotificationManager manager;
     private final String channelId;
     private final Executor io;
     private final AdbWifi adbWifi;
+    private final InstalledNotifier installed;
     private boolean grantAttempted;
     /** Bumped on each clip and on cancel, so a late preview cannot replace a newer notification. */
     private final AtomicInteger linkEpoch = new AtomicInteger();
@@ -64,7 +65,7 @@ public final class HandoverNotifications {
     private final AtomicInteger streamEpoch = new AtomicInteger();
 
     /** One banner description: text, optional picture, optional sub text, actions. */
-    private static final class Banner {
+    static final class Banner {
         final String title;
         final String text;
         final String big;
@@ -118,6 +119,7 @@ public final class HandoverNotifications {
         this.channelId = channelId;
         this.io = io;
         this.adbWifi = adbWifi;
+        this.installed = new InstalledNotifier(this);
     }
 
     public void cancel() {
@@ -309,19 +311,7 @@ public final class HandoverNotifications {
      * newly installed app when it has a launcher entry.
      */
     public void postInstalled(String label, boolean replacing, String pkg, String macName) {
-        if (label == null || label.isEmpty()) return;
-        String text = replacing ? "Updated" : "Installed";
-        Banner banner = new Banner(label, text, text).sub(macName);
-        if (pkg != null) {
-            try {
-                Intent launch = context.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (launch != null) banner.open(activityPending(7, launch));
-            } catch (RuntimeException e) {
-                // No launcher entry: the banner still confirms the install.
-                Log.w(TAG, "Launcher lookup failed for " + pkg, e);
-            }
-        }
-        post(banner, INSTALLED_ID, "installed");
+        installed.postInstalled(label, replacing, pkg, macName);
     }
 
     public void postImage(File imageFile, String mimeType, String macName) {
@@ -355,7 +345,7 @@ public final class HandoverNotifications {
      * The one place a banner becomes a Notification. A picture replaces the
      * summary text; without one the expanded text carries the detail.
      */
-    private void post(Banner banner, int notifId, String kind) {
+    void post(Banner banner, int notifId, String kind) {
         if (manager == null) return;
         Notification.Builder builder = new Notification.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_ble_only)
@@ -418,7 +408,7 @@ public final class HandoverNotifications {
         return PendingIntent.getBroadcast(context, requestCode, intent, PI_FLAGS);
     }
 
-    private PendingIntent activityPending(int requestCode, Intent intent) {
+    PendingIntent activityPending(int requestCode, Intent intent) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return PendingIntent.getActivity(context, requestCode, intent, PI_FLAGS);
     }

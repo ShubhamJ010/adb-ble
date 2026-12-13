@@ -165,6 +165,21 @@ public final class AdbWifi {
         Log.i(TAG, "Granted POST_NOTIFICATIONS via Shizuku (exit code: " + exitCode + ")");
     }
 
+    /** Grants notification-listener, usage-stats, overlay, contacts/phone/call perms via shell. Blocking. */
+    public boolean grantNotifAndUsagePermissions(String pkg, String comp) {
+        String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
+                + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
+                + "cmd notification allow_listener " + comp + "; "
+                + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
+                + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
+                + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
+        boolean granted = ShizukuShell.exec(cmd) != null;
+        if (granted) {
+            Log.i(TAG, "Granted notification & usage permissions via Shizuku");
+        }
+        return granted;
+    }
+
     public void disableAdbWifiViaShizuku() {
         if (!isShizukuReady()) {
             return;

@@ -1965,16 +1965,7 @@ public class AdbPortService extends Service {
             if (Shizuku.pingBinder()) {
                 String pkg = getPackageName();
                 String comp = pkg + "/" + NotificationForwarder.class.getName();
-                String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
-                        + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
-                        + "cmd notification allow_listener " + comp + "; "
-                        + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
-                        + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
-                        + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
-                grantedViaShizuku = ShizukuShell.exec(cmd) != null;
-                if (grantedViaShizuku) {
-                    Log.i(TAG, "Granted notification & usage permissions via Shizuku");
-                }
+                grantedViaShizuku = adbWifi.grantNotifAndUsagePermissions(pkg, comp);
             }
             if (!grantedViaShizuku && usageTracker != null) {
                 if (!usageTracker.isNotificationAccessEnabled()) {
