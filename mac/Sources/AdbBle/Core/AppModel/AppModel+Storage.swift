@@ -146,20 +146,41 @@ extension AppModel {
     }
 
     /// Clean unmount + CB04 stop. Used by the toggle, quit, sleep and the hard TTL.
-    func unmountStorage(notifyPhone: Bool = true) {
+    /// Runs `umount` off the main thread by default so the UI never freezes; pass
+    /// `synchronous: true` only on app termination.
+    func unmountStorage(notifyPhone: Bool = true, synchronous: Bool = false) {
         // Invalidates any mount still in flight so it stops its own listener.
         storageEpoch += 1
         storageIdleTimer?.invalidate()
         storageIdleTimer = nil
-        if let path = storageMountPath {
-            StorageMount.unmount(path: path)
-        }
-        storageHostAlias?.stop()
+        let path = storageMountPath
+        let alias = storageHostAlias
+        let server = storageServer
+        storageMountPath = nil
         storageHostAlias = nil
-        storageServer?.stop()
         storageServer = nil
         phoneFs = nil
-        storageMountPath = nil
+
+        if let path, !synchronous {
+            isStorageBusy = true
+            Task.detached(priority: .userInitiated) {
+                StorageMount.unmount(path: path)
+                await MainActor.run { [weak self] in
+                    self?.finishUnmountCleanup(alias: alias, server: server, notifyPhone: notifyPhone)
+                }
+            }
+            return
+        }
+
+        if let path {
+            StorageMount.unmount(path: path)
+        }
+        finishUnmountCleanup(alias: alias, server: server, notifyPhone: notifyPhone)
+    }
+
+    private func finishUnmountCleanup(alias: LocalBonjourHost?, server: WebDavServer?, notifyPhone: Bool) {
+        alias?.stop()
+        server?.stop()
         storageInfo = nil
         storageRootItems = nil
         storageInfoAt = nil
