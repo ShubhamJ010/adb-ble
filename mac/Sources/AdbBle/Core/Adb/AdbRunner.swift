@@ -23,6 +23,11 @@ protocol AdbRunning {
     func installApp(atPath path: String, serial: String) async throws -> String
     func uninstallApp(_ package: String, serial: String) async throws -> String
     func shell(_ command: [String], serial: String) async throws -> String
+    func push(local: String, remote: String, serial: String) async throws -> String
+    /// `adb reverse localabstract:<remote> tcp:<localPort>` — the phone
+    /// connects back to a Mac listener through this mapping.
+    func reverse(remote: String, localPort: Int, serial: String) async throws -> String
+    func removeReverse(remote: String, serial: String) async throws -> String
 }
 
 /// Real `adb` runner. Resolves the binary once from `$ADB` or common install
@@ -230,6 +235,18 @@ struct AdbRunner: AdbRunning {
 
     func shell(_ command: [String], serial: String) async throws -> String {
         try await run(["-s", serial, "shell"] + command, timeout: 20)
+    }
+
+    func push(local: String, remote: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "push", local, remote], timeout: 30)
+    }
+
+    func reverse(remote: String, localPort: Int, serial: String) async throws -> String {
+        try await run(["-s", serial, "reverse", "localabstract:\(remote)", "tcp:\(localPort)"])
+    }
+
+    func removeReverse(remote: String, serial: String) async throws -> String {
+        try await run(["-s", serial, "reverse", "--remove", "localabstract:\(remote)"])
     }
 
     func getConnectedEndpoints() async -> [Endpoint] {

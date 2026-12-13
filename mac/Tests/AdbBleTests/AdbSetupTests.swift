@@ -1,7 +1,7 @@
 import XCTest
 @testable import AdbBle
 
-private final class MockAdbRunner: AdbRunning {
+final class MockAdbRunner: AdbRunning {
     var hasExecutable = true
     var serverRunning = false
     var devicesToList: [AdbDevice] = []
@@ -46,6 +46,10 @@ private final class MockAdbRunner: AdbRunning {
     }
     func installApp(atPath path: String, serial: String) async throws -> String { "Success" }
     func uninstallApp(_ package: String, serial: String) async throws -> String { "Success" }
+
+    func push(local: String, remote: String, serial: String) async throws -> String { "pushed" }
+    func reverse(remote: String, localPort: Int, serial: String) async throws -> String { "" }
+    func removeReverse(remote: String, serial: String) async throws -> String { "" }
 
     func shell(_ command: [String], serial: String) async throws -> String {
         shellCommands.append(command)

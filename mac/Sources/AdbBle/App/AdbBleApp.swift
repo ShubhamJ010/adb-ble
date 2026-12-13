@@ -12,6 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var popover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
+    /// Mirror state, built on first use so a launch without ADB does no scrcpy
+    /// lookup at all.
+    private lazy var mirrorSession = MirrorSession(
+        adb: model.adb,
+        serial: { [weak model] in
+            guard let model, model.isAdbConnected else { return nil }
+            return model.endpoint?.address
+        }
+    )
 
     /// Floating Liquid Glass call pill, allocated only while a call is active.
     private var callPill: CallPillPanelController?
@@ -20,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Finder custom icons for APKs (the Quick Look thumbnail only fills a
     /// corner of the document card).
     private let apkIcons = ApkIconWatcher()
+    /// Floating scrcpy mirror window, allocated on the first mirror open.
+    private var mirrorPanel: MirrorPanelController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -296,6 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Stop scrcpy first: a mirror process must not outlive the app.
+        mirrorPanel?.shutdown()
         // Drop the GATT link so the Android stops believing the Mac is still
         // attached and resumes advertising for the next launch.
         model.ble.disconnectGatt()
@@ -343,6 +356,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 break
             }
         }
+    }
+
+    /// Opens the floating mirror window. ADB is the gate: with no transport
+    /// the tap starts `enableAdb()` (fetch + connect in one step) and the
+    /// window opens as soon as the transport lands — a dead tap with no
+    /// feedback was the bug. The pending open times out after 30s so a
+    /// failed connect cannot pop the window up minutes later.
+    private var mirrorAfterAdb = false
+
+    private func showMirrorWindow() {
+        guard model.isAdbConnected else {
+            guard !mirrorAfterAdb else { return }
+            mirrorAfterAdb = true
+            model.enableAdb()
+            observeMirrorAdb()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(30))
+                self?.mirrorAfterAdb = false
+            }
+            return
+        }
+        openMirrorWindow()
+    }
+
+    private func observeMirrorAdb() {
+        withObservationTracking {
+            _ = model.isAdbConnected
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.model.isAdbConnected {
+                    if self.mirrorAfterAdb {
+                        self.mirrorAfterAdb = false
+                        self.openMirrorWindow()
+                    }
+                } else if self.mirrorAfterAdb {
+                    self.observeMirrorAdb()
+                }
+            }
+        }
+    }
+
+    private func openMirrorWindow() {
+        popover?.performClose(nil)
+        let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession)
+        mirrorPanel = controller
+        controller.show()
     }
 
     private func observeMenuIcon() {
@@ -615,7 +675,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             ?? NSScreen.main
 
         let hosting = NSHostingController(
-            rootView: MenuBarView(model: model, screenHeight: screen?.visibleFrame.height)
+            rootView: MenuBarView(
+                model: model,
+                screenHeight: screen?.visibleFrame.height,
+                onMirror: { [weak self] in self?.showMirrorWindow() }
+            )
         )
         hosting.sizingOptions = .preferredContentSize
         hosting.view.layoutSubtreeIfNeeded()

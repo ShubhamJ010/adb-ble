@@ -57,6 +57,10 @@ extension MenuBarView {
 
                         Spacer(minLength: 0)
 
+                        ScrcpyLaunchTile(isEnabled: model.isAdbConnected) {
+                            onMirror?()
+                        }
+
                         SoundProfileBadge(ringerMode: model.ringerMode)
                     }
 

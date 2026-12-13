@@ -17,6 +17,8 @@ struct MenuBarView: View {
     /// mode, where a tap changes no state (and nothing toggles).
     @State var streamTapCount = 0
     @Namespace var notifRowGlass
+    /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
+    let onMirror: (() -> Void)?
 
     /// The tab whose content is mounted. Lags `selectedTab` by one frame so the
     /// swap happens while the content is invisible.
@@ -32,9 +34,10 @@ struct MenuBarView: View {
     @State private var shadeRevealProgress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    init(model: AppModel, screenHeight: CGFloat? = nil) {
+    init(model: AppModel, screenHeight: CGFloat? = nil, onMirror: (() -> Void)? = nil) {
         self.model = model
         self.screenHeight = screenHeight
+        self.onMirror = onMirror
         let initialTab: AppTab = (model.isGattConnected || model.selectedTab == .settings)
             ? model.selectedTab
             : .device
