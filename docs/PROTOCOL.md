@@ -42,6 +42,7 @@ Descriptor `0x2902` enables notify on CB01, CB04, CB05, CB06 and CB07.
 | `prev` | string | Distinct package resumed before `fg` |
 | `vc`, `ver`, `bld` | int, string, string | Version code, version name, APK build tag |
 | `perm` | map | `bt`, `notif`, `media`, `shizuku`, `overlay`, `listener`, `usage`, `battery` |
+| `thm` | map | Material You wallpaper RGB ints (`p`, `pd`, `pc`, `s`, `t`, `sf`); cached both sides until wallpaper changes |
 
 ## CB04 control opcodes
 

@@ -41,6 +41,8 @@ final class AppModel {
         static let clipHistoryLimit = "clipHistoryLimit"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
+        static let phoneTheme = "phoneTheme"
+        static let mirrorHoverFocus = "mirrorHoverFocus"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
@@ -240,6 +242,12 @@ final class AppModel {
     /// respawned helper's first paused emit still counts as an edge.
     @ObservationIgnored var lastMediaWasPlaying = false
 
+    /// Mirror window focus mode: true = focus/wake on hover, false = click to focus.
+    var isMirrorHoverFocusEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorHoverFocusEnabled, forKey: Keys.mirrorHoverFocus)
+        }
+    }
     /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
     var macMediaState: PhoneMediaState?
     var isMacMediaMirrorEnabled: Bool {
@@ -560,6 +568,8 @@ final class AppModel {
     var phoneAppBuild: String?
     /// Which optional access the Android app holds, keyed like `bt`, `notif`.
     var phonePermissions: [String: Bool] = [:]
+    /// Cached Material You wallpaper palette from the phone, updated on change.
+    var phoneTheme: PhoneTheme?
     /// State of the on-demand ADB update, shown on the Device tab.
     var phoneUpdateState: PhoneUpdateState = .idle
     /// True while an on-demand ADB session is open for any task.
@@ -756,6 +766,7 @@ final class AppModel {
         self.defaults = defaults
         self.adbEndpointCacheURL = adbEndpointCacheURL
         cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
+        phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
@@ -772,6 +783,7 @@ final class AppModel {
             Keys.aiAgentControlEnabled: false,
             Keys.autoVideoHandover: false,
             Keys.macMediaMirror: false,
+            Keys.mirrorHoverFocus: true,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -781,6 +793,7 @@ final class AppModel {
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
+        isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)

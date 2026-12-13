@@ -7,6 +7,8 @@ import SwiftUI
 /// No chrome — closing is Esc/⌘W, starting is automatic on open.
 struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
+    @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -18,7 +20,8 @@ struct MirrorWindowView: View {
     }
 
     var body: some View {
-        ZStack {
+        let frameTint = model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
+        return ZStack {
             if session.phase == .live, let frame = session.latestFrame {
                 MirrorVideoView(buffer: frame)
                     .clipShape(videoShape)
@@ -33,7 +36,7 @@ struct MirrorWindowView: View {
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(shape.fill(Color.black.opacity(0.22)))
-        .liquidGlass(tint: .teal, tintOpacity: 0.06, in: shape)
+        .liquidGlass(tint: frameTint, tintOpacity: 0.14, in: shape)
         // Clip everything (glass backdrop included) to the rounded frame:
         // the window alpha becomes the rounded shape, so the panel shadow
         // follows the curve instead of outlining a square.

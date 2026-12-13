@@ -14,6 +14,7 @@ enum ScrcpyControlMessage {
     static let injectKeycodeType: UInt8 = 0
     static let injectScrollType: UInt8 = 3
     static let injectTouchType: UInt8 = 2
+    static let setDisplayPowerType: UInt8 = 10
     static let uhidCreateType: UInt8 = 12
     static let uhidDestroyType: UInt8 = 14
     /// i16 fixed-point value for one scroll unit.
@@ -32,6 +33,12 @@ enum ScrcpyControlMessage {
     static let genericFingerPointerId: Int64 = -2
     /// Full pressure as u16 fixed point, for touch down/move.
     static let fullPressure: UInt16 = .max
+
+    /// Set device display power mode (scrcpy `ControlMessageReader.parseSetDisplayPower`):
+    /// `type=10`, `mode` u8 (`0` = off, `2` = normal).
+    static func setDisplayPower(on: Bool) -> Data {
+        Data([setDisplayPowerType, on ? 2 : 0])
+    }
 
     /// Touch message (verified against scrcpy-server 5.0.1
     /// `ControlMessageReader.parseInjectTouchEvent`): `type=2`, action u8,

@@ -28,6 +28,8 @@ struct DeviceTelemetry: Equatable, Sendable {
     let appBuild: String?
     /// Which optional access the phone app currently holds, keyed like `bt`, `notif`.
     let permissions: [String: Bool]
+    /// Material You wallpaper palette reported by the phone, nil when omitted.
+    let theme: PhoneTheme?
 
     init(
         batteryPct: Int?,
@@ -41,7 +43,8 @@ struct DeviceTelemetry: Equatable, Sendable {
         appVersionCode: Int? = nil,
         appVersionName: String? = nil,
         appBuild: String? = nil,
-        permissions: [String: Bool] = [:]
+        permissions: [String: Bool] = [:],
+        theme: PhoneTheme? = nil
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
@@ -55,6 +58,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.appVersionName = appVersionName
         self.appBuild = appBuild
         self.permissions = permissions
+        self.theme = theme
     }
 
     init?(cborData: Data) {
@@ -76,6 +80,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let rawBuild = (dict["bld"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let appBuild = (rawBuild?.isEmpty == false) ? rawBuild : nil
         let perms = (dict["perm"] as? [String: Any])?.compactMapValues { $0 as? Bool } ?? [:]
+        let theme = (dict["thm"] as? [String: Any]).flatMap { PhoneTheme(cborDict: $0) }
 
         let ringer: RingerMode?
         switch rngVal {
@@ -97,7 +102,8 @@ struct DeviceTelemetry: Equatable, Sendable {
             appVersionCode: versionCode,
             appVersionName: versionName,
             appBuild: appBuild,
-            permissions: perms
+            permissions: perms,
+            theme: theme
         )
     }
 }

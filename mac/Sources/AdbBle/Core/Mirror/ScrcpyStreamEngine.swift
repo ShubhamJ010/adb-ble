@@ -41,6 +41,7 @@ final class ScrcpyStreamEngine {
     private var onExit: ((String?) -> Void)?
     private var onFrame: ((CVPixelBuffer) -> Void)?
     private var onAudio: ((Data) -> Void)?
+    private var onAudioConfig: ((Data) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
 
@@ -72,10 +73,17 @@ final class ScrcpyStreamEngine {
         var kind: SocketKind = .unclassified
         var parser: ScrcpyStreamParser?
         var pending = Data()
+        var videoCodec: VideoCodec = .h264
+        var audioCodecId: UInt32 = rawAudioCodecId
 
         init(connection: NWConnection) {
             self.connection = connection
         }
+    }
+
+    enum VideoCodec: Equatable {
+        case h264
+        case h265
     }
 
     enum SocketKind {
@@ -88,7 +96,9 @@ final class ScrcpyStreamEngine {
     }
 
     static let rawAudioCodecId: UInt32 = 0x0072_6177
-    private static let otherAudioCodecIds: [UInt32] = [0x6F70_7573, 0x0061_6163, 0x666C_6163]
+    static let aacAudioCodecId: UInt32 = 0x0061_6163
+    private static let h265CodecId: UInt32 = 0x6832_3635
+    private static let otherAudioCodecIds: [UInt32] = [0x6F70_7573, 0x666C_6163]
 
     /// Decide a socket's kind from its first bytes; nil = not enough yet.
     static func classifySocket(firstBytes: Data) -> SocketKind? {
@@ -96,7 +106,7 @@ final class ScrcpyStreamEngine {
             let id = firstBytes.withUnsafeBytes {
                 UInt32(bigEndian: $0.load(as: UInt32.self))
             }
-            if id == rawAudioCodecId { return .audio }
+            if id == rawAudioCodecId || id == aacAudioCodecId { return .audio }
             if otherAudioCodecIds.contains(id) { return .discard }
         }
         if firstBytes.count >= ScrcpyStreamParser.videoHandshakeLength {
@@ -104,6 +114,17 @@ final class ScrcpyStreamEngine {
         }
         return nil
     }
+
+    /// Reads the 4-byte codec tag at offset 64 of the 80-byte video handshake.
+    static func detectVideoCodec(handshake: Data) -> VideoCodec {
+        guard handshake.count >= 68 else { return .h264 }
+        let id = handshake.subdata(in: 64..<68).withUnsafeBytes {
+            UInt32(bigEndian: $0.load(as: UInt32.self))
+        }
+        return id == h265CodecId ? .h265 : .h264
+    }
+
+    private var videoCodec: VideoCodec = .h264
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
 
@@ -122,9 +143,11 @@ final class ScrcpyStreamEngine {
     func start(
         install: ScrcpyInstall,
         serial: String,
+        lowPower: Bool = false,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
-        onAudio: @escaping (Data) -> Void = { _ in }
+        onAudio: @escaping (Data) -> Void = { _ in },
+        onAudioConfig: @escaping (Data) -> Void = { _ in }
     ) throws {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
@@ -134,6 +157,7 @@ final class ScrcpyStreamEngine {
         self.onExit = onExit
         self.onFrame = onFrame
         self.onAudio = onAudio
+        self.onAudioConfig = onAudioConfig
         self.serial = serial
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
@@ -162,11 +186,14 @@ final class ScrcpyStreamEngine {
                 _ = try await adb.reverse(
                     remote: abstractName, localPort: Int(port), serial: serial)
                 guard self.isCurrent(run) else { return }
+                let bitRate = lowPower ? 3_000_000 : 5_000_000
+                let maxFps = lowPower ? 30 : 60
                 let command = """
                 CLASSPATH=\(Self.remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
                 scid=\(String(format: "%08x", self.scid)) log_level=info \
-                video_bit_rate=8000000 audio=true audio_codec=raw control=true \
-                max_size=1080 max_fps=60 \
+                video_codec=h265 video_bit_rate=\(bitRate) \
+                audio=true audio_codec=aac control=true \
+                max_size=1080 max_fps=\(maxFps) stay_awake=true \
                 clipboard_autosync=false > \(Self.remoteLog) 2>&1 & echo started
                 """
                 _ = try await adb.shell([command], serial: serial)
@@ -224,6 +251,9 @@ final class ScrcpyStreamEngine {
         self.controlConnection = nil
         self.videoSize = nil
         stateLock.unlock()
+        control?.send(
+            content: ScrcpyControlMessage.setDisplayPower(on: true),
+            completion: .contentProcessed { _ in })
         control?.send(content: ScrcpyControlMessage.uhidDestroy(), completion: .contentProcessed { _ in })
         queue.async { [weak self] in
             listener?.cancel()
@@ -410,6 +440,9 @@ final class ScrcpyStreamEngine {
                     name: "AdbBle Keyboard",
                     descriptor: MirrorKeyboard.hidReportDescriptor),
                 completion: .contentProcessed { _ in })
+            connection.send(
+                content: ScrcpyControlMessage.setDisplayPower(on: false),
+                completion: .contentProcessed { _ in })
             PersistentLogStore.shared.log("mirror · input channel ready")
         }
         connection.stateUpdateHandler = { [weak self] state in
@@ -448,9 +481,17 @@ final class ScrcpyStreamEngine {
             switch kind {
             case .video:
                 state.kind = .video
+                let codec = Self.detectVideoCodec(handshake: state.pending)
+                state.videoCodec = codec
+                videoCodec = codec
                 state.parser = ScrcpyStreamParser(handshakeLength: ScrcpyStreamParser.videoHandshakeLength)
             case .audio:
                 state.kind = .audio
+                if state.pending.count >= 4 {
+                    state.audioCodecId = state.pending.withUnsafeBytes {
+                        UInt32(bigEndian: $0.load(as: UInt32.self))
+                    }
+                }
                 state.parser = ScrcpyStreamParser(handshakeLength: ScrcpyStreamParser.audioHandshakeLength)
             case .discard:
                 state.kind = .discard
@@ -476,11 +517,16 @@ final class ScrcpyStreamEngine {
             for packet in packets { handle(packet, run: run) }
         case .audio:
             let onAudio = onAudio
+            let onAudioConfig = onAudioConfig
             for packet in packets {
-                if case .media(let payload, _, _) = packet {
+                switch packet {
+                case .config(let payload):
+                    if state.audioCodecId == Self.aacAudioCodecId {
+                        onAudioConfig?(payload)
+                    }
+                case .media(let payload, _, _):
                     onAudio?(payload)
                 }
-                // .config carries no PCM for raw (format is fixed).
             }
         case .discard, .unclassified:
             break
@@ -499,7 +545,8 @@ final class ScrcpyStreamEngine {
     }
 
     private func makeSession(config: Data, run: Int) {
-        guard isCurrent(run), let sessionPair = Self.makeFormatAndSession(config: config) else {
+        guard isCurrent(run),
+              let sessionPair = Self.makeFormatAndSession(config: config, codec: videoCodec) else {
             if isCurrent(run) {
                 finish(run: run, message: "Mirror stream ended: bad video config")
             }
@@ -654,29 +701,54 @@ final class ScrcpyStreamEngine {
     }
 
     private static func makeFormatAndSession(
-        config: Data
+        config: Data,
+        codec: VideoCodec = .h264
     ) -> (format: CMVideoFormatDescription, session: VTDecompressionSession)? {
         // Ranges into `config`, no per-NAL copies: parameter-set pointers
         // address straight into the original buffer during this sync call.
         let nals = annexBNALRanges(config)
-        guard let sps = nals.first(where: { (config[$0.lowerBound] & 0x1F) == 7 }),
-              let pps = nals.first(where: { (config[$0.lowerBound] & 0x1F) == 8 })
-        else { return nil }
         var format: CMVideoFormatDescription?
         var status: OSStatus = -1
-        config.withUnsafeBytes { raw in
-            let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
-            let pointers = [
-                base.advanced(by: sps.lowerBound),
-                base.advanced(by: pps.lowerBound),
-            ]
-            status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSetCount: 2,
-                parameterSetPointers: pointers,
-                parameterSetSizes: [sps.count, pps.count],
-                nalUnitHeaderLength: 4,
-                formatDescriptionOut: &format)
+        switch codec {
+        case .h264:
+            guard let sps = nals.first(where: { (config[$0.lowerBound] & 0x1F) == 7 }),
+                  let pps = nals.first(where: { (config[$0.lowerBound] & 0x1F) == 8 })
+            else { return nil }
+            config.withUnsafeBytes { raw in
+                let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                let pointers = [
+                    base.advanced(by: sps.lowerBound),
+                    base.advanced(by: pps.lowerBound),
+                ]
+                status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: pointers,
+                    parameterSetSizes: [sps.count, pps.count],
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &format)
+            }
+        case .h265:
+            guard let vps = nals.first(where: { ((config[$0.lowerBound] >> 1) & 0x3F) == 32 }),
+                  let sps = nals.first(where: { ((config[$0.lowerBound] >> 1) & 0x3F) == 33 }),
+                  let pps = nals.first(where: { ((config[$0.lowerBound] >> 1) & 0x3F) == 34 })
+            else { return nil }
+            config.withUnsafeBytes { raw in
+                let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                let pointers = [
+                    base.advanced(by: vps.lowerBound),
+                    base.advanced(by: sps.lowerBound),
+                    base.advanced(by: pps.lowerBound),
+                ]
+                status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 3,
+                    parameterSetPointers: pointers,
+                    parameterSetSizes: [vps.count, sps.count, pps.count],
+                    nalUnitHeaderLength: 4,
+                    extensions: nil,
+                    formatDescriptionOut: &format)
+            }
         }
         guard status == noErr, let format else { return nil }
         var session: VTDecompressionSession?

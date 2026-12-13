@@ -427,6 +427,10 @@ extension AppModel {
         phoneAppVersionName = telemetry.appVersionName
         phoneAppBuild = telemetry.appBuild
         phonePermissions = telemetry.permissions
+        if let theme = telemetry.theme, theme != phoneTheme {
+            phoneTheme = theme
+            theme.saveCached(to: defaults, key: Keys.phoneTheme)
+        }
         if versionChanged || buildChanged {
             let buildSuffix = telemetry.appBuild.map { " [\($0)]" } ?? ""
             appendLog(

@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         serial: { [weak model] in
             guard let model, model.isAdbConnected else { return nil }
             return model.endpoint?.address
+        },
+        lowPower: { [weak model] in
+            guard let model, let pct = model.batteryPct else { return false }
+            return !model.isCharging && pct <= 20
         }
     )
 
@@ -422,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func openMirrorWindow() {
         popover?.performClose(nil)
-        let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession)
+        let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         mirrorPanel = controller
         controller.show()
         observeMirrorAdb()

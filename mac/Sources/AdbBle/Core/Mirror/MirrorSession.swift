@@ -42,6 +42,8 @@ final class MirrorSession {
     @ObservationIgnored private let adb: AdbRunning
     /// ADB serial (`ip:port`) while the transport is live, nil otherwise.
     @ObservationIgnored private let serial: () -> String?
+    /// True when phone battery is low and unplugged, to drop FPS/bitrate.
+    @ObservationIgnored private let lowPower: () -> Bool
     @ObservationIgnored private var engine: ScrcpyStreamEngine?
     @ObservationIgnored private var locateTask: Task<Void, Never>?
     /// Device display size in pixels (`wm size`), fetched by the panel
@@ -68,10 +70,12 @@ final class MirrorSession {
 
     init(
         adb: AdbRunning,
-        serial: @escaping () -> String?
+        serial: @escaping () -> String?,
+        lowPower: @escaping () -> Bool = { false }
     ) {
         self.adb = adb
         self.serial = serial
+        self.lowPower = lowPower
     }
 
     var isMirroring: Bool {
@@ -122,7 +126,10 @@ final class MirrorSession {
         phase = .starting
 
         let onAudio: (Data) -> Void = { [weak self] data in
-            self?.audioPlayer.enqueue(data)
+            self?.audioPlayer.enqueuePacket(data)
+        }
+        let onAudioConfig: (Data) -> Void = { [weak self] data in
+            self?.audioPlayer.configureAac(data)
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
@@ -148,8 +155,9 @@ final class MirrorSession {
         self.engine = engine
         do {
             try engine.start(
-                install: install, serial: serial,
-                onExit: onExit, onFrame: onFrame, onAudio: onAudio)
+                install: install, serial: serial, lowPower: lowPower(),
+                onExit: onExit, onFrame: onFrame,
+                onAudio: onAudio, onAudioConfig: onAudioConfig)
         } catch {
             self.engine = nil
             phase = .failed(error.localizedDescription)
@@ -332,6 +340,8 @@ final class MirrorSession {
         sendHidReport(engine: engine, modifiers: modifiers, currentKey: macKeyCode)
     }
 
+    /// Timestamp of the last wake keycode so rapid hover/focus does not spam.
+    private var lastWakeAt: Date = .distantPast
     /// Android system Back/Home via inject-keycode (Esc / ⌘W in window).
     func pressBack(isDown: Bool) {
         guard phase == .live, let engine else { return }
@@ -343,6 +353,23 @@ final class MirrorSession {
         guard phase == .live, let engine else { return }
         if isDown { PersistentLogStore.shared.log("mirror · system key home") }
         engine.sendKey(action: isDown ? 0 : 1, keycode: 3, repeatCount: 0, metaState: 0)
+    }
+
+    func pressRecents(isDown: Bool) {
+        guard phase == .live, let engine else { return }
+        if isDown { PersistentLogStore.shared.log("mirror · system key recents") }
+        engine.sendKey(action: isDown ? 0 : 1, keycode: 187, repeatCount: 0, metaState: 0)
+    }
+
+    /// Wake sleeping phone via Android KEYCODE_WAKEUP (224); idempotent if awake.
+    func wakeDevice() {
+        guard phase == .live, let engine else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastWakeAt) >= 1.0 else { return }
+        lastWakeAt = now
+        PersistentLogStore.shared.log("mirror · wake device")
+        engine.sendKey(action: 0, keycode: 224, repeatCount: 0, metaState: 0)
+        engine.sendKey(action: 1, keycode: 224, repeatCount: 0, metaState: 0)
     }
 
     /// Notification shade down/up (⌥↑ / ⌥↓ in window). Via `cmd statusbar`:

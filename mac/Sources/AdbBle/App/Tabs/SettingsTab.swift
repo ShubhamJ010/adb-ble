@@ -609,6 +609,17 @@ extension MenuBarView {
                     .controlSize(.small)
                 }
 
+                SettingDivider()
+
+                SettingRow(
+                    title: "Focus mirror on hover",
+                    subtitle: "Hover to focus and wake; move away to unfocus. Off = click to focus."
+                ) {
+                    Toggle("", isOn: $model.isMirrorHoverFocusEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
                 // Phone storage lives on the Device tab now, next to its capacity.
             }
         }

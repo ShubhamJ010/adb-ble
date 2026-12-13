@@ -28,13 +28,23 @@ final class MirrorGateTests: XCTestCase {
             ScrcpyStreamEngine.classifySocket(firstBytes: Data([0x00, 0x72, 0x61, 0x77])),
             .audio)
         XCTAssertEqual(
+            ScrcpyStreamEngine.classifySocket(firstBytes: Data([0x00, 0x61, 0x61, 0x63])),
+            .audio)
+        XCTAssertEqual(
             ScrcpyStreamEngine.classifySocket(firstBytes: Data("opus".utf8)),
             .discard)
-        // Video socket: 80-byte device handshake (name + "h264" + meta).
+        // Video socket: 80-byte device handshake (name + "h264"/"h265" + meta).
         var video = Data(repeating: 0, count: 64)
         video.append(contentsOf: "h264".utf8)
         video.append(contentsOf: [UInt8](repeating: 0, count: 12))
         XCTAssertEqual(ScrcpyStreamEngine.classifySocket(firstBytes: video), .video)
+        XCTAssertEqual(ScrcpyStreamEngine.detectVideoCodec(handshake: video), .h264)
+        var videoHevc = Data(repeating: 0, count: 64)
+        videoHevc.append(contentsOf: "h265".utf8)
+        videoHevc.append(contentsOf: [UInt8](repeating: 0, count: 12))
+        XCTAssertEqual(ScrcpyStreamEngine.detectVideoCodec(handshake: videoHevc), .h265)
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: false), Data([10, 0]))
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: true), Data([10, 2]))
         // Too few bytes to tell yet.
         XCTAssertNil(ScrcpyStreamEngine.classifySocket(firstBytes: Data("KB".utf8)))
         XCTAssertNil(ScrcpyStreamEngine.classifySocket(firstBytes: Data(repeating: 0x41, count: 40)))

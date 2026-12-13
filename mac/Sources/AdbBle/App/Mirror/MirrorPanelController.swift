@@ -24,6 +24,14 @@ final class MirrorPanelController: NSObject {
 
     private let panel: MirrorPanel
     private let session: MirrorSession
+    private let model: AppModel
+    private weak var hosting: MirrorHostingView?
+    /// App that was frontmost before hover-focus activated the mirror, restored on exit.
+    private var previousApp: NSRunningApplication?
+    private var hoverWork: DispatchWorkItem?
+    private var isHovering = false
+    private var hasUserMoved = false
+    private var resignObserver: NSObjectProtocol?
     /// Local scroll monitor: every trackpad scroll over the panel becomes a
     /// phone scroll. Installed while shown, removed on hide/quit.
     private var scrollMonitor: Any?
@@ -35,8 +43,9 @@ final class MirrorPanelController: NSObject {
     /// Local key monitor: the Mac keyboard types into the phone.
     private var keyMonitor: Any?
 
-    init(session: MirrorSession) {
+    init(session: MirrorSession, model: AppModel) {
         self.session = session
+        self.model = model
 
         // Activating panel on purpose: a nonactivating panel never activates
         // AdbBle on click, so keys land on the frontmost app beneath.
@@ -69,20 +78,38 @@ final class MirrorPanelController: NSObject {
         self.panel = panel
         super.init()
         panel.delegate = self
-        let hosting = MirrorHostingView(rootView: MirrorWindowView(session: session))
+        let hosting = MirrorHostingView(rootView: MirrorWindowView(session: session, model: model))
         hosting.sizingOptions = []
         hosting.onRestart = { [weak self] in self?.session.restart() }
+        hosting.onHoverChanged = { [weak self] inside in self?.handleHover(inside) }
+        hosting.onDragMoved = { [weak self] in self?.hasUserMoved = true }
+        self.hosting = hosting
         panel.contentView = hosting
 
-        if let visible = NSScreen.main?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(
-                x: visible.midX - Self.size.width / 2,
-                y: visible.midY - Self.size.height / 2
-            ))
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.isHovering else { return }
+            self.previousApp = nil
+        }
+
+        if let screen = activeScreen() {
+            panel.setFrameOrigin(defaultOrigin(for: Self.size, on: screen))
+        }
+    }
+
+    deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
         }
     }
 
     func show() {
+        if !panel.isVisible && !hasUserMoved, let screen = activeScreen() {
+            panel.setFrameOrigin(defaultOrigin(for: panel.frame.size, on: screen))
+        }
         session.startWhenReady = true
         session.prepareIfNeeded()
         if session.phase == .idle {
@@ -194,6 +221,10 @@ final class MirrorPanelController: NSObject {
             }
             if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
                 return isDown ? event : nil
+            }
+            if flags.isOnlyOption, event.keyCode == 0x30 { // ⌥Tab -> phone Recents
+                if !event.isARepeat { self.session.pressRecents(isDown: isDown) }
+                return nil
             }
             if flags.isOnlyOption, event.keyCode == 0x7E { // ⌥↑ shade
                 if isDown { self.session.expandNotifications() }
@@ -316,16 +347,37 @@ final class MirrorPanelController: NSObject {
         guard panel.frame.size != newSize else { return }
         panel.minSize = newSize
         panel.maxSize = newSize
-        let center = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
-        var origin = NSPoint(x: center.x - width / 2, y: center.y - height / 2)
-        if let visible = NSScreen.main?.visibleFrame {
-            origin.x = min(max(origin.x, visible.minX), visible.maxX - width)
-            origin.y = min(max(origin.y, visible.minY), visible.maxY - height)
+        let origin: NSPoint
+        if !hasUserMoved, let screen = panel.screen ?? activeScreen() {
+            origin = defaultOrigin(for: newSize, on: screen)
+        } else {
+            let center = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+            var next = NSPoint(x: center.x - width / 2, y: center.y - height / 2)
+            if let visible = (panel.screen ?? activeScreen())?.visibleFrame {
+                next.x = min(max(next.x, visible.minX), visible.maxX - width)
+                next.y = min(max(next.y, visible.minY), visible.maxY - height)
+            }
+            origin = next
         }
         panel.setFrame(NSRect(origin: origin, size: newSize), display: true)
     }
 
+    private func activeScreen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func defaultOrigin(for size: NSSize, on screen: NSScreen) -> NSPoint {
+        let visible = screen.visibleFrame
+        let margin: CGFloat = 24
+        return NSPoint(
+            x: max(visible.minX, visible.maxX - size.width - margin),
+            y: visible.midY - size.height / 2
+        )
+    }
+
     func hide() {
+        cancelHoverState()
         removeInputMonitors()
         panel.orderOut(nil)
         session.stop()
@@ -333,15 +385,70 @@ final class MirrorPanelController: NSObject {
 
     /// App quit: stop the mirror first, then hide (no second stop).
     func shutdown() {
+        cancelHoverState()
         removeInputMonitors()
         session.stop()
         panel.orderOut(nil)
     }
+
+    private func handleHover(_ inside: Bool) {
+        hoverWork?.cancel()
+        hoverWork = nil
+        if !inside {
+            isHovering = false
+            guard model.isMirrorHoverFocusEnabled else { return }
+            guard hosting?.isDragging != true, NSEvent.pressedMouseButtons == 0 else { return }
+            guard panel.isKeyWindow else {
+                previousApp = nil
+                return
+            }
+            if let app = previousApp, !app.isTerminated {
+                app.activate()
+            }
+            previousApp = nil
+            return
+        }
+
+        isHovering = true
+        guard model.isMirrorHoverFocusEnabled else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isHovering, self.model.isMirrorHoverFocusEnabled, self.panel.isVisible else { return }
+            if !self.panel.isKeyWindow,
+               let front = NSWorkspace.shared.frontmostApplication,
+               front.bundleIdentifier != Bundle.main.bundleIdentifier {
+                self.previousApp = front
+            }
+            self.panel.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            self.wakePhoneIfAsleep()
+        }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
+
+    private func cancelHoverState() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        isHovering = false
+        previousApp = nil
+    }
+
+    private func wakePhoneIfAsleep() {
+        if model.phoneScreenStateKnown && !model.isPhoneScreenOn {
+            session.wakeDevice()
+        }
+    }
 }
 
 extension MirrorPanelController: NSWindowDelegate {
+    /// Wake sleeping phone when mirror gains focus (covers click-to-focus mode).
+    func windowDidBecomeKey(_ notification: Notification) {
+        wakePhoneIfAsleep()
+    }
+
     /// Any close path must still stop scrcpy + monitors.
     func windowWillClose(_ notification: Notification) {
+        cancelHoverState()
         removeInputMonitors()
         session.stop()
     }
@@ -357,6 +464,10 @@ final class MirrorPanel: NSPanel {
 /// us: the ⌘R key equivalent (Esc/⌘W/⌘Esc live in the panel key monitor).
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     var onRestart: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+    var onDragMoved: (() -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+    var isDragging: Bool { dragStart != nil }
 
 
     required init(rootView: MirrorWindowView) {
@@ -369,6 +480,31 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?(false)
+    }
 
     // Drag by the frame only, manual tracking: `mouseDownCanMoveWindow` was
     // ignored through the SwiftUI hosting view (verified: frame grab did
@@ -406,6 +542,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
             x: windowStartOrigin.x + current.x - dragStart.x,
             y: windowStartOrigin.y + current.y - dragStart.y
         ))
+        onDragMoved?()
     }
 
     override func mouseUp(with event: NSEvent) {
