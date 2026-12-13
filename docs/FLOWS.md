@@ -6,7 +6,7 @@ Sequences behind the link. Payloads in [PROTOCOL.md](PROTOCOL.md), modules in [A
 
 ```mermaid
 sequenceDiagram
-    participant M as macOS AppModel + BleHandshake
+    participant M as macOS AppModel + BleLink
     participant P as Android AdbPortService + BleAdbServer
     participant G as Android BleClipboardServer (GATT)
 

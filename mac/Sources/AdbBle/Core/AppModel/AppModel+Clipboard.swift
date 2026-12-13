@@ -67,7 +67,7 @@ extension AppModel {
     }
 
     func pushClipboard(isRetry: Bool = false) {
-        if let picked = BleHandshake.readPasteboardImage(maxBytes: Self.maxImageBytes) {
+        if let picked = BleLink.readPasteboardImage(maxBytes: Self.maxImageBytes) {
             pushMacClipImage(picked.data, mimeType: picked.mimeType, ignoreShaMatch: true)
             return
         }

@@ -18,7 +18,7 @@ graph TD
     subgraph macOS
         UI["MenuBarView, 4 tabs"]
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
-        BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
+        BLE_Mac["BleLink, central, keepalive, 1-slot retry"]
         L2_Mac["L2capSession, HTTP over L2CAP"]
         Notif_Mac["MacNotificationHub, PhoneNotificationBanners, NowPlaying"]
         ADB_Run["AdbRunner, no shell strings"]
@@ -123,7 +123,7 @@ mac/Sources/AdbBle/
     ├── Adb/         AdbDevice, AdbEndpointCache, AdbRunner, Endpoint
     ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
     │                Notifications, OnDemand, SmartLink, Storage, Stream
-    ├── Ble/         BleHandshake, BleProtocol, L2capSession
+    ├── Ble/         BleLink, BleProtocol, L2capSession
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
     ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
     │                PhoneNotificationBanners

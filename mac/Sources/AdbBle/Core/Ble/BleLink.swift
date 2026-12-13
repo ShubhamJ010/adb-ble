@@ -40,7 +40,7 @@ enum BleError: LocalizedError {
 /// 2. Connects to Android GATT Server for Clipboard service `CB00`.
 /// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
 /// 4. Subscribes to live clipboard notifications from Android (`CB01` notify).
-final class BleHandshake: NSObject {
+final class BleLink: NSObject {
     // MARK: - Callbacks (always dispatched on main queue)
 
     var onEndpoint: ((Endpoint, Int, String?) -> Void)?
@@ -316,7 +316,7 @@ final class BleHandshake: NSObject {
     /// Parks a completion until its reply lands or the deadline fires. A link
     /// that misses a reply is half-open, so timeouts that prove liveness drop it.
     private func park<T>(
-        _ keyPath: WritableKeyPath<BleHandshake, PendingQueue<T>>,
+        _ keyPath: WritableKeyPath<BleLink, PendingQueue<T>>,
         completion: @escaping (Result<T, Error>) -> Void,
         deadline: TimeInterval,
         timeout: String,
@@ -629,7 +629,7 @@ final class BleHandshake: NSObject {
     /// The characteristic plus a peripheral that is connected right now. Nil
     /// means the phone is away: nothing is written, nothing is queued.
     private func live<T: CBCharacteristic>(
-        _ keyPath: KeyPath<BleHandshake, T?>
+        _ keyPath: KeyPath<BleLink, T?>
     ) -> (peripheral: CBPeripheral, char: T)? {
         guard let char = self[keyPath: keyPath], let peripheral = activePeripheral,
               peripheral.state == .connected
@@ -639,7 +639,7 @@ final class BleHandshake: NSObject {
 
     /// Best-effort write on the current link.
     private func writeIfLive<T: CBCharacteristic>(
-        _ keyPath: KeyPath<BleHandshake, T?>, _ payload: Data
+        _ keyPath: KeyPath<BleLink, T?>, _ payload: Data
     ) {
         guard let link = live(keyPath) else { return }
         link.peripheral.writeValue(payload, for: link.char, type: .withResponse)
@@ -654,8 +654,8 @@ final class BleHandshake: NSObject {
     /// request/reply op, so connection and missing-characteristic failures share
     /// one exit and no caller repeats the connect callback dance.
     private func linkOp<T: CBCharacteristic, Reply>(
-        _ keyPath: KeyPath<BleHandshake, T?>,
-        park parkKey: WritableKeyPath<BleHandshake, PendingQueue<Reply>>,
+        _ keyPath: KeyPath<BleLink, T?>,
+        park parkKey: WritableKeyPath<BleLink, PendingQueue<Reply>>,
         _ op: LinkOp,
         deadline: TimeInterval,
         timeout: String,
@@ -1130,7 +1130,7 @@ final class BleHandshake: NSObject {
 
 // MARK: - CBCentralManagerDelegate
 
-extension BleHandshake: CBCentralManagerDelegate {
+extension BleLink: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         onStateChange?(central.state)
         if central.state == .poweredOn {
@@ -1244,7 +1244,7 @@ extension BleHandshake: CBCentralManagerDelegate {
 
 // MARK: - CBPeripheralDelegate
 
-extension BleHandshake: CBPeripheralDelegate {
+extension BleLink: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         guard peripheral.identifier == activePeripheral?.identifier,
               peripheral.state == .connected,

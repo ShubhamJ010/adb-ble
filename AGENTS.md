@@ -18,8 +18,8 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Clip
 
 ## BLE link (Mac owns)
 - Incident: half-open GATT died, CoreBluetooth said "connected", no retry -> stuck dead. Fixes below.
-- Keepalive (`BleHandshake.swift`): reuse CB04 write char, ping `0x06` w/response, no payload. 12s interval, 4s deadline. Ack clears misses; 2 silent -> `invalidateDeadLink`. Start GATT-ready, stop disconnect/teardown. Never ping CB01 (triggers clipboard sync).
-- Pending-op retry (`BleHandshake.swift`+`AppModel+Clipboard.swift`): failed write/push parks 1 op (single slot). GATT ready -> replay once normal path. 2nd fail -> drop+error. No silent queue.
+- Keepalive (`BleLink.swift`): reuse CB04 write char, ping `0x06` w/response, no payload. 12s interval, 4s deadline. Ack clears misses; 2 silent -> `invalidateDeadLink`. Start GATT-ready, stop disconnect/teardown. Never ping CB01 (triggers clipboard sync).
+- Pending-op retry (`BleLink.swift`+`AppModel+Clipboard.swift`): failed write/push parks 1 op (single slot). GATT ready -> replay once normal path. 2nd fail -> drop+error. No silent queue.
 - Recovery (`AppModel.swift`+`AppModel+SmartLink.swift`): backoff `[1,2,5,10,30,60]s`, then sleeping+60s slow probe (no wake-only exit). Success resets step=0. `scheduleSmartReconnect`+`probeSmartLink` own it.
 - App Nap (`AppModel+SmartLink.swift`): hold `ProcessInfo` user-initiated activity while link wanted. Discovery skips `connectGatt`; only `didDiscover` connects.
 - Android ping (`AdbPortService.java`+`BleClipboardServer.java`): explicit `0x06` branch before executor -> log+return. No thread hop/state change. Exception: 60s `staleLinkWatchdog` drops client only if Mac dies w/o disconnect -> `0xADB0` advertising resumes.
@@ -63,7 +63,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Clip
 - Self-heal: `start()` rebinds if file unlinked/stolen under running listener (bind-time inode ID; Darwin fd `fstat` useless). Ensures: wake+activate+30s periodic while ON. Foreign live listener -> stand down. `stop()` unlinks own inode only.
 
 ## Share both ways (ADR-008)
-- Files: android `transfer/{ShareStore,ShareRoutes}.java`, `ClipboardSyncActivity.java`, `AdbPortService.java`, `BleClipboardServer.java`; mac `AppModel+Share.swift`, `TransferState.swift`, `PhoneFs.swift`, `BleHandshake.swift`, `Notify/TransferPill*.swift`, `AdbBleApp.swift`, `ShareExtension/*`.
+- Files: android `transfer/{ShareStore,ShareRoutes}.java`, `ClipboardSyncActivity.java`, `AdbPortService.java`, `BleClipboardServer.java`; mac `AppModel+Share.swift`, `TransferState.swift`, `PhoneFs.swift`, `BleLink.swift`, `Notify/TransferPill*.swift`, `AdbBleApp.swift`, `ShareExtension/*`.
 - One phone slot; new batch replaces+deletes old. Metadata RAM, bytes disk (`/sdcard` zero-copy else cache). Phone->Mac: CB04 `0x0A`=`[0x0A][count]` only; manifest `GET /share`, bytes `GET /share/<id>` (existing `FsServer` port/token); downloaded item deleted on phone. Mac->phone: wake `FsServer` (`0x08`)->`mkdir /Download`+`PUT /fs/raw`, folders recurse, no offline queue (error -> pill retry).
 - Batch name both sides: `<adj>_<noun>_<yyyyMMdd_HHmmss>` snake (multi-item only; single keeps name; shared word lists `batchFolderName`/`ShareStore.defaultBatchName`). Image exception: one `image/*` <=12MB -> `pushManualImage` clipboard; else transfer flow.
 - Mac pill: progresses+red Cancel; received -> green-tick `Saved to Downloads`+Finder reveal (`revealTransferInFinder`); sent -> symbol chip+tick (no Finder btn); fail -> red Retry/Dismiss. Off-Mac batch -> accept/reject; live -> auto-accept. Drag on icon (`StatusDropView`, `Release to send` hint) + Finder ext (`AdbBleShare.appex`, `adbble://share?paths=<b64 JSON>`, sheet=hand-off, closes on app ownership). Pill placed via `MenuBarPillPlacement` (same as call pill).

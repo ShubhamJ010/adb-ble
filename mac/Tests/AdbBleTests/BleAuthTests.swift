@@ -13,15 +13,15 @@ final class BleAuthTests: XCTestCase {
             domain: CBATTErrorDomain,
             code: CBATTError.insufficientAuthentication.rawValue
         )
-        XCTAssertTrue(BleHandshake.isInsufficientAuthError(auth))
+        XCTAssertTrue(BleLink.isInsufficientAuthError(auth))
 
         let otherAtt = NSError(domain: CBATTErrorDomain, code: CBATTError.invalidHandle.rawValue)
-        XCTAssertFalse(BleHandshake.isInsufficientAuthError(otherAtt))
+        XCTAssertFalse(BleLink.isInsufficientAuthError(otherAtt))
 
         let otherDomain = NSError(
             domain: CBErrorDomain,
             code: CBATTError.insufficientAuthentication.rawValue
         )
-        XCTAssertFalse(BleHandshake.isInsufficientAuthError(otherDomain))
+        XCTAssertFalse(BleLink.isInsufficientAuthError(otherDomain))
     }
 }
