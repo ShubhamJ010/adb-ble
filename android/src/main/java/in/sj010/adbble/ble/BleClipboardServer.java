@@ -269,31 +269,7 @@ public class BleClipboardServer {
         this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
     }
 
-    public synchronized void start() {
-        if (bluetoothManager == null) return;
-
-        BluetoothAdapter adapter = bluetoothManager.getAdapter();
-        if (adapter == null || !adapter.isEnabled()) {
-            Log.w(TAG, "Bluetooth not ready, cannot start GATT server");
-            return;
-        }
-
-        // Clean up any stale or orphaned GATT server before creating new one
-        closeServer();
-
-        try {
-            gattServer = bluetoothManager.openGattServer(context, gattServerCallback);
-            if (gattServer == null) {
-                Log.e(TAG, "Failed to open GATT server");
-                if (startRetryCount < 3 && adapter.isEnabled()) {
-                    startRetryCount++;
-                    Log.i(TAG, "Scheduling GATT server retry #" + startRetryCount);
-                    handler.postDelayed(this::start, 1000);
-                }
-                return;
-            }
-            startRetryCount = 0;
-
+    private BluetoothGattService buildService() {
             BluetoothGattService service = new BluetoothGattService(SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
 
             // 1. Latest Clip (Read + Notify)
@@ -302,10 +278,7 @@ public class BleClipboardServer {
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                     BluetoothGattCharacteristic.PERMISSION_READ
             );
-            BluetoothGattDescriptor cccd = new BluetoothGattDescriptor(
-                    CLIENT_CONFIG_DESC_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
-            );
+            BluetoothGattDescriptor cccd = cccd();
             charLatest.addDescriptor(cccd);
             service.addCharacteristic(charLatest);
 
@@ -332,10 +305,7 @@ public class BleClipboardServer {
                             | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE
             );
-            BluetoothGattDescriptor controlCccd = new BluetoothGattDescriptor(
-                    CLIENT_CONFIG_DESC_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
-            );
+            BluetoothGattDescriptor controlCccd = cccd();
             charControl.addDescriptor(controlCccd);
             service.addCharacteristic(charControl);
 
@@ -346,10 +316,7 @@ public class BleClipboardServer {
                             | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE
             );
-            BluetoothGattDescriptor imageCccd = new BluetoothGattDescriptor(
-                    CLIENT_CONFIG_DESC_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
-            );
+            BluetoothGattDescriptor imageCccd = cccd();
             charImage.addDescriptor(imageCccd);
             service.addCharacteristic(charImage);
 
@@ -360,10 +327,7 @@ public class BleClipboardServer {
                             | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                     BluetoothGattCharacteristic.PERMISSION_READ | BluetoothGattCharacteristic.PERMISSION_WRITE
             );
-            BluetoothGattDescriptor notifCccd = new BluetoothGattDescriptor(
-                    CLIENT_CONFIG_DESC_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
-            );
+            BluetoothGattDescriptor notifCccd = cccd();
             charNotif.addDescriptor(notifCccd);
             service.addCharacteristic(charNotif);
 
@@ -373,14 +337,46 @@ public class BleClipboardServer {
                     BluetoothGattCharacteristic.PROPERTY_READ | BluetoothGattCharacteristic.PROPERTY_NOTIFY,
                     BluetoothGattCharacteristic.PERMISSION_READ
             );
-            BluetoothGattDescriptor telemetryCccd = new BluetoothGattDescriptor(
-                    CLIENT_CONFIG_DESC_UUID,
-                    BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
-            );
+            BluetoothGattDescriptor telemetryCccd = cccd();
             charTelemetry.addDescriptor(telemetryCccd);
             service.addCharacteristic(charTelemetry);
 
-            gattServer.addService(service);
+        return service;
+    }
+
+    private static BluetoothGattDescriptor cccd() {
+        return new BluetoothGattDescriptor(
+                CLIENT_CONFIG_DESC_UUID,
+                BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE
+        );
+    }
+
+    public synchronized void start() {
+        if (bluetoothManager == null) return;
+
+        BluetoothAdapter adapter = bluetoothManager.getAdapter();
+        if (adapter == null || !adapter.isEnabled()) {
+            Log.w(TAG, "Bluetooth not ready, cannot start GATT server");
+            return;
+        }
+
+        // Clean up any stale or orphaned GATT server before creating new one
+        closeServer();
+
+        try {
+            gattServer = bluetoothManager.openGattServer(context, gattServerCallback);
+            if (gattServer == null) {
+                Log.e(TAG, "Failed to open GATT server");
+                if (startRetryCount < 3 && adapter.isEnabled()) {
+                    startRetryCount++;
+                    Log.i(TAG, "Scheduling GATT server retry #" + startRetryCount);
+                    handler.postDelayed(this::start, 1000);
+                }
+                return;
+            }
+            startRetryCount = 0;
+
+            gattServer.addService(buildService());
             Log.i(TAG, "BLE Clipboard GATT server active with CB00 service");
         } catch (Throwable t) {
             Log.e(TAG, "Error starting GATT server", t);

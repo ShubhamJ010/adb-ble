@@ -282,35 +282,13 @@ public class NotificationForwarder extends NotificationListenerService {
 
         if (forwardingEnabled) media.refreshFromNotification(sbn);
 
-        // Ignore ongoing silent/progress-only foreground service banners except calls
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
-        if (!isCall && (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0)) {
-            return;
-        }
-
-        // Ignore promotional, recommendation, service, progress, and transport noise
-        if (!isCall && NotificationMeta.isNoisyCategory(n)) {
-            return;
-        }
-
-        // Ignore low/min importance channels (silent feeds, weather, ambient promos)
-        if (!isCall && isLowImportance(sbn, n)) {
-            return;
-        }
+        if (isSuppressedPost(sbn, n, isCall)) return;
 
         AdbPortService svc = AdbPortService.getInstance();
         String pkg = sbn.getPackageName();
         UsageTracker tracker = svc != null ? svc.getUsageTracker() : null;
-        if (!isCall && tracker != null && pkg != null) {
-            String key = sbn.getKey();
-            boolean isNewPost = !seenNotifPkgs.containsKey(key);
-            seenNotifPkgs.put(key, pkg);
-            boolean interactiveType = Notification.CATEGORY_MESSAGE.equals(n.category)
-                    || Notification.CATEGORY_EMAIL.equals(n.category)
-                    || Notification.CATEGORY_EVENT.equals(n.category)
-                    || NotificationMeta.findReplyAction(n) != null;
-            tracker.recordNotifPosted(pkg, interactiveType, isNewPost);
-        }
+        recordPosted(sbn, n, pkg, tracker, isCall);
         notifyDeviceChange();
 
         if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
@@ -321,20 +299,55 @@ public class NotificationForwarder extends NotificationListenerService {
             return;
         }
 
-        if (tracker == null) return;
+        if (isForwardingBlocked(tracker, pkg, n)) return;
+
+        routePostedNotification(sbn, n, pkg, svc, tracker);
+    }
+
+    private boolean isSuppressedPost(StatusBarNotification sbn, Notification n, boolean isCall) {
+        // Ignore ongoing silent/progress-only foreground service banners except calls
+        if (!isCall && (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0)) {
+            return true;
+        }
+        if (!isCall && NotificationMeta.isNoisyCategory(n)) {
+            return true;
+        }
+
+        if (!isCall && isLowImportance(sbn, n)) {
+            return true;
+        }
+        return false;
+    }
+
+    private void recordPosted(StatusBarNotification sbn, Notification n, String pkg, UsageTracker tracker, boolean isCall) {
+        if (!isCall && tracker != null && pkg != null) {
+            String key = sbn.getKey();
+            boolean isNewPost = !seenNotifPkgs.containsKey(key);
+            seenNotifPkgs.put(key, pkg);
+            boolean interactiveType = Notification.CATEGORY_MESSAGE.equals(n.category)
+                    || Notification.CATEGORY_EMAIL.equals(n.category)
+                    || Notification.CATEGORY_EVENT.equals(n.category)
+                    || NotificationMeta.findReplyAction(n) != null;
+            tracker.recordNotifPosted(pkg, interactiveType, isNewPost);
+        }
+    }
+
+    private boolean isForwardingBlocked(UsageTracker tracker, String pkg, Notification n) {
+        if (tracker == null) return true;
         tracker.refreshIfStale();
-        if (!tracker.isAppAllowed(pkg)) return;
+        if (!tracker.isAppAllowed(pkg)) return true;
 
-        // Screen-state gating: phone screen ON -> user looking at phone -> drop
         if (screenGateEnabled && isScreenOn()) {
-            return;
+            return true;
         }
 
-        // DND sync gate
         if (dndSyncEnabled && isBlockedByDnd(n)) {
-            return;
+            return true;
         }
+        return false;
+    }
 
+    private void routePostedNotification(StatusBarNotification sbn, Notification n, String pkg, AdbPortService svc, UsageTracker tracker) {
         Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
         String title = NotificationMeta.safeStr(extras.getCharSequence(Notification.EXTRA_TITLE));
         CharSequence bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
