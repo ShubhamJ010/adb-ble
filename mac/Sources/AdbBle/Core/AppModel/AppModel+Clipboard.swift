@@ -67,7 +67,7 @@ extension AppModel {
     }
 
     func pushClipboard(isRetry: Bool = false) {
-        if let picked = BleHandshake.readPasteboardImage(maxBytes: Self.maxImageBytes) {
+        if let picked = BleLink.readPasteboardImage(maxBytes: Self.maxImageBytes) {
             pushMacClipImage(picked.data, mimeType: picked.mimeType, ignoreShaMatch: true)
             return
         }
@@ -141,6 +141,7 @@ extension AppModel {
     func updatePhoneScreenState(_ on: Bool) {
         let wasOn = isPhoneScreenOn
         isPhoneScreenOn = on
+        phoneScreenStateKnown = true
         setMacSharePhoneScreen(on)
         if on && !wasOn {
             flushHeldPhoneClip()
@@ -205,7 +206,7 @@ extension AppModel {
         guard enabled != isClipboardNotifyEnabled else { return }
         isClipboardNotifyEnabled = enabled
         if enabled {
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
         }
         applySmartSyncState()
         appendLog("clipboard notifications: \(enabled ? "on" : "off")")
@@ -235,5 +236,154 @@ extension AppModel {
         guard effectiveValue != isAutoSyncScreenshotsEnabled else { return }
         isAutoSyncScreenshotsEnabled = effectiveValue
         appendLog("auto-sync phone screenshots: \(effectiveValue ? "on" : "off")")
+    }
+
+    /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
+    func refreshClipboard(isRetry: Bool = false) {
+        guard bluetoothOK else {
+            errorText = "Bluetooth is \(bluetoothText)"
+            return
+        }
+        guard !isClipOperating else { return }
+
+        isRefreshing = true
+        if !isRetry {
+            appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+        }
+        withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
+            guard let self else { finish(); return }
+            self.ble.readHistory { [weak self] result in
+                guard let self else { finish(); return }
+                switch result {
+                case .success(let items):
+                    finish()
+                    self.isRefreshing = false
+                    let limit = self.clipHistoryLimit
+                    self.clipboardHistory = Array(items.prefix(limit))
+                    self.clipHistoryStamp = Date()
+                    // The phone's newest entry is authoritative: keep the top card
+                    // in step with the refreshed list instead of leaving it stale.
+                    let visible = self.filterMacPushes ? items.filter { !self.isMacPushed($0) } : items
+                    self.phoneClipboard = visible.first ?? ""
+                    // History arrives newest-first without timestamps. Anchor the
+                    // entries we have not seen live so text and images stay merged.
+                    for (index, text) in self.clipboardHistory.enumerated()
+                    where self.clipTextDates[text] == nil {
+                        self.clipTextDates[text] = self.clipHistoryStamp
+                            .addingTimeInterval(-Double(index + 1) * 0.05)
+                    }
+                    self.trimFeedCaches()
+                    let visibleCount = visible.count
+                    self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
+                case .failure(let err):
+                    if !isRetry {
+                        self.appendLog("re-connecting to phone…")
+                        finish()
+                        self.refreshClipboard(isRetry: true)
+                    } else {
+                        finish()
+                        self.isRefreshing = false
+                        self.errorText = err.localizedDescription
+                        self.appendLog("refresh error: \(err.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    func copyHistoryItem(_ item: String) {
+        copyToMacPasteboard(item)
+        appendLog("copied item to clipboard")
+    }
+
+    // MARK: - Feed & Pasteboard Helpers
+
+    /// Clipboard list: freshest Android clip first, then de-duplicated history.
+    var clipboardEntries: [ClipEntry] {
+        var seen = Set<String>()
+        var texts: [String] = []
+
+        let candidates = ([phoneClipboard] + clipboardHistory)
+        for raw in candidates {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if filterMacPushes && isMacPushed(text) {
+                continue
+            }
+            guard seen.insert(text).inserted else { continue }
+            texts.append(text)
+        }
+
+        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
+    }
+
+    /// One chronological feed: text, links, and images share the same list and
+    /// the same limit. The newest card is always first.
+    var clipFeed: [ClipFeedItem] {
+        var items: [ClipFeedItem] = []
+        items.reserveCapacity(clipboardEntries.count + clipFeedImages.count)
+
+        for (index, entry) in clipboardEntries.enumerated() {
+            let date = clipTextDates[entry.text]
+                ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
+            items.append(.clip(entry.text, date: date))
+        }
+        items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
+
+        items.sort { lhs, rhs in
+            if lhs.date == rhs.date { return lhs.id < rhs.id }
+            return lhs.date > rhs.date
+        }
+        return Array(items.prefix(clipHistoryLimit))
+    }
+
+    // MARK: - Pasteboard Helpers
+
+    func recordHistoryEntry(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var items = clipboardHistory.filter { $0 != trimmed }
+        items.insert(trimmed, at: 0)
+        clipboardHistory = Array(items.prefix(clipHistoryLimit))
+        clipTextDates[trimmed] = Date()
+        prefetchLinkPreviewIfNeeded(for: trimmed)
+        trimFeedCaches()
+    }
+
+    /// Changes the feed size and tells the Android how many clips to keep. The
+    /// Android persists the number, so its history survives a disconnected Mac.
+    func setClipHistoryLimit(_ value: Int) {
+        let clamped = min(50, max(5, value))
+        guard clamped != clipHistoryLimit else { return }
+        clipHistoryLimit = clamped
+        defaults.set(clamped, forKey: Keys.clipHistoryLimit)
+        clipboardHistory = Array(clipboardHistory.prefix(clamped))
+        trimFeedCaches()
+        if isNotifForwardEnabled {
+            syncPhoneNotifSettings()
+        } else {
+            ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clamped])
+        }
+        appendLog("clip history size \(clamped)")
+    }
+
+    /// Drops dates and image files that fell out of the feed's window.
+    func trimFeedCaches() {
+        let keep = Set(clipboardEntries.map(\.text))
+        if clipTextDates.count > clipHistoryLimit * 2 {
+            clipTextDates = clipTextDates.filter { keep.contains($0.key) }
+        }
+        guard clipFeedImages.count > clipHistoryLimit else { return }
+        let removed = clipFeedImages.suffix(from: clipHistoryLimit)
+        clipFeedImages = Array(clipFeedImages.prefix(clipHistoryLimit))
+        for image in removed {
+            try? FileManager.default.removeItem(at: image.fileURL)
+        }
+    }
+
+    func copyToMacPasteboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        ble.markLocalPasteboardChange()
     }
 }

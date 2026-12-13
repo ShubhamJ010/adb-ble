@@ -98,10 +98,15 @@ on the Device tab next to the stream button; placement moved to the
 Settings "Notification and Media" section (with the "Now: …" media subtitle),
 while the manual stream button stays on the Device tab. Turning Auto off
 withdraws an untapped auto offer. Turning Mirror on re-sends current playback
-immediately. The manual stream button is always shown on the Device tab
-(a local stream turns it into Stop; browser playback keeps it a plain
+immediately. The manual stream button shows on the Device tab only while
+the mirror has sent current Mac media (`macMediaState != nil` — Mirror on,
+GATT live, non-call, non-echo, the same gate as the mirror send) or a
+local stream is active, so Stop stays reachable when playback ends (a
+local stream turns it into Stop; browser playback keeps it a plain
 send-link button): each tap fetches one Now Playing sample for resume
-offset and scans running players / browser tabs on demand.
+offset and scans running players / browser tabs on demand. Amended
+0.0.63: the always-shown button read as a playback indicator while idle;
+visibility now rides existing observable state (event-only, no polling).
 
 Auto-handover detection is event-only: `LocalMediaWatcher` listens for the
 CoreAudio device-running flip and screen sleep (debounced), then looks once
@@ -139,8 +144,8 @@ Video-call sites and titles are excluded on both paths.
 ### Put the toggles in Settings with the other preferences
 - **Initially rejected** (Device tab placement shipped first), **later
   adopted**: toggles and the media subtitle now live in Settings > Notification
-  and Media (decision 5, amended). The always-shown stream button remains on
-  the Device tab.
+  and Media (decision 5, amended). The gated stream button (decision 5,
+  amended 0.0.63) remains on the Device tab.
 
 ## Consequences
 

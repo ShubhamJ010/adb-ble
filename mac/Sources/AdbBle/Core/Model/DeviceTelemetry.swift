@@ -16,6 +16,11 @@ struct DeviceTelemetry: Equatable, Sendable {
     let deviceName: String?
     /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
     let isScreenOn: Bool?
+    /// Frontmost (most recently resumed) package, and the distinct one
+    /// before it. Nil without Usage Access on the phone; when the screen
+    /// is off these name the last-resumed app, not a visible one.
+    let foregroundApp: String?
+    let previousApp: String?
     /// Installed phone app version, sent so the Mac can offer an update.
     let appVersionCode: Int?
     let appVersionName: String?
@@ -31,6 +36,8 @@ struct DeviceTelemetry: Equatable, Sendable {
         notificationCount: Int,
         deviceName: String? = nil,
         isScreenOn: Bool? = nil,
+        foregroundApp: String? = nil,
+        previousApp: String? = nil,
         appVersionCode: Int? = nil,
         appVersionName: String? = nil,
         appBuild: String? = nil,
@@ -42,6 +49,8 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
         self.isScreenOn = isScreenOn
+        self.foregroundApp = foregroundApp
+        self.previousApp = previousApp
         self.appVersionCode = appVersionCode
         self.appVersionName = appVersionName
         self.appBuild = appBuild
@@ -57,6 +66,10 @@ struct DeviceTelemetry: Equatable, Sendable {
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
         let screen = dict["scr"] as? Bool
+        let rawFg = (dict["fg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fg = (rawFg?.isEmpty == false) ? rawFg : nil
+        let rawPrev = (dict["prev"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prev = (rawPrev?.isEmpty == false) ? rawPrev : nil
         let versionCode = (dict["vc"] as? Int64).map(Int.init)
         let rawVersion = (dict["ver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let versionName = (rawVersion?.isEmpty == false) ? rawVersion : nil
@@ -79,6 +92,8 @@ struct DeviceTelemetry: Equatable, Sendable {
             notificationCount: nc,
             deviceName: name,
             isScreenOn: screen,
+            foregroundApp: fg,
+            previousApp: prev,
             appVersionCode: versionCode,
             appVersionName: versionName,
             appBuild: appBuild,

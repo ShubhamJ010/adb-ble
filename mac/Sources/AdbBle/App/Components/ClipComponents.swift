@@ -234,9 +234,9 @@ struct ClipFeedCard: View {
     }
 
     private var sourceLabel: String {
-        switch item.kind {
-        case .text:  return "TEXT"
-        case .link:  return "LINK"
+        switch item {
+        case .text: return "TEXT"
+        case .link: return "LINK"
         case .image: return "IMAGE"
         }
     }
@@ -246,7 +246,7 @@ struct ClipFeedCard: View {
         let heroBanner = heroImage(from: preview)
 
         Group {
-            if let url = item.text.singleLinkURL, let heroBanner {
+            if case .link(let text, _) = item, let url = text.singleLinkURL, let heroBanner {
                 heroLinkBody(url: url, preview: preview, banner: heroBanner)
             } else {
                 standardBody(preview: preview)
@@ -264,9 +264,9 @@ struct ClipFeedCard: View {
             hoverWork = nil
         }
         .task(id: linkPreviewTaskID) {
-            guard item.kind == .link,
+            guard case .link(let text, _) = item,
                   model.isLinkPreviewsEnabled,
-                  let url = item.text.singleLinkURL
+                  let url = text.singleLinkURL
             else { return }
             model.ensureLinkPreview(for: url)
         }
@@ -341,7 +341,7 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private func leading(preview: LinkPreview?) -> some View {
-        switch item.kind {
+        switch item {
         case .image:
             imageThumbnail
         case .link:
@@ -452,7 +452,7 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private var imageThumbnail: some View {
-        if let image = item.image {
+        if let image = item.imageCard {
             if let thumb = image.thumbnail {
                 Button {
                     model.openImageInPreview(image)
@@ -517,8 +517,8 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private func content(preview: LinkPreview?) -> some View {
-        switch item.kind {
-        case .link:
+        switch item {
+        case .link(let text, _):
             VStack(alignment: .leading, spacing: 1) {
                 ExpandableClipText(
                     text: resolvedLinkTitle(preview: preview),
@@ -528,16 +528,16 @@ struct ClipFeedCard: View {
                     isExpanded: isExpanded
                 )
 
-                Text(item.text.singleLinkURL.map { linkSubtitle(url: $0, preview: preview) } ?? item.text)
+                Text(text.singleLinkURL.map { linkSubtitle(url: $0, preview: preview) } ?? text)
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .text:
+        case .text(let text, _):
             ExpandableClipText(
-                text: item.text,
+                text: text,
                 font: .system(size: 11, design: .monospaced),
                 collapsedLines: 2,
                 expandedLines: 8,
@@ -558,7 +558,7 @@ struct ClipFeedCard: View {
     }
 
     private var imageMeta: String {
-        guard let image = item.image else { return "" }
+        guard let image = item.imageCard else { return "" }
         var parts: [String] = []
         if let dim = image.dimensions {
             parts.append("\(Int(dim.width)) × \(Int(dim.height))")
@@ -573,13 +573,13 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private var actions: some View {
-        let hasButtons = !isNewest || item.kind != .text
+        let hasButtons = !isNewest || !isPlainText
         if hasButtons {
             GlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    switch item.kind {
-                    case .link:
-                        if let url = item.text.singleLinkURL {
+                    switch item {
+                    case .link(let text, _):
+                        if let url = text.singleLinkURL {
                             ClipCardIconButton(
                                 systemImage: "globe",
                                 tint: .blue,
@@ -595,18 +595,16 @@ struct ClipFeedCard: View {
                         if !isNewest {
                             copyButton
                         }
-                    case .image:
-                        if let image = item.image {
-                            ClipCardIconButton(
-                                systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                                tint: saved ? .green : .blue,
-                                help: "Save image to Downloads"
-                            ) {
-                                model.saveImageToDownloads(image)
-                                flashSaved()
-                            }
+                    case .image(let image):
+                        ClipCardIconButton(
+                            systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                            tint: saved ? .green : .blue,
+                            help: "Save image to Downloads"
+                        ) {
+                            model.saveImageToDownloads(image)
+                            flashSaved()
                         }
-                        if !isNewest, let image = item.image {
+                        if !isNewest {
                             ClipCardIconButton(
                                 systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
                                 tint: copied ? .green : Color.primary.opacity(0.8),
@@ -662,20 +660,25 @@ struct ClipFeedCard: View {
         )
     }
 
+    /// Text cards only copy; the newest one already is the clipboard.
+    private var isPlainText: Bool {
+        if case .text = item { return true }
+        return false
+    }
+
     private func primaryAction() {
-        switch item.kind {
+        switch item {
         case .text, .link:
             copyTapped()
-        case .image:
-            if let image = item.image {
-                model.copyImageToPasteboard(image)
-                flashCopied()
-            }
+        case .image(let image):
+            model.copyImageToPasteboard(image)
+            flashCopied()
         }
     }
 
     private func copyTapped() {
-        model.copyHistoryItem(item.text)
+        guard let text = item.text else { return }
+        model.copyHistoryItem(text)
         flashCopied()
     }
 
@@ -720,7 +723,7 @@ struct ClipFeedCard: View {
     // MARK: Link helpers
 
     private var linkPreview: LinkPreview? {
-        guard item.kind == .link, let url = item.text.singleLinkURL else { return nil }
+        guard case .link(let text, _) = item, let url = text.singleLinkURL else { return nil }
         return model.linkPreview(for: url)
     }
 
@@ -750,11 +753,11 @@ struct ClipFeedCard: View {
            site.caseInsensitiveCompare(cleanHost) != .orderedSame {
             return "\(site) · \(urlLabel)"
         }
-        return urlLabel.isEmpty ? item.text : urlLabel
+        return urlLabel.isEmpty ? (item.text ?? "") : urlLabel
     }
 
     private var linkTitle: String {
-        guard let url = item.text.singleLinkURL else { return item.text }
+        guard let url = item.text?.singleLinkURL else { return item.text ?? "" }
         let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
         let site = host.split(separator: ".").first.map(String.init) ?? host
 
@@ -776,14 +779,16 @@ struct ClipFeedCard: View {
     }
 
     private func accessibilityText(preview: LinkPreview?) -> String {
-        switch item.kind {
-        case .text:  return "Copied text: \(item.text)"
-        case .link:
+        switch item {
+        case .text(let text, _):
+            return "Copied text: \(text)"
+        case .link(let text, _):
             if let title = preview?.title, !title.isEmpty {
-                return "Shared link: \(title), \(item.text)"
+                return "Shared link: \(title), \(text)"
             }
-            return "Shared link: \(item.text)"
-        case .image: return "Synced image, \(imageMeta)"
+            return "Shared link: \(text)"
+        case .image:
+            return "Synced image, \(imageMeta)"
         }
     }
 }
@@ -791,171 +796,3 @@ struct ClipFeedCard: View {
 /// Smoothly reveals truncated text from `collapsedLines` to `expandedLines`
 /// by interpolating the clipped height while keeping both `Text` layouts fixed,
 /// avoiding glyph crossfade ghosting and abrupt height snaps inside the feed.
-private struct ExpandableClipText: View {
-    let text: String
-    let font: Font
-    let collapsedLines: Int
-    let expandedLines: Int
-    let isExpanded: Bool
-
-    @State private var collapsedHeight: CGFloat = 0
-    @State private var expandedHeight: CGFloat = 0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var canExpand: Bool {
-        collapsedHeight > 0 && expandedHeight > collapsedHeight + 0.5
-    }
-
-    private var showExpanded: Bool {
-        isExpanded && canExpand
-    }
-
-    private var targetHeight: CGFloat? {
-        guard canExpand else { return nil }
-        return showExpanded ? expandedHeight : collapsedHeight
-    }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            // Probe full expanded height at the exact proposed width without
-            // affecting the collapsed layout size.
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: 0)
-                .background(alignment: .topLeading) {
-                    textView(lines: expandedLines)
-                        .hidden()
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                        .background(heightReader(ExpandedHeightKey.self))
-                }
-
-            textView(lines: collapsedLines)
-                .transaction { $0.animation = nil }
-                .opacity(showExpanded ? 0 : 1)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: showExpanded)
-                .background(heightReader(CollapsedHeightKey.self))
-
-            if canExpand {
-                textView(lines: expandedLines)
-                    .transaction { $0.animation = nil }
-                    .opacity(showExpanded ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: showExpanded)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: targetHeight, alignment: .top)
-        .clipped()
-        .onPreferenceChange(CollapsedHeightKey.self) { height in
-            guard height > 0, abs(collapsedHeight - height) > 0.5 else { return }
-            collapsedHeight = height
-        }
-        .onPreferenceChange(ExpandedHeightKey.self) { height in
-            guard height > 0, abs(expandedHeight - height) > 0.5 else { return }
-            expandedHeight = height
-        }
-    }
-
-    private func textView(lines: Int) -> some View {
-        Text(text)
-            .font(font)
-            .foregroundStyle(.primary)
-            .lineLimit(lines)
-            .truncationMode(.tail)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func heightReader<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
-        GeometryReader { proxy in
-            Color.clear.preference(key: key, value: proxy.size.height)
-        }
-    }
-}
-
-private struct CollapsedHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct ExpandedHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-struct SyncFlowLane: View {
-    let tint: Color
-    let isLive: Bool
-    let isFlashing: Bool
-    let isHolding: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let live = isLive && !isHolding
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !live || reduceMotion)) { timeline in
-            let elapsed = timeline.date.timeIntervalSinceReferenceDate
-            ZStack {
-                Capsule()
-                    .fill(tint.opacity(isFlashing || isHolding ? 0.6 : 0.18))
-                    .frame(height: 2)
-
-                HStack(spacing: 6) {
-                    ForEach(0..<3, id: \.self) { index in
-                        let phase = isHolding
-                            ? (elapsed - Double(index) * 0.45) * (.pi / 0.9)
-                            : (elapsed - Double(index) * 0.15) * (.pi / 0.9)
-                        let yOffset: CGFloat = (live && !reduceMotion) ? CGFloat(sin(phase)) * 2.0 : 0
-                        Circle()
-                            .fill(tint)
-                            .frame(width: isHolding ? 3.2 : 3, height: isHolding ? 3.2 : 3)
-                            .opacity(live ? 1 : isHolding ? 0.5 : 0.35)
-                            .offset(y: yOffset)
-                    }
-                }
-            }
-            .frame(width: 54, height: 10)
-            .scaleEffect(x: isFlashing ? 1.06 : 1, y: 1, anchor: .center)
-            .animation(.easeOut(duration: 0.3), value: isFlashing || isHolding)
-        }
-    }
-}
-
-struct ClipCardIconButton: View {
-    let systemImage: String
-    let tint: Color
-    let help: String
-    let action: () -> Void
-
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(tint)
-                .symbolReplaceTransition()
-                .frame(width: 26, height: 26)
-                .contentShape(shape)
-                .liquidGlass(
-                    tint: tint,
-                    tintOpacity: isHovered ? 0.30 : 0.16,
-                    interactive: true,
-                    in: shape
-                )
-                .shadow(color: isHovered ? tint.opacity(0.35) : .clear, radius: 5)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.70), value: systemImage)
-        .help(help)
-    }
-}

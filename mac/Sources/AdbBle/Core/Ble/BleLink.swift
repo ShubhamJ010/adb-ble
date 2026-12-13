@@ -40,7 +40,7 @@ enum BleError: LocalizedError {
 /// 2. Connects to Android GATT Server for Clipboard service `CB00`.
 /// 3. Reads latest clipboard (`CB01`), history dump (`CB02`), and writes clips (`CB03`).
 /// 4. Subscribes to live clipboard notifications from Android (`CB01` notify).
-final class BleHandshake: NSObject {
+final class BleLink: NSObject {
     // MARK: - Callbacks (always dispatched on main queue)
 
     var onEndpoint: ((Endpoint, Int, String?) -> Void)?
@@ -124,6 +124,7 @@ final class BleHandshake: NSObject {
     private var stalePairingResetAt: Date?
     /// Pending L2CAP CoC opens, keyed by PSM so a late reply resumes its own request.
     private struct PendingL2capOpen {
+        let id: UUID
         let psm: CBL2CAPPSM
         let continuation: CheckedContinuation<CBL2CAPChannel?, Never>
     }
@@ -151,14 +152,58 @@ final class BleHandshake: NSObject {
         let workItem: DispatchWorkItem
     }
 
+    /// Parked completions for one request kind. A reply drains the whole queue;
+    /// a deadline removes only its own op, so a late reply can't fail a live op.
+    private final class PendingQueue<T> {
+        private var ops: [PendingOp<T>] = []
+
+        var isEmpty: Bool { ops.isEmpty }
+
+        func append(_ op: PendingOp<T>) {
+            ops.append(op)
+        }
+
+        func takeFirst() -> PendingOp<T>? {
+            ops.isEmpty ? nil : ops.removeFirst()
+        }
+
+        func takeAll() -> [PendingOp<T>] {
+            defer { ops.removeAll() }
+            return ops
+        }
+
+        func removeAndFail(_ id: UUID, _ error: Error) -> Bool {
+            guard let index = ops.firstIndex(where: { $0.id == id }) else { return false }
+            let op = ops.remove(at: index)
+            op.workItem.cancel()
+            op.completion(.failure(error))
+            return true
+        }
+
+        func failAll(_ error: Error) {
+            takeAll().forEach {
+                $0.workItem.cancel()
+                $0.completion(.failure(error))
+            }
+        }
+
+        func succeedAll(_ value: T) {
+            takeAll().forEach {
+                $0.workItem.cancel()
+                $0.completion(.success(value))
+            }
+        }
+    }
+
     // Queued callbacks
     private var connectCompletionQueue: [(Result<Void, Error>) -> Void] = []
-    private var pendingReadLatestQueue: [PendingOp<String>] = []
-    private var pendingReadHistoryQueue: [PendingOp<[String]>] = []
-    private var pendingWriteQueue: [PendingOp<Void>] = []
-    private var pendingAdbPortQueue: [PendingOp<(ip: String?, port: Int)>] = []
-    private var pendingImagePortQueue: [PendingOp<(port: Int, psm: Int)>] = []
-    private var pendingFsQueue: [PendingOp<(ip: String, port: Int, token: String)>] = []
+    private var pendingReadLatest = PendingQueue<String>()
+    private var pendingReadHistory = PendingQueue<[String]>()
+    private var pendingWrite = PendingQueue<Void>()
+    private var pendingAdbPort = PendingQueue<(ip: String?, port: Int)>()
+    private var pendingImagePort = PendingQueue<(port: Int, psm: Int)>()
+    private var pendingFs = PendingQueue<(ip: String, port: Int, token: String)>()
+    private var pendingInstall = PendingQueue<Bool>()
 
     /// Deadline for the GATT connect phase (beacon seen → `didConnect`).
     private var connectTimeoutWork: DispatchWorkItem?
@@ -259,47 +304,34 @@ final class BleHandshake: NSObject {
         connectCompletionQueue.removeAll()
         connectCallbacks.forEach { $0(.failure(error)) }
 
-        let readLatestOps = pendingReadLatestQueue
-        pendingReadLatestQueue.removeAll()
-        readLatestOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
-        }
+        pendingReadLatest.failAll(error)
+        pendingReadHistory.failAll(error)
+        pendingWrite.failAll(error)
+        pendingAdbPort.failAll(error)
+        pendingImagePort.failAll(error)
+        pendingFs.failAll(error)
+        pendingInstall.failAll(error)
+    }
 
-        let readHistoryOps = pendingReadHistoryQueue
-        pendingReadHistoryQueue.removeAll()
-        readHistoryOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
+    /// Parks a completion until its reply lands or the deadline fires. A link
+    /// that misses a reply is half-open, so timeouts that prove liveness drop it.
+    private func park<T>(
+        _ keyPath: WritableKeyPath<BleLink, PendingQueue<T>>,
+        completion: @escaping (Result<T, Error>) -> Void,
+        deadline: TimeInterval,
+        timeout: String,
+        invalidatesLink: Bool = false
+    ) {
+        let opId = UUID()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let expired = self[keyPath: keyPath].removeAndFail(opId, BleError.timeout(timeout))
+            if expired, invalidatesLink {
+                self.invalidateDeadLink(reason: "timeout \(timeout)")
+            }
         }
-
-        let writeOps = pendingWriteQueue
-        pendingWriteQueue.removeAll()
-        writeOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
-        }
-
-        let adbOps = pendingAdbPortQueue
-        pendingAdbPortQueue.removeAll()
-        adbOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
-        }
-
-        let imageOps = pendingImagePortQueue
-        pendingImagePortQueue.removeAll()
-        imageOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
-        }
-
-        let fsOps = pendingFsQueue
-        pendingFsQueue.removeAll()
-        fsOps.forEach {
-            $0.workItem.cancel()
-            $0.completion(.failure(error))
-        }
+        self[keyPath: keyPath].append(PendingOp(id: opId, completion: completion, workItem: workItem))
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline, execute: workItem)
     }
 
     private func clearDiscoveredCharacteristics() {
@@ -592,34 +624,71 @@ final class BleHandshake: NSObject {
         invalidateDeadLink(reason: "keepalive timeout")
     }
 
+    // MARK: - Link ops
+
+    /// The characteristic plus a peripheral that is connected right now. Nil
+    /// means the phone is away: nothing is written, nothing is queued.
+    private func live<T: CBCharacteristic>(
+        _ keyPath: KeyPath<BleLink, T?>
+    ) -> (peripheral: CBPeripheral, char: T)? {
+        guard let char = self[keyPath: keyPath], let peripheral = activePeripheral,
+              peripheral.state == .connected
+        else { return nil }
+        return (peripheral, char)
+    }
+
+    /// Best-effort write on the current link.
+    private func writeIfLive<T: CBCharacteristic>(
+        _ keyPath: KeyPath<BleLink, T?>, _ payload: Data
+    ) {
+        guard let link = live(keyPath) else { return }
+        link.peripheral.writeValue(payload, for: link.char, type: .withResponse)
+    }
+
+    private enum LinkOp {
+        case write(Data)
+        case read
+    }
+
+    /// Connect if needed, park the reply, then act. The one shape for every
+    /// request/reply op, so connection and missing-characteristic failures share
+    /// one exit and no caller repeats the connect callback dance.
+    private func linkOp<T: CBCharacteristic, Reply>(
+        _ keyPath: KeyPath<BleLink, T?>,
+        park parkKey: WritableKeyPath<BleLink, PendingQueue<Reply>>,
+        _ op: LinkOp,
+        deadline: TimeInterval,
+        timeout: String,
+        invalidatesLink: Bool = false,
+        connectTimeout: TimeInterval = 8.0,
+        completion: @escaping (Result<Reply, Error>) -> Void
+    ) {
+        ensureGattConnected(timeout: connectTimeout) { [weak self] result in
+            guard let self else { return }
+            if case .failure(let error) = result {
+                completion(.failure(error))
+                return
+            }
+            guard let link = self.live(keyPath) else {
+                completion(.failure(BleError.characteristicNotFound))
+                return
+            }
+            self.park(parkKey, completion: completion, deadline: deadline, timeout: timeout,
+                      invalidatesLink: invalidatesLink)
+            switch op {
+            case .write(let payload):
+                link.peripheral.writeValue(payload, for: link.char, type: .withResponse)
+            case .read:
+                link.peripheral.readValue(for: link.char)
+            }
+        }
+    }
+
     // MARK: - Clipboard Operations
 
     func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                guard let char = self.charLatest, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingReadLatestQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingReadLatestQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout reading clipboard")
-                        op.completion(.failure(BleError.timeout("reading clipboard")))
-                    }
-                }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingReadLatestQueue.append(op)
-                p.readValue(for: char)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
-            }
-        }
+        linkOp(\.charLatest, park: \.pendingReadLatest, .read, deadline: 4,
+               timeout: "reading clipboard", invalidatesLink: true, completion: completion)
     }
 
     func readHistory(completion: @escaping (Result<[String], Error>) -> Void) {
@@ -642,23 +711,8 @@ final class BleHandshake: NSObject {
     }
 
     private func readHistoryViaGatt(completion: @escaping (Result<[String], Error>) -> Void) {
-        guard let char = charHistory, let p = activePeripheral else {
-            completion(.failure(BleError.characteristicNotFound))
-            return
-        }
-        let opId = UUID()
-        let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            if let index = self.pendingReadHistoryQueue.firstIndex(where: { $0.id == opId }) {
-                let op = self.pendingReadHistoryQueue.remove(at: index)
-                self.invalidateDeadLink(reason: "timeout reading history")
-                op.completion(.failure(BleError.timeout("reading history")))
-            }
-        }
-        let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-        pendingReadHistoryQueue.append(op)
-        p.readValue(for: char)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
+        linkOp(\.charHistory, park: \.pendingReadHistory, .read, deadline: 4,
+               timeout: "reading history", invalidatesLink: true, completion: completion)
     }
 
     static func parseHistoryLines(_ raw: String) -> [String] {
@@ -673,38 +727,14 @@ final class BleHandshake: NSObject {
             completion(.success(()))
             return
         }
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                guard let char = self.charWrite, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                guard let data = text.data(using: .utf8) else {
-                    completion(.failure(BleError.writeFailed("Encoding error")))
-                    return
-                }
-                self.lastKnownClipText = text
-                self.onClipPushed?(text)
-
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingWriteQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingWriteQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout writing clipboard")
-                        op.completion(.failure(BleError.timeout("writing clipboard")))
-                    }
-                }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingWriteQueue.append(op)
-                p.writeValue(data, for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: workItem)
-            }
+        guard let data = text.data(using: .utf8) else {
+            completion(.failure(BleError.writeFailed("Encoding error")))
+            return
         }
+        lastKnownClipText = text
+        onClipPushed?(text)
+        linkOp(\.charWrite, park: \.pendingWrite, .write(data), deadline: 4,
+               timeout: "writing clipboard", invalidatesLink: true, completion: completion)
     }
 
     // MARK: - ADB (CB04)
@@ -767,77 +797,29 @@ final class BleHandshake: NSObject {
     }
 
     func refreshAdbState() {
-        ensureGattConnected { [weak self] result in
-            guard let self, case .success = result,
-                  let char = self.charControl, let p = self.activePeripheral
-            else { return }
-            p.writeValue(Data([0x02]), for: char, type: .withResponse)
+        ensureGattConnected { [weak self] _ in
+            self?.writeIfLive(\.charControl, Data([0x02]))
         }
     }
 
     func disableAdb() {
-        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
-        p.writeValue(Data([0x03]), for: char, type: .withResponse)
+        writeIfLive(\.charControl, Data([0x03]))
     }
 
     func reportAdbConnectionState(_ connected: Bool) {
-        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
-        p.writeValue(Data([connected ? 0x04 : 0x05]), for: char, type: .withResponse)
+        writeIfLive(\.charControl, Data([connected ? 0x04 : 0x05]))
     }
 
-    func requestAdbPort(completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                guard let char = self.charControl, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingAdbPortQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingAdbPortQueue.remove(at: index)
-                        op.completion(.failure(BleError.timeout("requesting ADB port from Android")))
-                    }
-                }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingAdbPortQueue.append(op)
-                p.writeValue(Data([0x01]), for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
-            }
-        }
+    func requestAdbPort(timeout: TimeInterval = 8, completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
+        linkOp(\.charControl, park: \.pendingAdbPort, .write(Data([0x01])), deadline: timeout,
+               timeout: "requesting ADB port from Android", connectTimeout: timeout,
+               completion: completion)
     }
 
     func requestImagePushPort(completion: @escaping (Result<(port: Int, psm: Int), Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                guard let char = self.charImage, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingImagePortQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingImagePortQueue.remove(at: index)
-                        self.invalidateDeadLink(reason: "timeout requesting image push port")
-                        op.completion(.failure(BleError.timeout("requesting image push port from Android")))
-                    }
-                }
-                let op = PendingOp(id: opId, completion: completion, workItem: workItem)
-                self.pendingImagePortQueue.append(op)
-                p.writeValue(Data([0x02]), for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: workItem)
-            }
-        }
+        linkOp(\.charImage, park: \.pendingImagePort, .write(Data([0x02])), deadline: 8,
+               timeout: "requesting image push port from Android", invalidatesLink: true,
+               completion: completion)
     }
 
     // MARK: - Android storage (CB04 0x08/0x09)
@@ -850,41 +832,36 @@ final class BleHandshake: NSObject {
     }
 
     private func writeFsStart(completion: @escaping (Result<(ip: String, port: Int, token: String), Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let error):
-                completion(.failure(error))
-            case .success:
-                guard let char = self.charControl, let p = self.activePeripheral else {
-                    completion(.failure(BleError.characteristicNotFound))
-                    return
-                }
-                let opId = UUID()
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    if let index = self.pendingFsQueue.firstIndex(where: { $0.id == opId }) {
-                        let op = self.pendingFsQueue.remove(at: index)
-                        op.completion(.failure(BleError.timeout("opening Android storage")))
-                    }
-                }
-                self.pendingFsQueue.append(PendingOp(id: opId, completion: completion, workItem: workItem))
-                p.writeValue(Data([BleProtocol.fsOpStart]), for: char, type: .withResponse)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: workItem)
-            }
+        linkOp(\.charControl, park: \.pendingFs, .write(Data([BleProtocol.fsOpStart])), deadline: 12,
+               timeout: "opening Android storage", completion: completion)
+    }
+
+    /// Asks the Android to install an APK it already holds at a
+    /// `/sdcard`-relative path (transfer-layer install, CB04 0x0B). The
+    /// Android installs via Shizuku `pm install` and replies on CB04.
+    func installApkAtPath(_ path: String) async throws -> Bool {
+        try await withCheckedThrowingContinuation { continuation in
+            writeInstallApk(path: path) { continuation.resume(with: $0) }
         }
+    }
+
+    private func writeInstallApk(
+        path: String,
+        completion: @escaping (Result<Bool, Error>) -> Void
+    ) {
+        linkOp(\.charControl, park: \.pendingInstall,
+               .write(Data([BleProtocol.installOpApk]) + Data(path.utf8)), deadline: 180,
+               timeout: "installing on Android", completion: completion)
     }
 
     /// Asks the Android how many shared files wait for this Mac (ADR-008).
     func requestShareManifest() {
-        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
-        p.writeValue(Data([BleProtocol.shareOpManifest]), for: char, type: .withResponse)
+        writeIfLive(\.charControl, Data([BleProtocol.shareOpManifest]))
     }
 
     /// Android closes its file server. Safe to send when nothing is mounted.
     func stopFsServer() {
-        guard let char = charControl, let p = activePeripheral, p.state == .connected else { return }
-        p.writeValue(Data([BleProtocol.fsOpStop]), for: char, type: .withResponse)
+        writeIfLive(\.charControl, Data([BleProtocol.fsOpStop]))
     }
 
     /// Tells the Android whether to auto-sync new OEM screenshots via MediaStore observer.
@@ -898,9 +875,7 @@ final class BleHandshake: NSObject {
     }
 
     private func writeImageFeatureFlag(opcode: UInt8, enabled: Bool) {
-        guard let char = charImage, let p = activePeripheral, p.state == .connected else { return }
-        let payload = Data([opcode, enabled ? 0x01 : 0x00])
-        p.writeValue(payload, for: char, type: .withResponse)
+        writeIfLive(\.charImage, Data([opcode, enabled ? 0x01 : 0x00]))
     }
 
     // MARK: - Live Clipboard Sync (Android <-> Mac)
@@ -910,17 +885,17 @@ final class BleHandshake: NSObject {
         isLiveSyncing = true
         syncPasteboardWatcher()
 
-        if isGattConnected, let char = charLatest, let p = activePeripheral {
-            p.setNotifyValue(true, for: char)
+        if let link = live(\.charLatest) {
+            link.peripheral.setNotifyValue(true, for: link.char)
         }
     }
 
     func stopLiveSync() {
         isLiveSyncing = false
         syncPasteboardWatcher()
-        if let char = charLatest, let p = activePeripheral, p.state == .connected {
+        if let link = live(\.charLatest) {
             // Clip notifications may still want `CB01`.
-            p.setNotifyValue(isClipboardNotifySubscribed, for: char)
+            link.peripheral.setNotifyValue(isClipboardNotifySubscribed, for: link.char)
         }
     }
 
@@ -932,8 +907,8 @@ final class BleHandshake: NSObject {
     /// Subscribes to `CB01` without starting the two-way clipboard bridge.
     func setClipNotifications(_ enabled: Bool) {
         isClipboardNotifySubscribed = enabled
-        guard let char = charLatest, let p = activePeripheral, p.state == .connected else { return }
-        p.setNotifyValue(enabled || isLiveSyncing, for: char)
+        guard let link = live(\.charLatest) else { return }
+        link.peripheral.setNotifyValue(enabled || isLiveSyncing, for: link.char)
     }
 
     // MARK: - CB06 Notification Forwarding
@@ -943,24 +918,17 @@ final class BleHandshake: NSObject {
     /// (media controls) and 0x0F (stream opened/dismissed) share it.
     func setNotifForwarding(_ enabled: Bool) {
         isNotifForwardSubscribed = enabled
-        guard enabled, let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
-        p.readValue(for: char)
+        guard enabled, let link = live(\.charNotif) else { return }
+        link.peripheral.readValue(for: link.char)
     }
 
     func readNotifConfig() {
-        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
-        p.readValue(for: char)
+        guard let link = live(\.charNotif) else { return }
+        link.peripheral.readValue(for: link.char)
     }
 
     func writeNotifCommand(opcode: UInt8, body: [String: Any]? = nil) {
-        guard let char = charNotif, let p = activePeripheral, p.state == .connected else { return }
-        let payload = CborCodec.encodeCommand(opcode: opcode, body: body)
-        p.writeValue(payload, for: char, type: .withResponse)
-    }
-
-    /// Negotiated write capacity reported by CoreBluetooth for this link.
-    var negotiatedMaxWriteLength: Int {
-        activePeripheral?.maximumWriteValueLength(for: .withResponse) ?? 180
+        writeIfLive(\.charNotif, CborCodec.encodeCommand(opcode: opcode, body: body))
     }
 
     /// Fetches `/app/...` or `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
@@ -968,6 +936,12 @@ final class BleHandshake: NSObject {
     func fetchViaL2cap(psm: UInt16, path: String, maxBytes: Int = 2 * 1024 * 1024) async -> Data? {
         guard let channel = await openL2capChannel(psm: psm) else {
             dropL2capPsm()
+            return nil
+        }
+        // Bail before starting the exchange — and close the channel the
+        // cancelled open just produced, or it leaks.
+        guard !Task.isCancelled else {
+            Self.closeL2capChannel(channel)
             return nil
         }
         guard let res = await L2capSession.exchange(
@@ -1010,6 +984,10 @@ final class BleHandshake: NSObject {
             dropL2capPsm()
             return nil
         }
+        guard !Task.isCancelled else {
+            Self.closeL2capChannel(channel)
+            return nil
+        }
         guard let res = await L2capSession.exchange(
             channel: channel,
             method: "POST",
@@ -1022,6 +1000,13 @@ final class BleHandshake: NSObject {
             return nil
         }
         return res.body
+    }
+
+    /// `CBL2CAPChannel` has no close; closing its streams ends the channel
+    /// (same teardown `L2capSession.runLoopMain` uses).
+    private static func closeL2capChannel(_ channel: CBL2CAPChannel) {
+        channel.inputStream.close()
+        channel.outputStream.close()
     }
 
     /// Cached PSM is only valid for the current listen socket; drop it on failure.
@@ -1039,9 +1024,28 @@ final class BleHandshake: NSObject {
     private func openL2capChannel(psm: UInt16) async -> CBL2CAPChannel? {
         guard psm > 0, let p = activePeripheral, p.state == .connected else { return nil }
         let requested = CBL2CAPPSM(psm)
-        return await withCheckedContinuation { cont in
-            self.pendingL2capOpens.append(PendingL2capOpen(psm: requested, continuation: cont))
-            p.openL2CAPChannel(requested)
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                self.pendingL2capOpens.append(PendingL2capOpen(id: id, psm: requested, continuation: cont))
+                if Task.isCancelled {
+                    if let idx = self.pendingL2capOpens.firstIndex(where: { $0.id == id }) {
+                        self.pendingL2capOpens.remove(at: idx).continuation.resume(returning: nil)
+                    }
+                    return
+                }
+                p.openL2CAPChannel(requested)
+            }
+        } onCancel: {
+            // Hop to the main actor: the pending list is main-actor state.
+            // Whoever removes the entry resumes it, so didOpen and this race
+            // exactly once; a channel arriving after removal is closed by
+            // `peripheral(_:didOpen:)`'s no-waiter path.
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let idx = self.pendingL2capOpens.firstIndex(where: { $0.id == id }) else { return }
+                self.pendingL2capOpens.remove(at: idx).continuation.resume(returning: nil)
+            }
         }
     }
 
@@ -1126,7 +1130,7 @@ final class BleHandshake: NSObject {
 
 // MARK: - CBCentralManagerDelegate
 
-extension BleHandshake: CBCentralManagerDelegate {
+extension BleLink: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         onStateChange?(central.state)
         if central.state == .poweredOn {
@@ -1240,7 +1244,7 @@ extension BleHandshake: CBCentralManagerDelegate {
 
 // MARK: - CBPeripheralDelegate
 
-extension BleHandshake: CBPeripheralDelegate {
+extension BleLink: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
         guard peripheral.identifier == activePeripheral?.identifier,
               peripheral.state == .connected,
@@ -1363,144 +1367,146 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        if characteristic.uuid == BleProtocol.charClipLatest {
-            let ops = pendingReadLatestQueue
-            pendingReadLatestQueue.removeAll()
-            ops.forEach { $0.workItem.cancel() }
-
-            if let error = error {
-                ops.forEach { $0.completion(.failure(error)) }
-                return
-            }
-
-            let data = characteristic.value ?? Data()
-            if data == Self.clipOverflowMarker {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
-                        ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
-                        return
-                    }
-                    self.completeLatestClip(text, ops: ops)
-                }
-                return
-            }
-
-            let text = String(decoding: data, as: UTF8.self)
-            completeLatestClip(text, ops: ops)
-        } else if characteristic.uuid == BleProtocol.charClipHistory {
-            let ops = pendingReadHistoryQueue
-            pendingReadHistoryQueue.removeAll()
-            ops.forEach { $0.workItem.cancel() }
-
-            if let error = error {
-                ops.forEach { $0.completion(.failure(error)) }
-                return
-            }
-
-            let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
-            ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
-        } else if characteristic.uuid == BleProtocol.charAdbControl {
-            if let error = error {
-                let ops = pendingAdbPortQueue
-                pendingAdbPortQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.failure(error))
-                }
-                return
-            }
-
-            // Share count reply/push reuses CB04: [0x0A][count].
-            if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.shareOpManifest {
-                onShareManifest?(Int(data[1]))
-                return
-            }
-
-            // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
-            if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
-                let port = Int(data[1]) << 8 | Int(data[2])
-                let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
-                let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
-                let ops = pendingFsQueue
-                pendingFsQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.success((ip: ip, port: port, token: token)))
-                }
-                return
-            }
-
-            guard let data = characteristic.value,
-                  let state = AdbState(controlPayload: data)
-            else {
-                let ops = pendingAdbPortQueue
-                pendingAdbPortQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.failure(BleError.adbFailed("Invalid ADB payload from Android")))
-                }
-                return
-            }
-
-            onAdbState?(state, AdbState.wifiIp(controlPayload: data))
-
-            switch state {
-            case .active(let ep):
-                let ops = pendingAdbPortQueue
-                pendingAdbPortQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.success((ip: ep.ip, port: ep.port)))
-                }
-            case .ready:
-                // Intermediate capability update while 0x01 activation may still be in flight.
-                break
-            default:
-                let ops = pendingAdbPortQueue
-                pendingAdbPortQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.failure(BleError.adbFailed(state.failureMessage)))
-                }
-            }
-        } else if characteristic.uuid == BleProtocol.charTelemetry {
-            guard error == nil,
-                  let data = characteristic.value,
-                  let telemetry = DeviceTelemetry(cborData: data)
-            else { return }
-            onTelemetryReceived?(telemetry)
-        } else if characteristic.uuid == BleProtocol.charClipImage {
-            guard let data = characteristic.value, !data.isEmpty else { return }
-            let bytes = [UInt8](data)
-            let action = bytes[0]
-            if action == 0x01 && bytes.count >= 41 { // Image Available
-                let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
-                let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
-                let psm = Int(bytes[39]) << 8 | Int(bytes[40])
-                phoneL2capPsm = psm
-                onPhoneImageAvailable?(port, size, shaHex, psm)
-            } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
-                let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                let psm = Int(bytes[3]) << 8 | Int(bytes[4])
-                phoneL2capPsm = psm
-                if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
-                    PhoneHttp.setToken(token)
-                }
-                let ops = pendingImagePortQueue
-                pendingImagePortQueue.removeAll()
-                ops.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.success((port: port, psm: psm)))
-                }
-                onImagePushPortReady?(port, psm)
-            }
-        } else if characteristic.uuid == BleProtocol.charNotifForward {
-            guard let data = characteristic.value, !data.isEmpty else { return }
-            handleNotifPacket(data)
+        switch characteristic.uuid {
+        case BleProtocol.charClipLatest: handleLatestClipValue(characteristic, error: error)
+        case BleProtocol.charClipHistory: handleHistoryValue(characteristic, error: error)
+        case BleProtocol.charAdbControl: handleControlValue(characteristic, error: error)
+        case BleProtocol.charTelemetry: handleTelemetryValue(characteristic, error: error)
+        case BleProtocol.charClipImage: handleClipImageValue(characteristic, error: error)
+        case BleProtocol.charNotifForward: handleNotifForwardValue(characteristic, error: error)
+        default: break
         }
     }
+
+    private func handleLatestClipValue(_ characteristic: CBCharacteristic, error: Error?) {
+        let ops = pendingReadLatest.takeAll()
+        ops.forEach { $0.workItem.cancel() }
+
+        if let error = error {
+            ops.forEach { $0.completion(.failure(error)) }
+            return
+        }
+
+        let data = characteristic.value ?? Data()
+        if data == Self.clipOverflowMarker {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
+                    ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
+                    return
+                }
+                self.completeLatestClip(text, ops: ops)
+            }
+            return
+        }
+
+        let text = String(decoding: data, as: UTF8.self)
+        completeLatestClip(text, ops: ops)
+    }
+
+    private func handleHistoryValue(_ characteristic: CBCharacteristic, error: Error?) {
+        let ops = pendingReadHistory.takeAll()
+        ops.forEach { $0.workItem.cancel() }
+
+        if let error = error {
+            ops.forEach { $0.completion(.failure(error)) }
+            return
+        }
+
+        let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
+    }
+
+    private func handleControlValue(_ characteristic: CBCharacteristic, error: Error?) {
+        if let error = error {
+            pendingAdbPort.failAll(error)
+            return
+        }
+
+        // Share count reply/push reuses CB04: [0x0A][count].
+        if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.shareOpManifest {
+            onShareManifest?(Int(data[1]))
+            return
+        }
+
+        // Install result reply reuses CB04: [0x0B][0x00] or [0x0B][0x01][error UTF-8].
+        if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.installOpApk {
+            let message = data.count > 2 ? String(decoding: data[2...], as: UTF8.self) : ""
+            let result: Result<Bool, Error> = data[1] == 0
+                ? .success(true)
+                : .failure(BleError.adbFailed(message.isEmpty ? "Android install failed" : message))
+            if let op = pendingInstall.takeFirst() {
+                op.workItem.cancel()
+                op.completion(result)
+            }
+            return
+        }
+
+        // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
+        if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
+            let port = Int(data[1]) << 8 | Int(data[2])
+            let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
+            let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
+            pendingFs.succeedAll((ip: ip, port: port, token: token))
+            return
+        }
+
+        guard let data = characteristic.value,
+              let state = AdbState(controlPayload: data)
+        else {
+            pendingAdbPort.failAll(BleError.adbFailed("Invalid ADB payload from Android"))
+            return
+        }
+
+        onAdbState?(state, AdbState.wifiIp(controlPayload: data))
+
+        switch state {
+        case .active(let ep):
+            pendingAdbPort.succeedAll((ip: ep.ip, port: ep.port))
+        case .ready:
+            // Intermediate capability update while 0x01 activation may still be in flight.
+            break
+        default:
+            pendingAdbPort.failAll(BleError.adbFailed(state.failureMessage))
+        }
+    }
+
+    private func handleTelemetryValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil,
+              let data = characteristic.value,
+              let telemetry = DeviceTelemetry(cborData: data)
+        else { return }
+        onTelemetryReceived?(telemetry)
+    }
+
+    private func handleClipImageValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard let data = characteristic.value, !data.isEmpty else { return }
+        let bytes = [UInt8](data)
+        let action = bytes[0]
+        if action == 0x01 && bytes.count >= 41 { // Image Available
+            let port = Int(bytes[1]) << 8 | Int(bytes[2])
+            let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
+            let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
+            let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+            phoneL2capPsm = psm
+            onPhoneImageAvailable?(port, size, shaHex, psm)
+        } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
+            let port = Int(bytes[1]) << 8 | Int(bytes[2])
+            let psm = Int(bytes[3]) << 8 | Int(bytes[4])
+            phoneL2capPsm = psm
+            if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
+                PhoneHttp.setToken(token)
+            }
+            pendingImagePort.succeedAll((port: port, psm: psm))
+            onImagePushPortReady?(port, psm)
+        }
+    }
+
+    private func handleNotifForwardValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard let data = characteristic.value, !data.isEmpty else { return }
+        handleNotifPacket(data)
+    }
+
 
     private func handleNotifPacket(_ data: Data) {
         let bytes = [UInt8](data)
@@ -1588,7 +1594,11 @@ extension BleHandshake: CBPeripheralDelegate {
         let index = pendingL2capOpens.firstIndex { open in
             requested.map { $0 == open.psm } ?? false
         } ?? pendingL2capOpens.indices.first
-        guard let index else { return }
+        guard let index else {
+            // No waiter (cancelled open): close the late channel instead of leaking it.
+            if let channel { Self.closeL2capChannel(channel) }
+            return
+        }
         let open = pendingL2capOpens.remove(at: index)
         open.continuation.resume(returning: error == nil ? channel : nil)
     }
@@ -1606,18 +1616,9 @@ extension BleHandshake: CBPeripheralDelegate {
                 if Self.isInsufficientAuthError(error) {
                     retryPairToken()
                 }
-                let fsOps = pendingFsQueue
-                pendingFsQueue.removeAll()
-                fsOps.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.failure(error))
-                }
-                let adbOps = pendingAdbPortQueue
-                pendingAdbPortQueue.removeAll()
-                adbOps.forEach {
-                    $0.workItem.cancel()
-                    $0.completion(.failure(error))
-                }
+                pendingFs.failAll(error)
+                pendingInstall.failAll(error)
+                pendingAdbPort.failAll(error)
             } else if pairWriteInFlight {
                 pairWriteInFlight = false
                 reassertSubscriptionsAfterPair(peripheral)
@@ -1630,8 +1631,7 @@ extension BleHandshake: CBPeripheralDelegate {
             }
             return
         }
-        let ops = pendingWriteQueue
-        pendingWriteQueue.removeAll()
+        let ops = pendingWrite.takeAll()
         ops.forEach { $0.workItem.cancel() }
 
         if let error = error {

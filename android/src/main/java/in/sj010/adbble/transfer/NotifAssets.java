@@ -156,7 +156,7 @@ public final class NotifAssets {
             if (pic instanceof Bitmap) {
                 Bitmap b = (Bitmap) pic;
                 key = sha1Short(notifKey + ":" + b.getWidth() + "x" + b.getHeight());
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            } else {
                 Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
                 if (iconObj instanceof Bitmap) {
                     Bitmap b = (Bitmap) iconObj;
@@ -227,36 +227,22 @@ public final class NotifAssets {
     // MARK: - On-demand materialization (called by AssetStore on Mac fetch)
 
     public void materializeNotifImage(String key) {
-        if (key == null) return;
         File out = notifImageFile(key);
         if (out.exists()) return;
-
-        final String notifKey;
+        String notifKey;
         synchronized (pendingNotifImages) {
             notifKey = pendingNotifImages.get(key);
         }
-        if (notifKey == null) return;
-
         StatusBarNotification sbn = findActiveNotification(notifKey);
-        if (sbn == null || sbn.getNotification() == null || sbn.getNotification().extras == null) {
-            return;
-        }
-        BitmapResult res = extractNotifImageBitmap(sbn.getNotification().extras);
-        if (res == null || res.bitmap == null) return;
-        try {
-            writeScaledImage(out, res.bitmap, res.owned, NOTIF_IMAGE_MAX_PX,
-                    Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, NOTIF_IMAGE_KEEP);
-        } catch (Throwable ignored) {
-            if (res.owned) res.bitmap.recycle();
-        }
+        if (sbn == null || sbn.getNotification() == null || sbn.getNotification().extras == null) return;
+        store(out, extractNotifImageBitmap(sbn.getNotification().extras), NOTIF_IMAGE_MAX_PX,
+                Bitmap.CompressFormat.JPEG, NOTIF_IMAGE_KEEP);
     }
 
     public void materializeContactPhoto(String hash) {
-        if (hash == null) return;
         File out = contactPhotoFile(hash);
         if (out.exists()) return;
-
-        final ContactSource source;
+        ContactSource source;
         synchronized (pendingContactPhotos) {
             source = pendingContactPhotos.get(hash);
         }
@@ -280,22 +266,18 @@ public final class NotifAssets {
                     }
                 }
             }
-            if (res == null || res.bitmap == null) return;
-            writeScaledImage(out, res.bitmap, res.owned, CONTACT_PHOTO_MAX_PX,
-                    webpFormat(), IMAGE_QUALITY, CONTACT_PHOTO_KEEP);
-        } catch (Throwable ignored) {
-            if (res != null && res.owned && res.bitmap != null) {
-                res.bitmap.recycle();
-            }
+            store(out, res, CONTACT_PHOTO_MAX_PX, webpFormat(), CONTACT_PHOTO_KEEP);
+        } catch (Throwable t) {
+            // Contact reads reach a content provider: any failure leaves the hash
+            // pending, so the next Mac fetch retries it.
+            if (res != null && res.owned) res.bitmap.recycle();
         }
     }
 
     public void materializeAlbumArt(String hash) {
-        if (hash == null) return;
         File out = albumArtFile(hash);
         if (out.exists()) return;
-
-        final AlbumArtSource source;
+        AlbumArtSource source;
         synchronized (pendingAlbumArt) {
             source = pendingAlbumArt.get(hash);
         }
@@ -306,13 +288,17 @@ public final class NotifAssets {
         if (mc != null && source.pkg.equals(mc.getPackageName())) {
             meta = mc.getMetadata();
         }
+        store(out, albumArtBitmap(meta, source.pkg), ALBUM_ART_MAX_PX,
+                Bitmap.CompressFormat.JPEG, ALBUM_ART_KEEP);
+    }
 
-        BitmapResult res = albumArtBitmap(meta, source.pkg);
+    /** Writes one freshly decoded bitmap to its cache file; recycles only what it owns. */
+    private static void store(File out, BitmapResult res, int maxDim,
+                              Bitmap.CompressFormat format, int keepCount) {
         if (res == null || res.bitmap == null) return;
         try {
-            writeScaledImage(out, res.bitmap, res.owned, ALBUM_ART_MAX_PX,
-                    Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, ALBUM_ART_KEEP);
-        } catch (Throwable ignored) {
+            writeScaledImage(out, res.bitmap, res.owned, maxDim, format, IMAGE_QUALITY, keepCount);
+        } catch (Throwable t) {
             if (res.owned) res.bitmap.recycle();
         }
     }
@@ -378,14 +364,10 @@ public final class NotifAssets {
 
     private BitmapResult extractNotifImageBitmap(Bundle extras) {
         Object pic = extras.get(Notification.EXTRA_PICTURE);
-        if (pic instanceof Bitmap) {
-            return new BitmapResult((Bitmap) pic, false);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-            if (iconObj instanceof Icon) return iconToBitmapResult(context, (Icon) iconObj);
-            if (iconObj instanceof Bitmap) return new BitmapResult((Bitmap) iconObj, false);
-        }
+        if (pic instanceof Bitmap) return new BitmapResult((Bitmap) pic, false);
+        Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+        if (iconObj instanceof Icon) return iconToBitmapResult(context, (Icon) iconObj);
+        if (iconObj instanceof Bitmap) return new BitmapResult((Bitmap) iconObj, false);
         return null;
     }
 
@@ -397,8 +379,7 @@ public final class NotifAssets {
             }
         }
         Object large = extras.get(Notification.EXTRA_LARGE_ICON);
-        if (large instanceof Bitmap) return true;
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon;
+        return large instanceof Bitmap || large instanceof Icon;
     }
 
     private BitmapResult extractContactPhotoBitmap(Bundle extras) {
@@ -411,9 +392,7 @@ public final class NotifAssets {
         }
         Object large = extras.get(Notification.EXTRA_LARGE_ICON);
         if (large instanceof Bitmap) return new BitmapResult((Bitmap) large, false);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && large instanceof Icon) {
-            return iconToBitmapResult(context, (Icon) large);
-        }
+        if (large instanceof Icon) return iconToBitmapResult(context, (Icon) large);
         return null;
     }
 
@@ -456,22 +435,20 @@ public final class NotifAssets {
                 if (sbn == null || !pkg.equals(sbn.getPackageName())) continue;
                 Notification n = sbn.getNotification();
                 if (n == null || n.extras == null) continue;
-                Bundle extras = n.extras;
-                if (extras.get(Notification.EXTRA_PICTURE) instanceof Bitmap) return true;
-                if (hasLargeIcon(extras)) return true;
+                if (extrasHasArtwork(n.extras)) return true;
             }
-        } catch (Throwable ignored) {
+        } catch (RuntimeException e) {
+            return false;
         }
         return false;
     }
 
-    private static boolean hasLargeIcon(Bundle extras) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-            if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
-            return icon instanceof Icon || icon instanceof Bitmap;
-        }
-        return extras.get(Notification.EXTRA_LARGE_ICON) instanceof Bitmap;
+    /** Presence check only: no decode, so it is cheap on the capture path. */
+    private static boolean extrasHasArtwork(Bundle extras) {
+        if (extras.get(Notification.EXTRA_PICTURE) instanceof Bitmap) return true;
+        Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+        if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
+        return icon instanceof Icon || icon instanceof Bitmap;
     }
 
     private BitmapResult albumArtBitmap(MediaMetadata meta, String pkg) {
@@ -517,15 +494,11 @@ public final class NotifAssets {
     }
 
     private BitmapResult largeIconBitmap(Bundle extras) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-            if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
-            if (icon instanceof Icon) return iconToBitmapResult(context, (Icon) icon);
-            if (icon instanceof Bitmap) return new BitmapResult((Bitmap) icon, false);
-            return null;
-        }
-        Object icon = extras.get(Notification.EXTRA_LARGE_ICON);
-        return icon instanceof Bitmap ? new BitmapResult((Bitmap) icon, false) : null;
+        Object icon = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
+        if (icon == null) icon = extras.get(Notification.EXTRA_LARGE_ICON);
+        if (icon instanceof Icon) return iconToBitmapResult(context, (Icon) icon);
+        if (icon instanceof Bitmap) return new BitmapResult((Bitmap) icon, false);
+        return null;
     }
 
     /** Decodes a URI bitmap subsampled to roughly `targetDim`, avoiding multi-MB decodes. */
@@ -580,7 +553,7 @@ public final class NotifAssets {
     }
 
     private static BitmapResult iconToBitmapResult(Context context, Icon icon) {
-        if (icon == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        if (icon == null) return null;
         Drawable d = icon.loadDrawable(context);
         if (d == null) return null;
         if (d instanceof BitmapDrawable && ((BitmapDrawable) d).getBitmap() != null) {

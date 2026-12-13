@@ -137,7 +137,7 @@ extension AppModel {
                 storageError = error.localizedDescription
                 errorText = error.localizedDescription
                 if headless {
-                    ClipboardNotifier.shared.notifyText(
+                    MacNotificationHub.shared.notifyText(
                         title: "Sync failed to start", body: error.localizedDescription)
                 }
                 appendLog("storage mount failed · \(error.localizedDescription)")
@@ -282,7 +282,7 @@ extension AppModel {
         storageSyncActive = true
         storageSyncDone = false
         if started {
-            ClipboardNotifier.shared.notifyText(
+            MacNotificationHub.shared.notifyText(
                 title: "Sync started",
                 body: download ? "\(folder) to this Mac" : "This Mac to \(folder)")
         }
@@ -293,7 +293,7 @@ extension AppModel {
             self.storageSyncActive = false
             self.storageSyncDone = true
             let total = Self.syncBytesText(self.storageSyncBytes)
-            ClipboardNotifier.shared.notifyText(
+            MacNotificationHub.shared.notifyText(
                 title: "Sync complete",
                 body: self.storageSyncMulti
                     ? "\(total) copied over headless WebDAV"
@@ -323,12 +323,6 @@ extension AppModel {
         storageSyncRate = nil
         storageSyncActive = false
         storageSyncDone = false
-    }
-
-    /// Branded name for the card: Finder names the volume after the host, so the
-    /// phone's own model is what the UI shows instead.
-    var storageDisplayName: String {
-        "Phone Storage"
     }
 
     /// Phone-side idle sleep: the listener closes, the mount stays. The next

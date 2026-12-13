@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UniformTypeIdentifiers
 
 /// File verbs the WebDAV engine needs. `PhoneFs` (Mac→phone mount) and
 /// `LocalMacFs` (phone→Mac share) are the two backends; everything above
@@ -312,6 +313,13 @@ final class WebDavServer {
         stateLock.unlock()
     }
 
+    /// Terminal for a socket whose request can no longer be served: a body may
+    /// still be unread, so it is never handed back to the keep-alive loop.
+    private func drop(_ connection: NWConnection) {
+        forgetConnection(connection)
+        connection.cancel()
+    }
+
     private func invalidateCache() {
         cacheLock.lock()
         cache.removeAll()
@@ -344,8 +352,7 @@ final class WebDavServer {
                 return
             }
             if error != nil || isComplete || buffered.count > 128 * 1024 {
-                self.forgetConnection(connection)
-                connection.cancel()
+                self.drop(connection)
                 return
             }
             self.readHead(connection, buffer: buffered)
@@ -354,16 +361,16 @@ final class WebDavServer {
 
     private func handleHead(_ connection: NWConnection, head: Data, bodyPrefix: Data) {
         disarmIdleClose(connection)
-        guard let text = String(data: head, encoding: .utf8) else {
-            forgetConnection(connection)
-            connection.cancel()
+        guard let text = String(data: head, encoding: .utf8),
+              let requestLine = text.components(separatedBy: "\r\n").first
+        else {
+            drop(connection)
             return
         }
         let lines = text.components(separatedBy: "\r\n")
-        let requestParts = (lines.first ?? "").split(separator: " ")
+        let requestParts = requestLine.split(separator: " ")
         guard requestParts.count >= 2 else {
-            forgetConnection(connection)
-            connection.cancel()
+            drop(connection)
             return
         }
         let method = String(requestParts[0]).uppercased()
@@ -376,19 +383,9 @@ final class WebDavServer {
                 line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
 
-        // LAN share gates (nil/false on the Finder mount path): auth first,
-        // so an unauthenticated OPTIONS probe learns 401 + realm, not 200.
-        if let requiredAuth, headers["authorization"] != requiredAuth {
-            respond(connection, status: 401, headers: ["WWW-Authenticate": "Basic realm=\"AdbBle\""],
+        if let gate = gateStatus(method: method, headers: headers) {
+            respond(connection, status: gate.status, headers: gate.headers,
                     closeAfterSend: method == "PUT")
-            return
-        }
-        if isBlocked?() == true {
-            respond(connection, status: 403, closeAfterSend: method == "PUT")
-            return
-        }
-        if isReadOnly, ["PUT", "DELETE", "MKCOL", "MOVE"].contains(method) {
-            respond(connection, status: 403, closeAfterSend: method == "PUT")
             return
         }
 
@@ -462,10 +459,7 @@ final class WebDavServer {
                 invalidateCache()
                 respond(connection, status: 201)
             case "MOVE":
-                guard let destination = headers["destination"],
-                      let target = URL(string: destination),
-                      let targetPath = stripPrefix(Self.decodePath(target.path))
-                else {
+                guard let targetPath = destinationPath(headers) else {
                     respond(connection, status: 400)
                     return
                 }
@@ -473,18 +467,11 @@ final class WebDavServer {
                 invalidateCache()
                 respond(connection, status: 201)
             case "LOCK":
-                // webdavfs locks a file before its first write and treats a reply
-                // without <D:locktoken> as someone else's lock (EPERM on write).
-                let token = "opaquelocktoken:\(UUID().uuidString)"
-                let lockHref = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
-                respond(connection, status: 200,
-                        headers: ["Lock-Token": "<\(token)>", "Content-Type": "application/xml; charset=utf-8"],
-                        body: Data(Self.lockXML(href: lockHref, token: token).utf8))
+                respondLock(path: path, connection: connection)
             case "UNLOCK":
                 respond(connection, status: 204)
             case "PROPPATCH":
-                respond(connection, status: 207, headers: ["Content-Type": "application/xml"],
-                        body: Data(Self.emptyPropPatch.utf8))
+                respondPropPatch(connection)
             default:
                 respond(connection, status: 405)
             }
@@ -492,6 +479,20 @@ final class WebDavServer {
             respond(connection, status: Self.httpStatus(for: error), headers: ["Content-Type": "text/plain"],
                     body: Data("\(error.localizedDescription)\n".utf8))
         }
+    }
+
+    private static let mutatingMethods: Set<String> = ["PUT", "DELETE", "MKCOL", "MOVE"]
+
+    /// LAN share gates (nil/false on the Finder mount path): auth first, so an
+    /// unauthenticated OPTIONS probe learns 401 + realm, not 200.
+    private func gateStatus(method: String, headers: [String: String])
+        -> (status: Int, headers: [String: String])? {
+        if let requiredAuth, headers["authorization"] != requiredAuth {
+            return (401, ["WWW-Authenticate": "Basic realm=\"AdbBle\""])
+        }
+        if isBlocked?() == true { return (403, [:]) }
+        if isReadOnly, Self.mutatingMethods.contains(method) { return (403, [:]) }
+        return nil
     }
 
     private static func httpStatus(for error: Error) -> Int {
@@ -505,32 +506,53 @@ final class WebDavServer {
     // MARK: - WebDAV verbs
 
     private func propfind(path: String, depth: Int, connection: NWConnection) async throws {
-        var results: [(href: String, entry: FsEntry)] = []
-        if path == "/" {
-            results.append((Self.href(prefix: mountPrefix, path: "/", name: nil, isDirectory: true),
-                            FsEntry(name: rootDisplayName, isDirectory: true, size: 0, modified: rootModifiedAt)))
-            if depth > 0 {
-                for entry in try await list("/") {
-                    results.append((Self.href(prefix: mountPrefix, path: path, name: entry.name, isDirectory: entry.isDirectory), entry))
-                }
-            }
-        } else {
-            let entry = try await stat(path)
-            results.append((Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: entry.isDirectory), entry))
-            if depth > 0, entry.isDirectory {
-                for child in try await list(path) {
-                    results.append((Self.href(prefix: mountPrefix, path: path, name: child.name, isDirectory: child.isDirectory), child))
-                }
+        let self_ = try await stat(path)
+        var results = [Self.responseXML(
+            href: Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: self_.isDirectory),
+            entry: self_
+        )]
+        if depth > 0, self_.isDirectory {
+            for child in try await list(path) {
+                results.append(Self.responseXML(
+                    href: Self.href(prefix: mountPrefix, path: path, name: child.name, isDirectory: child.isDirectory),
+                    entry: child
+                ))
             }
         }
+        respond(connection, status: 207, headers: ["Content-Type": Self.xmlType],
+                body: Self.multistatus(results.joined()))
+    }
 
-        var xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
-        for result in results {
-            xml += Self.responseXML(href: result.href, entry: result.entry)
-        }
-        xml += "</D:multistatus>\n"
-        respond(connection, status: 207, headers: ["Content-Type": "application/xml; charset=utf-8"],
-                body: Data(xml.utf8))
+    /// webdavfs locks a file before its first write and treats a reply without
+    /// <D:locktoken> as someone else's lock (EPERM on write).
+    private func respondLock(path: String, connection: NWConnection) {
+        let token = "opaquelocktoken:\(UUID().uuidString)"
+        let href = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
+        respond(connection, status: 200,
+                headers: ["Lock-Token": "<\(token)>", "Content-Type": Self.xmlType],
+                body: Data(Self.lockXML(href: href, token: token).utf8))
+    }
+
+    private func respondPropPatch(_ connection: NWConnection) {
+        respond(connection, status: 207, headers: ["Content-Type": "application/xml"],
+                body: Data(Self.emptyPropPatch.utf8))
+    }
+
+    /// MOVE destination header as a path this mount owns, or nil.
+    private func destinationPath(_ headers: [String: String]) -> String? {
+        guard let destination = headers["destination"],
+              let target = URL(string: destination) else { return nil }
+        return stripPrefix(Self.decodePath(target.path))
+    }
+
+    private static let xmlType = "application/xml; charset=utf-8"
+
+    private static func multistatus(_ responses: String) -> Data {
+        Data("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:multistatus xmlns:D="DAV:">
+        \(responses)</D:multistatus>
+        """.utf8)
     }
 
     private func get(path: String, headers: [String: String], head: Bool, connection: NWConnection) async throws {
@@ -563,8 +585,7 @@ final class WebDavServer {
             throw FsError.failed(response.statusCode)
         }
         guard await sendHead(connection, status: status, headers: extra, length: length) else {
-            forgetConnection(connection)
-            connection.cancel()
+            drop(connection)
             return
         }
         var received: Int64 = 0
@@ -572,16 +593,14 @@ final class WebDavServer {
             for try await chunk in chunks {
                 guard !chunk.isEmpty else { continue }
                 guard await send(connection, chunk) else {
-                    forgetConnection(connection)
-                    connection.cancel()
+                    drop(connection)
                     return
                 }
                 received += Int64(chunk.count)
                 noteActivity()
             }
         } catch {
-            forgetConnection(connection)
-            connection.cancel()
+            drop(connection)
             return
         }
         let rate = reportTransfer(bytes: received, since: started, download: true)
@@ -607,12 +626,8 @@ final class WebDavServer {
                 modified: item.modified
             )
             let href = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
-            let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n"
-                + Self.responseXML(href: href, entry: entry)
-                + "</D:multistatus>\n"
-            respond(connection, status: 207,
-                    headers: ["Content-Type": "application/xml; charset=utf-8"],
-                    body: Data(xml.utf8))
+            respond(connection, status: 207, headers: ["Content-Type": Self.xmlType],
+                    body: Self.multistatus(Self.responseXML(href: href, entry: entry)))
         case "GET", "HEAD":
             guard let item = getEphemeral(path) else {
                 respond(connection, status: 404)
@@ -637,20 +652,13 @@ final class WebDavServer {
         case "DELETE":
             respond(connection, status: removeEphemeral(path) ? 204 : 404)
         case "LOCK":
-            let token = "opaquelocktoken:\(UUID().uuidString)"
-            let lockHref = Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: false)
-            respond(connection, status: 200,
-                    headers: ["Lock-Token": "<\(token)>", "Content-Type": "application/xml; charset=utf-8"],
-                    body: Data(Self.lockXML(href: lockHref, token: token).utf8))
+            respondLock(path: path, connection: connection)
         case "UNLOCK":
             respond(connection, status: 204)
         case "PROPPATCH":
-            respond(connection, status: 207, headers: ["Content-Type": "application/xml"],
-                    body: Data(Self.emptyPropPatch.utf8))
+            respondPropPatch(connection)
         case "MOVE":
-            guard let destination = headers["destination"],
-                  let target = URL(string: destination),
-                  let targetPath = stripPrefix(Self.decodePath(target.path)),
+            guard let targetPath = destinationPath(headers),
                   let existing = getEphemeral(path)
             else {
                 respond(connection, status: 404)
@@ -748,6 +756,12 @@ final class WebDavServer {
             case .untilClose: return "until-close"
             }
         }
+
+        /// Declared body size, nil when the framing does not state one.
+        var declaredLength: Int64? {
+            if case .fixed(let length) = self { return length }
+            return nil
+        }
     }
 
     /// Streams a PUT body to a temp file, then hands it to the phone.
@@ -758,10 +772,14 @@ final class WebDavServer {
         private let path: String
         private let file: URL
         private let handle: FileHandle
-        private let chunked: Bool
         private let framing: UploadFraming
         private var remaining: Int64
         private var buffer = Data()
+
+        private var chunked: Bool {
+            if case .chunked = framing { return true }
+            return false
+        }
 
         private var chunkRemaining: Int?
         private var finished = false
@@ -771,14 +789,7 @@ final class WebDavServer {
             self.connection = connection
             self.path = path
             self.framing = framing
-            self.chunked = {
-                if case .chunked = framing { return true }
-                return false
-            }()
-            self.remaining = {
-                if case .fixed(let length) = framing { return length }
-                return 0
-            }()
+            self.remaining = framing.declaredLength ?? 0
             file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("adbble-put-\(UUID().uuidString)")
             FileManager.default.createFile(atPath: file.path, contents: nil)
@@ -810,15 +821,7 @@ final class WebDavServer {
             while !finished {
                 if let size = chunkRemaining {
                     let take = min(size, buffer.count)
-                    if take > 0 {
-                        if take == buffer.count {
-                            write(buffer)
-                            buffer.removeAll(keepingCapacity: true)
-                        } else {
-                            write(Data(buffer.prefix(take)))
-                            buffer.removeFirst(take)
-                        }
-                    }
+                    consume(take)
                     let left = size - take
                     chunkRemaining = left
                     if left > 0 { return }
@@ -854,19 +857,22 @@ final class WebDavServer {
                     return
                 }
                 let take = min(Int(remaining), buffer.count)
-                if take > 0 {
-                    // Whole-buffer case is the norm; only the final partial frame
-                    // needs a slice, so the steady state copies nothing.
-                    if take == buffer.count {
-                        write(buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                    } else {
-                        write(Data(buffer.prefix(take)))
-                        buffer.removeFirst(take)
-                    }
-                    remaining -= Int64(take)
-                }
+                consume(take)
+                remaining -= Int64(take)
                 return
+            }
+        }
+
+        /// Writes the head of `buffer`. Whole-buffer is the norm; only the final
+        /// partial frame needs a slice, so the steady state copies nothing.
+        private func consume(_ count: Int) {
+            guard count > 0 else { return }
+            if count >= buffer.count {
+                write(buffer)
+                buffer.removeAll(keepingCapacity: true)
+            } else {
+                write(Data(buffer.prefix(count)))
+                buffer.removeFirst(count)
             }
         }
 
@@ -1003,7 +1009,7 @@ final class WebDavServer {
         var lines = "HTTP/1.1 \(status) \(reason(status))\r\n"
         var all = headers
         if let length { all["Content-Length"] = String(length) }
-        all["Connection"] = "keep-alive"
+        if all["Connection"] == nil { all["Connection"] = "keep-alive" }
         all["Server"] = "AdbBle"
         all["Date"] = httpDate(Date())
         for (name, value) in all {
@@ -1124,23 +1130,21 @@ final class WebDavServer {
     }
 
     private static func mime(_ name: String) -> String {
-        switch (name as NSString).pathExtension.lowercased() {
-        case "jpg", "jpeg": return "image/jpeg"
-        case "png": return "image/png"
-        case "webp": return "image/webp"
-        case "mp4": return "video/mp4"
-        case "mp3": return "audio/mpeg"
-        case "txt": return "text/plain"
-        default: return "application/octet-stream"
-        }
+        let ext = (name as NSString).pathExtension
+        return ext.isEmpty ? "application/octet-stream" : (UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream")
     }
 
-    private static func httpDate(_ date: Date) -> String {
+    /// One formatter: a response head carries a Date and Finder sends many.
+    private static let httpDateFormat: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func httpDate(_ date: Date) -> String {
+        httpDateFormat.string(from: date)
     }
 
     private static func reason(_ status: Int) -> String {

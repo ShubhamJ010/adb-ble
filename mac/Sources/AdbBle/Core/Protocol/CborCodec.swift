@@ -54,10 +54,6 @@ enum CborCodec {
         }
     }
 
-    static func compressRaw(_ data: Data) -> Data? {
-        try? (data as NSData).compressed(using: .zlib) as Data
-    }
-
     // MARK: - Encoder
 
     static func encode(_ value: Any?) -> Data {

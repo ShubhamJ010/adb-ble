@@ -1,6 +1,7 @@
 package in.sj010.adbble.clipboard;
 
 import in.sj010.adbble.R;
+import in.sj010.adbble.adb.ShizukuShell;
 import in.sj010.adbble.provider.ClipFileProvider;
 import in.sj010.adbble.transfer.ClipImageServer;
 
@@ -705,7 +706,7 @@ public class ClipboardMonitor {
         if (openedStream != null) {
             File destFile = ClipImageServer.newClipImageFile(context, "phone_clip_", effectiveMime);
             try (InputStream is = openedStream) {
-                String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, -1, ClipImageServer.MAX_IMAGE_BYTES);
+                String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
                 if (sha != null) {
                     return new StagedImage(destFile, destFile.length(), sha);
                 }
@@ -727,7 +728,7 @@ public class ClipboardMonitor {
                 File f = new File(uri.getPath());
                 if (f.exists()) {
                     try (InputStream is = new FileInputStream(f)) {
-                        String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, -1, ClipImageServer.MAX_IMAGE_BYTES);
+                        String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
                         if (sha != null) return new StagedImage(destFile, destFile.length(), sha);
                     }
                 }
@@ -736,7 +737,7 @@ public class ClipboardMonitor {
 
         // 1. Try standard ContentResolver first
         try (InputStream is = context.getContentResolver().openInputStream(uri)) {
-            String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, -1, ClipImageServer.MAX_IMAGE_BYTES);
+            String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
             if (sha != null) return new StagedImage(destFile, destFile.length(), sha);
         } catch (SecurityException se) {
             Log.w(TAG, "ContentResolver cannot read URI directly, trying Shizuku shell: " + uri);
@@ -757,7 +758,7 @@ public class ClipboardMonitor {
                     android.os.ParcelFileDescriptor pfd = proc.getInputStream();
                     if (pfd != null) {
                         try (InputStream is = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd)) {
-                            sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, -1, ClipImageServer.MAX_IMAGE_BYTES);
+                            sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
                         }
                     }
                     proc.waitFor();
@@ -922,28 +923,14 @@ public class ClipboardMonitor {
                     Log.w(TAG, "Shizuku not ready, cannot grant READ_CLIPBOARD appop yet");
                     return;
                 }
-                IRemoteProcess proc = null;
-                try {
-                    IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
-                    if (service == null) return;
-
-                    String pkg = context.getPackageName();
-                    proc = service.newProcess(
-                            new String[]{"sh", "-c", "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow"},
-                            null, null
-                    );
-                    if (!proc.waitForTimeout(5, TimeUnit.SECONDS.name())) {
-                        Log.w(TAG, "Shizuku appops command timed out");
-                        return;
-                    }
-                    Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
-                } catch (Throwable t) {
-                    Log.w(TAG, "Failed to run appops command via Shizuku", t);
-                } finally {
-                    if (proc != null) {
-                        try { proc.destroy(); } catch (Throwable ignored) {}
-                    }
+                String pkg = context.getPackageName();
+                Integer exit = ShizukuShell.exec(
+                        "cmd appops set " + pkg + " READ_CLIPBOARD allow; cmd appops set " + pkg + " WRITE_CLIPBOARD allow");
+                if (exit == null) {
+                    Log.w(TAG, "Shizuku appops command timed out or failed");
+                    return;
                 }
+                Log.i(TAG, "Granted READ_CLIPBOARD + WRITE_CLIPBOARD appops to " + pkg);
             });
         } catch (RejectedExecutionException ignored) {
         }

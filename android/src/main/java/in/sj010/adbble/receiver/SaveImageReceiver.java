@@ -11,6 +11,8 @@ import android.provider.MediaStore;
 import android.util.Log;
 import android.widget.Toast;
 
+import in.sj010.adbble.transfer.ClipImageServer;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -48,8 +50,7 @@ public class SaveImageReceiver extends BroadcastReceiver {
         }
 
         if (mime == null || mime.isEmpty()) mime = "image/png";
-        String ext = mime.contains("jpeg") ? ".jpg" : (mime.contains("webp") ? ".webp" : ".png");
-        String filename = "SyncedImage_" + System.currentTimeMillis() + ext;
+        String filename = "SyncedImage_" + System.currentTimeMillis() + ClipImageServer.extensionFor(mime);
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

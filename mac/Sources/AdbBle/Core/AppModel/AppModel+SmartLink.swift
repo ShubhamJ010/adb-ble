@@ -12,10 +12,6 @@ extension AppModel {
         appendLog("smart auto sync: \(enabled ? "ON" : "OFF")")
     }
 
-    func toggleSmartAutoSync() {
-        setSmartAutoSync(!isSmartAutoSync)
-    }
-
     // MARK: - Smart Link Management
 
     /// Two-way sync additionally starts the pasteboard bridge; clip notifications
@@ -209,6 +205,8 @@ extension AppModel {
     func handleGattStatus(_ connected: Bool) {
         let wasConnected = isGattConnected
         isGattConnected = connected
+        // MediaRemote helper follows the link: start on connect, stop on drop.
+        updateMediaRemoteHelper()
         if !connected {
             stopStream(sendCancel: false)
             stopCaffeinate(reason: "BLE disconnected")
@@ -245,7 +243,6 @@ extension AppModel {
             }
         } else {
             phoneHttpPort = 0
-            phoneL2capPsm = 0
             isPhoneScreenOn = false
             setMacSharePhoneScreen(false)
             activeCall = nil
@@ -293,4 +290,44 @@ extension AppModel {
         appendLog("smart link: link dropped")
         scheduleSmartReconnect()
     }
+
+    // MARK: - Derived Link State
+
+    var menuIcon: String {
+        if !bluetoothOK {
+            return "bluetooth.slash"
+        }
+        if isSmartAutoSync {
+            switch smartLinkPhase {
+            case .connected:
+                return "arrow.triangle.2.circlepath.circle.fill"
+            case .reconnecting:
+                return "arrow.triangle.2.circlepath"
+            case .sleeping, .off:
+                return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
+            }
+        }
+        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
+    }
+
+    var statusText: String {
+        if isProbing { return "Searching…" }
+        if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
+        if isGattConnected { return "Connected" }
+        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
+        return "No Android yet"
+    }
+
+    var bluetoothText: String {
+        switch bluetoothState {
+        case .poweredOn: return "on"
+        case .poweredOff: return "off"
+        case .unauthorized: return "denied"
+        case .unsupported: return "unsupported"
+        case .resetting: return "resetting"
+        default: return "unknown"
+        }
+    }
+
+    var bluetoothOK: Bool { bluetoothState == .poweredOn }
 }

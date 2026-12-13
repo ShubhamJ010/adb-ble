@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
 @main
@@ -16,6 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var callPill: CallPillPanelController?
     /// Floating share transfer pill, allocated only while a transfer is visible.
     private var transferPill: TransferPillPanelController?
+    /// Finder custom icons for APKs (the Quick Look thumbnail only fills a
+    /// corner of the document card).
+    private let apkIcons = ApkIconWatcher()
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -268,7 +272,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupDistributedNotifications()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
-        _ = ClipboardNotifier.shared
+        _ = MacNotificationHub.shared
+        apkIcons.start()
+        claimAPKDefaultHandler()
+    }
+
+    /// Once per install: make AdbBle the default opener for `.apk` files
+    /// (double-click installs on the phone) instead of an archive app.
+    /// One-time only, so a later user choice in Get Info is respected.
+    private func claimAPKDefaultHandler() {
+        let key = "didClaimAPKDefaultHandler"
+        guard !UserDefaults.standard.bool(forKey: key),
+              let bundleID = Bundle.main.bundleIdentifier else { return }
+        // Persist only on success, so a failed first-launch claim retries next launch.
+        let statuses = ["com.android.package-archive", "public.archive.apk"].map {
+            LSSetDefaultRoleHandlerForContentType($0 as CFString, .all, bundleID as CFString)
+        }
+        if statuses.contains(noErr) { UserDefaults.standard.set(true, forKey: key) }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -299,6 +319,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
+            // Finder double-click on an .apk: install it on the phone.
+            if url.isFileURL {
+                if url.pathExtension.lowercased() == "apk" {
+                    model.installAPK(url)
+                }
+                continue
+            }
             switch url.host {
             case "pull":
                 model.pullClipboard()
@@ -488,6 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.image = image
         }
 
+        button.appearsDisabled = style.dimmed
         button.imagePosition = .imageLeading
 
         if let title = style.title {
@@ -522,23 +550,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let key = "\(motion.rawValue):\(symbol)"
         if let cached = frameCache[key] { return cached }
 
-        let frames: [NSImage]
-        switch motion {
-        case .spin:
-            frames = (0..<30).compactMap { index in
-                MenuBarSymbolFrames.rotated(
-                    symbol,
-                    angle: CGFloat(index) / 30 * 2 * .pi
-                )
-            }
-        case .pulse:
-            frames = (0..<30).compactMap { index in
-                let phase = CGFloat(index) / 30 * 2 * .pi
-                return MenuBarSymbolFrames.scaled(
-                    symbol,
-                    scale: 0.90 + 0.10 * (0.5 + 0.5 * sin(phase))
-                )
-            }
+        // 4-frame breathing cycle at the 2fps timer below — enough to read
+        // as "scanning", 15x fewer replicant redraws than the old 30fps spin.
+        let frames: [NSImage] = [0.88, 0.94, 1.0, 0.94].compactMap { scale in
+            MenuBarSymbolFrames.scaled(symbol, scale: scale)
         }
 
         frameCache[key] = frames
@@ -564,7 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         animationFrameIndex = 0
         button.image = frames[0]
 
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self, weak button] _ in
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self, weak button] _ in
             guard let self, let button, !self.currentFrames.isEmpty else { return }
             self.animationFrameIndex = (self.animationFrameIndex + 1) % self.currentFrames.count
             button.image = self.currentFrames[self.animationFrameIndex]
@@ -631,104 +646,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopover() {
+        // Debounce from close start, not didClose: rapid reopen must not race
+        // the pending popoverDidClose (it would clobber the new popover).
+        lastCloseTime = Date()
+        // Content nilled in popoverDidClose only; nil-ing here blanks the
+        // closing animation and orphans the window if reopened fast.
         popover?.performClose(nil)
-        popover?.contentViewController = nil
-        popover = nil
     }
 
     func popoverDidClose(_ notification: Notification) {
+        // Stale close of a replaced popover must not touch the current one.
+        guard let closed = notification.object as? NSPopover, closed === popover else { return }
         lastCloseTime = Date()
-        popover?.contentViewController = nil
+        closed.contentViewController = nil
         popover = nil
         refreshCallPill()
-    }
-}
-
-/// Drop target laid over the status item button: a file or folder dragged onto
-/// the menu bar icon goes to the Android. Clicks still open the popover.
-final class StatusDropView: NSView {
-    var onOpen: (() -> Void)?
-    var onFiles: (([URL]) -> Void)?
-    /// Files a drag is holding while it hovers the icon.
-    var onDragEnter: (([URL]) -> Void)?
-    var onDragExit: (() -> Void)?
-    private var isDragTarget = false {
-        didSet { needsDisplay = true }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not used")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        (superview as? NSButton)?.highlight(true)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        (superview as? NSButton)?.highlight(false)
-        onOpen?()
-    }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        isDragTarget = true
-        let urls = fileURLs(from: sender)
-        if !urls.isEmpty {
-            onDragEnter?(urls)
-        }
-        return .copy
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        .copy
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        leaveDragTarget()
-    }
-
-    override func draggingEnded(_ sender: NSDraggingInfo) {
-        leaveDragTarget()
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = fileURLs(from: sender)
-        guard !urls.isEmpty else {
-            leaveDragTarget()
-            return false
-        }
-        // No exit here: the drop hint turns into the transfer in place.
-        isDragTarget = false
-        onFiles?(urls)
-        return true
-    }
-
-    private func fileURLs(from sender: NSDraggingInfo) -> [URL] {
-        sender.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] ?? []
-    }
-
-    private func leaveDragTarget() {
-        guard isDragTarget else { return }
-        isDragTarget = false
-        onDragExit?()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard isDragTarget else { return }
-        NSColor.controlAccentColor.withAlphaComponent(0.45).setFill()
-        NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: 4,
-            yRadius: 4
-        ).fill()
     }
 }
 
@@ -740,26 +672,28 @@ private enum MenuBarIconStyle {
         let symbol: String
         let title: String?
         let tintColor: NSColor?
+        /// Native dimmed look (button.appearsDisabled) for waiting states —
+        /// macOS menu-bar convention, no custom tint/animation needed.
+        let dimmed: Bool
 
-        init(symbol: String, title: String?, tintColor: NSColor? = nil) {
+        init(symbol: String, title: String?, tintColor: NSColor? = nil, dimmed: Bool = false) {
             self.symbol = symbol
             self.title = title
             self.tintColor = tintColor
+            self.dimmed = dimmed
         }
     }
 
     enum Motion: String {
-        case spin
         case pulse
     }
 
-    /// Which status-item glyph should animate, if any.
+    /// Which status-item glyph should animate, if any. Only active scans
+    /// pulse; backoff waits stay static (30fps swaps cost ~36% CPU via
+    /// NSStatusItem replicant redraws — measured).
     static func motion(for model: AppModel) -> Motion? {
         guard model.bluetoothOK else { return nil }
         if model.isProbing { return .pulse }
-        if model.isSmartAutoSync, !model.isGattConnected, model.smartLinkPhase == .reconnecting {
-            return .spin
-        }
         return nil
     }
 
@@ -769,20 +703,25 @@ private enum MenuBarIconStyle {
         }
 
         if model.isProbing {
-            return Style(symbol: "dot.radiowaves.left.and.right", title: "Scanning…")
+            return Style(symbol: "dot.radiowaves.left.and.right", title: nil)
         }
 
         if model.isSmartAutoSync {
             switch model.smartLinkPhase {
             case .reconnecting:
                 if !model.isGattConnected {
-                    return Style(symbol: "arrow.triangle.2.circlepath", title: "Linking")
+                    return Style(
+                        symbol: "dot.radiowaves.left.and.right",
+                        title: model.isAdbConnected ? "ADB" : nil,
+                        dimmed: true
+                    )
                 }
             case .sleeping, .off:
                 if !model.isGattConnected {
                     return Style(
                         symbol: "antenna.radiowaves.left.and.right.slash",
-                        title: model.isAdbConnected ? "ADB" : nil
+                        title: model.isAdbConnected ? "ADB" : nil,
+                        dimmed: true
                     )
                 }
             case .connected:
@@ -792,7 +731,8 @@ private enum MenuBarIconStyle {
             // Still useful over Wi-Fi only, so say so instead of going blank.
             return Style(
                 symbol: "antenna.radiowaves.left.and.right.slash",
-                title: model.isAdbConnected ? "ADB" : nil
+                title: model.isAdbConnected ? "ADB" : nil,
+                dimmed: true
             )
         }
 
@@ -841,24 +781,9 @@ private enum MenuBarIconStyle {
 
 // MARK: - SF Symbol frame rendering
 
-/// Renders rotated and scaled SF Symbol frames for the status item. Every frame
+/// Renders scaled SF Symbol frames for the status item. Every frame
 /// is a template image, so the menu bar keeps the system tint.
 private enum MenuBarSymbolFrames {
-    static func rotated(_ name: String, angle: CGFloat) -> NSImage? {
-        guard let symbol = baseSymbol(name) else { return nil }
-        return canvasImage { rect, context in
-            context.translateBy(x: rect.midX, y: rect.midY)
-            context.rotate(by: angle)
-            let size = symbol.size
-            symbol.draw(in: NSRect(
-                x: -size.width / 2,
-                y: -size.height / 2,
-                width: size.width,
-                height: size.height
-            ))
-        }
-    }
-
     static func scaled(_ name: String, scale: CGFloat) -> NSImage? {
         guard let symbol = baseSymbol(name) else { return nil }
         return canvasImage { rect, _ in

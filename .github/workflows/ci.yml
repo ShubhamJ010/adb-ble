@@ -146,6 +146,8 @@ jobs:
 
           START=$(date +%s%3N)
           java -cp "$CP:build/android/obj:build/android/test_obj" in.sj010.adbble.adb.AdbPortResolverTest
+          java -cp "$CP:build/android/obj:build/android/test_obj" in.sj010.adbble.clipboard.ClipboardEchoGuardTest
+          java -cp "$CP:build/android/obj:build/android/test_obj" in.sj010.adbble.notify.LinkPreviewTest
           END=$(date +%s%3N)
           echo "test_ms=$((END - START))" >> "$GITHUB_OUTPUT"
 

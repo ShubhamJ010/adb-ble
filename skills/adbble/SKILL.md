@@ -71,7 +71,7 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 
 | Command | Purpose |
 | :--- | :--- |
-| `adbble status` / `doctor` | Link state / setup check |
+| `adbble status` / `doctor` | Link state / setup check; status also `screenOn`, `foregroundApp` (frontmost/last-resumed pkg), `previousApp` when known (omit = unknown/no Usage Access; not visible while `screenOn:false`) |
 | `adbble adb fetch-port` | Wake wireless ADB via BLE CB04 `0x01` → `ip`+`port` |
 | `adbble adb connect` | Idempotent fetch-if-needed + connect → `serial` |
 | `adbble caffeinate [--ttl N]` / `off` | Mac awake (def 600s, max 1800s, clamped+signaled) / release |

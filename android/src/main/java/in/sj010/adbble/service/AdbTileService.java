@@ -35,12 +35,10 @@ public class AdbTileService extends TileService {
     private final Runnable startTimeout = this::updateTileState;
 
     public static void requestListeningState(Context context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                TileService.requestListeningState(context, new ComponentName(context, AdbTileService.class));
-            } catch (Throwable t) {
-                Log.w(TAG, "requestListeningState failed", t);
-            }
+        try {
+            TileService.requestListeningState(context, new ComponentName(context, AdbTileService.class));
+        } catch (Throwable t) {
+            Log.w(TAG, "requestListeningState failed", t);
         }
     }
 
@@ -68,14 +66,10 @@ public class AdbTileService extends TileService {
             return;
         }
 
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service == null) {
-            Intent intent = new Intent(this, AdbPortService.class);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent);
-            } else {
-                startService(intent);
-            }
+            Intent intent = new Intent(this, AdbBleService.class);
+            startForegroundService(intent);
             updateTile(Tile.STATE_INACTIVE, linkLabel(), "Starting…", false);
             handler.removeCallbacks(startTimeout);
             handler.postDelayed(startTimeout, START_TIMEOUT_MS);
@@ -123,7 +117,7 @@ public class AdbTileService extends TileService {
             return;
         }
 
-        AdbPortService service = AdbPortService.getInstance();
+        AdbBleService service = AdbBleService.getInstance();
         if (service == null) {
             updateTile(Tile.STATE_INACTIVE, linkLabel(), "Tap to start", false);
             return;
@@ -136,17 +130,17 @@ public class AdbTileService extends TileService {
     }
 
     private String linkLabel() {
-        return linkLabel(AdbPortService.getInstance());
+        return linkLabel(AdbBleService.getInstance());
     }
 
-    private String linkLabel(AdbPortService service) {
+    private String linkLabel(AdbBleService service) {
         String name = service != null ? service.getMacDeviceName() : null;
         if (name == null || name.trim().isEmpty()) return FALLBACK_LABEL;
         String trimmed = name.trim();
         return trimmed.length() > 20 ? trimmed.substring(0, 19) + "…" : trimmed;
     }
 
-    private String statusText(AdbPortService service) {
+    private String statusText(AdbBleService service) {
         if (service.isAdbConnected()) return "Connected · ADB";
         if (service.isMacConnected()) return "Connected";
         return "Not connected";

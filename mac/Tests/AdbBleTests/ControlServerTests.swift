@@ -104,6 +104,19 @@ final class ControlServerTests: XCTestCase {
         let statusResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertTrue(statusResp.ok)
         XCTAssertEqual(statusResp.result?["bleConnected"]?.boolValue, false)
+        // Screen/foreground state is omitted while unknown (no telemetry yet).
+        XCTAssertNil(statusResp.result?["screenOn"])
+        XCTAssertNil(statusResp.result?["foregroundApp"])
+        XCTAssertNil(statusResp.result?["previousApp"])
+
+        model.applyTelemetry(DeviceTelemetry(
+            batteryPct: 50, isCharging: false, ringerMode: nil, notificationCount: 0,
+            isScreenOn: false, foregroundApp: "com.example.chat", previousApp: "com.example.mail"
+        ))
+        let phoneResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        XCTAssertEqual(phoneResp.result?["screenOn"]?.boolValue, false)
+        XCTAssertEqual(phoneResp.result?["foregroundApp"]?.stringValue, "com.example.chat")
+        XCTAssertEqual(phoneResp.result?["previousApp"]?.stringValue, "com.example.mail")
 
         let adbResp = await model.handleControlRequest(ControlRequest(method: "adb.connect"), caller: "test")
         XCTAssertFalse(adbResp.ok)

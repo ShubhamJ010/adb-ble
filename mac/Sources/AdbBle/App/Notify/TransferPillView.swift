@@ -29,7 +29,7 @@ enum TransferPillMetrics {
     static func width(for transfer: TransferState?) -> CGFloat {
         guard let transfer else { return longWidth }
         switch transfer.phase {
-        case .progress: return longWidth
+        case .progress, .installing: return longWidth
         case .awaitingAcceptance: return promptWidth
         case .succeeded:
             if transfer.isIncoming { return successWidth }
@@ -135,6 +135,8 @@ struct TransferPillView: View {
         switch transfer.phase {
         case .progress:
             return "\(transfer.statusText) \(transfer.displayName)"
+        case .installing:
+            return "Installing \(transfer.displayName) on Android"
         case .awaitingAcceptance:
             return "Incoming share \(transfer.displayName)"
         case .succeeded:
@@ -197,7 +199,7 @@ struct TransferPillView: View {
             resultWash(Color(nsColor: .systemGreen).opacity(0.26))
         case .failed:
             resultWash(Color(nsColor: .systemRed).opacity(0.22))
-        case .progress, .awaitingAcceptance:
+        case .progress, .installing, .awaitingAcceptance:
             LinearGradient(
                 colors: [Color.white.opacity(0.06), .clear],
                 startPoint: .top,
@@ -215,6 +217,8 @@ struct TransferPillView: View {
         switch transfer.phase {
         case .progress:
             progressRow(transfer)
+        case .installing:
+            installingRow(transfer)
         case .awaitingAcceptance:
             promptRow(transfer)
         case .succeeded:
@@ -254,6 +258,30 @@ struct TransferPillView: View {
                 action: model.onCancel
             )
             .padding(.leading, TransferPillMetrics.gap - 2)
+        }
+    }
+
+    /// On-demand ADB install: same capsule, a spinner where the cancel gem
+    /// sits (the install itself cannot be cancelled from the pill).
+    private func installingRow(_ transfer: TransferState) -> some View {
+        HStack(spacing: 0) {
+            TransferPillTile(isFolder: transfer.isFolder)
+                .padding(.trailing, TransferPillMetrics.gap)
+
+            VStack(alignment: .leading, spacing: 2) {
+                TransferPillName(transfer.displayName)
+                Text(transfer.statusText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: TransferPillMetrics.button, height: TransferPillMetrics.button)
+                .padding(.leading, TransferPillMetrics.gap - 2)
+                .accessibilityLabel("Installing")
         }
     }
 

@@ -22,7 +22,15 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
     private var responseStatus: Int = 0
     private var responseBody = Data()
     private var lastProgress = Date()
-    private var finished = false
+    /// Lock-backed: `cancel()` sets it from the cancellation-handler thread
+    /// while the session thread reads it in the pump loop.
+    private let finishLock = NSLock()
+    private var _finished = false
+    private var finished: Bool {
+        finishLock.lock()
+        defer { finishLock.unlock() }
+        return _finished
+    }
 
     private init(
         channel: CBL2CAPChannel,
@@ -67,21 +75,55 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
             payload.append(bodyData)
         }
 
-        return await withCheckedContinuation { cont in
-            let session = L2capSession(
-                channel: channel,
-                requestData: payload,
-                maxResponseBytes: maxResponseBytes,
-                stallTimeout: stallTimeout
-            ) { result in
-                cont.resume(returning: result)
+        let box = SessionBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let session = L2capSession(
+                    channel: channel,
+                    requestData: payload,
+                    maxResponseBytes: maxResponseBytes,
+                    stallTimeout: stallTimeout
+                ) { result in
+                    cont.resume(returning: result)
+                }
+                box.set(session)
+                if Task.isCancelled {
+                    session.cancel()
+                    return
+                }
+                let thread = Thread {
+                    session.runLoopMain()
+                }
+                thread.name = "AdbBle.L2capSession"
+                thread.qualityOfService = .utility
+                thread.start()
             }
-            let thread = Thread {
-                session.runLoopMain()
-            }
-            thread.name = "AdbBle.L2capSession"
-            thread.qualityOfService = .utility
-            thread.start()
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
+    /// Bridges task cancellation to the session, including cancellation that
+    /// lands before the continuation body installs the session.
+    private final class SessionBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var session: L2capSession?
+        private var cancelled = false
+
+        func set(_ session: L2capSession) {
+            lock.lock()
+            self.session = session
+            let wasCancelled = cancelled
+            lock.unlock()
+            if wasCancelled { session.cancel() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let session = self.session
+            lock.unlock()
+            session?.cancel()
         }
     }
 
@@ -132,7 +174,10 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
             if output.hasSpaceAvailable {
                 requestData.withUnsafeBytes { raw in
                     guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                    while writeOffset < requestData.count && output.hasSpaceAvailable {
+                    // `finished` (set by cancel()) must stop the pump too:
+                    // resuming the caller alone left it writing the full
+                    // request onto the abandoned channel.
+                    while writeOffset < requestData.count && output.hasSpaceAvailable && !finished {
                         let chunk = min(16384, requestData.count - writeOffset)
                         let n = output.write(base.advanced(by: writeOffset), maxLength: chunk)
                         if n > 0 {
@@ -232,9 +277,18 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
             && (ns.code == Int(EAGAIN) || ns.code == Int(EWOULDBLOCK))
     }
 
+    func cancel() {
+        finish(with: nil)
+    }
+
     private func finish(with result: (status: Int, body: Data)?) {
-        guard !finished else { return }
-        finished = true
+        finishLock.lock()
+        if _finished {
+            finishLock.unlock()
+            return
+        }
+        _finished = true
+        finishLock.unlock()
         completion(result)
     }
 }

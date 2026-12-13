@@ -33,6 +33,7 @@ final class TransferStateTests: XCTestCase {
         XCTAssertEqual(state(phase: .succeeded).statusText, "Sent")
         XCTAssertEqual(state(direction: .incoming, phase: .succeeded).statusText, "Saved")
         XCTAssertEqual(state(phase: .failed("boom")).statusText, "Failed")
+        XCTAssertEqual(state(phase: .installing).statusText, "Installing…")
     }
 
     func testAwaitingAcceptanceCountsItems() {
@@ -42,7 +43,9 @@ final class TransferStateTests: XCTestCase {
 
     func testOnlyProgressIsActive() {
         XCTAssertTrue(state().isActive)
+        XCTAssertTrue(state(phase: .installing).isActive)
         XCTAssertFalse(state(phase: .awaitingAcceptance).isActive)
         XCTAssertFalse(state(phase: .succeeded).isActive)
+        XCTAssertEqual(TransferPillMetrics.width(for: state(phase: .installing)), TransferPillMetrics.longWidth)
     }
 }

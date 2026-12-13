@@ -6,8 +6,8 @@ Sequences behind the link. Payloads in [PROTOCOL.md](PROTOCOL.md), modules in [A
 
 ```mermaid
 sequenceDiagram
-    participant M as macOS AppModel + BleHandshake
-    participant P as Android AdbPortService + BleAdbServer
+    participant M as macOS AppModel + BleLink
+    participant P as Android AdbBleService + BleAdbServer
     participant G as Android BleClipboardServer (GATT)
 
     Note over M,P: 1. Passive discovery. Phone stays cheap
@@ -119,7 +119,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant M as macOS AppModel + MacStreamServer
-    participant G as Android AdbPortService (CB06)
+    participant G as Android AdbBleService (CB06)
     participant P as Phone player / browser
 
     Note over M,P: Manual: Device tab stream button, or adbble stream
@@ -163,7 +163,7 @@ Source: [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md).
 
 ## Clipboard routing
 
-Android 10 and later block background clipboard access, so `AdbPortService` tries three paths in order. Source: [ADR-006](decisions/0006-tiered-android-clipboard-sync.md).
+Android 10 and later block background clipboard access, so `AdbBleService` tries three paths in order. Source: [ADR-006](decisions/0006-tiered-android-clipboard-sync.md).
 
 | Tier | Condition | Phone to Mac | Mac to phone |
 |------|-----------|--------------|--------------|

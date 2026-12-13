@@ -13,6 +13,8 @@ struct TransferState: Equatable, Identifiable {
     enum Phase: Equatable {
         /// Bytes are moving; `fraction` drives the progress bar.
         case progress
+        /// An on-demand ADB install is running; no byte progress to show.
+        case installing
         /// Offline batch waits for the user to accept or reject it.
         case awaitingAcceptance
         case succeeded
@@ -32,13 +34,35 @@ struct TransferState: Equatable, Identifiable {
     /// A sent `.apk` waiting for the pill's one-tap Install action.
     var installURL: URL?
 
+    init(
+        direction: Direction,
+        displayName: String,
+        isFolder: Bool,
+        itemCount: Int,
+        totalBytes: Int64 = 0,
+        completedBytes: Int64 = 0,
+        phase: Phase,
+        savedURL: URL? = nil,
+        installURL: URL? = nil
+    ) {
+        self.direction = direction
+        self.displayName = displayName
+        self.isFolder = isFolder
+        self.itemCount = itemCount
+        self.totalBytes = totalBytes
+        self.completedBytes = completedBytes
+        self.phase = phase
+        self.savedURL = savedURL
+        self.installURL = installURL
+    }
+
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
         return min(1, max(0, Double(completedBytes) / Double(totalBytes)))
     }
 
     var isActive: Bool {
-        phase == .progress
+        phase == .progress || phase == .installing
     }
 
     var isIncoming: Bool {
@@ -51,6 +75,8 @@ struct TransferState: Equatable, Identifiable {
             let verb = direction == .incoming ? "Receiving" : "Sending"
             guard totalBytes > 0 else { return "\(verb)…" }
             return "\(verb) · \(Int((fraction * 100).rounded()))%"
+        case .installing:
+            return "Installing…"
         case .awaitingAcceptance:
             let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
             return itemCount > 1 ? "\(itemCount) items · \(size)" : size

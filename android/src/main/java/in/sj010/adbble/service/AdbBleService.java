@@ -2,6 +2,7 @@ package in.sj010.adbble.service;
 
 import in.sj010.adbble.R;
 import in.sj010.adbble.adb.AdbWifi;
+import in.sj010.adbble.adb.ShizukuShell;
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.ble.BleClipboardServer;
 import in.sj010.adbble.clipboard.ClipboardEchoGuard;
@@ -78,8 +79,8 @@ import rikka.shizuku.Shizuku;
  * Observes Global Settings (`adb_wifi_enabled`) and queries open TCP sockets via Shizuku
  * to extract the active ADB pairing/connection port.
  */
-public class AdbPortService extends Service {
-    private static final String TAG = "AdbPortService";
+public class AdbBleService extends Service {
+    private static final String TAG = "AdbBleService";
     private static final String CHANNEL_ID = "adb_link_channel_v3";
     private static final String HANDOVER_CHANNEL_ID = "handover_channel";
     private static final int NOTIF_ID = 1001;
@@ -115,6 +116,8 @@ public class AdbPortService extends Service {
     private static final byte FS_OP_STOP = 0x09;
     /** CB04 opcode: Mac asks whether a share batch is waiting (ADR-008). */
     private static final byte SHARE_OP_MANIFEST = 0x0A;
+    /** CB04 opcode: Mac asks to install an APK the transfer layer just PUT. */
+    private static final byte INSTALL_OP_APK = 0x0B;
     /** Cancel action on the ongoing card, only while a share is waiting. */
     public static final String ACTION_CANCEL_SHARE = "in.sj010.adbble.CANCEL_SHARE";
     /** Cancel action while the Mac is pushing: aborts the PUT body here. */
@@ -135,7 +138,7 @@ public class AdbPortService extends Service {
     public static final String ACTION_REQUEST_SHIZUKU_PERM = "in.sj010.adbble.REQUEST_SHIZUKU_PERM";
     private static final int SHIZUKU_PERM_REQUEST_CODE = 1001;
 
-    private static AdbPortService sInstance;
+    private static AdbBleService sInstance;
 
     private NotificationManager notificationManager;
     private AdbWifi adbWifi;
@@ -160,17 +163,28 @@ public class AdbPortService extends Service {
     private BleAdbServer bleServer;
 
     private BroadcastReceiver bluetoothReceiver;
+    private BroadcastReceiver packageInstallReceiver;
     private final Runnable reinitBleRunnable = new Runnable() {
         @Override
         public void run() {
             Log.i(TAG, "Re-initializing BLE stack after Bluetooth turned ON");
+            BluetoothAdapter btNow = BluetoothAdapter.getDefaultAdapter();
+            Log.i(TAG, "BLE re-init state: btEnabled=" + (btNow != null && btNow.isEnabled())
+                    + " macConnected=" + isMacConnected + " bleServer=" + (bleServer != null));
             if (bleClipboardServer != null) {
                 bleClipboardServer.start();
             }
             syncImageServerState();
             if (bleServer != null && !isMacConnected) {
-                bleServer.startPassiveBeacon();
+                // Fast burst first (same as post-update), then passive fallback
+                // built into burstAdvertise — Mac finds us in seconds, not a
+                // minute of LOW_POWER beacon vs its 60s sleeping probe.
+                bleServer.burstAdvertise(5_000L);
             }
+            // Notification + tile still show the old "Bluetooth off" text;
+            // rebuild them now that the adapter is back.
+            refreshSilentNotification();
+            AdbTileService.requestListeningState(AdbBleService.this);
             if (isMacConnected) {
                 refreshEndpointAsync(false);
             }
@@ -284,7 +298,7 @@ public class AdbPortService extends Service {
             if (telemetryMonitor != null) {
                 runOnIo(telemetryMonitor::refreshAccess);
             }
-            refreshEndpointAsync(false, true);
+            refreshEndpointAsync(true);
         } else if (adbPortNotifications != null) {
             handler.post(() -> adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM));
         }
@@ -317,7 +331,6 @@ public class AdbPortService extends Service {
     /** Collapses overlapping refresh triggers (boot, Wi-Fi callback, Shizuku binder) into one run. */
     private final java.util.concurrent.atomic.AtomicBoolean refreshInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final java.util.concurrent.atomic.AtomicBoolean refreshQueued = new java.util.concurrent.atomic.AtomicBoolean(false);
-    private final java.util.concurrent.atomic.AtomicBoolean refreshQueuedBurst = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final String SERVICE_PREFS = "adbble_prefs";
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
@@ -337,19 +350,27 @@ public class AdbPortService extends Service {
 
     /** Local binder for in-process binding from Activities. */
     public class LocalBinder extends Binder {
-        public AdbPortService getService() {
-            return AdbPortService.this;
+        public AdbBleService getService() {
+            return AdbBleService.this;
         }
     }
 
     /** Returns active service instance if running. */
-    public static AdbPortService getInstance() {
+    public static AdbBleService getInstance() {
         return sInstance;
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!initCore()) return;
+        initBeaconsAndReceivers();
+        initClipboardServer();
+        initClipboardMonitor();
+    }
+
+    /** Core wiring + foreground start. False = startForeground failed, caller stops. */
+    private boolean initCore() {
         sInstance = this;
         assetStore = new AssetStore(this);
 
@@ -362,7 +383,7 @@ public class AdbPortService extends Service {
         notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         adbWifi = new AdbWifi(this);
         adbPortNotifications = new AdbPortNotifications(this, notificationManager);
-        handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor);
+        handoverNotifications = new HandoverNotifications(this, notificationManager, HANDOVER_CHANNEL_ID, ioExecutor, adbWifi);
         macMediaNotifier = new MacMediaNotifier(this, notificationManager, HANDOVER_CHANNEL_ID);
         shareStore = new ShareStore(this);
         shareStore.setListener(this::onShareChanged);
@@ -394,16 +415,22 @@ public class AdbPortService extends Service {
             // tile/setup grant flow re-starts us once permissions exist.
             Log.e(TAG, "startForeground failed, stopping (missing permissions?)", t);
             stopSelf();
-            return;
+            return false;
         }
         AdbTileService.requestListeningState(this);
+        return true;
+    }
 
+    private void initBeaconsAndReceivers() {
         bleServer = new BleAdbServer(this);
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
+        registerPackageInstallReceiver();
         registerWifiMonitor();
+    }
 
+    private void initClipboardServer() {
         // Start BLE Clipboard GATT Server and Monitor
         android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
         String savedToken = prefs.getString(KEY_PAIR_TOKEN, null);
@@ -465,7 +492,7 @@ public class AdbPortService extends Service {
                 }
                 rehookClipboardMonitorIfNeeded();
                 syncImageServerState();
-                refreshEndpointAsync(false, true);
+                refreshEndpointAsync(true);
                 // Mac awake & connected: clear any pending handover banners.
                 if (handoverNotifications != null) {
                     handoverNotifications.cancel();
@@ -617,7 +644,9 @@ public class AdbPortService extends Service {
         });
         bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
+    }
 
+    private void initClipboardMonitor() {
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
@@ -650,42 +679,39 @@ public class AdbPortService extends Service {
         if (bootImage != null) {
             processManualImage(bootImage.openedStream, bootImage.uri, bootImage.mimeType, bootImage.isShare);
         }
-
     }
 
     private void createSilentNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
-            if (!prefs.getBoolean(KEY_LEGACY_CHANNEL_CLEANUP, false)) {
-                // Delete old channel once to clear stale cached system settings
-                notificationManager.deleteNotificationChannel("adb_silent_channel");
-                prefs.edit().putBoolean(KEY_LEGACY_CHANNEL_CLEANUP, true).apply();
-            }
-            if (!prefs.getBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, false)) {
-                // Old lowest-importance link channel is replaced by the low-importance one below.
-                notificationManager.deleteNotificationChannel("adb_silent_channel_v2");
-                prefs.edit().putBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, true).apply();
-            }
+        android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
+        if (!prefs.getBoolean(KEY_LEGACY_CHANNEL_CLEANUP, false)) {
+            // Delete old channel once to clear stale cached system settings
+            notificationManager.deleteNotificationChannel("adb_silent_channel");
+            prefs.edit().putBoolean(KEY_LEGACY_CHANNEL_CLEANUP, true).apply();
+        }
+        if (!prefs.getBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, false)) {
+            // Old lowest-importance link channel is replaced by the low-importance one below.
+            notificationManager.deleteNotificationChannel("adb_silent_channel_v2");
+            prefs.edit().putBoolean(KEY_LEGACY_LINK_CHANNEL_CLEANUP, true).apply();
+        }
 
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Mac connection",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            channel.setDescription("Mac connection status while the bridge is running");
-            channel.setShowBadge(false);
-            channel.enableLights(false);
-            channel.enableVibration(false);
-            channel.setSound(null, null);
-            channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
-            notificationManager.createNotificationChannel(channel);
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "Mac connection",
+                NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Mac connection status while the bridge is running");
+        channel.setShowBadge(false);
+        channel.enableLights(false);
+        channel.enableVibration(false);
+        channel.setSound(null, null);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+        notificationManager.createNotificationChannel(channel);
 
-            if (!prefs.getBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, false)) {
-                // Old builds moved the foreground card to a blocked channel,
-                // which let some OEMs kill the service. Remove it once.
-                notificationManager.deleteNotificationChannel("adb_link_channel_hidden");
-                prefs.edit().putBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, true).apply();
-            }
+        if (!prefs.getBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, false)) {
+            // Old builds moved the foreground card to a blocked channel,
+            // which let some OEMs kill the service. Remove it once.
+            notificationManager.deleteNotificationChannel("adb_link_channel_hidden");
+            prefs.edit().putBoolean(KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP, true).apply();
         }
     }
 
@@ -695,19 +721,17 @@ public class AdbPortService extends Service {
      * so handover gets its own renamed channel instead of being swallowed.
      */
     private void createHandoverChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    HANDOVER_CHANNEL_ID,
-                    "From Mac",
-                    NotificationManager.IMPORTANCE_DEFAULT
-            );
-            channel.setDescription("Links and clips sent from your Mac");
-            channel.setShowBadge(true);
-            channel.enableLights(false);
-            channel.enableVibration(false);
-            channel.setSound(null, null);
-            notificationManager.createNotificationChannel(channel);
-        }
+        NotificationChannel channel = new NotificationChannel(
+                HANDOVER_CHANNEL_ID,
+                "From Mac",
+                NotificationManager.IMPORTANCE_DEFAULT
+        );
+        channel.setDescription("Links and clips sent from your Mac");
+        channel.setShowBadge(true);
+        channel.enableLights(false);
+        channel.enableVibration(false);
+        channel.setSound(null, null);
+        notificationManager.createNotificationChannel(channel);
     }
 
     public void postHandoverNotification(String body) {
@@ -727,12 +751,7 @@ public class AdbPortService extends Service {
      * UI surfaces deliberately do not drive the BLE backend.
      */
     private Notification buildSilentNotification() {
-        Notification.Builder builder;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            builder = new Notification.Builder(this);
-        }
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID);
 
         BluetoothAdapter bt = BluetoothAdapter.getDefaultAdapter();
         boolean btEnabled = bt != null && bt.isEnabled();
@@ -795,7 +814,7 @@ public class AdbPortService extends Service {
         infoIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent infoPi = PendingIntent.getActivity(
                 this, 104, infoIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         builder.setSmallIcon(smallIcon)
                 .setContentTitle(title)
@@ -813,23 +832,23 @@ public class AdbPortService extends Service {
 
         if (waitingShare != null) {
             // One slot, one way out: cancelling frees the Android cache immediately.
-            Intent cancelIntent = new Intent(this, AdbPortService.class);
+            Intent cancelIntent = new Intent(this, AdbBleService.class);
             cancelIntent.setAction(ACTION_CANCEL_SHARE);
             PendingIntent cancelPi = PendingIntent.getService(
                     this, 106, cancelIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT
-                            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
+                            | PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(new Notification.Action.Builder(null, "Cancel", cancelPi).build());
         }
 
         if (incomingActive) {
             // Aborts the PUT on this side; the Mac's pill turns into Retry.
-            Intent cancelIncoming = new Intent(this, AdbPortService.class);
+            Intent cancelIncoming = new Intent(this, AdbBleService.class);
             cancelIncoming.setAction(ACTION_CANCEL_INCOMING);
             PendingIntent cancelPi = PendingIntent.getService(
                     this, 107, cancelIncoming,
                     PendingIntent.FLAG_UPDATE_CURRENT
-                            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0));
+                            | PendingIntent.FLAG_IMMUTABLE);
             builder.addAction(new Notification.Action.Builder(null, "Cancel", cancelPi).build());
         }
 
@@ -839,7 +858,7 @@ public class AdbPortService extends Service {
             btIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             PendingIntent btPi = PendingIntent.getActivity(
                     this, 103, btIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
             );
             builder.addAction(new Notification.Action.Builder(null, "Bluetooth", btPi).build());
         }
@@ -936,6 +955,10 @@ public class AdbPortService extends Service {
             handler.post(this::notifyShareManifest);
             return;
         }
+        if (opcode == INSTALL_OP_APK) {
+            installApkFromTransfer(payload);
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
@@ -950,7 +973,7 @@ public class AdbPortService extends Service {
         ioExecutor.execute(() -> {
             if (opcode == 0x02) {
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-                publishSnapshot(snap, false, true);
+                publishSnapshot(snap, true);
                 return;
             }
             if (opcode == 0x03) {
@@ -958,7 +981,7 @@ public class AdbPortService extends Service {
                 Log.i(TAG, "ADB off requested by Mac; disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
                 AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(false);
-                publishSnapshot(snap, false, false);
+                publishSnapshot(snap, false);
                 return;
             }
             if (opcode != 0x01) {
@@ -969,7 +992,7 @@ public class AdbPortService extends Service {
             Log.i(TAG, "ADB on-demand request: status=" + initial.status + " ip=" + initial.ip);
             if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
                 Log.w(TAG, "ADB on-demand unavailable (status=" + initial.status + ")");
-                publishSnapshot(initial, false, true);
+                publishSnapshot(initial, true);
                 return;
             }
 
@@ -980,15 +1003,90 @@ public class AdbPortService extends Service {
                 // adb_wifi was enabled above but Wi-Fi dropped; turn it back off so it never stays exposed.
                 Log.w(TAG, "ADB on-demand: no Wi-Fi address, disabling adb_wifi");
                 adbWifi.disableAdbWifiViaShizuku();
-                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), false, true);
+                publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), true);
                 return;
             }
             int port = adbWifi.awaitAdbPort(6, 350);
             byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
             Log.i(TAG, "ADB on-demand endpoint " + freshIp + ":" + port + " (status=" + status + ")");
             // The Mac sent this over GATT, so it is already connected. No burst needed.
-            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), false, true);
+            publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true);
         });
+    }
+
+    /**
+     * CB04 0x0B: install an APK the transfer layer just PUT under /Download,
+     * with Shizuku `pm install` — no adb transport involved, so this also
+     * works while the phone dozes (the FsServer wake already proved the
+     * radio path). Runs on ioExecutor, never the BLE thread; the temp copy
+     * is deleted either way and the Mac gets one reply frame.
+     */
+    private void installApkFromTransfer(byte[] payload) {
+        ioExecutor.execute(() -> {
+            boolean ok = false;
+            String error = null;
+            java.io.File apkFile = null;
+            try {
+                String rel = new String(payload, 1, payload.length - 1,
+                        java.nio.charset.StandardCharsets.UTF_8);
+                if (!rel.startsWith("Download/") || !rel.endsWith(".apk")
+                        || rel.contains("..") || !rel.matches("[A-Za-z0-9._/-]+")) {
+                    throw new IllegalArgumentException("bad install path");
+                }
+                apkFile = new java.io.File(Environment.getExternalStorageDirectory(), rel);
+                String root = Environment.getExternalStorageDirectory().getCanonicalPath();
+                if (!apkFile.getCanonicalPath().startsWith(root + java.io.File.separator)
+                        || !apkFile.isFile()) {
+                    throw new IllegalArgumentException("install file not found");
+                }
+                if (!Shizuku.pingBinder()) {
+                    error = "Shizuku not running";
+                } else {
+                    // system_server cannot read /sdcard (FUSE) files, so
+                    // stage the APK under /data/local/tmp where pm can.
+                    // Output goes to a file, not the process pipes:
+                    // Shizuku pipe reads proved lossy (SIGPIPE deaths).
+                    String tmp = "/data/local/tmp/adbble-install.apk";
+                    String outFile = "/data/local/tmp/adbble-pm.out";
+                    String cmd = "cp '" + apkFile.getAbsolutePath() + "' " + tmp
+                            + " && pm install -r -g " + tmp
+                            + " > " + outFile + " 2>&1"
+                            + "; ec=$?; rm -f " + tmp + "; exit $ec";
+                    Integer code = ShizukuShell.exec(cmd, 120);
+                    String combined = readProcessFile(outFile).trim();
+                    ok = combined.contains("Success");
+                    if (!ok) {
+                        String last = "";
+                        for (String line : combined.split("\n")) {
+                            String trimmed = line.trim();
+                            if (!trimmed.isEmpty()) last = trimmed;
+                        }
+                        error = last.isEmpty() ? "pm install failed (" + code + ")" : last;
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "transfer install failed", t);
+                error = t.getMessage() != null ? t.getMessage() : "install failed";
+            } finally {
+                if (apkFile != null) apkFile.delete();
+            }
+            Log.i(TAG, "transfer install · ok=" + ok + (error != null ? " · " + error : ""));
+            if (bleClipboardServer != null) bleClipboardServer.notifyInstallResult(ok, error);
+        });
+    }
+
+    private static String readProcessFile(String path) {
+        try {
+            byte[] bytes = java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path));
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            try {
+                java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(path));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /**
@@ -1079,7 +1177,7 @@ public class AdbPortService extends Service {
             }
             try {
                 if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                    refreshEndpointAsync(false, true);
+                    refreshEndpointAsync(true);
                     return;
                 }
                 if (adbPortNotifications != null) {
@@ -1092,21 +1190,15 @@ public class AdbPortService extends Service {
         });
     }
 
-    public void refreshEndpointAsync(boolean triggerBurst) {
-        refreshEndpointAsync(triggerBurst, false);
-    }
-
     /**
      * Single-flight refresh of ADB capability, Wi-Fi IP, and port without
      * blocking on multi-second polling loops. Skips background probing while
-     * the Mac is disconnected unless forced (e.g. burst or tile tap).
+     * the Mac is disconnected unless forced. Never bursts — beacon bursts are
+     * owned by explicit service triggers (fast_advertise, Bluetooth-on).
      */
-    public void refreshEndpointAsync(boolean triggerBurst, boolean force) {
-        if (!force && !triggerBurst && !isMacConnected) {
+    public void refreshEndpointAsync(boolean force) {
+        if (!force && !isMacConnected) {
             return;
-        }
-        if (triggerBurst) {
-            refreshQueuedBurst.set(true);
         }
         if (!refreshInFlight.compareAndSet(false, true)) {
             refreshQueued.set(true);
@@ -1116,14 +1208,13 @@ public class AdbPortService extends Service {
             try {
                 do {
                     refreshQueued.set(false);
-                    boolean burst = refreshQueuedBurst.getAndSet(false) || triggerBurst;
                     AdbWifi.Snapshot snap = adbWifi.resolveSnapshot(true);
-                    publishSnapshot(snap, burst);
+                    publishSnapshot(snap, false);
                 } while (refreshQueued.get());
             } finally {
                 refreshInFlight.set(false);
                 if (refreshQueued.getAndSet(false)) {
-                    refreshEndpointAsync(refreshQueuedBurst.getAndSet(false), true);
+                    refreshEndpointAsync(true);
                 }
             }
         });
@@ -1131,13 +1222,9 @@ public class AdbPortService extends Service {
 
     /**
      * Publishes ADB status + endpoint to CB04, BLE beacon, service state,
-     * tile and notifications only when state changed or burst was requested.
+     * tile and notifications only when state changed.
      */
-    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst) {
-        publishSnapshot(snap, triggerBurst, false);
-    }
-
-    private void publishSnapshot(AdbWifi.Snapshot snap, boolean triggerBurst, boolean showStatusPrompt) {
+    private void publishSnapshot(AdbWifi.Snapshot snap, boolean showStatusPrompt) {
 
         boolean endpointChanged = snap.status != lastPublishedStatus
                 || snap.port != lastPublishedPort
@@ -1161,9 +1248,6 @@ public class AdbPortService extends Service {
 
             if (bleServer != null) {
                 bleServer.setEndpoint(currentIp, currentPort);
-                if (triggerBurst) {
-                    bleServer.burstAdvertise(5000);
-                }
             }
             if (endpointChanged && stateListener != null) {
                 stateListener.onEndpointChanged(currentIp, currentPort);
@@ -1302,7 +1386,7 @@ public class AdbPortService extends Service {
                 .setClass(context, ClipboardSyncActivity.class)
                 .putExtra(ClipboardSyncActivity.EXTRA_RELAUNCHED, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.handler.postDelayed(() -> {
                 try {
@@ -1322,18 +1406,14 @@ public class AdbPortService extends Service {
     public static void queueOfflineClip(Context context, String text) {
         String clean = text != null ? text.trim() : "";
         if (clean.isEmpty()) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.queueOfflineClip(clean);
             return;
         }
         sPendingOfflineClip = clean;
-        Intent intent = new Intent(context, AdbPortService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
+        Intent intent = new Intent(context, AdbBleService.class);
+        context.startForegroundService(intent);
     }
 
     /** Records an offline manual clip as history top so the Mac receives it on reconnect. */
@@ -1372,7 +1452,7 @@ public class AdbPortService extends Service {
      */
     public static void pushManualShare(Context context, List<ShareStore.Input> inputs) {
         if (inputs == null || inputs.isEmpty()) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.stageShare(inputs);
             return;
@@ -1380,13 +1460,9 @@ public class AdbPortService extends Service {
         synchronized (sPendingShareLock) {
             sPendingShareInputs = inputs;
         }
-        Intent intent = new Intent(context, AdbPortService.class);
+        Intent intent = new Intent(context, AdbBleService.class);
         intent.setAction(ACTION_STAGE_SHARE);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
+        context.startForegroundService(intent);
     }
 
     /** Stages off the BLE thread: a large share copy must never block a callback. */
@@ -1435,7 +1511,7 @@ public class AdbPortService extends Service {
     public static void pushManualImage(Context context, InputStream openedStream, Uri uri,
                                        String mimeType, boolean isShare) {
         if (openedStream == null && uri == null) return;
-        AdbPortService service = sInstance;
+        AdbBleService service = sInstance;
         if (service != null) {
             service.processManualImage(openedStream, uri, mimeType, isShare);
             return;
@@ -1446,12 +1522,8 @@ public class AdbPortService extends Service {
             }
             sPendingImageRequest = new PendingRawImage(openedStream, uri, mimeType, isShare);
         }
-        Intent intent = new Intent(context, AdbPortService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
-        }
+        Intent intent = new Intent(context, AdbBleService.class);
+        context.startForegroundService(intent);
     }
 
     private void processManualImage(InputStream openedStream, Uri uri, String mimeType, boolean isShare) {
@@ -1521,7 +1593,7 @@ public class AdbPortService extends Service {
         int psm = l2capAssetServer != null
                 ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
                 : 0;
-        clipImageServer.setLatestImageFile(imageFile, mimeType, sha256);
+        clipImageServer.setLatestImageFile(imageFile, mimeType);
         byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
         bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
     }
@@ -1891,25 +1963,9 @@ public class AdbPortService extends Service {
         handoverExecutor.execute(() -> {
             boolean grantedViaShizuku = false;
             if (Shizuku.pingBinder()) {
-                try {
-                    IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
-                    if (service != null) {
-                        String pkg = getPackageName();
-                        String comp = pkg + "/" + NotificationForwarder.class.getName();
-                        String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
-                                + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
-                                + "cmd notification allow_listener " + comp + "; "
-                                + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
-                                + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
-                                + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
-                        IRemoteProcess p = service.newProcess(new String[]{"sh", "-c", cmd}, null, null);
-                        p.waitFor();
-                        grantedViaShizuku = true;
-                        Log.i(TAG, "Granted notification & usage permissions via Shizuku");
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "Shizuku permission grant failed", t);
-                }
+                String pkg = getPackageName();
+                String comp = pkg + "/" + NotificationForwarder.class.getName();
+                grantedViaShizuku = adbWifi.grantNotifAndUsagePermissions(pkg, comp);
             }
             if (!grantedViaShizuku && usageTracker != null) {
                 if (!usageTracker.isNotificationAccessEnabled()) {
@@ -1938,52 +1994,35 @@ public class AdbPortService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STREAM_OPEN.equals(intent.getAction())) {
-            sendStreamOpened();
-            String link = intent.getStringExtra(EXTRA_STREAM_URL);
-            if (link != null && !link.isEmpty()) {
-                String mime = intent.getStringExtra(EXTRA_STREAM_MIME);
-                String streamTitle = intent.getStringExtra(EXTRA_STREAM_TITLE);
-                long posSec = intent.getLongExtra(EXTRA_STREAM_POS, 0);
-                Intent open = new Intent(Intent.ACTION_VIEW);
-                if (mime == null || mime.isEmpty() || "text/html".equals(mime)) {
-                    open.setData(android.net.Uri.parse(link));
-                } else {
-                    // Standard external-player intent (MX Player API, adopted
-                    // verbatim by mpv-android): "position" Int ms + "title".
-                    // #t= media fragment additionally covers browser/HTML5
-                    // players. Non-conforming players may ignore all three.
-                    String data = posSec > 0 ? link + "#t=" + posSec : link;
-                    open.setDataAndType(android.net.Uri.parse(data), mime);
-                    if (posSec > 0) {
-                        open.putExtra("position", (int) (posSec * 1000L));
-                    }
-                    if (streamTitle != null && !streamTitle.isEmpty()) {
-                        open.putExtra("title", streamTitle);
-                    }
-                }
-                open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                try { startActivity(open); } catch (Throwable ignored) {}
-            }
+            openStreamFromNotification(intent);
             return START_STICKY;
         }
         if (intent != null && ACTION_COPY_LINK.equals(intent.getAction())) {
-            String link = intent.getStringExtra(EXTRA_COPY_LINK);
-            if (link != null && !link.isEmpty()) {
-                android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                        getSystemService(CLIPBOARD_SERVICE);
-                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("link", link));
-                sendStreamDismissed();
-                if (handoverNotifications != null) handoverNotifications.cancelStream();
-            }
+            copyStreamLink(intent);
             return START_STICKY;
         }
         if (intent != null && ACTION_MAC_MEDIA_CMD.equals(intent.getAction())) {
             sendMacMediaCommand(intent.getStringExtra(EXTRA_MAC_MEDIA_CMD));
             return START_STICKY;
         }
-        boolean handledSetupExtra = false;
-        if (intent != null && intent.hasExtra(EXTRA_PAIR_TOKEN)) {
-            handledSetupExtra = true;
+        boolean handledSetupExtra = intent != null && applySetupExtras(intent);
+        if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction())
+                || ACTION_RESTART.equals(intent.getAction()))) {
+            Log.i(TAG, "Restart action received, force stopping and restarting...");
+            forceStopAndRestart(this);
+            return START_NOT_STICKY;
+        }
+        boolean handledAction = intent != null && applyStateAction(intent);
+        if (!handledAction && !handledSetupExtra && isMacConnected) {
+            refreshEndpointAsync(false);
+        }
+        return START_STICKY;
+    }
+
+    /** Pair token and one-shot setup flags that ride on the start intent. */
+    private boolean applySetupExtras(Intent intent) {
+        boolean handled = intent.hasExtra(EXTRA_PAIR_TOKEN);
+        if (handled) {
             String token = intent.getStringExtra(EXTRA_PAIR_TOKEN);
             if (token != null && token.matches(PAIR_TOKEN_PATTERN)) {
                 byte[] tokenBytes = hexToBytes(token);
@@ -2004,46 +2043,49 @@ public class AdbPortService extends Service {
                 Log.w(TAG, "Ignoring malformed pair token from ADB");
             }
         }
-        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
-            handledSetupExtra = true;
+        if (intent.getBooleanExtra(EXTRA_REQUEST_SHIZUKU, false)) {
             requestShizukuPermissionFlow();
+            handled = true;
         }
-        if (intent != null && intent.getBooleanExtra(EXTRA_FAST_ADVERTISE, false)) {
-            handledSetupExtra = true;
+        if (intent.getBooleanExtra(EXTRA_FAST_ADVERTISE, false)) {
             if (!isMacConnected && bleServer != null) {
                 bleServer.burstAdvertise(5_000L);
             }
+            handled = true;
         }
-        if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction()) || ACTION_RESTART.equals(intent.getAction()))) {
-            Log.i(TAG, "Restart action received, force stopping and restarting...");
-            forceStopAndRestart(this);
-            return START_NOT_STICKY;
-        } else if (intent != null && ACTION_REQUEST_SHIZUKU_PERM.equals(intent.getAction())) {
+        return handled;
+    }
+
+    /** Action-only intents from tiles, share sheets and other apps. */
+    private boolean applyStateAction(Intent intent) {
+        String action = intent.getAction();
+        if (action == null) return false;
+        if (ACTION_REQUEST_SHIZUKU_PERM.equals(action)) {
             requestShizukuPermissionFlow();
-        } else if (intent != null && ACTION_STAGE_SHARE.equals(intent.getAction())) {
+        } else if (ACTION_STAGE_SHARE.equals(action)) {
             List<ShareStore.Input> queued;
             synchronized (sPendingShareLock) {
                 queued = sPendingShareInputs;
                 sPendingShareInputs = null;
             }
             if (queued != null) stageShare(queued);
-        } else if (intent != null && ACTION_CANCEL_SHARE.equals(intent.getAction())) {
+        } else if (ACTION_CANCEL_SHARE.equals(action)) {
             ioExecutor.execute(() -> {
                 if (shareStore != null) shareStore.cancel();
             });
-        } else if (intent != null && ACTION_CANCEL_INCOMING.equals(intent.getAction())) {
+        } else if (ACTION_CANCEL_INCOMING.equals(action)) {
             handler.removeCallbacks(postReceived);
             receivedBurstCount = 0;
             receivedBurstName = null;
             if (fsServer != null) fsServer.cancelIncoming();
             refreshSilentNotification();
-        } else if (intent != null && "SET_CLIP".equals(intent.getAction())) {
+        } else if ("SET_CLIP".equals(action)) {
             String text = intent.getStringExtra("text");
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null && text != null) {
                 cm.setPrimaryClip(ClipData.newPlainText("text", text));
             }
-        } else if (intent != null && intent.getAction() != null && intent.getAction().endsWith("SET_CLIP_IMAGE")) {
+        } else if (action.endsWith("SET_CLIP_IMAGE")) {
             Log.i(TAG, "SET_CLIP_IMAGE action received");
             String uriStr = intent.getStringExtra("uri");
             String pathStr = intent.getStringExtra("path");
@@ -2052,28 +2094,86 @@ public class AdbPortService extends Service {
             if (uriStr != null && clipboardMonitor != null) {
                 clipboardMonitor.setClipboardUri(Uri.parse(uriStr), mime);
             } else if (pathStr != null && clipboardMonitor != null) {
-                java.io.File f = new java.io.File(pathStr);
-                clipboardMonitor.setClipboardFileOrUri(f, mime);
+                clipboardMonitor.setClipboardFileOrUri(new java.io.File(pathStr), mime);
             }
-        } else if (intent != null && intent.getAction() != null && intent.getAction().endsWith("SET_AUTO_SYNC_SCREENSHOTS")) {
+        } else if (action.endsWith("SET_AUTO_SYNC_SCREENSHOTS")) {
             boolean enabled = intent.getBooleanExtra("enabled", false);
             if (clipboardMonitor != null) {
                 clipboardMonitor.setAutoSyncScreenshots(enabled);
                 syncImageServerState();
             }
-        } else if (!handledSetupExtra && isMacConnected) {
-            refreshEndpointAsync(false);
+        } else {
+            return false;
         }
-        return START_STICKY;
+        return true;
+    }
+
+    /** A Mac stream offer was tapped: the Mac learns first, then a player opens. */
+    private void openStreamFromNotification(Intent intent) {
+        sendStreamOpened();
+        String link = intent.getStringExtra(EXTRA_STREAM_URL);
+        if (link == null || link.isEmpty()) return;
+        String mime = intent.getStringExtra(EXTRA_STREAM_MIME);
+        String streamTitle = intent.getStringExtra(EXTRA_STREAM_TITLE);
+        long posSec = intent.getLongExtra(EXTRA_STREAM_POS, 0);
+        Intent open = new Intent(Intent.ACTION_VIEW);
+        if (mime == null || mime.isEmpty() || "text/html".equals(mime)) {
+            open.setData(android.net.Uri.parse(link));
+        } else {
+            // Standard external-player intent (MX Player API, adopted
+            // verbatim by mpv-android): "position" Int ms + "title".
+            // #t= media fragment additionally covers browser/HTML5
+            // players. Non-conforming players may ignore all three.
+            String data = posSec > 0 ? link + "#t=" + posSec : link;
+            open.setDataAndType(android.net.Uri.parse(data), mime);
+            if (posSec > 0) {
+                open.putExtra("position", (int) (posSec * 1000L));
+            }
+            if (streamTitle != null && !streamTitle.isEmpty()) {
+                open.putExtra("title", streamTitle);
+            }
+        }
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(open);
+        } catch (RuntimeException e) {
+            // No handler for this type: the Mac already got 0x0F, nothing to undo.
+            Log.w(TAG, "No activity for stream offer", e);
+        }
+    }
+
+    /** Copy action on a stream offer: stage the link, then close the offer. */
+    private void copyStreamLink(Intent intent) {
+        String link = intent.getStringExtra(EXTRA_COPY_LINK);
+        if (link == null || link.isEmpty()) return;
+        android.content.ClipboardManager cm =
+                (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("link", link));
+        sendStreamDismissed();
+        if (handoverNotifications != null) handoverNotifications.cancelStream();
     }
 
     private void sendImageServerReady(BluetoothDevice device) {
         if (bleClipboardServer == null || clipImageServer == null) return;
-        int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
-        int psm = l2capAssetServer != null
-                ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
-                : 0;
-        bleClipboardServer.notifyImageServerReady(device, port, psm);
+        bleClipboardServer.notifyImageServerReady(device, imagePortOrStart(), assetPsmOrStart());
+    }
+
+    /** Image HTTP port, starting the server when needed. 0 when it cannot run. */
+    private int imagePortOrStart() {
+        if (clipImageServer == null) return 0;
+        return clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
+    }
+
+    /** Current image HTTP port without starting anything. 0 when stopped. */
+    private int imagePortIfRunning() {
+        return clipImageServer != null && clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
+    }
+
+    /** L2CAP asset PSM, starting the server when needed. 0 when it cannot run. */
+    private int assetPsmOrStart() {
+        if (l2capAssetServer == null) return 0;
+        int psm = l2capAssetServer.getPsm();
+        return psm > 0 ? psm : l2capAssetServer.start();
     }
 
     /** Clipboard text/history paths, shared so HTTP and L2CAP answer identically. */
@@ -2101,17 +2201,15 @@ public class AdbPortService extends Service {
         if (clipImageServer == null || clipboardMonitor == null) return;
         // Both transports share one lifetime (the GATT link). Otherwise the Mac
         // sees a PSM but no HTTP port and stays on the slow BLE path with Wi-Fi up.
-        boolean needImageServer = isMacConnected;
-        int portBefore = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
-        if (needImageServer && !clipImageServer.isRunning()) {
-            clipImageServer.start();
-        } else if (!needImageServer && clipImageServer.isRunning()) {
+        int portBefore = imagePortIfRunning();
+        if (isMacConnected) {
+            imagePortOrStart();
+        } else if (clipImageServer.isRunning()) {
             clipImageServer.stop();
         }
-        int portAfter = clipImageServer.isRunning() ? clipImageServer.getPort() : 0;
         boolean l2capChanged = syncL2capServerState();
         // The listener binds an ephemeral port/PSM; tell the Mac when either changes.
-        if (portAfter != portBefore || l2capChanged) {
+        if (imagePortIfRunning() != portBefore || l2capChanged) {
             broadcastNotifConfigIfSubscribed();
         }
     }
@@ -2150,12 +2248,63 @@ public class AdbPortService extends Service {
         };
         IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction("in.sj010.adbble.PUSH_CLIP");
+        registerNotExported(bluetoothReceiver, filter);
+    }
+
+    /**
+     * Confirms an install the Mac just pushed: the on-demand ADB session is
+     * invisible on the phone, so PACKAGE_ADDED/REPLACED posts the banner.
+     * Only shell-installed (adb) packages notify — Play and manual
+     * installer-UI installs already confirm themselves. No polling: the
+     * system sends this broadcast exactly once per completed install.
+     */
+    private void registerPackageInstallReceiver() {
+        packageInstallReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getData() == null) return;
+                String pkg = intent.getData().getSchemeSpecificPart();
+                if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) return;
+                String installer = null;
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        installer = getPackageManager().getInstallSourceInfo(pkg)
+                                .getInstallingPackageName();
+                    } else {
+                        installer = getPackageManager().getInstallerPackageName(pkg);
+                    }
+                } catch (Throwable ignored) {
+                }
+                // Shizuku/adb pm installs record a null or shell installer;
+                // Play and installer-UI installs name their package.
+                if (installer != null && !"com.android.shell".equals(installer)) return;
+                boolean replacing = Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction())
+                        || intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                String label = pkg;
+                try {
+                    label = String.valueOf(getPackageManager().getApplicationLabel(
+                            getPackageManager().getApplicationInfo(pkg, 0)));
+                } catch (Throwable ignored) {
+                }
+                Log.i(TAG, "install completed · " + pkg);
+                if (handoverNotifications != null) {
+                    handoverNotifications.postInstalled(label, replacing, pkg, macDeviceName);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_PACKAGE_ADDED);
+        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addDataScheme("package");
+        registerNotExported(packageInstallReceiver, filter);
+    }
+
+    /** Android 13+ needs an export flag; in-app and system broadcasts stay private. */
+    private void registerNotExported(BroadcastReceiver receiver, IntentFilter filter) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Only the system Bluetooth broadcast and in-app PUSH_CLIP sends need
-            // this receiver; NOT_EXPORTED still delivers system broadcasts.
-            registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
-            registerReceiver(bluetoothReceiver, filter);
+            registerReceiver(receiver, filter);
         }
     }
 
@@ -2206,7 +2355,7 @@ public class AdbPortService extends Service {
     public static void forceStopAndRestart(Context context) {
         Log.i(TAG, "Executing force-stop and auto-restart...");
         final String pkg = context.getPackageName();
-        final String serviceClass = AdbPortService.class.getName();
+        final String serviceClass = AdbBleService.class.getName();
 
         try {
             if (Shizuku.pingBinder()) {
@@ -2228,12 +2377,9 @@ public class AdbPortService extends Service {
 
         // Fallback without Shizuku: AlarmManager + killProcess
         try {
-            Intent restartIntent = new Intent(context, AdbPortService.class);
-            int flags = PendingIntent.FLAG_CANCEL_CURRENT
-                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
-            PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? PendingIntent.getForegroundService(context, 999, restartIntent, flags)
-                    : PendingIntent.getService(context, 999, restartIntent, flags);
+            Intent restartIntent = new Intent(context, AdbBleService.class);
+            int flags = PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getForegroundService(context, 999, restartIntent, flags);
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (am != null) {
                 am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1000, pi);
@@ -2253,6 +2399,12 @@ public class AdbPortService extends Service {
                 unregisterReceiver(bluetoothReceiver);
             } catch (Exception ignored) {}
             bluetoothReceiver = null;
+        }
+        if (packageInstallReceiver != null) {
+            try {
+                unregisterReceiver(packageInstallReceiver);
+            } catch (Exception ignored) {}
+            packageInstallReceiver = null;
         }
         handler.removeCallbacks(reinitBleRunnable);
         try {

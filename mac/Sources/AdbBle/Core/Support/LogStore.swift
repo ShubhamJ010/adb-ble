@@ -8,11 +8,6 @@ struct LogEntry: Identifiable, Sendable {
     let time: Date
     let text: String
 
-    /// `12:03:44`, stable formatter shared by every entry.
-    var timeText: String {
-        Self.timeFormatter.string(from: time)
-    }
-
     static func parse(line: String) -> LogEntry? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -95,17 +90,6 @@ final class PersistentLogStore: @unchecked Sendable {
                 self.flushWorkItem = item
                 self.queue.asyncAfter(deadline: .now() + 2.0, execute: item)
             }
-        }
-    }
-
-    /// Clear file on disk.
-    func clear() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.flushWorkItem?.cancel()
-            self.flushWorkItem = nil
-            self.pendingLines.removeAll()
-            try? Data().write(to: self.fileURL)
         }
     }
 
