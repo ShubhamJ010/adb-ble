@@ -20,7 +20,7 @@ graph TD
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
         BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
         L2_Mac["L2capClient, HTTP over L2CAP"]
-        Notif_Mac["ClipboardNotifier, NotificationForwarder, NowPlaying"]
+        Notif_Mac["MacNotificationHub, NotificationForwarder, NowPlaying"]
         ADB_Run["AdbRunner, no shell strings"]
 
         UI --> Model
@@ -89,11 +89,12 @@ Costs are measured in [PERFORMANCE.md](PERFORMANCE.md).
 
 ```text
 android/src/main/java/in/sj010/adbble/
-├── adb/          AdbPortResolver, AdbWifi
+├── adb/          AdbPortResolver, AdbWifi, ShizukuShell
 ├── ble/          BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
 ├── clipboard/    ClipboardEchoGuard, ClipboardHistory, ClipboardMonitor, ClipboardSyncActivity
 ├── notify/       ActiveNotifRecord, AdbPortNotifications, HandoverNotifications,
-│                 LinkPreview, MacMediaNotifier, NotificationForwarder, NotificationMeta
+│                 LinkPreview, MacMediaNotifier, MediaSessionRelay,
+│                 NotificationForwarder, NotificationMeta
 ├── protocol/     CborCodec
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
@@ -124,7 +125,7 @@ mac/Sources/AdbBle/
     │                Notifications, OnDemand, SmartLink, Storage, Stream
     ├── Ble/         BleHandshake, BleProtocol, L2capClient
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
-    ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, MediaRemoteSource,
+    ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
     │                NotificationForwarder
     ├── Protocol/    CborCodec
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus

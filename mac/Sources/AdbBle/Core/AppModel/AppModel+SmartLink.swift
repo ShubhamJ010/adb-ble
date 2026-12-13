@@ -12,10 +12,6 @@ extension AppModel {
         appendLog("smart auto sync: \(enabled ? "ON" : "OFF")")
     }
 
-    func toggleSmartAutoSync() {
-        setSmartAutoSync(!isSmartAutoSync)
-    }
-
     // MARK: - Smart Link Management
 
     /// Two-way sync additionally starts the pasteboard bridge; clip notifications
@@ -247,7 +243,6 @@ extension AppModel {
             }
         } else {
             phoneHttpPort = 0
-            phoneL2capPsm = 0
             isPhoneScreenOn = false
             setMacSharePhoneScreen(false)
             activeCall = nil

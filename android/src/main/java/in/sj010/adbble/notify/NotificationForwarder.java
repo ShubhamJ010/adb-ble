@@ -9,7 +9,6 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.RemoteInput;
 import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -21,10 +20,6 @@ import android.graphics.Canvas;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
-import android.media.MediaMetadata;
-import android.media.session.MediaController;
-import android.media.session.MediaSessionManager;
-import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -81,10 +76,11 @@ public class NotificationForwarder extends NotificationListenerService {
 
     private static volatile NotificationForwarder sInstance;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = newIdleTimeoutExecutor();
-    private final NotifAssets assets = new NotifAssets(
-            this, this::getActiveNotifications, () -> this.activeMediaController);
+    final Handler handler = new Handler(Looper.getMainLooper());
+    final ExecutorService worker = newIdleTimeoutExecutor();
+    private final MediaSessionRelay media = new MediaSessionRelay(this);
+    final NotifAssets assets = new NotifAssets(
+            this, this::getActiveNotifications, media::controller);
 
     private static ExecutorService newIdleTimeoutExecutor() {
         ThreadPoolExecutor exec = new ThreadPoolExecutor(
@@ -111,48 +107,13 @@ public class NotificationForwarder extends NotificationListenerService {
     private final Runnable flushBatchRunnable = this::flushBatch;
 
     private BroadcastReceiver systemReceiver;
-    private MediaSessionManager mediaSessionManager;
-    private MediaController activeMediaController;
-    private final MediaController.Callback mediaCallback = new MediaController.Callback() {
-        @Override
-        public void onPlaybackStateChanged(PlaybackState state) {
-            emitCurrentMediaState();
-        }
-
-        @Override
-        public void onMetadataChanged(MediaMetadata metadata) {
-            emitCurrentMediaState();
-        }
-
-        @Override
-        public void onSessionDestroyed() {
-            if (mediaSessionManager != null) {
-                try {
-                    ComponentName cn = new ComponentName(NotificationForwarder.this, NotificationForwarder.class);
-                    bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
-                    return;
-                } catch (Throwable ignored) {}
-            }
-            activeMediaController = null;
-            emitClearedMediaState();
-        }
-    };
-    private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener = controllers -> {
-        bindPrimaryMediaController(controllers);
-    };
-
-    private static final String CLEARED_MEDIA_SIG = "__CLEARED__";
 
     private volatile boolean screenGateEnabled = true;
     private volatile boolean dndSyncEnabled = true;
-    private volatile boolean forwardingEnabled = false;
+    volatile boolean forwardingEnabled = false;
     private volatile int lastLowBatteryThreshold = 100;
     private volatile String lastCallState = TelephonyManager.EXTRA_STATE_IDLE;
     private volatile boolean listenerConnected = false;
-    private boolean mediaListenerRegistered = false;
-    private volatile String lastMediaArtKey = "";
-    private volatile String lastMediaArtHash = null;
-    private volatile String lastEmittedMediaSig = "";
 
     public static NotificationForwarder getInstance() {
         return sInstance;
@@ -185,24 +146,20 @@ public class NotificationForwarder extends NotificationListenerService {
         AdbPortService svc = AdbPortService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(true);
-            if (svc.isMacConnected()) {
-                svc.onDeviceNotificationsChanged();
-            }
+            notifyDeviceChange();
         }
     }
 
     @Override
     public void onListenerDisconnected() {
         listenerConnected = false;
-        teardownMediaSessionListener();
+        media.teardown();
         unregisterSystemReceivers();
         Log.i(TAG, "NotificationListenerService disconnected");
         AdbPortService svc = AdbPortService.getInstance();
         if (svc != null) {
             svc.onNotifListenerStateChanged(false);
-            if (svc.isMacConnected()) {
-                svc.onDeviceNotificationsChanged();
-            }
+            notifyDeviceChange();
         }
         super.onListenerDisconnected();
     }
@@ -212,7 +169,7 @@ public class NotificationForwarder extends NotificationListenerService {
         sInstance = null;
         listenerConnected = false;
         handler.removeCallbacksAndMessages(null);
-        teardownMediaSessionListener();
+        media.teardown();
         unregisterSystemReceivers();
         worker.shutdownNow();
         super.onDestroy();
@@ -230,10 +187,7 @@ public class NotificationForwarder extends NotificationListenerService {
         try {
             cancelAllNotifications();
             Log.i(TAG, "Cleared all active notifications on Mac request");
-            AdbPortService svc = AdbPortService.getInstance();
-            if (svc != null) {
-                svc.onDeviceNotificationsChanged();
-            }
+            notifyDeviceChange();
             return true;
         } catch (RuntimeException e) {
             Log.e(TAG, "Failed to clear active notifications", e);
@@ -257,7 +211,7 @@ public class NotificationForwarder extends NotificationListenerService {
                 Notification n = sbn.getNotification();
                 if (n == null) continue;
                 if (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && rm != null && rm.getRanking(sbn.getKey(), ranking)) {
+                if (rm != null && rm.getRanking(sbn.getKey(), ranking)) {
                     if (ranking.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) continue;
                 } else if (n.priority < Notification.PRIORITY_DEFAULT) {
                     continue;
@@ -266,6 +220,7 @@ public class NotificationForwarder extends NotificationListenerService {
             }
             return count;
         } catch (Throwable t) {
+            Log.w(TAG, "Could not count visible notifications", t);
             return 0;
         }
     }
@@ -275,11 +230,10 @@ public class NotificationForwarder extends NotificationListenerService {
         handler.post(() -> {
             if (forwardingEnabled && listenerConnected) {
                 registerSystemReceivers();
-                setupMediaSessionListener();
+                media.setEnabled(true);
                 emitScreenState();
-                emitCurrentMediaState();
             } else {
-                teardownMediaSessionListener();
+                media.setEnabled(false);
                 unregisterSystemReceivers();
                 if (!forwardingEnabled) {
                     batchQueue.clear();
@@ -308,7 +262,7 @@ public class NotificationForwarder extends NotificationListenerService {
                     if (sbn == null || sbn.getPackageName() == null || sbn.isOngoing()) continue;
                     Notification n = sbn.getNotification();
                     if (n == null || NotificationMeta.isNoisyCategory(n)) continue;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && rm != null && rm.getRanking(sbn.getKey(), ranking)) {
+                    if (rm != null && rm.getRanking(sbn.getKey(), ranking)) {
                         if (ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW) continue;
                     }
                     pkgs.add(sbn.getPackageName());
@@ -326,15 +280,7 @@ public class NotificationForwarder extends NotificationListenerService {
         Notification n = sbn.getNotification();
         if (n == null) return;
 
-        // Refresh media state from an ongoing/transport notification only if art isn't resolved yet
-        if (forwardingEnabled
-                && lastMediaArtHash == null
-                && activeMediaController != null
-                && (sbn.isOngoing() || Notification.CATEGORY_TRANSPORT.equals(n.category))
-                && sbn.getPackageName() != null
-                && sbn.getPackageName().equals(activeMediaController.getPackageName())) {
-            emitCurrentMediaState();
-        }
+        if (forwardingEnabled) media.refreshFromNotification(sbn);
 
         // Ignore ongoing silent/progress-only foreground service banners except calls
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
@@ -365,9 +311,7 @@ public class NotificationForwarder extends NotificationListenerService {
                     || NotificationMeta.findReplyAction(n) != null;
             tracker.recordNotifPosted(pkg, interactiveType, isNewPost);
         }
-        if (svc != null && svc.isMacConnected()) {
-            svc.onDeviceNotificationsChanged();
-        }
+        notifyDeviceChange();
 
         if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
 
@@ -522,24 +466,17 @@ public class NotificationForwarder extends NotificationListenerService {
         boolean had = activeNotifs.remove(key) != null;
         String cachedPkg = seenNotifPkgs.remove(key);
         String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : cachedPkg;
+        notifyDeviceChange();
 
-        if (pkg != null) {
-            AdbPortService svc = AdbPortService.getInstance();
-            if (svc != null && svc.isMacConnected()) {
-                svc.onDeviceNotificationsChanged();
-            }
+        AdbPortService svc = AdbPortService.getInstance();
+        if (pkg != null && svc != null) {
             if (reason == REASON_CLICK) {
                 recordInteractionAndMaybePush(svc, pkg, 5);
-            } else if ((reason == REASON_CANCEL || reason == REASON_CANCEL_ALL)
-                    && svc != null && svc.getUsageTracker() != null) {
-                if (svc.getUsageTracker().recordDismiss(pkg, 1)) {
+            } else if (reason == REASON_CANCEL || reason == REASON_CANCEL_ALL) {
+                UsageTracker tracker = svc.getUsageTracker();
+                if (tracker != null && tracker.recordDismiss(pkg, 1)) {
                     svc.broadcastNotifConfigIfSubscribed();
                 }
-            }
-        } else {
-            AdbPortService svc = AdbPortService.getInstance();
-            if (svc != null && svc.isMacConnected()) {
-                svc.onDeviceNotificationsChanged();
             }
         }
 
@@ -549,27 +486,7 @@ public class NotificationForwarder extends NotificationListenerService {
             emitFrame(MSG_REMOVED, m);
         }
 
-        // Some OEMs keep a paused/stopped MediaController briefly after the user
-        // swipes away the media notification; re-check active sessions so Mac hides it.
-        if (forwardingEnabled && activeMediaController != null
-                && pkg != null && pkg.equals(activeMediaController.getPackageName())) {
-            Notification n = sbn.getNotification();
-            boolean isTransport = n != null && (Notification.CATEGORY_TRANSPORT.equals(n.category)
-                    || (n.extras != null && n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)));
-            if (isTransport) {
-                PlaybackState ps = activeMediaController.getPlaybackState();
-                if (ps == null || ps.getState() != PlaybackState.STATE_PLAYING) {
-                    if (mediaSessionManager != null) {
-                        try {
-                            ComponentName cn = new ComponentName(this, NotificationForwarder.class);
-                            bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
-                            return;
-                        } catch (Throwable ignored) {}
-                    }
-                    emitClearedMediaState();
-                }
-            }
-        }
+        media.handleTransportRemoved(sbn);
     }
 
     // MARK: - Actions from Mac (Reply / Dismiss / Mark Read / Call / Media)
@@ -610,8 +527,7 @@ public class NotificationForwarder extends NotificationListenerService {
                 break;
             }
             case 0x13: { // Media transport control
-                String cmd = NotificationMeta.strVal(payload, "cmd");
-                executeMediaCommand(cmd);
+                media.execute(NotificationMeta.strVal(payload, "cmd"));
                 break;
             }
             default:
@@ -683,18 +599,6 @@ public class NotificationForwarder extends NotificationListenerService {
             }
         } catch (Throwable t) {
             Log.w(TAG, "Call action failed (" + action + ")", t);
-        }
-    }
-
-    private void executeMediaCommand(String cmd) {
-        if (activeMediaController == null || cmd == null) return;
-        MediaController.TransportControls tc = activeMediaController.getTransportControls();
-        switch (cmd) {
-            case "play": tc.play(); break;
-            case "pause": tc.pause(); break;
-            case "next": tc.skipToNext(); break;
-            case "prev": tc.skipToPrevious(); break;
-            default: break;
         }
     }
 
@@ -777,17 +681,17 @@ public class NotificationForwarder extends NotificationListenerService {
         if (!forwardingEnabled) return;
         if (pct <= 5 && lastLowBatteryThreshold > 5) {
             lastLowBatteryThreshold = 5;
-            emitBatteryAlert(pct, false);
+            emitBatteryAlert(pct);
         } else if (pct <= 15 && lastLowBatteryThreshold > 15) {
             lastLowBatteryThreshold = 15;
-            emitBatteryAlert(pct, false);
+            emitBatteryAlert(pct);
         }
     }
 
-    private void emitBatteryAlert(int pct, boolean charging) {
+    private void emitBatteryAlert(int pct) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("pct", pct);
-        m.put("charging", charging);
+        m.put("charging", false);
         emitFrame(MSG_BATTERY, m);
     }
 
@@ -821,7 +725,8 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     private void handleCallNotification(StatusBarNotification sbn) {
-        Bundle extras = sbn.getNotification().extras != null ? sbn.getNotification().extras : Bundle.EMPTY;
+        Notification notif = sbn.getNotification();
+        Bundle extras = notif != null && notif.extras != null ? notif.extras : Bundle.EMPTY;
         String caller = NotificationMeta.safeStr(extras.getCharSequence(Notification.EXTRA_TITLE));
         if (caller.isEmpty()) return;
         final StatusBarNotification ref = sbn;
@@ -836,153 +741,6 @@ public class NotificationForwarder extends NotificationListenerService {
                 m.put("ch", contactHash);
             }
             emitFrame(MSG_CALL, m);
-        });
-    }
-
-    // MARK: - Media Session Controls
-
-    private void setupMediaSessionListener() {
-        if (mediaListenerRegistered) return;
-        try {
-            mediaSessionManager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
-            if (mediaSessionManager == null) return;
-            ComponentName cn = new ComponentName(this, NotificationForwarder.class);
-            mediaSessionManager.addOnActiveSessionsChangedListener(sessionsListener, cn, handler);
-            mediaListenerRegistered = true;
-            bindPrimaryMediaController(mediaSessionManager.getActiveSessions(cn));
-        } catch (Throwable t) {
-            Log.w(TAG, "MediaSession setup skipped", t);
-        }
-    }
-
-    private void teardownMediaSessionListener() {
-        mediaListenerRegistered = false;
-        if (activeMediaController != null) {
-            try { activeMediaController.unregisterCallback(mediaCallback); } catch (Exception ignored) {}
-            activeMediaController = null;
-        }
-        if (mediaSessionManager != null) {
-            try { mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsListener); } catch (Exception ignored) {}
-        }
-        lastMediaArtKey = "";
-        lastMediaArtHash = null;
-        lastEmittedMediaSig = "";
-    }
-
-    private void bindPrimaryMediaController(List<MediaController> controllers) {
-        if (activeMediaController != null) {
-            try { activeMediaController.unregisterCallback(mediaCallback); } catch (Exception ignored) {}
-            activeMediaController = null;
-        }
-        // Drop our own sessions: MacMediaNotifier's fake session mirrors Mac
-        // playback — forwarding it would echo Mac media back to the Mac.
-        List<MediaController> external = new ArrayList<>();
-        if (controllers != null) {
-            for (MediaController mc : controllers) {
-                if (!getPackageName().equals(mc.getPackageName())) external.add(mc);
-            }
-        }
-        if (external.isEmpty()) {
-            emitClearedMediaState();
-            return;
-        }
-        controllers = external;
-        MediaController picked = controllers.get(0);
-        for (MediaController mc : controllers) {
-            PlaybackState ps = mc.getPlaybackState();
-            if (ps != null && ps.getState() == PlaybackState.STATE_PLAYING) {
-                picked = mc;
-                break;
-            }
-        }
-        activeMediaController = picked;
-        activeMediaController.registerCallback(mediaCallback, handler);
-        emitCurrentMediaState();
-    }
-
-    private void emitClearedMediaState() {
-        worker.execute(this::emitClearedMediaStateOnWorker);
-    }
-
-    private void emitClearedMediaStateOnWorker() {
-        lastMediaArtKey = "";
-        lastMediaArtHash = null;
-        if (!forwardingEnabled) {
-            lastEmittedMediaSig = "";
-            return;
-        }
-        if (lastEmittedMediaSig.isEmpty() || CLEARED_MEDIA_SIG.equals(lastEmittedMediaSig)) {
-            lastEmittedMediaSig = CLEARED_MEDIA_SIG;
-            return;
-        }
-        lastEmittedMediaSig = CLEARED_MEDIA_SIG;
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("track", "");
-        m.put("artist", "");
-        m.put("playing", false);
-        emitFrame(MSG_MEDIA, m);
-    }
-
-    public void emitCurrentMediaState() {
-        if (!forwardingEnabled) return;
-        final MediaController mc = activeMediaController;
-        if (mc == null) {
-            emitClearedMediaState();
-            return;
-        }
-        worker.execute(() -> {
-            try {
-                MediaMetadata meta = mc.getMetadata();
-                PlaybackState ps = mc.getPlaybackState();
-                int pbState = ps != null ? ps.getState() : PlaybackState.STATE_NONE;
-                if (meta == null || pbState == PlaybackState.STATE_NONE || pbState == PlaybackState.STATE_STOPPED) {
-                    emitClearedMediaStateOnWorker();
-                    return;
-                }
-                String track = NotificationMeta.safeStr(meta.getString(MediaMetadata.METADATA_KEY_TITLE));
-                String artist = NotificationMeta.safeStr(meta.getString(MediaMetadata.METADATA_KEY_ARTIST));
-                if (track.isEmpty() && artist.isEmpty()) {
-                    emitClearedMediaStateOnWorker();
-                    return;
-                }
-                long durMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION);
-                long posMs = ps != null ? ps.getPosition() : 0L;
-                boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
-
-                String pkg = mc.getPackageName();
-                String artKey = pkg + "|" + track + "|" + artist;
-                if (!artKey.equals(lastMediaArtKey)) {
-                    lastMediaArtKey = artKey;
-                    lastMediaArtHash = null;
-                }
-
-                String artHash = lastMediaArtHash;
-                if (artHash == null) {
-                    artHash = assets.prepareAlbumArtHash(meta, pkg, track, artist);
-                    lastMediaArtHash = artHash;
-                }
-
-                int posSec = Math.max(0, (int) (posMs / 1000L));
-                int durSec = Math.max(0, (int) (durMs / 1000L));
-                String sig = artKey + "|" + playing + "|" + posSec + "|" + durSec + "|" + (artHash != null ? artHash : "");
-                if (sig.equals(lastEmittedMediaSig)) return;
-                lastEmittedMediaSig = sig;
-
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("app", CborCodec.appHash16(pkg));
-                m.put("pkg", pkg);
-                m.put("track", NotificationMeta.clamp(track, 100));
-                m.put("artist", NotificationMeta.clamp(artist, 80));
-                m.put("playing", playing);
-                m.put("pos", posSec);
-                m.put("dur", durSec);
-                if (artHash != null) {
-                    m.put("ah", artHash);
-                }
-                emitFrame(MSG_MEDIA, m);
-            } catch (Throwable t) {
-                Log.w(TAG, "Error emitting media state", t);
-            }
         });
     }
 
@@ -1015,7 +773,7 @@ public class NotificationForwarder extends NotificationListenerService {
         }
     }
 
-    private void emitFrame(byte msgType, Object payload) {
+    void emitFrame(byte msgType, Object payload) {
         AdbPortService svc = AdbPortService.getInstance();
         if (svc == null) return;
         byte[] frame = CborCodec.encodeFrame(msgType, payload);
@@ -1023,18 +781,23 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     private boolean isLowImportance(StatusBarNotification sbn, Notification n) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                RankingMap rm = getCurrentRanking();
-                if (rm != null) {
-                    Ranking ranking = new Ranking();
-                    if (rm.getRanking(sbn.getKey(), ranking)) {
-                        return ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW;
-                    }
+        try {
+            RankingMap rm = getCurrentRanking();
+            if (rm != null) {
+                Ranking ranking = new Ranking();
+                if (rm.getRanking(sbn.getKey(), ranking)) {
+                    return ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW;
                 }
-            } catch (Throwable ignored) {}
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Ranking lookup failed, fell back to priority", e);
         }
         return n.priority <= Notification.PRIORITY_MIN;
+    }
+
+    private void notifyDeviceChange() {
+        AdbPortService svc = AdbPortService.getInstance();
+        if (svc != null && svc.isMacConnected()) svc.onDeviceNotificationsChanged();
     }
 
 }

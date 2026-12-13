@@ -708,55 +708,6 @@ final class AndroidManifest {
         }
         return value
     }
-
-    /// Adaptive icon layer references, split by the `<background>` and
-    /// `<foreground>` element that holds them.
-    static func iconLayers(in data: Data) -> (background: [UInt32], foreground: [UInt32]) {
-        let bytes = Bytes(data)
-        guard bytes.count >= 8, bytes.u16(0) == 0x0003 else { return ([], []) }
-        var pool: [String] = []
-        var resourceMap: [UInt32] = []
-        var background: [UInt32] = []
-        var foreground: [UInt32] = []
-        var offset = Int(bytes.u16(2))
-        let end = min(bytes.count, Int(bytes.u32(4)))
-        while offset + 8 <= end {
-            let type = bytes.u16(offset)
-            let headerSize = Int(bytes.u16(offset + 2))
-            let size = Int(bytes.u32(offset + 4))
-            guard size >= 8, offset + size <= end else { break }
-            if type == ChunkType.stringPool {
-                pool = parseStringPool(bytes, at: offset)
-            } else if type == ChunkType.resourceMap {
-                resourceMap = AndroidManifest.resourceIds(
-                    bytes, at: offset, headerSize: headerSize, size: size
-                )
-            } else if type == ChunkType.xmlStartElement {
-                let elementIndex = Int(bytes.u32(offset + 20))
-                let element = elementIndex < pool.count ? pool[elementIndex] : ""
-                let attributeStart = 16 + Int(bytes.u16(offset + 24))
-                let attributeSize = Int(bytes.u16(offset + 26))
-                let attributeCount = Int(bytes.u16(offset + 28))
-                for index in 0..<max(0, min(attributeCount, 256)) {
-                    let base = offset + attributeStart + index * attributeSize
-                    let nameIdx = Int(bytes.u32(base + 4))
-                    let name = nameIdx < pool.count ? pool[nameIdx] : ""
-                    let attributeId = nameIdx < resourceMap.count ? resourceMap[nameIdx] : 0
-                    let isDrawable = attributeId == Attr.drawable || name == "drawable"
-                    guard isDrawable else { continue }
-                    let dataType = bytes.u8(base + 15)
-                    guard dataType == ResType.reference.rawValue else { continue }
-                    switch element {
-                    case "background": background.append(bytes.u32(base + 16))
-                    case "foreground": foreground.append(bytes.u32(base + 16))
-                    default: break
-                    }
-                }
-            }
-            offset += size
-        }
-        return (background, foreground)
-    }
 }
 
 // MARK: - resources.arsc

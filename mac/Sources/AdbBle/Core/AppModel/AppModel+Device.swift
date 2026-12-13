@@ -229,10 +229,6 @@ extension AppModel {
         }
     }
 
-    func toggleProbe() {
-        isProbing ? cancelProbe() : startProbe()
-    }
-
     func startProbe() {
         guard !isProbing else { return }
         guard bluetoothOK else {
@@ -413,18 +409,6 @@ extension AppModel {
         }
     }
 
-    func copyAddress() {
-        copy(endpoint?.address, label: "address")
-    }
-
-    func copyIP() {
-        copy(endpoint?.ip, label: "IP")
-    }
-
-    func copyPort() {
-        copy(endpoint.map { String($0.port) }, label: "port")
-    }
-
     // MARK: - GATT Telemetry
 
     func applyTelemetry(_ telemetry: DeviceTelemetry) {
@@ -506,18 +490,18 @@ extension AppModel {
             let preview = isLinkPreviewsEnabled
                 ? LinkPreviewCache.shared.cachedPreview(for: url)
                 : nil
-            ClipboardNotifier.shared.notifyLink(url: url, preview: preview)
+            MacNotificationHub.shared.notifyLink(url: url, preview: preview)
             if isLinkPreviewsEnabled, case nil = preview {
                 ensureLinkPreview(for: url) { [weak self] in
                     guard let self,
                           self.isLinkNotifyEnabled,
                           self.isLinkPreviewsEnabled,
                           let preview = LinkPreviewCache.shared.cachedPreview(for: url) else { return }
-                    ClipboardNotifier.shared.notifyLink(url: url, preview: preview)
+                    MacNotificationHub.shared.notifyLink(url: url, preview: preview)
                 }
             }
         } else if isClipboardNotifyEnabled {
-            ClipboardNotifier.shared.notifyText(title: "From \(source)", body: text)
+            MacNotificationHub.shared.notifyText(title: "From \(source)", body: text)
         }
     }
 }

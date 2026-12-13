@@ -91,12 +91,7 @@ public final class MacMediaNotifier {
                 .setState(state, posMs, playing ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
                 .build());
 
-        Notification.Builder builder;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(context, channelId);
-        } else {
-            builder = new Notification.Builder(context);
-        }
+        Notification.Builder builder = new Notification.Builder(context, channelId);
         String sub = macName != null && !macName.isEmpty() ? macName + " · Mac" : "Mac";
         builder.setSmallIcon(R.drawable.ic_ble_only)
                 .setContentTitle(title)

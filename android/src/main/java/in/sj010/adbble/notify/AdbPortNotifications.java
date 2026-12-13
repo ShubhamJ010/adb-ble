@@ -34,7 +34,7 @@ public final class AdbPortNotifications {
     }
 
     private void createChannel() {
-        if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (manager == null) return;
 
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
@@ -97,15 +97,12 @@ public final class AdbPortNotifications {
     private PendingIntent permissionPendingIntent() {
         Intent intent = new Intent(context, AdbPortService.class);
         intent.setAction(AdbPortService.ACTION_REQUEST_SHIZUKU_PERM);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getService(context, PERM_REQUEST_CODE, intent, flags);
     }
 
     private Notification.Builder baseBuilder(String title, String text) {
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(context, CHANNEL_ID)
-                : new Notification.Builder(context);
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID);
         return builder.setSmallIcon(R.drawable.ic_adb)
                 .setContentTitle(title)
                 .setContentText(text)

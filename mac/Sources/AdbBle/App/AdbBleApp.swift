@@ -272,7 +272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupDistributedNotifications()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
-        _ = ClipboardNotifier.shared
+        _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
     }

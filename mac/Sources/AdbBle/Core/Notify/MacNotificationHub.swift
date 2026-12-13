@@ -3,11 +3,12 @@ import Foundation
 import UniformTypeIdentifiers
 import UserNotifications
 
-/// Delivers Mac-side clipboard and link notifications.
-/// Uses constant notification identifiers so new notifications replace
-/// previous ones instead of stacking.
-final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
-    static let shared = ClipboardNotifier()
+/// The Mac notification hub: the app's one `UNUserNotificationCenter` delegate,
+/// plus every Mac-side banner (clip text, links, images, storage/system text).
+/// Constant identifiers so a new banner replaces the previous one instead of
+/// stacking.
+final class MacNotificationHub: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = MacNotificationHub()
 
     private static let linkCategoryId = "ADBBLE_LINK_CATEGORY"
     private static let openLinkActionId = "ADBBLE_OPEN_LINK_ACTION"
@@ -115,22 +116,11 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.categoryIdentifier = Self.imageCategoryId
         content.userInfo = ["imagePath": tempFileURL.path]
 
-        if let ext = tempFileURL.pathExtension.isEmpty ? "png" : tempFileURL.pathExtension as String? {
-            let scratchURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("adbble_notif_\(UUID().uuidString).\(ext)")
-            // Copy because UNNotificationAttachment moves the provided URL out of place.
-            if (try? FileManager.default.copyItem(at: tempFileURL, to: scratchURL)) != nil,
-               let attachment = try? UNNotificationAttachment(identifier: "preview", url: scratchURL, options: nil) {
-                content.attachments = [attachment]
-            }
+        if let attachment = Self.tempAttachment(from: tempFileURL, id: "preview") {
+            content.attachments = [attachment]
         }
 
-        let request = UNNotificationRequest(
-            identifier: "\(Self.imageNotificationId)-\(UUID().uuidString)",
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+        post(content, id: "\(Self.imageNotificationId)-\(UUID().uuidString)")
     }
 
     /// Displays a rich link notification using the shared clipboard link preview cache.
@@ -167,12 +157,7 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
         }
 
-        let request = UNNotificationRequest(
-            identifier: Self.linkNotificationId,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+        post(content, id: Self.linkNotificationId)
     }
 
     private static func notificationText(_ value: String?, limit: Int) -> String? {
@@ -183,20 +168,32 @@ final class ClipboardNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Displays a plain text clipboard notification. Replaces any previous text notification.
     func notifyText(title: String, body: String) {
-        guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body.count > 240 ? String(body.prefix(240)) + "…" : body
-
-        let request = UNNotificationRequest(
-            identifier: Self.textNotificationId,
-            content: content,
-            trigger: nil
-        )
-        center.add(request, withCompletionHandler: nil)
+        post(content, id: Self.textNotificationId)
     }
 
-    func notify(title: String, body: String) {
-        notifyText(title: title, body: body)
+    func add(_ request: UNNotificationRequest) {
+        center?.add(request, withCompletionHandler: nil)
+    }
+
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        center?.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
+    /// Copy because `UNNotificationAttachment` moves the provided URL out of place.
+    static func tempAttachment(
+        from sourceURL: URL, id: String, options: [AnyHashable: Any]? = nil
+    ) -> UNNotificationAttachment? {
+        let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbble_att_\(id)_\(UUID().uuidString).\(ext)")
+        guard (try? FileManager.default.copyItem(at: sourceURL, to: tmp)) != nil else { return nil }
+        return try? UNNotificationAttachment(identifier: id, url: tmp, options: options)
+    }
+
+    private func post(_ content: UNMutableNotificationContent, id: String) {
+        add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 }

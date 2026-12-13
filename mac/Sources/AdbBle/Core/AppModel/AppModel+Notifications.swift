@@ -30,7 +30,7 @@ extension AppModel {
         isNotifForwardEnabled = enabled
         if enabled {
             ble.setNotifForwarding(true)
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
             syncPhoneNotifSettings()
         } else {
             // Config write first, unsubscribe second, so the phone stops
@@ -130,14 +130,6 @@ extension AppModel {
         if let data = try? JSONEncoder().encode(hiddenTopApps) {
             defaults.set(data, forKey: Keys.hiddenTopApps)
         }
-    }
-
-    func togglePinApp(_ app: TopAppInfo) {
-        let next = !app.pinned
-        if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
-            topApps[idx].pinned = next
-        }
-        ble.writeNotifCommand(opcode: 0x05, body: ["h": Int(app.hash), "pin": next])
     }
 
     func requestPhonePermissions() {
@@ -272,7 +264,6 @@ extension AppModel {
         if let token = dict["httpToken"] as? String, token.count == PhoneHttp.tokenLength {
             PhoneHttp.setToken(token)
         }
-        if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
         if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
         if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
         if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
@@ -490,7 +481,7 @@ extension AppModel {
         guard enabled != isLinkNotifyEnabled else { return }
         isLinkNotifyEnabled = enabled
         if enabled {
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
         }
         applySmartSyncState()
         appendLog("link notifications: \(enabled ? "on" : "off")")
@@ -500,8 +491,8 @@ extension AppModel {
         guard enabled != isLinkPreviewsEnabled else { return }
         isLinkPreviewsEnabled = enabled
         if enabled {
-            for item in clipFeed where item.kind == .link {
-                prefetchLinkPreviewIfNeeded(for: item.text)
+            for case .link(let text, _) in clipFeed {
+                prefetchLinkPreviewIfNeeded(for: text)
             }
         }
         appendLog("link previews: \(enabled ? "on" : "off")")

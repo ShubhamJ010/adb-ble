@@ -344,14 +344,11 @@ final class AppModel {
     // MARK: - Published state: Image Clipboard
 
     var phoneClipboardImageURL: URL?
-    var phoneClipboardImageThumbnail: NSImage?
-    var phoneClipboardImageDimensions: CGSize?
-    var phoneClipboardImageSize: Int?
-    var phoneClipboardImageDate: Date?
     var lastSyncedImageSha256: String?
-    /// Latest phone-image download in flight; a newer sha cancels + supersedes it
-    /// so an out-of-order finish can't overwrite the clipboard with a stale image.
-    var inFlightImageDownload: (sha256: String, httpTask: URLSessionDownloadTask?, l2capTask: Task<Void, Never>?)?
+    /// SHA of the image being downloaded. A newer one cancels the task, so an
+    /// out-of-order finish can't overwrite the clipboard with a stale image.
+    var inFlightImageSha256: String?
+    @ObservationIgnored var inFlightImageTask: Task<Void, Never>?
     static let maxImageBytes = 12 * 1024 * 1024
 
     /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and Android
@@ -533,7 +530,6 @@ final class AppModel {
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
-    var phoneL2capPsm = 0
     var phoneDndFilter = 1
     var activeCall: PhoneCallState?
     var mediaState: PhoneMediaState?
@@ -875,10 +871,9 @@ final class AppModel {
         ble.onShareManifest = { [weak self] count in
             self?.handleShareManifest(count)
         }
-        ble.onImagePushPortReady = { [weak self] port, psm in
+        ble.onImagePushPortReady = { [weak self] port, _ in
             guard let self else { return }
             if port > 0 { self.phoneHttpPort = port }
-            self.phoneL2capPsm = psm
         }
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
@@ -1110,7 +1105,7 @@ final class AppModel {
         for (index, entry) in clipboardEntries.enumerated() {
             let date = clipTextDates[entry.text]
                 ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
-            items.append(.text(entry.text, date: date))
+            items.append(.clip(entry.text, date: date))
         }
         items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
 
@@ -1133,11 +1128,6 @@ final class AppModel {
             errorText = "Login item: \(error.localizedDescription)"
             appendLog("login item error · \(error.localizedDescription)")
         }
-    }
-
-    func clearLog() {
-        logs.removeAll()
-        PersistentLogStore.shared.clear()
     }
 
     // MARK: - Handshake Results
@@ -1182,110 +1172,6 @@ final class AppModel {
         }
         // The discovery callback owns GATT connect for every probe, so no
         // second connect is started here (it queued duplicate completions).
-    }
-
-    func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
-        self.bluetoothState = .poweredOn
-        self.deviceName = name
-        let ep = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
-        self.endpoint = ep
-        self.isGattConnected = true
-        self.isAdbConnected = hasAdb
-        self.adbState = hasAdb ? .active(ep) : .ready(ip: ip)
-        self.batteryPct = 85
-        self.isCharging = true
-        self.ringerMode = .normal
-        self.notificationCount = 3
-        self.topApps = [
-            TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
-            TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
-            TopAppInfo(hash: CborCodec.appHash16("com.instagram.android"), pkg: "com.instagram.android", label: "Instagram", versionCode: 1, foregroundMinutes: 64, interactions: 8, score: 40, enabled: true, pinned: false),
-        ]
-        self.notifHistory = [
-            NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
-            NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
-        ]
-    }
-
-    /// Snapshot-only feed data so the Clip tab can be rendered without a Android.
-    func seedMockClipboardFeed() {
-        let now = Date()
-        let texts = [
-            "https://developer.apple.com/design/human-interface-guidelines/",
-            "Meeting moved to 4:30 — see you in the studio",
-            "adb connect 192.168.1.80:41929",
-            "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.",
-        ]
-        clipboardHistory = texts
-        phoneClipboard = texts[0]
-        clipHistoryStamp = now
-        clipTextDates = [:]
-        for (index, text) in texts.enumerated() {
-            clipTextDates[text] = now.addingTimeInterval(-Double(index) * 90 - 30)
-        }
-        clipFeedImages = [
-            mockFeedImage(
-                sha: "mock-image-1",
-                date: now.addingTimeInterval(-45),
-                dimensions: CGSize(width: 1440, height: 3120),
-                byteCount: 1_820_000,
-                tint: .systemTeal
-            ),
-            mockFeedImage(
-                sha: "mock-image-2",
-                date: now.addingTimeInterval(-240),
-                dimensions: CGSize(width: 3024, height: 4032),
-                byteCount: 3_400_000,
-                tint: .systemIndigo
-            ),
-        ]
-        clipHistoryLimit = 10
-    }
-
-    private func mockFeedImage(
-        sha: String,
-        date: Date,
-        dimensions: CGSize,
-        byteCount: Int,
-        tint: NSColor
-    ) -> ClipFeedImage {
-        let side: CGFloat = 120
-        let image = NSImage(size: NSSize(width: side, height: side))
-        image.lockFocus()
-        let rect = NSRect(x: 0, y: 0, width: side, height: side)
-        let gradient = NSGradient(
-            colors: [tint, tint.blended(withFraction: 0.55, of: .black) ?? tint]
-        )
-        gradient?.draw(in: rect, angle: -45)
-        if let symbol = NSImage(
-            systemSymbolName: "photo.on.rectangle.angled",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 42, weight: .regular)
-        ) {
-            let symbolRect = NSRect(
-                x: (side - symbol.size.width) / 2,
-                y: (side - symbol.size.height) / 2,
-                width: symbol.size.width,
-                height: symbol.size.height
-            )
-            symbol.draw(
-                in: symbolRect,
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 0.85
-            )
-        }
-        image.unlockFocus()
-
-        return ClipFeedImage(
-            id: sha,
-            fileURL: URL(fileURLWithPath: "/tmp/\(sha).png"),
-            thumbnail: image,
-            dimensions: dimensions,
-            byteCount: byteCount,
-            date: date
-        )
     }
 
     /// Manual ADB step one: ask the Android for its wireless ADB IP and port.
@@ -1456,12 +1342,6 @@ final class AppModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         ble.markLocalPasteboardChange()
-    }
-
-    func copy(_ text: String?, label: String) {
-        guard let text, !text.isEmpty else { return }
-        copyToMacPasteboard(text)
-        appendLog("copied \(label)")
     }
 
     func appendLog(_ text: String) {

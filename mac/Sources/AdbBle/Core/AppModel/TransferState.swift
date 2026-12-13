@@ -34,6 +34,28 @@ struct TransferState: Equatable, Identifiable {
     /// A sent `.apk` waiting for the pill's one-tap Install action.
     var installURL: URL?
 
+    init(
+        direction: Direction,
+        displayName: String,
+        isFolder: Bool,
+        itemCount: Int,
+        totalBytes: Int64 = 0,
+        completedBytes: Int64 = 0,
+        phase: Phase,
+        savedURL: URL? = nil,
+        installURL: URL? = nil
+    ) {
+        self.direction = direction
+        self.displayName = displayName
+        self.isFolder = isFolder
+        self.itemCount = itemCount
+        self.totalBytes = totalBytes
+        self.completedBytes = completedBytes
+        self.phase = phase
+        self.savedURL = savedURL
+        self.installURL = installURL
+    }
+
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
         return min(1, max(0, Double(completedBytes) / Double(totalBytes)))

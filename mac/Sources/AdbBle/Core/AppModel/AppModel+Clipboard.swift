@@ -206,7 +206,7 @@ extension AppModel {
         guard enabled != isClipboardNotifyEnabled else { return }
         isClipboardNotifyEnabled = enabled
         if enabled {
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
         }
         applySmartSyncState()
         appendLog("clipboard notifications: \(enabled ? "on" : "off")")
@@ -236,5 +236,63 @@ extension AppModel {
         guard effectiveValue != isAutoSyncScreenshotsEnabled else { return }
         isAutoSyncScreenshotsEnabled = effectiveValue
         appendLog("auto-sync phone screenshots: \(effectiveValue ? "on" : "off")")
+    }
+
+    /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
+    func refreshClipboard(isRetry: Bool = false) {
+        guard bluetoothOK else {
+            errorText = "Bluetooth is \(bluetoothText)"
+            return
+        }
+        guard !isClipOperating else { return }
+
+        isRefreshing = true
+        if !isRetry {
+            appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+        }
+        withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
+            guard let self else { finish(); return }
+            self.ble.readHistory { [weak self] result in
+                guard let self else { finish(); return }
+                switch result {
+                case .success(let items):
+                    finish()
+                    self.isRefreshing = false
+                    let limit = self.clipHistoryLimit
+                    self.clipboardHistory = Array(items.prefix(limit))
+                    self.clipHistoryStamp = Date()
+                    // The phone's newest entry is authoritative: keep the top card
+                    // in step with the refreshed list instead of leaving it stale.
+                    let visible = self.filterMacPushes ? items.filter { !self.isMacPushed($0) } : items
+                    self.phoneClipboard = visible.first ?? ""
+                    // History arrives newest-first without timestamps. Anchor the
+                    // entries we have not seen live so text and images stay merged.
+                    for (index, text) in self.clipboardHistory.enumerated()
+                    where self.clipTextDates[text] == nil {
+                        self.clipTextDates[text] = self.clipHistoryStamp
+                            .addingTimeInterval(-Double(index + 1) * 0.05)
+                    }
+                    self.trimFeedCaches()
+                    let visibleCount = visible.count
+                    self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
+                case .failure(let err):
+                    if !isRetry {
+                        self.appendLog("re-connecting to phone…")
+                        finish()
+                        self.refreshClipboard(isRetry: true)
+                    } else {
+                        finish()
+                        self.isRefreshing = false
+                        self.errorText = err.localizedDescription
+                        self.appendLog("refresh error: \(err.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    func copyHistoryItem(_ item: String) {
+        copyToMacPasteboard(item)
+        appendLog("copied item to clipboard")
     }
 }

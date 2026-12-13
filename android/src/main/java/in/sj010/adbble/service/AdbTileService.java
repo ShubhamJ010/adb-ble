@@ -35,12 +35,10 @@ public class AdbTileService extends TileService {
     private final Runnable startTimeout = this::updateTileState;
 
     public static void requestListeningState(Context context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                TileService.requestListeningState(context, new ComponentName(context, AdbTileService.class));
-            } catch (Throwable t) {
-                Log.w(TAG, "requestListeningState failed", t);
-            }
+        try {
+            TileService.requestListeningState(context, new ComponentName(context, AdbTileService.class));
+        } catch (Throwable t) {
+            Log.w(TAG, "requestListeningState failed", t);
         }
     }
 
@@ -71,11 +69,7 @@ public class AdbTileService extends TileService {
         AdbPortService service = AdbPortService.getInstance();
         if (service == null) {
             Intent intent = new Intent(this, AdbPortService.class);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent);
-            } else {
-                startService(intent);
-            }
+            startForegroundService(intent);
             updateTile(Tile.STATE_INACTIVE, linkLabel(), "Starting…", false);
             handler.removeCallbacks(startTimeout);
             handler.postDelayed(startTimeout, START_TIMEOUT_MS);

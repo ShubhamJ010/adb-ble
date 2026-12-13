@@ -29,11 +29,7 @@ public class BootReceiver extends BroadcastReceiver {
                 serviceIntent.putExtra(AdbPortService.EXTRA_FAST_ADVERTISE, true);
             }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(serviceIntent);
-                } else {
-                    context.startService(serviceIntent);
-                }
+                context.startForegroundService(serviceIntent);
                 Log.i(TAG, "Started AdbPortService on boot/package replace");
             } catch (Throwable t) {
                 Log.e(TAG, "Failed to start AdbPortService from BootReceiver", t);

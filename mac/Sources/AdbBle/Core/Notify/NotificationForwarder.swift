@@ -96,27 +96,7 @@ struct PhoneMediaState: Equatable {
     let playing: Bool
     let posSec: Int
     let durSec: Int
-    let artHash: String?
-
-    init(
-        appHash: UInt16,
-        pkg: String,
-        track: String,
-        artist: String,
-        playing: Bool,
-        posSec: Int,
-        durSec: Int,
-        artHash: String? = nil
-    ) {
-        self.appHash = appHash
-        self.pkg = pkg
-        self.track = track
-        self.artist = artist
-        self.playing = playing
-        self.posSec = posSec
-        self.durSec = durSec
-        self.artHash = artHash
-    }
+    var artHash: String? = nil
 }
 
 /// Delivers rich macOS banners for forwarded Android notifications with
@@ -139,14 +119,9 @@ final class NotificationForwarder {
 
     private var quietQueue: [(entry: NotifEntry, sound: NotifSound)] = []
 
-    private var center: UNUserNotificationCenter? {
-        guard Bundle.main.bundleIdentifier != nil else { return nil }
-        return UNUserNotificationCenter.current()
-    }
-
     private init() {}
 
-    /// Categories registered into the shared `UNUserNotificationCenter` by `ClipboardNotifier`.
+    /// Categories registered into the shared `UNUserNotificationCenter` by `MacNotificationHub`.
     static func notificationCategories() -> Set<UNNotificationCategory> {
         let replyAction = UNTextInputNotificationAction(
             identifier: replyActionId,
@@ -305,7 +280,7 @@ final class NotificationForwarder {
     }
 
     func flushQuietQueueIfNeeded(inQuietHours: Bool) {
-        guard !inQuietHours, !quietQueue.isEmpty, let center else { return }
+        guard !inQuietHours, !quietQueue.isEmpty else { return }
         let items = quietQueue
         quietQueue.removeAll()
         if items.count == 1 {
@@ -320,22 +295,21 @@ final class NotificationForwarder {
         content.body = "From \(apps)"
         content.sound = .default
         let req = UNNotificationRequest(identifier: "adbble-quiet-batch-\(UUID().uuidString)", content: content, trigger: nil)
-        center.add(req, withCompletionHandler: nil)
+        MacNotificationHub.shared.add(req)
     }
 
     func removeDelivered(notifKey: String) {
-        center?.removeDeliveredNotifications(withIdentifiers: [Self.identifier(for: notifKey)])
+        MacNotificationHub.shared.removeDeliveredNotifications(withIdentifiers: [Self.identifier(for: notifKey)])
     }
 
     func showLowBatteryAlert(pct: Int) {
-        guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = "Phone Battery Low (\(pct)%)"
         content.body = "Plug in your phone soon to keep BLE & ADB sync active."
         content.sound = .default
         content.interruptionLevel = .timeSensitive
         let req = UNNotificationRequest(identifier: "adbble-phone-battery", content: content, trigger: nil)
-        center.add(req, withCompletionHandler: nil)
+        MacNotificationHub.shared.add(req)
     }
 
     /// Races `task` against a deadline. A task group can't do this — leaving
@@ -365,7 +339,6 @@ final class NotificationForwarder {
     }
 
     private func postBanner(entry: NotifEntry, sound: NotifSound, attachments: [UNNotificationAttachment]) {
-        guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = entry.appLabel
         content.subtitle = entry.title
@@ -388,17 +361,12 @@ final class NotificationForwarder {
             content: content,
             trigger: nil
         )
-        center.add(req, withCompletionHandler: nil)
+        MacNotificationHub.shared.add(req)
     }
 
     private func makeTempAttachment(from sourceURL: URL, id: String) -> UNNotificationAttachment? {
-        let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("adbble_att_\(id)_\(UUID().uuidString).\(ext)")
-        guard (try? FileManager.default.copyItem(at: sourceURL, to: tmp)) != nil else { return nil }
-        return try? UNNotificationAttachment(
-            identifier: id,
-            url: tmp,
+        MacNotificationHub.tempAttachment(
+            from: sourceURL, id: id,
             options: [UNNotificationAttachmentOptionsTypeHintKey: "public.png"]
         )
     }

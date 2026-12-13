@@ -234,9 +234,9 @@ struct ClipFeedCard: View {
     }
 
     private var sourceLabel: String {
-        switch item.kind {
-        case .text:  return "TEXT"
-        case .link:  return "LINK"
+        switch item {
+        case .text: return "TEXT"
+        case .link: return "LINK"
         case .image: return "IMAGE"
         }
     }
@@ -246,7 +246,7 @@ struct ClipFeedCard: View {
         let heroBanner = heroImage(from: preview)
 
         Group {
-            if let url = item.text.singleLinkURL, let heroBanner {
+            if case .link(let text, _) = item, let url = text.singleLinkURL, let heroBanner {
                 heroLinkBody(url: url, preview: preview, banner: heroBanner)
             } else {
                 standardBody(preview: preview)
@@ -264,9 +264,9 @@ struct ClipFeedCard: View {
             hoverWork = nil
         }
         .task(id: linkPreviewTaskID) {
-            guard item.kind == .link,
+            guard case .link(let text, _) = item,
                   model.isLinkPreviewsEnabled,
-                  let url = item.text.singleLinkURL
+                  let url = text.singleLinkURL
             else { return }
             model.ensureLinkPreview(for: url)
         }
@@ -341,7 +341,7 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private func leading(preview: LinkPreview?) -> some View {
-        switch item.kind {
+        switch item {
         case .image:
             imageThumbnail
         case .link:
@@ -452,7 +452,7 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private var imageThumbnail: some View {
-        if let image = item.image {
+        if let image = item.imageCard {
             if let thumb = image.thumbnail {
                 Button {
                     model.openImageInPreview(image)
@@ -517,8 +517,8 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private func content(preview: LinkPreview?) -> some View {
-        switch item.kind {
-        case .link:
+        switch item {
+        case .link(let text, _):
             VStack(alignment: .leading, spacing: 1) {
                 ExpandableClipText(
                     text: resolvedLinkTitle(preview: preview),
@@ -528,16 +528,16 @@ struct ClipFeedCard: View {
                     isExpanded: isExpanded
                 )
 
-                Text(item.text.singleLinkURL.map { linkSubtitle(url: $0, preview: preview) } ?? item.text)
+                Text(text.singleLinkURL.map { linkSubtitle(url: $0, preview: preview) } ?? text)
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .text:
+        case .text(let text, _):
             ExpandableClipText(
-                text: item.text,
+                text: text,
                 font: .system(size: 11, design: .monospaced),
                 collapsedLines: 2,
                 expandedLines: 8,
@@ -558,7 +558,7 @@ struct ClipFeedCard: View {
     }
 
     private var imageMeta: String {
-        guard let image = item.image else { return "" }
+        guard let image = item.imageCard else { return "" }
         var parts: [String] = []
         if let dim = image.dimensions {
             parts.append("\(Int(dim.width)) × \(Int(dim.height))")
@@ -573,13 +573,13 @@ struct ClipFeedCard: View {
 
     @ViewBuilder
     private var actions: some View {
-        let hasButtons = !isNewest || item.kind != .text
+        let hasButtons = !isNewest || !isPlainText
         if hasButtons {
             GlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    switch item.kind {
-                    case .link:
-                        if let url = item.text.singleLinkURL {
+                    switch item {
+                    case .link(let text, _):
+                        if let url = text.singleLinkURL {
                             ClipCardIconButton(
                                 systemImage: "globe",
                                 tint: .blue,
@@ -595,18 +595,16 @@ struct ClipFeedCard: View {
                         if !isNewest {
                             copyButton
                         }
-                    case .image:
-                        if let image = item.image {
-                            ClipCardIconButton(
-                                systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                                tint: saved ? .green : .blue,
-                                help: "Save image to Downloads"
-                            ) {
-                                model.saveImageToDownloads(image)
-                                flashSaved()
-                            }
+                    case .image(let image):
+                        ClipCardIconButton(
+                            systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
+                            tint: saved ? .green : .blue,
+                            help: "Save image to Downloads"
+                        ) {
+                            model.saveImageToDownloads(image)
+                            flashSaved()
                         }
-                        if !isNewest, let image = item.image {
+                        if !isNewest {
                             ClipCardIconButton(
                                 systemImage: copied ? "checkmark.seal.fill" : "doc.on.doc",
                                 tint: copied ? .green : Color.primary.opacity(0.8),
@@ -662,20 +660,25 @@ struct ClipFeedCard: View {
         )
     }
 
+    /// Text cards only copy; the newest one already is the clipboard.
+    private var isPlainText: Bool {
+        if case .text = item { return true }
+        return false
+    }
+
     private func primaryAction() {
-        switch item.kind {
+        switch item {
         case .text, .link:
             copyTapped()
-        case .image:
-            if let image = item.image {
-                model.copyImageToPasteboard(image)
-                flashCopied()
-            }
+        case .image(let image):
+            model.copyImageToPasteboard(image)
+            flashCopied()
         }
     }
 
     private func copyTapped() {
-        model.copyHistoryItem(item.text)
+        guard let text = item.text else { return }
+        model.copyHistoryItem(text)
         flashCopied()
     }
 
@@ -720,7 +723,7 @@ struct ClipFeedCard: View {
     // MARK: Link helpers
 
     private var linkPreview: LinkPreview? {
-        guard item.kind == .link, let url = item.text.singleLinkURL else { return nil }
+        guard case .link(let text, _) = item, let url = text.singleLinkURL else { return nil }
         return model.linkPreview(for: url)
     }
 
@@ -750,11 +753,11 @@ struct ClipFeedCard: View {
            site.caseInsensitiveCompare(cleanHost) != .orderedSame {
             return "\(site) · \(urlLabel)"
         }
-        return urlLabel.isEmpty ? item.text : urlLabel
+        return urlLabel.isEmpty ? (item.text ?? "") : urlLabel
     }
 
     private var linkTitle: String {
-        guard let url = item.text.singleLinkURL else { return item.text }
+        guard let url = item.text?.singleLinkURL else { return item.text ?? "" }
         let host = (url.host ?? "").replacingOccurrences(of: "www.", with: "")
         let site = host.split(separator: ".").first.map(String.init) ?? host
 
@@ -776,14 +779,16 @@ struct ClipFeedCard: View {
     }
 
     private func accessibilityText(preview: LinkPreview?) -> String {
-        switch item.kind {
-        case .text:  return "Copied text: \(item.text)"
-        case .link:
+        switch item {
+        case .text(let text, _):
+            return "Copied text: \(text)"
+        case .link(let text, _):
             if let title = preview?.title, !title.isEmpty {
-                return "Shared link: \(title), \(item.text)"
+                return "Shared link: \(title), \(text)"
             }
-            return "Shared link: \(item.text)"
-        case .image: return "Synced image, \(imageMeta)"
+            return "Shared link: \(text)"
+        case .image:
+            return "Synced image, \(imageMeta)"
         }
     }
 }
