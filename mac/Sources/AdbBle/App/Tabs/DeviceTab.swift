@@ -634,15 +634,25 @@ extension MenuBarView {
     var streamButton: some View {
         let stoppable = model.isLocalStreamActive
         let enabled = stoppable || model.isGattConnected
+        // Tap-driven morph target: every tap flips play ↔ send, even in web
+        // mode where no state toggles. An active local stream always wins.
+        let symbol = stoppable ? "stop.fill"
+            : (streamTapCount.isMultiple(of: 2) ? "play.rectangle.fill" : "square.and.arrow.up")
         return Button {
+            streamTapCount += 1
             if stoppable {
                 model.stopStream()
             } else {
                 model.streamCurrentVideo()
             }
         } label: {
-            Image(systemName: stoppable ? "stop.fill" : "play.rectangle.fill")
+            Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
+                .streamSymbolTransition()
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80),
+                    value: symbol
+                )
                 .foregroundStyle(stoppable ? Color.white : Color.blue)
                 .frame(width: 32, height: 32)
                 .contentShape(notificationPillShape)
@@ -654,7 +664,7 @@ extension MenuBarView {
                 )
                 .liquidGlassID("notifStream", in: notifRowGlass)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StreamButtonPressStyle())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
         .help(stoppable
@@ -663,6 +673,37 @@ extension MenuBarView {
         .accessibilityLabel(stoppable
             ? "Stop stream to phone"
             : "Send current Mac video to phone")
+    }
+}
+
+private extension View {
+    /// Magic-replace morph for the stream symbol (macOS 15+; plain replace below).
+    @ViewBuilder
+    func streamSymbolTransition() -> some View {
+        if #available(macOS 15.0, *) {
+            contentTransition(.symbolEffect(
+                .replace.magic(fallback: .downUp.wholeSymbol),
+                options: .nonRepeating
+            ))
+        } else {
+            contentTransition(.symbolEffect(.replace))
+        }
+    }
+}
+
+/// Press feedback for the stream orb: dips while the pointer is down and
+/// springs back on release. Needed because a web-mode tap toggles no state,
+/// and the Liquid Glass fallback has no press highlight of its own.
+private struct StreamButtonPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.58),
+                value: configuration.isPressed
+            )
     }
 }
 
