@@ -126,7 +126,7 @@ final class MacNotificationHub: NSObject, UNUserNotificationCenterDelegate {
     /// Displays a rich link notification using the shared clipboard link preview cache.
     /// Replaces any previous link notification.
     func notifyLink(url: URL, preview: LinkPreview? = nil) {
-        guard let center else { return }
+        guard center != nil else { return }
         let content = UNMutableNotificationContent()
         let host = (url.host ?? "Link").replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
         let pageTitle = preview?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
