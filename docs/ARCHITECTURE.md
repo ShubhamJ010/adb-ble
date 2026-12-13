@@ -19,7 +19,7 @@ graph TD
         UI["MenuBarView, 4 tabs"]
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
         BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
-        L2_Mac["L2capClient, HTTP over L2CAP"]
+        L2_Mac["L2capSession, HTTP over L2CAP"]
         Notif_Mac["MacNotificationHub, NotificationForwarder, NowPlaying"]
         ADB_Run["AdbRunner, no shell strings"]
 
@@ -111,7 +111,7 @@ android/src/main/java/in/sj010/adbble/
 ```text
 mac/Sources/AdbBle/
 ├── App/
-│   ├── AdbBleApp.swift, MenuBarView.swift, AlertsTabView.swift
+│   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
 │   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
@@ -123,7 +123,7 @@ mac/Sources/AdbBle/
     ├── Adb/         AdbDevice, AdbEndpointCache, AdbRunner, Endpoint
     ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
     │                Notifications, OnDemand, SmartLink, Storage, Stream
-    ├── Ble/         BleHandshake, BleProtocol, L2capClient
+    ├── Ble/         BleHandshake, BleProtocol, L2capSession
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
     ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
     │                NotificationForwarder
@@ -145,7 +145,7 @@ mac/Sources/AdbBle/
 | Clipboard ring | Android `ClipboardHistory`, mirrored in the Mac feed | Service lifetime. Kill or reboot clears it |
 | Offline tile or share item | `pendingOfflineClip`, `pendingOfflineImage`, newest wins, image in `cache/clip_images` | Reconnect or service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Pruned by the image cache |
-| Log | `Log.swift`, logcat tag `AdbPortService` | Per session |
+| Log | `LogStore.swift`, logcat tag `AdbPortService` | Per session |
 
 ## Design records
 
