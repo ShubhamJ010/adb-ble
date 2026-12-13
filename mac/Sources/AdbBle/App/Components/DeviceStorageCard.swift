@@ -283,37 +283,7 @@ struct DeviceStorageCard: View {
 
     private var compactMountButton: some View {
         HStack(spacing: 10) {
-            ZStack {
-                if model.isStorageBusy {
-                    ProgressView().controlSize(.mini)
-                        .tint(accentLight)
-                } else {
-                    Image(systemName: "externaldrive.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(accentLight)
-                }
-            }
-            .frame(width: 36, height: 36)
-            .liquidGlass(
-                tint: finderFolderTint,
-                tintOpacity: model.isStorageBusy ? 0.36 : 0.24,
-                in: Circle()
-            )
-            .overlay {
-                Circle()
-                    .stroke(finderFolderTint.opacity(model.isStorageBusy ? 0.72 : 0), lineWidth: 1.5)
-                    .scaleEffect(model.isStorageBusy ? 1.28 : 1)
-                    .opacity(model.isStorageBusy ? 0 : 0.72)
-                    .animation(
-                        reduceMotion ? nil : .easeOut(duration: 1.15).repeatForever(autoreverses: false),
-                        value: model.isStorageBusy
-                    )
-            }
-            .shadow(
-                color: finderFolderTint.opacity(model.isStorageBusy ? 0.52 : 0),
-                radius: model.isStorageBusy ? 9 : 0
-            )
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: model.isStorageBusy)
+            MountDriveIcon(tint: finderFolderTint, light: accentLight, deep: accentDeep, isBusy: model.isStorageBusy)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Mount SD Card")

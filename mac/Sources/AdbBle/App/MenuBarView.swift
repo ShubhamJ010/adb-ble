@@ -13,6 +13,9 @@ struct MenuBarView: View {
     @State var alertsHistoryScroll: NSScrollView?
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State var syncFlash = false
+    /// Bumps on every stream-button tap so the symbol morphs even in web
+    /// mode, where a tap changes no state (and nothing toggles).
+    @State var streamTapCount = 0
     @Namespace var notifRowGlass
 
     /// The tab whose content is mounted. Lags `selectedTab` by one frame so the

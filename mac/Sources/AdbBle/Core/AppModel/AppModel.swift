@@ -1023,7 +1023,7 @@ final class AppModel {
             self?.mediaRemoteSource.stop()
             self?.stopStream(sendCancel: false)
             self?.stopMacShare()
-            self?.unmountStorage()
+            self?.unmountStorage(synchronous: true)
             self?.shutdownAdbForQuit()
         }
 
