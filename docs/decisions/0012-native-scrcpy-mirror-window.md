@@ -1,8 +1,9 @@
 # 0012 — Native mirror window driven by scrcpy (foundation)
 
-- Status: Accepted (phase 1)
+- Status: Accepted (phase 1); phone input superseded by ADR-0013 (2026-12-14) —
+  the view-only constraint below is lifted there, video/audio decisions stand
 - Date: 2026-12-11
-- Related: ADR-004 (Mac owns the ADB lifecycle), `AGENTS.md` → "Mirror window"
+- Related: ADR-004 (Mac owns the ADB lifecycle), ADR-0013 (control-socket input, UHID keyboard), `AGENTS.md` → "Mirror window"
 
 ## Context
 

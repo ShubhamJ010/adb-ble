@@ -277,6 +277,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         self.statusItem = item
 
+        // CLI `adbble mirror` opens/closes the window; the window lives here.
+        model.mirrorWindowRequest = { [weak self] open in
+            guard let self else { return }
+            if open {
+                self.showMirrorWindow()
+            } else {
+                self.mirrorPanel?.hide()
+            }
+        }
+
         observeMenuIcon()
         observeActiveCall()
         observeTransfer()

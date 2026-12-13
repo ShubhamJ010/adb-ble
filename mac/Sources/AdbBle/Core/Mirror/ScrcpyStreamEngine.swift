@@ -48,6 +48,18 @@ final class ScrcpyStreamEngine {
     /// One parser per socket: video/audio/control connections must never
     /// interleave bytes into a shared framing state.
     private var connections: [ConnState] = []
+    /// The silent third socket: input messages go out here. The server
+    /// accepts video, audio, control in that order, so it is the third
+    /// connection (it never sends bytes, so it cannot be classified by
+    /// data).
+    private var controlConnection: NWConnection?
+    /// Android's `show_ime_with_hard_keyboard` before this run, set back on
+    /// stop. Nil = never changed it.
+    private var previousImeSetting: String?
+    private var changedImeSetting = false
+    /// Decoded video pixel size from the H.264 format description. The
+    /// server drops positional input whose screen size differs from it.
+    private var videoSize: CGSize?
 
     /// Per-socket classification state. The server opens video, audio and
     /// control sockets that accept in connection order, but we classify
@@ -153,11 +165,29 @@ final class ScrcpyStreamEngine {
                 let command = """
                 CLASSPATH=\(Self.remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
                 scid=\(String(format: "%08x", self.scid)) log_level=info \
-                video_bit_rate=8000000 audio=true audio_codec=raw \
+                video_bit_rate=8000000 audio=true audio_codec=raw control=true \
                 max_size=1080 max_fps=60 \
                 clipboard_autosync=false > \(Self.remoteLog) 2>&1 & echo started
                 """
                 _ = try await adb.shell([command], serial: serial)
+                // A UHID keyboard is attached while the mirror runs, so hide
+                // the soft keyboard: Mac keys are the keyboard. The previous
+                // value is restored on stop.
+                if let current = try? await adb.shell(
+                    ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
+                    self.stateLock.lock()
+                    self.previousImeSetting = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.stateLock.unlock()
+                }
+                _ = try? await adb.shell(
+                    ["settings put secure show_ime_with_hard_keyboard 0"], serial: serial)
+                self.stateLock.lock()
+                self.changedImeSetting = true
+                self.stateLock.unlock()
+                // Setting 0 only stops the IME appearing later; one already
+                // shown (app foreground before this launch) stays latched.
+                // Dismiss it once, only if shown — see helper.
+                await self.dismissSoftKeyboardIfShown(run: run)
                 // Server launched: 10s to first packet from here. Pre-launch
                 // hangs are bounded by the adb timeouts above instead.
                 guard self.isCurrent(run) else { return }
@@ -188,9 +218,13 @@ final class ScrcpyStreamEngine {
         generation &+= 1
         let listener = self.listener
         let connections = self.connections
+        let control = self.controlConnection
         self.listener = nil
         self.connections = []
+        self.controlConnection = nil
+        self.videoSize = nil
         stateLock.unlock()
+        control?.send(content: ScrcpyControlMessage.uhidDestroy(), completion: .contentProcessed { _ in })
         queue.async { [weak self] in
             listener?.cancel()
             connections.forEach { $0.connection.cancel() }
@@ -282,7 +316,16 @@ final class ScrcpyStreamEngine {
         // Scope the kill to this run's scid: a bare pattern would kill an
         // unrelated scrcpy the user runs themselves.
         let scidHex = String(format: "%08x", scid)
+        stateLock.lock()
+        let restoreIme = changedImeSetting ? previousImeSetting : nil
+        changedImeSetting = false
+        previousImeSetting = nil
+        stateLock.unlock()
         let task = Task {
+            if let restoreIme, !restoreIme.isEmpty {
+                _ = try? await adb.shell(
+                    ["settings put secure show_ime_with_hard_keyboard \(restoreIme)"], serial: serial)
+            }
             _ = try? await adb.removeReverse(remote: abstractName, serial: serial)
             _ = try? await adb.shell(
                 ["pkill -f 'scid=\(scidHex)' || true"], serial: serial)
@@ -353,8 +396,22 @@ final class ScrcpyStreamEngine {
         }
         // Callbacks arrive on `queue`; the generation check keeps a stopped
         // run from feeding the parser or decoder.
+        let order = connections.count
         let state = ConnState(connection: connection)
         connections.append(state)
+        if order == 2 {
+            stateLock.lock()
+            controlConnection = connection
+            stateLock.unlock()
+            // Hardware keyboard (native scrcpy UHID mode): keys ride this
+            // socket as HID reports so Android hides the soft keyboard.
+            connection.send(
+                content: ScrcpyControlMessage.uhidCreate(
+                    name: "AdbBle Keyboard",
+                    descriptor: MirrorKeyboard.hidReportDescriptor),
+                completion: .contentProcessed { _ in })
+            PersistentLogStore.shared.log("mirror · input channel ready")
+        }
         connection.stateUpdateHandler = { [weak self] state in
             if case .failed(let error) = state {
                 self?.finish(run: run, message: "Mirror stream ended: \(error.localizedDescription)")
@@ -453,6 +510,106 @@ final class ScrcpyStreamEngine {
         }
         format = sessionPair.format
         session = sessionPair.session
+        let dimensions = CMVideoFormatDescriptionGetDimensions(sessionPair.format)
+        stateLock.lock()
+        videoSize = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
+        stateLock.unlock()
+    }
+
+    /// Sends one UHID HID report (keyboard currently held keys + modifiers).
+    func sendHidReport(_ report: [UInt8]) {
+        sendControl(ScrcpyControlMessage.uhidInput(report: report))
+    }
+
+    /// One-shot at run start: if the soft IME is already shown (latched
+    /// before the UHID keyboard attached / setting flipped), dismiss it.
+    /// Runs after the control socket connects (UHID create rides it):
+    /// dismissing earlier races the attach and the IME can come back.
+    /// The grep runs on-device: full dumpsys output would deadlock the
+    /// adb pipe (reader drains only at exit; >64KB blocks the writer).
+    /// Back with the IME shown is consumed by system policy to hide the
+    /// IME — the app does not navigate back. Sent only while a check
+    /// says shown (max 3 tries), so a hidden IME never gets a stray Back.
+    private func dismissSoftKeyboardIfShown(run: Int) async {
+        for _ in 0..<50 {
+            guard isCurrent(run) else { return }
+            stateLock.lock()
+            let ready = controlConnection != nil
+            stateLock.unlock()
+            if ready { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard isCurrent(run), !serial.isEmpty else { return }
+        for _ in 0..<3 {
+            guard isCurrent(run) else { return }
+            guard let shown = try? await adb.shell(
+                ["dumpsys input_method | grep -m 1 mInputShown"], serial: serial),
+                  shown.contains("mInputShown=true") else { return }
+            _ = try? await adb.shell(["input keyevent 4"], serial: serial) // KEYCODE_BACK
+            PersistentLogStore.shared.log("mirror · soft keyboard dismissed at start")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    private func sendControl(_ message: Data) {
+        stateLock.lock()
+        let connection = controlConnection
+        stateLock.unlock()
+        connection?.send(content: message, completion: .contentProcessed { _ in })
+    }
+
+    /// Decoded video pixel size, nil until the first config packet. Used by
+    /// the swipe replay to convert trackpad points to video pixels.
+    var videoPixelSize: CGSize? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return videoSize
+    }
+
+    /// Injects one scroll event at a normalized point (0...1, top-left
+    /// origin) of the video frame. Drops the event until the control socket
+    /// and the video size are known — the stream is not interactive yet.
+    func sendScroll(h: Double, v: Double, atUnitPoint point: CGPoint) {
+        guard h != 0 || v != 0 else { return }
+        sendToPhone({ width, height, x, y in
+            ScrcpyControlMessage.scroll(
+                hScroll: h, vScroll: v, x: x, y: y, width: width, height: height)
+        }, atUnitPoint: point)
+    }
+
+    /// Injects one finger touch event (tap = down+up, drag = down, moves,
+    /// up) at a normalized point of the video frame. Same channel and
+    /// pixel mapping as `sendScroll`.
+    func sendTouch(
+        _ action: ScrcpyControlMessage.TouchAction,
+        pointerId: Int64 = ScrcpyControlMessage.genericFingerPointerId,
+        atUnitPoint point: CGPoint
+    ) {
+        let pressure = action == .up ? 0 : ScrcpyControlMessage.fullPressure
+        sendToPhone({ width, height, x, y in
+            ScrcpyControlMessage.touch(
+                action, pointerId: pointerId, x: x, y: y,
+                width: width, height: height, pressure: pressure)
+        }, atUnitPoint: point)
+    }
+
+    /// One message build with the current video pixel size and control
+    /// socket. Fire and forget: a broken control socket ends the run through
+    /// the video socket handler; input loss alone must not kill a live mirror.
+    private func sendToPhone(
+        _ build: (_ width: Int, _ height: Int, _ x: Int, _ y: Int) -> Data,
+        atUnitPoint point: CGPoint
+    ) {
+        stateLock.lock()
+        let connection = controlConnection
+        let size = videoSize
+        stateLock.unlock()
+        guard let connection, let size, size.width >= 2, size.height >= 2 else { return }
+        let width = Int(size.width)
+        let height = Int(size.height)
+        let x = min(max(Int((point.x * size.width).rounded()), 0), width - 1)
+        let y = min(max(Int((point.y * size.height).rounded()), 0), height - 1)
+        connection.send(content: build(width, height, x, y), completion: .contentProcessed { _ in })
     }
 
     private func decode(_ annexB: Data, ptsUs: UInt64, run: Int) {

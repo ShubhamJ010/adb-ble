@@ -160,3 +160,5 @@ mac/Sources/AdbBle/
 - [ADR-009](decisions/0009-ai-agentic-local-cli-control.md) AI agentic local CLI control
 - [ADR-010](decisions/0010-phone-to-mac-webdav-share.md) phone-to-Mac WebDAV share, BLE-gated LAN server
 - [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md) Mac to phone stream offer and media mirror
+- [ADR-012](decisions/0012-native-scrcpy-mirror-window.md) native scrcpy mirror window (video/audio foundation)
+- [ADR-013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md) scrcpy control-socket input, UHID keyboard, universal Enter semantics

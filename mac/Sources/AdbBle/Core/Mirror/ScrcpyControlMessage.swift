@@ -1,0 +1,141 @@
+import Foundation
+
+/// Wire encoding for the scrcpy-server control socket (verified against
+/// scrcpy-server 5.0.1 `ControlMessageReader`):
+/// - scroll: `type=3`, BE u32 x, BE u32 y, BE u16 screen width,
+///   BE u16 screen height, BE i16 hscroll, BE i16 vscroll, BE u32 buttons
+/// - scroll amounts are 1/16 fixed point: the server reads i16/32768*16,
+///   so one Android scroll unit is 2048 on the wire
+///
+/// The server ignores a positional event whose `screen width/height` do not
+/// match the decoded video size, so the caller must pass the exact video
+/// pixel size.
+enum ScrcpyControlMessage {
+    static let injectScrollType: UInt8 = 3
+    static let injectTouchType: UInt8 = 2
+    static let uhidCreateType: UInt8 = 12
+    static let uhidDestroyType: UInt8 = 14
+    /// i16 fixed-point value for one scroll unit.
+    static let scrollUnit: Double = 2048
+
+    /// Android `MotionEvent` actions, as the server reads them (u8).
+    enum TouchAction: UInt8 {
+        case down = 0
+        case up = 1
+        case move = 2
+    }
+
+    /// Any pointer id except -1 is a finger (the server treats -1 as the
+    /// mouse, which needs button edge events). A fixed id keeps one drag's
+    /// down/move/up in a single Android pointer.
+    static let genericFingerPointerId: Int64 = -2
+    /// Second finger of a pinch: same finger semantics, separate pointer id.
+    static let secondFingerPointerId: Int64 = -3
+    /// Full pressure as u16 fixed point, for touch down/move.
+    static let fullPressure: UInt16 = .max
+
+    /// Touch message (verified against scrcpy-server 5.0.1
+    /// `ControlMessageReader.parseInjectTouchEvent`): `type=2`, action u8,
+    /// BE i64 pointer id, position (BE i32 x, BE i32 y, BE u16 screen width,
+    /// BE u16 screen height), BE u16 pressure, BE i32 action button, BE i32
+    /// buttons.
+    static func touch(
+        _ action: TouchAction,
+        pointerId: Int64 = genericFingerPointerId,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        pressure: UInt16,
+        actionButton: Int = 0,
+        buttons: Int = 0
+    ) -> Data {
+        var data = Data(capacity: 32)
+        data.append(injectTouchType)
+        data.append(action.rawValue)
+        appendBE(pointerId, to: &data)
+        appendBE(UInt32(clamping: x), to: &data)
+        appendBE(UInt32(clamping: y), to: &data)
+        appendBE(UInt16(clamping: max(0, width)), to: &data)
+        appendBE(UInt16(clamping: max(0, height)), to: &data)
+        appendBE(pressure, to: &data)
+        appendBE(UInt32(clamping: actionButton), to: &data)
+        appendBE(UInt32(clamping: buttons), to: &data)
+        return data
+    }
+
+    /// UHID create: `type=12`, BE u16 id, BE u16 vendor, BE u16 product,
+    /// u8 name length + name, BE u16 descriptor length + descriptor.
+    static func uhidCreate(
+        id: UInt16 = 1,
+        vendorId: UInt16 = 0x0B6C,
+        productId: UInt16 = 0x0000,
+        name: String,
+        descriptor: [UInt8]
+    ) -> Data {
+        let nameBytes = Array(name.utf8.prefix(255))
+        var data = Data(capacity: 12 + nameBytes.count + descriptor.count)
+        data.append(uhidCreateType)
+        appendBE(id, to: &data)
+        appendBE(vendorId, to: &data)
+        appendBE(productId, to: &data)
+        data.append(UInt8(nameBytes.count))
+        data.append(contentsOf: nameBytes)
+        appendBE(UInt16(clamping: descriptor.count), to: &data)
+        data.append(contentsOf: descriptor)
+        return data
+    }
+
+    /// UHID destroy: `type=14`, BE u16 id.
+    /// UHID input: `type=13`, BE u16 id, BE u16 report length, report
+    /// bytes (8-byte boot-keyboard report). Verified against
+    /// scrcpy-server 5.0.1 `ControlMessageReader.parseUhidInput`.
+    static let uhidInputType: UInt8 = 13
+
+    static func uhidInput(id: UInt16 = 1, report: [UInt8]) -> Data {
+        var data = Data(capacity: 5 + report.count)
+        data.append(uhidInputType)
+        appendBE(id, to: &data)
+        appendBE(UInt16(clamping: report.count), to: &data)
+        data.append(contentsOf: report)
+        return data
+    }
+
+    static func uhidDestroy(id: UInt16 = 1) -> Data {
+        var data = Data(capacity: 3)
+        data.append(uhidDestroyType)
+        appendBE(id, to: &data)
+        return data
+    }
+
+    static func scroll(
+        hScroll: Double,
+        vScroll: Double,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        buttons: Int = 0
+    ) -> Data {
+        var data = Data(capacity: 21)
+        data.append(injectScrollType)
+        appendBE(UInt32(clamping: x), to: &data)
+        appendBE(UInt32(clamping: y), to: &data)
+        appendBE(UInt16(clamping: max(0, width)), to: &data)
+        appendBE(UInt16(clamping: max(0, height)), to: &data)
+        appendBE(fixed(hScroll), to: &data)
+        appendBE(fixed(vScroll), to: &data)
+        appendBE(UInt32(clamping: buttons), to: &data)
+        return data
+    }
+
+    /// Scroll unit -> wire fixed point, clamped to the i16 range.
+    static func fixed(_ units: Double) -> Int16 {
+        let raw = (units * scrollUnit).rounded()
+        return Int16(clamping: Int(raw))
+    }
+
+    private static func appendBE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+}

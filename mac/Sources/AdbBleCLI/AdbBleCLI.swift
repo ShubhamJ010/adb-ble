@@ -273,6 +273,16 @@ struct AdbBleCLI {
                 : URL(fileURLWithPath: (positional[0] as NSString).expandingTildeInPath).path
             runRequest(ControlRequest(method: "stream", params: ["path": .string(target), "posSec": .int(posSec)]), parsed: parsed)
 
+        case "mirror":
+            if wantsHelp(parsed.args) {
+                printSubcommandHelp("mirror", format: parsed.format)
+                exit(0)
+            }
+            let mirrorRest = Array(parsed.args.dropFirst())
+            let close = mirrorRest.contains("--close")
+            rejectUnexpectedArgs(mirrorRest.filter { $0 != "--close" }, usage: "adbble mirror [--close]", format: parsed.format)
+            runRequest(ControlRequest(method: "mirror", params: ["open": .bool(!close)]), parsed: parsed)
+
         case "caffeinate":
             let rest = Array(parsed.args.dropFirst())
             if let firstSub = rest.first, firstSub == "--help" || firstSub == "-h" {
@@ -871,6 +881,7 @@ struct AdbBleCLI {
           logs            Read recent AdbBle logs (--tail N [default: 40, max: 200])
           caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
           stream          Stream a local Mac video to the phone (--pos SEC; `stream stop` ends it)
+          mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`mirror --close` stops it)
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
           version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
@@ -925,7 +936,7 @@ struct AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("files.") }
-            case "mount", "unmount", "status", "logs", "schema", "stream":
+            case "mount", "unmount", "status", "logs", "schema", "stream", "mirror":
                 filtered = ControlCommandSchema.all.filter { $0.method == group }
             default:
                 filtered = []
@@ -1023,6 +1034,13 @@ struct AdbBleCLI {
             USAGE:
               adbble stream <path> [--pos SEC]   Stream a local video file to the phone (tap phone notification to play; zero copy)
               adbble stream stop                 Stop the active stream
+            """)
+        case "mirror":
+            print("""
+            USAGE:
+              adbble mirror [--close]   Open the native phone mirror window (ADB connects first if needed).
+                                        Two-finger scroll over the window scrolls the phone like a thumb swipe;
+                                        --close stops the mirror.
             """)
         case "prompt":
             print(ControlSocketConfig.cavemanPrompt)

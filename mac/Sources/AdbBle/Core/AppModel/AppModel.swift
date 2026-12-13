@@ -109,6 +109,10 @@ final class AppModel {
     var bluetoothState: CBManagerState = .unknown
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
+    /// The mirror window is owned by the app delegate, not by this model.
+    /// Set once at launch: the CLI `mirror` command calls it (true = open,
+    /// false = close).
+    @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
 
     struct ErrorPresentation {
         let title: String
