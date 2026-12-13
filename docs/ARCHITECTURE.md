@@ -20,7 +20,7 @@ graph TD
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
         BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
         L2_Mac["L2capSession, HTTP over L2CAP"]
-        Notif_Mac["MacNotificationHub, NotificationForwarder, NowPlaying"]
+        Notif_Mac["MacNotificationHub, PhoneNotificationBanners, NowPlaying"]
         ADB_Run["AdbRunner, no shell strings"]
 
         UI --> Model
@@ -126,7 +126,7 @@ mac/Sources/AdbBle/
     ├── Ble/         BleHandshake, BleProtocol, L2capSession
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
     ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
-    │                NotificationForwarder
+    │                PhoneNotificationBanners
     ├── Protocol/    CborCodec
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
     ├── Storage/     LocalMacFs, LocalMediaWatcher, MacStreamServer, PhoneFs,

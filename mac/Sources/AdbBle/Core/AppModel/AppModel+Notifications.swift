@@ -153,7 +153,7 @@ extension AppModel {
             persistNotifHistory()
         }
         decrementMenuBarAlert()
-        NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
+        PhoneNotificationBanners.shared.removeDelivered(notifKey: notifKey)
     }
 
     /// Triggers the Android notification's native Mark-as-Read action (for apps
@@ -355,7 +355,7 @@ extension AppModel {
     /// Single path for delivering a forwarded notification banner, so every
     /// caller supplies the same endpoint/cache context.
     func presentPhoneNotif(_ entry: NotifEntry, sound: NotifSound, versionCode: Int64) {
-        NotificationForwarder.shared.presentNotification(
+        PhoneNotificationBanners.shared.presentNotification(
             entry,
             sound: sound,
             inQuietHours: isInQuietHours,
@@ -601,7 +601,7 @@ extension AppModel {
                 self?.syncMacShare()
                 self?.handleSystemWake("Mac unlock")
                 if let self, !self.isInQuietHours {
-                    NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+                    PhoneNotificationBanners.shared.flushQuietQueueIfNeeded(inQuietHours: false)
                 }
             }
         }

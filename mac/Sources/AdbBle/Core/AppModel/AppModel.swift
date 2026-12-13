@@ -498,7 +498,7 @@ final class AppModel {
         didSet {
             defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
             if !isInQuietHours {
-                NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+                PhoneNotificationBanners.shared.flushQuietQueueIfNeeded(inQuietHours: false)
             }
         }
     }
@@ -938,7 +938,7 @@ final class AppModel {
         }
         ble.onPhoneBatteryAlert = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
-            NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
+            PhoneNotificationBanners.shared.showLowBatteryAlert(pct: pct)
             self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
@@ -948,13 +948,13 @@ final class AppModel {
             self?.handleAdbState(state, wifiIp: wifiIp)
         }
 
-        NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
+        PhoneNotificationBanners.shared.onReplyAction = { [weak self] nk, text in
             self?.replyToNotif(notifKey: nk, text: text)
         }
-        NotificationForwarder.shared.onMarkReadAction = { [weak self] nk in
+        PhoneNotificationBanners.shared.onMarkReadAction = { [weak self] nk in
             self?.markNotifRead(notifKey: nk)
         }
-        NotificationForwarder.shared.onDismissAction = { [weak self] nk in
+        PhoneNotificationBanners.shared.onDismissAction = { [weak self] nk in
             self?.dismissNotif(notifKey: nk)
         }
         MacNowPlayingBridge.shared.configure { [weak self] cmd in

@@ -102,8 +102,8 @@ struct PhoneMediaState: Equatable {
 /// Delivers rich macOS banners for forwarded Android notifications with
 /// cached app icons, contact photos, notification images, inline replies,
 /// conversation grouping, per-app sounds, quiet hours batching, and call alerts.
-final class NotificationForwarder {
-    static let shared = NotificationForwarder()
+final class PhoneNotificationBanners {
+    static let shared = PhoneNotificationBanners()
 
     static let replyCategoryId = "ADBBLE_PHONE_REPLY_CATEGORY"
     static let genericCategoryId = "ADBBLE_PHONE_GENERIC_CATEGORY"

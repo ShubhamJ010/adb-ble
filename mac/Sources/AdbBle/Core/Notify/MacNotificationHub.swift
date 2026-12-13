@@ -59,7 +59,7 @@ final class MacNotificationHub: NSObject, UNUserNotificationCenterDelegate {
         )
 
         var categories: Set<UNNotificationCategory> = [linkCategory, imageCategory]
-        categories.formUnion(NotificationForwarder.notificationCategories())
+        categories.formUnion(PhoneNotificationBanners.notificationCategories())
         center.setNotificationCategories(categories)
     }
 
@@ -83,7 +83,7 @@ final class MacNotificationHub: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         DispatchQueue.main.async {
-            if NotificationForwarder.shared.handleNotificationResponse(response) {
+            if PhoneNotificationBanners.shared.handleNotificationResponse(response) {
                 completionHandler()
                 return
             }
