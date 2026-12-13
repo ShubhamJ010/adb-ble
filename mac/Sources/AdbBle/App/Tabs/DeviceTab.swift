@@ -447,7 +447,7 @@ extension MenuBarView {
         HStack(spacing: 7) {
             notificationCountBox
             notificationForwardingButton
-            if model.isLocalStreamActive || model.macMediaState != nil {
+            if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
                 streamButton
                     .liquidGlassMatchedTransition()
             }
@@ -624,10 +624,10 @@ extension MenuBarView {
     }
 
     /// Stream the Mac's current video to the phone, next to the bell.
-    /// Shown only while the media mirror has sent current Mac media
-    /// (`macMediaState != nil`: mirror on, GATT live, non-call, non-echo —
-    /// the same gate as the mirror send) or a local stream is active, so
-    /// Stop stays reachable. Two modes. A local stream is a toggle: Stop
+    /// Shown while the mirror has sent current Mac media (`macMediaState`),
+    /// the helper knows current media (`lastMediaInfo`, auto-handover path —
+    /// helper only runs when mirror or auto-handover is on), or a local
+    /// stream is active, so Stop stays reachable. Two modes. A local stream is a toggle: Stop
     /// while the Mac server runs. Browser playback is a plain button: each
     /// tap sends the current tab link, and a web offer never turns the
     /// button into Stop because no Mac server is running.
