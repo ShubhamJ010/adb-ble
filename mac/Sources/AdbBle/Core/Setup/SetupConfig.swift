@@ -14,15 +14,15 @@ enum SetupConfig {
     /// versionCode of the APK bundled in this build. `scripts/mac-build.sh`
     /// refuses to bundle an APK whose versionCode differs, so the Mac can never
     /// offer an update to a build it does not actually ship.
-    static let bundledAppVersionCode = 61
-    static let bundledAppVersionName = "0.0.61"
+    static let bundledAppVersionCode = 63
+    static let bundledAppVersionName = "0.0.63"
     /// Build fingerprint stamped into Info.plist by `scripts/mac-build.sh`.
     static var bundledAppBuild: String? {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "AdbBleBundledApkBuild") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw?.isEmpty == false ? raw : nil
     }
-    static let serviceComponent = "in.sj010.adbble/.service.AdbPortService"
+    static let serviceComponent = "in.sj010.adbble/.service.AdbBleService"
     static let notifListener = "in.sj010.adbble/.notify.NotificationForwarder"
     static let tileComponent = "in.sj010.adbble/.service.AdbTileService"
     static let systemUI = "com.android.systemui"

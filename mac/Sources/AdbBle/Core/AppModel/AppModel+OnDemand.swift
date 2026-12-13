@@ -217,7 +217,7 @@ extension AppModel {
     /// Shared by on-demand tasks and the local CLI control path.
     func requestAdbEndpointForTask() async throws -> Endpoint {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Endpoint, Error>) in
-            ble.requestAdbPort { [weak self] result in
+            ble.requestAdbPort(timeout: adbPortBleTimeout) { [weak self] result in
                 switch result {
                 case .success(let info):
                     let ip = info.ip ?? self?.endpoint?.ip
@@ -240,7 +240,7 @@ extension AppModel {
         if wasConnected, await adb.isReady(serial: ep.address) {
             return
         }
-        await closeAdbSession(ep, waitForGattSeconds: 8, logPrefix: "on-demand adb")
+        await closeAdbSession(ep, waitForGattSeconds: adbPortBleTimeout, logPrefix: "on-demand adb")
     }
 
     // MARK: - Bundled APK

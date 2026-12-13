@@ -5,6 +5,8 @@ import in.sj010.adbble.protocol.CborCodec;
 
 import android.Manifest;
 import android.app.AppOpsManager;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -56,6 +58,16 @@ public final class DeviceTelemetryMonitor {
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
     /** Screen awake state; the Mac uses it for the clipboard screen gate. */
     private volatile boolean screenOn = true;
+    /**
+     * Frontmost (most recently resumed) and previous distinct package, from
+     * UsageEvents. Refreshed event-driven only (start, SCREEN_ON,
+     * refreshAccess) — Android has no foreground-change broadcast and the
+     * phone stays cheap: no polling. Null without Usage Access. When the
+     * screen is off these name the last-resumed app, not a visible one.
+     */
+    private volatile String foregroundApp = null;
+    private volatile String previousApp = null;
+    private long lastFgQueryMs = 0;
 
     /** Installed app version, reported so the Mac can offer an update over BLE. */
     private int appVersionCode = -1;
@@ -70,6 +82,8 @@ public final class DeviceTelemetryMonitor {
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
+    private String lastEmittedForegroundApp = null;
+    private String lastEmittedPreviousApp = null;
     private int lastEmittedVersion = -2;
     private String lastEmittedBuild = null;
     private String lastEmittedPermissionSignature = null;
@@ -93,6 +107,7 @@ public final class DeviceTelemetryMonitor {
         android.os.PowerManager pm =
                 (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
         screenOn = pm == null || pm.isInteractive();
+        refreshForegroundApp();
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
@@ -110,6 +125,9 @@ public final class DeviceTelemetryMonitor {
                 } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(action)) {
                     refreshRingerMode(true);
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    // Unlock resumes the top activity first, so this catches
+                    // the new frontmost app in the same emit as scr=true.
+                    refreshForegroundApp();
                     applyScreenState(true);
                 } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                     applyScreenState(false);
@@ -156,6 +174,12 @@ public final class DeviceTelemetryMonitor {
         m.put("nc", notificationCount);
         m.put("name", deviceName);
         m.put("scr", screenOn);
+        if (foregroundApp != null) {
+            m.put("fg", foregroundApp);
+        }
+        if (previousApp != null) {
+            m.put("prev", previousApp);
+        }
         if (appVersionCode > 0) {
             m.put("vc", appVersionCode);
         }
@@ -180,8 +204,50 @@ public final class DeviceTelemetryMonitor {
     public void refreshAccess() {
         synchronized (this) {
             refreshAppInfo();
+            refreshForegroundAppLocked();
         }
         emitIfChanged();
+    }
+
+    /**
+     * Re-reads the last two distinct MOVE_TO_FOREGROUND packages from
+     * UsageEvents and emits if changed. Incremental: only events since the
+     * last query are scanned (first call looks back 24h). Runs on the
+     * caller's thread — start/SCREEN_ON (main, small window) or
+     * refreshAccess (service ioExecutor); never on a GATT callback.
+     */
+    private void refreshForegroundApp() {
+        synchronized (this) {
+            refreshForegroundAppLocked();
+        }
+        emitIfChanged();
+    }
+
+    private void refreshForegroundAppLocked() {
+        if (!usageAccessGranted()) {
+            foregroundApp = null;
+            previousApp = null;
+            lastFgQueryMs = 0;
+            return;
+        }
+        try {
+            UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return;
+            long now = System.currentTimeMillis();
+            long begin = lastFgQueryMs > 0 ? lastFgQueryMs : now - 24L * 60 * 60 * 1000;
+            UsageEvents events = usm.queryEvents(begin, now);
+            UsageEvents.Event ev = new UsageEvents.Event();
+            while (events != null && events.hasNextEvent()) {
+                events.getNextEvent(ev);
+                if (ev.getEventType() != UsageEvents.Event.MOVE_TO_FOREGROUND) continue;
+                String pkg = ev.getPackageName();
+                if (pkg == null || pkg.equals(foregroundApp)) continue;
+                previousApp = foregroundApp;
+                foregroundApp = pkg;
+            }
+            lastFgQueryMs = now;
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -396,6 +462,8 @@ public final class DeviceTelemetryMonitor {
                     && notificationCount == lastEmittedNotifCount
                     && Objects.equals(deviceName, lastEmittedName)
                     && screenOn == lastEmittedScreen
+                    && Objects.equals(foregroundApp, lastEmittedForegroundApp)
+                    && Objects.equals(previousApp, lastEmittedPreviousApp)
                     && appVersionCode == lastEmittedVersion
                     && Objects.equals(appBuild, lastEmittedBuild)
                     && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)) {
@@ -407,6 +475,8 @@ public final class DeviceTelemetryMonitor {
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;
+            lastEmittedForegroundApp = foregroundApp;
+            lastEmittedPreviousApp = previousApp;
             lastEmittedVersion = appVersionCode;
             lastEmittedBuild = appBuild;
             lastEmittedPermissionSignature = permissionSignature();

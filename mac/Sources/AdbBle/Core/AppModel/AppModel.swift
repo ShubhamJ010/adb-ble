@@ -55,8 +55,7 @@ final class AppModel {
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let installSharedApks = "installSharedApks"
-        static let copyReceivedImages = "copyReceivedImages"
-        static let previewReceivedPDFs = "previewReceivedPDFs"
+        static let previewReceivedFiles = "previewReceivedFiles"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
         static let autoVideoHandover = "autoVideoHandover"
         static let macMediaMirror = "macMediaMirrorEnabled"
@@ -314,14 +313,9 @@ final class AppModel {
         didSet { defaults.set(isInstallSharedApksEnabled, forKey: Keys.installSharedApks) }
     }
 
-    /// Put a shared image on this Mac's clipboard when it lands.
-    var isCopyReceivedImagesEnabled: Bool {
-        didSet { defaults.set(isCopyReceivedImagesEnabled, forKey: Keys.copyReceivedImages) }
-    }
-
-    /// Open a shared PDF in Quick Look when it lands.
-    var isPreviewReceivedPDFsEnabled: Bool {
-        didSet { defaults.set(isPreviewReceivedPDFsEnabled, forKey: Keys.previewReceivedPDFs) }
+    /// Open a shared image or PDF in Quick Look when it lands.
+    var isPreviewReceivedFilesEnabled: Bool {
+        didSet { defaults.set(isPreviewReceivedFilesEnabled, forKey: Keys.previewReceivedFiles) }
     }
 
     // MARK: - Published state: Clipboard
@@ -350,11 +344,11 @@ final class AppModel {
     // MARK: - Published state: Image Clipboard
 
     var phoneClipboardImageURL: URL?
-    var phoneClipboardImageThumbnail: NSImage?
-    var phoneClipboardImageDimensions: CGSize?
-    var phoneClipboardImageSize: Int?
-    var phoneClipboardImageDate: Date?
     var lastSyncedImageSha256: String?
+    /// SHA of the image being downloaded. A newer one cancels the task, so an
+    /// out-of-order finish can't overwrite the clipboard with a stale image.
+    var inFlightImageSha256: String?
+    @ObservationIgnored var inFlightImageTask: Task<Void, Never>?
     static let maxImageBytes = 12 * 1024 * 1024
 
     /// Smart Auto Sync — seamless two-way clipboard mirroring between Mac and Android
@@ -504,7 +498,7 @@ final class AppModel {
         didSet {
             defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
             if !isInQuietHours {
-                NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+                PhoneNotificationBanners.shared.flushQuietQueueIfNeeded(inQuietHours: false)
             }
         }
     }
@@ -526,10 +520,16 @@ final class AppModel {
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
     var isPhoneScreenOn = false
+    /// True once a screen state arrived this link; `isPhoneScreenOn` alone
+    /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
+    var phoneScreenStateKnown = false
+    /// Frontmost / previous distinct package from CB07 telemetry (nil
+    /// without phone Usage Access). Exposed via CLI `status`.
+    var phoneForegroundApp: String?
+    var phonePreviousApp: String?
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
-    var phoneL2capPsm = 0
     var phoneDndFilter = 1
     var activeCall: PhoneCallState?
     var mediaState: PhoneMediaState?
@@ -729,7 +729,10 @@ final class AppModel {
 
     // MARK: - Dependencies
 
-    let ble = BleHandshake()
+    let ble = BleLink()
+    /// GATT wait for on-demand ADB port fetch/close. Production default 8s;
+    /// tests shrink it so a missing radio fails fast instead of burning CI time.
+    var adbPortBleTimeout: TimeInterval = 8
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
@@ -761,8 +764,7 @@ final class AppModel {
             Keys.autoAcceptShares: true,
             Keys.autoMountStorage: false,
             Keys.installSharedApks: true,
-            Keys.copyReceivedImages: true,
-            Keys.previewReceivedPDFs: true,
+            Keys.previewReceivedFiles: true,
             Keys.aiAgentControlEnabled: false,
             Keys.autoVideoHandover: false,
             Keys.macMediaMirror: false,
@@ -809,8 +811,7 @@ final class AppModel {
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
-        isCopyReceivedImagesEnabled = defaults.object(forKey: Keys.copyReceivedImages) as? Bool ?? true
-        isPreviewReceivedPDFsEnabled = defaults.object(forKey: Keys.previewReceivedPDFs) as? Bool ?? true
+        isPreviewReceivedFilesEnabled = defaults.object(forKey: Keys.previewReceivedFiles) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true
@@ -870,10 +871,9 @@ final class AppModel {
         ble.onShareManifest = { [weak self] count in
             self?.handleShareManifest(count)
         }
-        ble.onImagePushPortReady = { [weak self] port, psm in
+        ble.onImagePushPortReady = { [weak self] port, _ in
             guard let self else { return }
             if port > 0 { self.phoneHttpPort = port }
-            self.phoneL2capPsm = psm
         }
         ble.onMacImageDetected = { [weak self] rawData, mimeType in
             self?.handleMacImageDetected(rawData, mimeType: mimeType)
@@ -938,7 +938,7 @@ final class AppModel {
         }
         ble.onPhoneBatteryAlert = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
-            NotificationForwarder.shared.showLowBatteryAlert(pct: pct)
+            PhoneNotificationBanners.shared.showLowBatteryAlert(pct: pct)
             self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
@@ -948,13 +948,13 @@ final class AppModel {
             self?.handleAdbState(state, wifiIp: wifiIp)
         }
 
-        NotificationForwarder.shared.onReplyAction = { [weak self] nk, text in
+        PhoneNotificationBanners.shared.onReplyAction = { [weak self] nk, text in
             self?.replyToNotif(notifKey: nk, text: text)
         }
-        NotificationForwarder.shared.onMarkReadAction = { [weak self] nk in
+        PhoneNotificationBanners.shared.onMarkReadAction = { [weak self] nk in
             self?.markNotifRead(notifKey: nk)
         }
-        NotificationForwarder.shared.onDismissAction = { [weak self] nk in
+        PhoneNotificationBanners.shared.onDismissAction = { [weak self] nk in
             self?.dismissNotif(notifKey: nk)
         }
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
@@ -1039,82 +1039,7 @@ final class AppModel {
 
     // MARK: - Derived UI state
 
-    var menuIcon: String {
-        if !bluetoothOK {
-            return "bluetooth.slash"
-        }
-        if isSmartAutoSync {
-            switch smartLinkPhase {
-            case .connected:
-                return "arrow.triangle.2.circlepath.circle.fill"
-            case .reconnecting:
-                return "arrow.triangle.2.circlepath"
-            case .sleeping, .off:
-                return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
-            }
-        }
-        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
-    }
 
-    var statusText: String {
-        if isProbing { return "Searching…" }
-        if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
-        if isGattConnected { return "Connected" }
-        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
-        return "No Android yet"
-    }
-
-    var bluetoothText: String {
-        switch bluetoothState {
-        case .poweredOn: return "on"
-        case .poweredOff: return "off"
-        case .unauthorized: return "denied"
-        case .unsupported: return "unsupported"
-        case .resetting: return "resetting"
-        default: return "unknown"
-        }
-    }
-
-    var bluetoothOK: Bool { bluetoothState == .poweredOn }
-
-    /// Clipboard list: freshest Android clip first, then de-duplicated history.
-    var clipboardEntries: [ClipEntry] {
-        var seen = Set<String>()
-        var texts: [String] = []
-
-        let candidates = ([phoneClipboard] + clipboardHistory)
-        for raw in candidates {
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            if filterMacPushes && isMacPushed(text) {
-                continue
-            }
-            guard seen.insert(text).inserted else { continue }
-            texts.append(text)
-        }
-
-        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
-    }
-
-    /// One chronological feed: text, links, and images share the same list and
-    /// the same limit. The newest card is always first.
-    var clipFeed: [ClipFeedItem] {
-        var items: [ClipFeedItem] = []
-        items.reserveCapacity(clipboardEntries.count + clipFeedImages.count)
-
-        for (index, entry) in clipboardEntries.enumerated() {
-            let date = clipTextDates[entry.text]
-                ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
-            items.append(.text(entry.text, date: date))
-        }
-        items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
-
-        items.sort { lhs, rhs in
-            if lhs.date == rhs.date { return lhs.id < rhs.id }
-            return lhs.date > rhs.date
-        }
-        return Array(items.prefix(clipHistoryLimit))
-    }
 
     // MARK: - Settings Commands
 
@@ -1128,11 +1053,6 @@ final class AppModel {
             errorText = "Login item: \(error.localizedDescription)"
             appendLog("login item error · \(error.localizedDescription)")
         }
-    }
-
-    func clearLog() {
-        logs.removeAll()
-        PersistentLogStore.shared.clear()
     }
 
     // MARK: - Handshake Results
@@ -1177,110 +1097,6 @@ final class AppModel {
         }
         // The discovery callback owns GATT connect for every probe, so no
         // second connect is started here (it queued duplicate completions).
-    }
-
-    func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
-        self.bluetoothState = .poweredOn
-        self.deviceName = name
-        let ep = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
-        self.endpoint = ep
-        self.isGattConnected = true
-        self.isAdbConnected = hasAdb
-        self.adbState = hasAdb ? .active(ep) : .ready(ip: ip)
-        self.batteryPct = 85
-        self.isCharging = true
-        self.ringerMode = .normal
-        self.notificationCount = 3
-        self.topApps = [
-            TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
-            TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
-            TopAppInfo(hash: CborCodec.appHash16("com.instagram.android"), pkg: "com.instagram.android", label: "Instagram", versionCode: 1, foregroundMinutes: 64, interactions: 8, score: 40, enabled: true, pinned: false),
-        ]
-        self.notifHistory = [
-            NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
-            NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
-        ]
-    }
-
-    /// Snapshot-only feed data so the Clip tab can be rendered without a Android.
-    func seedMockClipboardFeed() {
-        let now = Date()
-        let texts = [
-            "https://developer.apple.com/design/human-interface-guidelines/",
-            "Meeting moved to 4:30 — see you in the studio",
-            "adb connect 192.168.1.80:41929",
-            "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.",
-        ]
-        clipboardHistory = texts
-        phoneClipboard = texts[0]
-        clipHistoryStamp = now
-        clipTextDates = [:]
-        for (index, text) in texts.enumerated() {
-            clipTextDates[text] = now.addingTimeInterval(-Double(index) * 90 - 30)
-        }
-        clipFeedImages = [
-            mockFeedImage(
-                sha: "mock-image-1",
-                date: now.addingTimeInterval(-45),
-                dimensions: CGSize(width: 1440, height: 3120),
-                byteCount: 1_820_000,
-                tint: .systemTeal
-            ),
-            mockFeedImage(
-                sha: "mock-image-2",
-                date: now.addingTimeInterval(-240),
-                dimensions: CGSize(width: 3024, height: 4032),
-                byteCount: 3_400_000,
-                tint: .systemIndigo
-            ),
-        ]
-        clipHistoryLimit = 10
-    }
-
-    private func mockFeedImage(
-        sha: String,
-        date: Date,
-        dimensions: CGSize,
-        byteCount: Int,
-        tint: NSColor
-    ) -> ClipFeedImage {
-        let side: CGFloat = 120
-        let image = NSImage(size: NSSize(width: side, height: side))
-        image.lockFocus()
-        let rect = NSRect(x: 0, y: 0, width: side, height: side)
-        let gradient = NSGradient(
-            colors: [tint, tint.blended(withFraction: 0.55, of: .black) ?? tint]
-        )
-        gradient?.draw(in: rect, angle: -45)
-        if let symbol = NSImage(
-            systemSymbolName: "photo.on.rectangle.angled",
-            accessibilityDescription: nil
-        )?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 42, weight: .regular)
-        ) {
-            let symbolRect = NSRect(
-                x: (side - symbol.size.width) / 2,
-                y: (side - symbol.size.height) / 2,
-                width: symbol.size.width,
-                height: symbol.size.height
-            )
-            symbol.draw(
-                in: symbolRect,
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 0.85
-            )
-        }
-        image.unlockFocus()
-
-        return ClipFeedImage(
-            id: sha,
-            fileURL: URL(fileURLWithPath: "/tmp/\(sha).png"),
-            thumbnail: image,
-            dimensions: dimensions,
-            byteCount: byteCount,
-            date: date
-        )
     }
 
     /// Manual ADB step one: ask the Android for its wireless ADB IP and port.
@@ -1403,61 +1219,6 @@ final class AppModel {
         probeStarted = nil
     }
 
-    // MARK: - Pasteboard Helpers
-
-    func recordHistoryEntry(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var items = clipboardHistory.filter { $0 != trimmed }
-        items.insert(trimmed, at: 0)
-        clipboardHistory = Array(items.prefix(clipHistoryLimit))
-        clipTextDates[trimmed] = Date()
-        prefetchLinkPreviewIfNeeded(for: trimmed)
-        trimFeedCaches()
-    }
-
-    /// Changes the feed size and tells the Android how many clips to keep. The
-    /// Android persists the number, so its history survives a disconnected Mac.
-    func setClipHistoryLimit(_ value: Int) {
-        let clamped = min(50, max(5, value))
-        guard clamped != clipHistoryLimit else { return }
-        clipHistoryLimit = clamped
-        defaults.set(clamped, forKey: Keys.clipHistoryLimit)
-        clipboardHistory = Array(clipboardHistory.prefix(clamped))
-        trimFeedCaches()
-        if isNotifForwardEnabled {
-            syncPhoneNotifSettings()
-        } else {
-            ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clamped])
-        }
-        appendLog("clip history size \(clamped)")
-    }
-
-    /// Drops dates and image files that fell out of the feed's window.
-    func trimFeedCaches() {
-        let keep = Set(clipboardEntries.map(\.text))
-        if clipTextDates.count > clipHistoryLimit * 2 {
-            clipTextDates = clipTextDates.filter { keep.contains($0.key) }
-        }
-        guard clipFeedImages.count > clipHistoryLimit else { return }
-        let removed = clipFeedImages.suffix(from: clipHistoryLimit)
-        clipFeedImages = Array(clipFeedImages.prefix(clipHistoryLimit))
-        for image in removed {
-            try? FileManager.default.removeItem(at: image.fileURL)
-        }
-    }
-
-    func copyToMacPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        ble.markLocalPasteboardChange()
-    }
-
-    func copy(_ text: String?, label: String) {
-        guard let text, !text.isEmpty else { return }
-        copyToMacPasteboard(text)
-        appendLog("copied \(label)")
-    }
 
     func appendLog(_ text: String) {
         let entry = LogEntry(time: Date(), text: text)

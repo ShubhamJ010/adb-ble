@@ -36,7 +36,6 @@ public class ClipImageServer {
     private volatile String bindWifiIp;
     private File latestImageFile;
     private String latestImageMime = "image/png";
-    private String latestImageSha256 = "";
     private OnImageReceivedListener onImageReceivedListener;
 
     /**
@@ -108,23 +107,21 @@ public class ClipImageServer {
 
     private void receiveImage(TransferRoutes.Request req, TransferRoutes.Response res)
             throws Exception {
-        long rawLength = req.contentLength;
         String mime = req.headers.getOrDefault("Content-Type", "image/png");
-        if (rawLength <= 0) {
+        if (req.contentLength <= 0) {
             res.send(400, "Bad Request", "text/plain",
                     "Empty payload\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
-        if (rawLength > MAX_IMAGE_BYTES) {
+        if (req.contentLength > MAX_IMAGE_BYTES) {
             res.send(413, "Payload Too Large", "text/plain",
                     "Image exceeds 12 MB limit\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return;
         }
-        int length = (int) rawLength;
 
         File outFile = newClipImageFile(context, "mac_clip_", mime);
-        String sha256Hex = streamBoundedToFileWithSha256(req.body, outFile, length, MAX_IMAGE_BYTES);
-        if (sha256Hex == null || outFile.length() == 0) {
+        String sha256Hex = streamBoundedToFileWithSha256(req.body, outFile, MAX_IMAGE_BYTES);
+        if (sha256Hex == null) {
             //noinspection ResultOfMethodCallIgnored
             outFile.delete();
             res.send(400, "Bad Request", "text/plain",
@@ -132,7 +129,6 @@ public class ClipImageServer {
             return;
         }
 
-        long receivedLen = outFile.length();
         acceptUploadedImage(outFile, mime, sha256Hex);
 
         // Both transports answer with the SHA-256 hex in the body, so callers
@@ -140,16 +136,15 @@ public class ClipImageServer {
         res.send(200, "OK", "text/plain",
                 sha256Hex.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
-        Log.i(TAG, "Received image from Mac (" + receivedLen + " bytes, sha="
+        Log.i(TAG, "Received image from Mac (" + outFile.length() + " bytes, sha="
                 + sha256Hex.substring(0, Math.min(8, sha256Hex.length())) + ")");
     }
 
     /** Records an uploaded image from HTTP or L2CAP and notifies the clipboard listener. */
-    public void acceptUploadedImage(File outFile, String mime, String sha256Hex) {
+    private void acceptUploadedImage(File outFile, String mime, String sha256Hex) {
         synchronized (imageLock) {
             this.latestImageFile = outFile;
             this.latestImageMime = mime;
-            this.latestImageSha256 = sha256Hex;
         }
         pruneCacheDir(outFile.getParentFile(), outFile);
         if (onImageReceivedListener != null) {
@@ -160,33 +155,30 @@ public class ClipImageServer {
     public static File newClipImageFile(Context context, String prefix, String mimeType) {
         File dir = new File(context.getCacheDir(), "clip_images");
         if (!dir.exists()) dir.mkdirs();
-        String safeMime = mimeType != null ? mimeType.toLowerCase() : "image/png";
-        String ext = (safeMime.contains("jpeg") || safeMime.contains("jpg")) ? ".jpg"
-                : (safeMime.contains("webp") ? ".webp" : ".png");
-        return new File(dir, prefix + System.currentTimeMillis() + ext);
+        return new File(dir, prefix + System.currentTimeMillis() + extensionFor(mimeType));
+    }
+
+    /** File extension for an image MIME type; the Mac's `fileExtension(for:)` twin. */
+    public static String extensionFor(String mimeType) {
+        String mime = mimeType != null ? mimeType.toLowerCase() : "";
+        if (mime.contains("jpeg") || mime.contains("jpg")) return ".jpg";
+        if (mime.contains("webp")) return ".webp";
+        return ".png";
     }
 
     /**
      * Streams up to maxBytes from input directly to destFile while hashing SHA-256.
-     * Expected length <= 0 reads until EOF (up to maxBytes).
+     * Returns null (and deletes the file) on an empty, oversized or failed read.
      */
-    public static String streamBoundedToFileWithSha256(InputStream in, File destFile,
-                                                       int expectedLength, int maxBytes) {
+    public static String streamBoundedToFileWithSha256(InputStream in, File destFile, int maxBytes) {
         if (in == null || destFile == null) return null;
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[16384];
             int total = 0;
             try (FileOutputStream fos = new FileOutputStream(destFile)) {
-                while (true) {
-                    int toRead = buf.length;
-                    if (expectedLength > 0) {
-                        int remaining = expectedLength - total;
-                        if (remaining <= 0) break;
-                        toRead = Math.min(toRead, remaining);
-                    }
-                    int read = in.read(buf, 0, toRead);
-                    if (read == -1) break;
+                int read;
+                while ((read = in.read(buf)) != -1) {
                     total += read;
                     if (total > maxBytes) {
                         Log.w(TAG, "Image stream exceeded " + maxBytes + " bytes limit, aborting");
@@ -212,28 +204,14 @@ public class ClipImageServer {
         }
     }
 
-    public void setLatestImageFile(File file, String mimeType, String sha256) {
+    public void setLatestImageFile(File file, String mimeType) {
         if (file == null || !file.exists()) return;
         synchronized (imageLock) {
             this.latestImageFile = file;
             this.latestImageMime = mimeType;
-            this.latestImageSha256 = sha256;
         }
         pruneCacheDir(file.getParentFile(), file);
-        Log.i(TAG, "Latest phone image updated: " + file.getName() + " (" + file.length()
-                + " bytes, sha=" + (sha256.length() > 8 ? sha256.substring(0, 8) : sha256) + ")");
-    }
-
-    public File getLatestImageFile() {
-        synchronized (imageLock) {
-            return latestImageFile;
-        }
-    }
-
-    public String getLatestImageSha256() {
-        synchronized (imageLock) {
-            return latestImageSha256;
-        }
+        Log.i(TAG, "Latest phone image updated: " + file.getName() + " (" + file.length() + " bytes)");
     }
 
     private static void pruneCacheDir(File dir, File keep) {
@@ -249,14 +227,6 @@ public class ClipImageServer {
                 }
             }
         } catch (Throwable ignored) {
-        }
-    }
-
-    public static byte[] computeSha256(byte[] data) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(data);
-        } catch (Exception e) {
-            return new byte[32];
         }
     }
 

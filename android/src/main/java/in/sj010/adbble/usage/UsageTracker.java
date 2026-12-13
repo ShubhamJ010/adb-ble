@@ -593,11 +593,7 @@ public class UsageTracker {
     }
 
     private static boolean isGameApp(ApplicationInfo ai) {
-        if (ai == null) return false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            return ai.category == ApplicationInfo.CATEGORY_GAME;
-        }
-        return (ai.flags & ApplicationInfo.FLAG_IS_GAME) != 0;
+        return ai != null && ai.category == ApplicationInfo.CATEGORY_GAME;
     }
 
     private PkgStat getOrCreateStat(String pkg) {

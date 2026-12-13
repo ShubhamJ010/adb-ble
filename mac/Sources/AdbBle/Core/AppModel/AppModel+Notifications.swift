@@ -30,7 +30,7 @@ extension AppModel {
         isNotifForwardEnabled = enabled
         if enabled {
             ble.setNotifForwarding(true)
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
             syncPhoneNotifSettings()
         } else {
             // Config write first, unsubscribe second, so the phone stops
@@ -132,14 +132,6 @@ extension AppModel {
         }
     }
 
-    func togglePinApp(_ app: TopAppInfo) {
-        let next = !app.pinned
-        if let idx = topApps.firstIndex(where: { $0.hash == app.hash }) {
-            topApps[idx].pinned = next
-        }
-        ble.writeNotifCommand(opcode: 0x05, body: ["h": Int(app.hash), "pin": next])
-    }
-
     func requestPhonePermissions() {
         ble.writeNotifCommand(opcode: 0x14)
         appendLog("requested phone notification/usage permissions")
@@ -161,7 +153,7 @@ extension AppModel {
             persistNotifHistory()
         }
         decrementMenuBarAlert()
-        NotificationForwarder.shared.removeDelivered(notifKey: notifKey)
+        PhoneNotificationBanners.shared.removeDelivered(notifKey: notifKey)
     }
 
     /// Triggers the Android notification's native Mark-as-Read action (for apps
@@ -272,7 +264,6 @@ extension AppModel {
         if let token = dict["httpToken"] as? String, token.count == PhoneHttp.tokenLength {
             PhoneHttp.setToken(token)
         }
-        if let psm = (dict["psm"] as? Int64).map(Int.init) { phoneL2capPsm = psm }
         if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
         if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
         if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
@@ -364,7 +355,7 @@ extension AppModel {
     /// Single path for delivering a forwarded notification banner, so every
     /// caller supplies the same endpoint/cache context.
     func presentPhoneNotif(_ entry: NotifEntry, sound: NotifSound, versionCode: Int64) {
-        NotificationForwarder.shared.presentNotification(
+        PhoneNotificationBanners.shared.presentNotification(
             entry,
             sound: sound,
             inQuietHours: isInQuietHours,
@@ -490,7 +481,7 @@ extension AppModel {
         guard enabled != isLinkNotifyEnabled else { return }
         isLinkNotifyEnabled = enabled
         if enabled {
-            ClipboardNotifier.shared.requestAuthorization()
+            MacNotificationHub.shared.requestAuthorization()
         }
         applySmartSyncState()
         appendLog("link notifications: \(enabled ? "on" : "off")")
@@ -500,8 +491,8 @@ extension AppModel {
         guard enabled != isLinkPreviewsEnabled else { return }
         isLinkPreviewsEnabled = enabled
         if enabled {
-            for item in clipFeed where item.kind == .link {
-                prefetchLinkPreviewIfNeeded(for: item.text)
+            for case .link(let text, _) in clipFeed {
+                prefetchLinkPreviewIfNeeded(for: text)
             }
         }
         appendLog("link previews: \(enabled ? "on" : "off")")
@@ -610,7 +601,7 @@ extension AppModel {
                 self?.syncMacShare()
                 self?.handleSystemWake("Mac unlock")
                 if let self, !self.isInQuietHours {
-                    NotificationForwarder.shared.flushQuietQueueIfNeeded(inQuietHours: false)
+                    PhoneNotificationBanners.shared.flushQuietQueueIfNeeded(inQuietHours: false)
                 }
             }
         }

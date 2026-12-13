@@ -1,6 +1,6 @@
 package in.sj010.adbble.receiver;
 
-import in.sj010.adbble.service.AdbPortService;
+import in.sj010.adbble.service.AdbBleService;
 
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -17,6 +17,6 @@ public class RestartReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         Log.i(TAG, "Broadcast received: " + (intent != null ? intent.getAction() : "null"));
-        AdbPortService.forceStopAndRestart(context);
+        AdbBleService.forceStopAndRestart(context);
     }
 }

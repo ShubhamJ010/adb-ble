@@ -16,37 +16,43 @@ struct ClipFeedImage: Identifiable {
 }
 
 /// One card in the unified clipboard feed: copied text, a shared link, or an
-/// image that arrived from the phone.
-struct ClipFeedItem: Identifiable {
-    enum Kind: Equatable {
-        case text
-        case link
-        case image
+/// image that arrived from the phone. The case is the card type, so no flag can
+/// disagree with the payload.
+enum ClipFeedItem: Identifiable {
+    case text(String, date: Date)
+    case link(String, date: Date)
+    case image(ClipFeedImage)
+
+    /// Text that is one URL becomes a link card.
+    static func clip(_ text: String, date: Date) -> ClipFeedItem {
+        text.singleLinkURL == nil ? .text(text, date: date) : .link(text, date: date)
     }
 
-    let id: String
-    let kind: Kind
-    let text: String
-    let image: ClipFeedImage?
-    let date: Date
-
-    static func text(_ text: String, date: Date) -> ClipFeedItem {
-        ClipFeedItem(
-            id: "text:\(text)",
-            kind: text.singleLinkURL == nil ? .text : .link,
-            text: text,
-            image: nil,
-            date: date
-        )
+    var id: String {
+        switch self {
+        case .text(let text, _), .link(let text, _): return "text:\(text)"
+        case .image(let image): return "image:\(image.id)"
+        }
     }
 
-    static func image(_ image: ClipFeedImage) -> ClipFeedItem {
-        ClipFeedItem(
-            id: "image:\(image.id)",
-            kind: .image,
-            text: "",
-            image: image,
-            date: image.date
-        )
+    var date: Date {
+        switch self {
+        case .text(_, let date), .link(_, let date): return date
+        case .image(let image): return image.date
+        }
+    }
+
+    /// Clip text; nil for an image card.
+    var text: String? {
+        switch self {
+        case .text(let text, _), .link(let text, _): return text
+        case .image: return nil
+        }
+    }
+
+    /// Image payload; nil for a text or link card.
+    var imageCard: ClipFeedImage? {
+        if case .image(let image) = self { return image }
+        return nil
     }
 }

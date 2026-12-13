@@ -5,20 +5,11 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.TimeUnit;
-
 import in.sj010.adbble.transfer.LanAddress;
 
-import moe.shizuku.server.IRemoteProcess;
-import moe.shizuku.server.IShizukuService;
 import rikka.shizuku.Shizuku;
 
 public final class AdbWifi {
@@ -159,15 +150,41 @@ public final class AdbWifi {
         String shellCmd = (currentVal == 1 && queryAdbPortViaShizuku() == 0)
                 ? "settings put global adb_wifi_enabled 0; sleep 0.3; settings put global adb_wifi_enabled 1"
                 : "settings put global adb_wifi_enabled 1";
-        Integer exitCode = execShizuku(shellCmd, false, null);
+        Integer exitCode = ShizukuShell.exec(shellCmd);
         Log.i(TAG, "Executed '" + shellCmd + "' (exit code: " + exitCode + ")");
+    }
+
+    /** Grants POST_NOTIFICATIONS via shell so handover banners surface on Android 13+. Blocking; call off-main. */
+    public void grantPostNotifications() {
+        if (!isShizukuReady()) {
+            Log.w(TAG, "Shizuku unavailable or unauthorized, cannot grant POST_NOTIFICATIONS");
+            return;
+        }
+        String cmd = "pm grant " + context.getPackageName() + " android.permission.POST_NOTIFICATIONS";
+        Integer exitCode = ShizukuShell.exec(cmd);
+        Log.i(TAG, "Granted POST_NOTIFICATIONS via Shizuku (exit code: " + exitCode + ")");
+    }
+
+    /** Grants notification-listener, usage-stats, overlay, contacts/phone/call perms via shell. Blocking. */
+    public boolean grantNotifAndUsagePermissions(String pkg, String comp) {
+        String cmd = "appops set " + pkg + " GET_USAGE_STATS allow; "
+                + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
+                + "cmd notification allow_listener " + comp + "; "
+                + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
+                + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
+                + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
+        boolean granted = ShizukuShell.exec(cmd) != null;
+        if (granted) {
+            Log.i(TAG, "Granted notification & usage permissions via Shizuku");
+        }
+        return granted;
     }
 
     public void disableAdbWifiViaShizuku() {
         if (!isShizukuReady()) {
             return;
         }
-        Integer exitCode = execShizuku("settings put global adb_wifi_enabled 0", false, null);
+        Integer exitCode = ShizukuShell.exec("settings put global adb_wifi_enabled 0");
         Log.i(TAG, "Disabled adb_wifi (exit code: " + exitCode + ")");
     }
 
@@ -194,64 +211,7 @@ public final class AdbWifi {
             return null;
         }
         StringBuilder out = new StringBuilder();
-        Integer exitCode = execShizuku(shellCmd, true, out);
+        Integer exitCode = ShizukuShell.exec(shellCmd, SHIZUKU_CMD_TIMEOUT_SEC, true, out);
         return exitCode != null ? out.toString() : null;
-    }
-
-    private Integer execShizuku(String shellCmd, boolean captureOutput, StringBuilder outBuf) {
-        IRemoteProcess process = null;
-        try {
-            IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
-            if (service == null) {
-                Log.w(TAG, "IShizukuService binder is null");
-                return null;
-            }
-            process = service.newProcess(new String[]{"sh", "-c", shellCmd}, null, null);
-            closeQuietly(process.getOutputStream());
-            closeQuietly(process.getErrorStream());
-
-            if (captureOutput && outBuf != null) {
-                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(process.getInputStream())) {
-                    outBuf.append(readAllUtf8(in));
-                }
-            } else {
-                closeQuietly(process.getInputStream());
-            }
-
-            if (!process.waitForTimeout(SHIZUKU_CMD_TIMEOUT_SEC, TimeUnit.SECONDS.name())) {
-                Log.w(TAG, "Shizuku command timed out: " + shellCmd);
-                return null;
-            }
-            return process.exitValue();
-        } catch (Throwable t) {
-            Log.e(TAG, "Error running Shizuku command", t);
-            return null;
-        } finally {
-            if (process != null) {
-                try {
-                    process.destroy();
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-    }
-
-    private static String readAllUtf8(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            baos.write(buf, 0, n);
-        }
-        return new String(baos.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static void closeQuietly(ParcelFileDescriptor pfd) {
-        if (pfd != null) {
-            try {
-                pfd.close();
-            } catch (IOException ignored) {
-            }
-        }
     }
 }

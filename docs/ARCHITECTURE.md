@@ -18,9 +18,9 @@ graph TD
     subgraph macOS
         UI["MenuBarView, 4 tabs"]
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
-        BLE_Mac["BleHandshake, central, keepalive, 1-slot retry"]
-        L2_Mac["L2capClient, HTTP over L2CAP"]
-        Notif_Mac["ClipboardNotifier, NotificationForwarder, NowPlaying"]
+        BLE_Mac["BleLink, central, keepalive, 1-slot retry"]
+        L2_Mac["L2capSession, HTTP over L2CAP"]
+        Notif_Mac["MacNotificationHub, PhoneNotificationBanners, NowPlaying"]
         ADB_Run["AdbRunner, no shell strings"]
 
         UI --> Model
@@ -32,8 +32,8 @@ graph TD
 
     subgraph Android
         Boot["BootReceiver, RestartReceiver, AdbTileService"]
-        Service["AdbPortService, foreground service"]
-        Beacon["BleAdbServer, passive 0xADB0 and tile burst"]
+        Service["AdbBleService, foreground service"]
+        Beacon["BleAdbServer, passive 0xADB0 and service burst"]
         GATT["BleClipboardServer, CB00 with CB01..CB07"]
         HTTP["ClipImageServer, MiniHttpServer, token auth"]
         L2_And["L2capAssetServer, BLE CoC fallback"]
@@ -59,7 +59,7 @@ graph TD
 
 ## Connection gating
 
-`AdbPortService` switches all optional work on GATT state.
+`AdbBleService` switches all optional work on GATT state.
 
 On connect: start telemetry, mark the clipboard monitor Mac-connected, evaluate the image servers, ask for a fresh ADB endpoint when wanted. On disconnect or `BluetoothAdapter.STATE_OFF`: clear the Mac flags, stop forwarding, telemetry and L2CAP, stop HTTP through `syncImageServerState()`, and disable the clipboard monitor. Forced endpoint refreshes stop with no Mac attached.
 
@@ -89,15 +89,16 @@ Costs are measured in [PERFORMANCE.md](PERFORMANCE.md).
 
 ```text
 android/src/main/java/in/sj010/adbble/
-├── adb/          AdbPortResolver, AdbWifi
+├── adb/          AdbPortResolver, AdbWifi, ShizukuShell
 ├── ble/          BleAdbServer (0xADB0), BleClipboardServer (CB00..CB07)
 ├── clipboard/    ClipboardEchoGuard, ClipboardHistory, ClipboardMonitor, ClipboardSyncActivity
 ├── notify/       ActiveNotifRecord, AdbPortNotifications, HandoverNotifications,
-│                 LinkPreview, MacMediaNotifier, NotificationForwarder, NotificationMeta
+│                 LinkPreview, MacMediaNotifier, MediaSessionRelay, InstalledNotifier,
+│                 NotificationForwarder, NotificationMeta
 ├── protocol/     CborCodec
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
-├── service/      AdbPortService, AdbTileService, DeviceTelemetryMonitor
+├── service/      AdbBleService, AdbTileService, DeviceTelemetryMonitor
 ├── transfer/     AssetStore, ClipImageServer, HttpAuth, L2capAssetServer,
 │                 LanAddress, MiniHttpServer, NotifAssets, TransferRoutes
 └── usage/        UsageTracker
@@ -110,7 +111,7 @@ android/src/main/java/in/sj010/adbble/
 ```text
 mac/Sources/AdbBle/
 ├── App/
-│   ├── AdbBleApp.swift, MenuBarView.swift, AlertsTabView.swift
+│   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
 │   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
@@ -122,10 +123,10 @@ mac/Sources/AdbBle/
     ├── Adb/         AdbDevice, AdbEndpointCache, AdbRunner, Endpoint
     ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
     │                Notifications, OnDemand, SmartLink, Storage, Stream
-    ├── Ble/         BleHandshake, BleProtocol, L2capClient
+    ├── Ble/         BleLink, BleProtocol, L2capSession
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
-    ├── Notify/      ClipboardNotifier, MacNowPlayingBridge, MediaRemoteSource,
-    │                NotificationForwarder
+    ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
+    │                PhoneNotificationBanners
     ├── Protocol/    CborCodec
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
     ├── Storage/     LocalMacFs, LocalMediaWatcher, MacStreamServer, PhoneFs,
@@ -144,7 +145,7 @@ mac/Sources/AdbBle/
 | Clipboard ring | Android `ClipboardHistory`, mirrored in the Mac feed | Service lifetime. Kill or reboot clears it |
 | Offline tile or share item | `pendingOfflineClip`, `pendingOfflineImage`, newest wins, image in `cache/clip_images` | Reconnect or service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Pruned by the image cache |
-| Log | `Log.swift`, logcat tag `AdbPortService` | Per session |
+| Log | `LogStore.swift`, logcat tag `AdbBleService` | Per session |
 
 ## Design records
 

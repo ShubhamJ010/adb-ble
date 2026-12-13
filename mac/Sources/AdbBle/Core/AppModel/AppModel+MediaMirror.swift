@@ -17,9 +17,11 @@ extension AppModel {
     }
 
     /// Helper serves both the mirror and (auto-handover) pause detection +
-    /// web-link resume offsets; runs while either feature is on.
+    /// web-link resume offsets; runs while either feature is on and the BLE
+    /// link is live — disconnected, its emits go nowhere (57 MB interpreter
+    /// held for nothing). Reconnect restarts it via handleGattStatus.
     func updateMediaRemoteHelper() {
-        if isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled {
+        if (isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled), isGattConnected {
             mediaRemoteSource.start()
         } else {
             mediaRemoteSource.stop()
