@@ -363,6 +363,14 @@ public class AdbPortService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!initCore()) return;
+        initBeaconsAndReceivers();
+        initClipboardServer();
+        initClipboardMonitor();
+    }
+
+    /** Core wiring + foreground start. False = startForeground failed, caller stops. */
+    private boolean initCore() {
         sInstance = this;
         assetStore = new AssetStore(this);
 
@@ -407,17 +415,22 @@ public class AdbPortService extends Service {
             // tile/setup grant flow re-starts us once permissions exist.
             Log.e(TAG, "startForeground failed, stopping (missing permissions?)", t);
             stopSelf();
-            return;
+            return false;
         }
         AdbTileService.requestListeningState(this);
+        return true;
+    }
 
+    private void initBeaconsAndReceivers() {
         bleServer = new BleAdbServer(this);
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
         registerPackageInstallReceiver();
         registerWifiMonitor();
+    }
 
+    private void initClipboardServer() {
         // Start BLE Clipboard GATT Server and Monitor
         android.content.SharedPreferences prefs = getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE);
         String savedToken = prefs.getString(KEY_PAIR_TOKEN, null);
@@ -631,7 +644,9 @@ public class AdbPortService extends Service {
         });
         bleClipboardServer.setNotifCommandListener((device, opcode, body) -> handleNotifCommand(opcode, body));
         bleClipboardServer.start();
+    }
 
+    private void initClipboardMonitor() {
         clipImageServer.setOnImageReceivedListener((imageFile, mimeType, sha256) -> {
             if (clipboardMonitor != null) {
                 clipboardMonitor.setLastPushedFromMacSha256(sha256);
@@ -664,7 +679,6 @@ public class AdbPortService extends Service {
         if (bootImage != null) {
             processManualImage(bootImage.openedStream, bootImage.uri, bootImage.mimeType, bootImage.isShare);
         }
-
     }
 
     private void createSilentNotificationChannel() {

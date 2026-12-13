@@ -394,6 +394,25 @@ extension AppModel {
         descriptor: ControlCommandDescriptor?
     ) async -> ControlResponse {
         switch request.method {
+        case "status", "doctor", "schema", "logs": return await executeControlQuery(request)
+        case "adb.fetch_port", "adb.connect", "adb.disconnect": return await executeControlAdb(request)
+        case "mount", "unmount": return await executeControlMount(request)
+        case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
+        case "caffeinate.on", "stream", "stream.stop", "caffeinate.off": return await executeControlMedia(request)
+        default:
+            return .failure(
+                id: request.id,
+                method: request.method,
+                code: "unknown_method",
+                message: "Unknown method '\(request.method)'",
+                exitCode: 1
+            )
+        }
+    }
+
+    @MainActor
+    private func executeControlQuery(_ request: ControlRequest) async -> ControlResponse {
+        switch request.method {
         case "status":
             return .success(id: request.id, method: request.method, result: buildStatusPayload())
 
@@ -409,6 +428,44 @@ extension AppModel {
                 "commands": ControlCommandSchema.jsonArray(ControlCommandSchema.all)
             ])
 
+        case "logs":
+            let tail: Int
+            var clamped = false
+            if let rawTail = request.params["tail"] {
+                guard let requested = rawTail.intValue else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                    message: "Param 'tail' must be an integer", exitCode: 1, retryable: false)
+                }
+                guard requested >= 1 else {
+                    return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                    message: "Param 'tail' must be >= 1", exitCode: 1, retryable: false)
+                }
+                clamped = requested > 200
+                tail = min(200, requested)
+            } else {
+                tail = 40
+            }
+            let entries = PersistentLogStore.shared.loadRecentEntries(limit: tail)
+            // UTC ISO8601 at the CLI boundary: locale/timezone-independent,
+            // unlike the in-app log's local HH:mm:ss display time.
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            iso.timeZone = TimeZone(secondsFromGMT: 0)
+            let lines = entries.map { JSONValue.string("[\(iso.string(from: $0.time))] \($0.text)") }
+            return .success(id: request.id, method: request.method, result: [
+                "count": .int(lines.count),
+                "lines": .array(lines),
+                "clamped": .bool(clamped)
+            ])
+
+        default:
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+    }
+
+    @MainActor
+    private func executeControlAdb(_ request: ControlRequest) async -> ControlResponse {
+        switch request.method {
         case "adb.fetch_port":
             return await handleAdbFetchPort(id: request.id, method: request.method)
 
@@ -423,6 +480,14 @@ extension AppModel {
                 "adbState": .string("idle")
             ])
 
+        default:
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+    }
+
+    @MainActor
+    private func executeControlMount(_ request: ControlRequest) async -> ControlResponse {
+        switch request.method {
         case "mount":
             var headless = false
             if let headlessParam = request.params["headless"] {
@@ -531,36 +596,14 @@ extension AppModel {
                 "mounted": .bool(false)
             ])
 
-        case "logs":
-            let tail: Int
-            var clamped = false
-            if let rawTail = request.params["tail"] {
-                guard let requested = rawTail.intValue else {
-                    return .failure(id: request.id, method: request.method, code: "invalid_params",
-                                    message: "Param 'tail' must be an integer", exitCode: 1, retryable: false)
-                }
-                guard requested >= 1 else {
-                    return .failure(id: request.id, method: request.method, code: "invalid_params",
-                                    message: "Param 'tail' must be >= 1", exitCode: 1, retryable: false)
-                }
-                clamped = requested > 200
-                tail = min(200, requested)
-            } else {
-                tail = 40
-            }
-            let entries = PersistentLogStore.shared.loadRecentEntries(limit: tail)
-            // UTC ISO8601 at the CLI boundary: locale/timezone-independent,
-            // unlike the in-app log's local HH:mm:ss display time.
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime]
-            iso.timeZone = TimeZone(secondsFromGMT: 0)
-            let lines = entries.map { JSONValue.string("[\(iso.string(from: $0.time))] \($0.text)") }
-            return .success(id: request.id, method: request.method, result: [
-                "count": .int(lines.count),
-                "lines": .array(lines),
-                "clamped": .bool(clamped)
-            ])
+        default:
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+    }
 
+    @MainActor
+    private func executeControlFiles(_ request: ControlRequest) async -> ControlResponse {
+        switch request.method {
         case "files.list":
             return await handleFilesList(request)
 
@@ -576,6 +619,14 @@ extension AppModel {
         case "files.upload":
             return await handleFilesUpload(request)
 
+        default:
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
+        }
+    }
+
+    @MainActor
+    private func executeControlMedia(_ request: ControlRequest) async -> ControlResponse {
+        switch request.method {
         case "caffeinate.on":
             let requestedTTL = request.params["ttl"]?.intValue
             switch startCaffeinate(requestedTTL: requestedTTL) {
@@ -636,13 +687,7 @@ extension AppModel {
             ])
 
         default:
-            return .failure(
-                id: request.id,
-                method: request.method,
-                code: "unknown_method",
-                message: "Unknown method '\(request.method)'",
-                exitCode: 1
-            )
+            return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
         }
     }
 

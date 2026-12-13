@@ -1367,125 +1367,146 @@ extension BleHandshake: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        if characteristic.uuid == BleProtocol.charClipLatest {
-            let ops = pendingReadLatest.takeAll()
-            ops.forEach { $0.workItem.cancel() }
-
-            if let error = error {
-                ops.forEach { $0.completion(.failure(error)) }
-                return
-            }
-
-            let data = characteristic.value ?? Data()
-            if data == Self.clipOverflowMarker {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
-                        ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
-                        return
-                    }
-                    self.completeLatestClip(text, ops: ops)
-                }
-                return
-            }
-
-            let text = String(decoding: data, as: UTF8.self)
-            completeLatestClip(text, ops: ops)
-        } else if characteristic.uuid == BleProtocol.charClipHistory {
-            let ops = pendingReadHistory.takeAll()
-            ops.forEach { $0.workItem.cancel() }
-
-            if let error = error {
-                ops.forEach { $0.completion(.failure(error)) }
-                return
-            }
-
-            let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
-            ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
-        } else if characteristic.uuid == BleProtocol.charAdbControl {
-            if let error = error {
-                pendingAdbPort.failAll(error)
-                return
-            }
-
-            // Share count reply/push reuses CB04: [0x0A][count].
-            if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.shareOpManifest {
-                onShareManifest?(Int(data[1]))
-                return
-            }
-
-            // Install result reply reuses CB04: [0x0B][0x00] or [0x0B][0x01][error UTF-8].
-            if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.installOpApk {
-                let message = data.count > 2 ? String(decoding: data[2...], as: UTF8.self) : ""
-                let result: Result<Bool, Error> = data[1] == 0
-                    ? .success(true)
-                    : .failure(BleError.adbFailed(message.isEmpty ? "Android install failed" : message))
-                if let op = pendingInstall.takeFirst() {
-                    op.workItem.cancel()
-                    op.completion(result)
-                }
-                return
-            }
-
-            // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
-            if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
-                let port = Int(data[1]) << 8 | Int(data[2])
-                let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
-                let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
-                pendingFs.succeedAll((ip: ip, port: port, token: token))
-                return
-            }
-
-            guard let data = characteristic.value,
-                  let state = AdbState(controlPayload: data)
-            else {
-                pendingAdbPort.failAll(BleError.adbFailed("Invalid ADB payload from Android"))
-                return
-            }
-
-            onAdbState?(state, AdbState.wifiIp(controlPayload: data))
-
-            switch state {
-            case .active(let ep):
-                pendingAdbPort.succeedAll((ip: ep.ip, port: ep.port))
-            case .ready:
-                // Intermediate capability update while 0x01 activation may still be in flight.
-                break
-            default:
-                pendingAdbPort.failAll(BleError.adbFailed(state.failureMessage))
-            }
-        } else if characteristic.uuid == BleProtocol.charTelemetry {
-            guard error == nil,
-                  let data = characteristic.value,
-                  let telemetry = DeviceTelemetry(cborData: data)
-            else { return }
-            onTelemetryReceived?(telemetry)
-        } else if characteristic.uuid == BleProtocol.charClipImage {
-            guard let data = characteristic.value, !data.isEmpty else { return }
-            let bytes = [UInt8](data)
-            let action = bytes[0]
-            if action == 0x01 && bytes.count >= 41 { // Image Available
-                let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
-                let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
-                let psm = Int(bytes[39]) << 8 | Int(bytes[40])
-                phoneL2capPsm = psm
-                onPhoneImageAvailable?(port, size, shaHex, psm)
-            } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
-                let port = Int(bytes[1]) << 8 | Int(bytes[2])
-                let psm = Int(bytes[3]) << 8 | Int(bytes[4])
-                phoneL2capPsm = psm
-                if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
-                    PhoneHttp.setToken(token)
-                }
-                pendingImagePort.succeedAll((port: port, psm: psm))
-                onImagePushPortReady?(port, psm)
-            }
-        } else if characteristic.uuid == BleProtocol.charNotifForward {
-            guard let data = characteristic.value, !data.isEmpty else { return }
-            handleNotifPacket(data)
+        switch characteristic.uuid {
+        case BleProtocol.charClipLatest: handleLatestClipValue(characteristic, error: error)
+        case BleProtocol.charClipHistory: handleHistoryValue(characteristic, error: error)
+        case BleProtocol.charAdbControl: handleControlValue(characteristic, error: error)
+        case BleProtocol.charTelemetry: handleTelemetryValue(characteristic, error: error)
+        case BleProtocol.charClipImage: handleClipImageValue(characteristic, error: error)
+        case BleProtocol.charNotifForward: handleNotifForwardValue(characteristic, error: error)
+        default: break
         }
     }
+
+    private func handleLatestClipValue(_ characteristic: CBCharacteristic, error: Error?) {
+        let ops = pendingReadLatest.takeAll()
+        ops.forEach { $0.workItem.cancel() }
+
+        if let error = error {
+            ops.forEach { $0.completion(.failure(error)) }
+            return
+        }
+
+        let data = characteristic.value ?? Data()
+        if data == Self.clipOverflowMarker {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
+                    ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
+                    return
+                }
+                self.completeLatestClip(text, ops: ops)
+            }
+            return
+        }
+
+        let text = String(decoding: data, as: UTF8.self)
+        completeLatestClip(text, ops: ops)
+    }
+
+    private func handleHistoryValue(_ characteristic: CBCharacteristic, error: Error?) {
+        let ops = pendingReadHistory.takeAll()
+        ops.forEach { $0.workItem.cancel() }
+
+        if let error = error {
+            ops.forEach { $0.completion(.failure(error)) }
+            return
+        }
+
+        let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
+    }
+
+    private func handleControlValue(_ characteristic: CBCharacteristic, error: Error?) {
+        if let error = error {
+            pendingAdbPort.failAll(error)
+            return
+        }
+
+        // Share count reply/push reuses CB04: [0x0A][count].
+        if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.shareOpManifest {
+            onShareManifest?(Int(data[1]))
+            return
+        }
+
+        // Install result reply reuses CB04: [0x0B][0x00] or [0x0B][0x01][error UTF-8].
+        if let data = characteristic.value, data.count >= 2, data[0] == BleProtocol.installOpApk {
+            let message = data.count > 2 ? String(decoding: data[2...], as: UTF8.self) : ""
+            let result: Result<Bool, Error> = data[1] == 0
+                ? .success(true)
+                : .failure(BleError.adbFailed(message.isEmpty ? "Android install failed" : message))
+            if let op = pendingInstall.takeFirst() {
+                op.workItem.cancel()
+                op.completion(result)
+            }
+            return
+        }
+
+        // Storage endpoint reply reuses CB04: [0x08][port 2B BE][IPv4 4B][token].
+        if let data = characteristic.value, data.count >= 7, data[0] == BleProtocol.fsOpStart {
+            let port = Int(data[1]) << 8 | Int(data[2])
+            let ip = "\(data[3]).\(data[4]).\(data[5]).\(data[6])"
+            let token = data.count > 7 ? String(decoding: data[7...], as: UTF8.self) : ""
+            pendingFs.succeedAll((ip: ip, port: port, token: token))
+            return
+        }
+
+        guard let data = characteristic.value,
+              let state = AdbState(controlPayload: data)
+        else {
+            pendingAdbPort.failAll(BleError.adbFailed("Invalid ADB payload from Android"))
+            return
+        }
+
+        onAdbState?(state, AdbState.wifiIp(controlPayload: data))
+
+        switch state {
+        case .active(let ep):
+            pendingAdbPort.succeedAll((ip: ep.ip, port: ep.port))
+        case .ready:
+            // Intermediate capability update while 0x01 activation may still be in flight.
+            break
+        default:
+            pendingAdbPort.failAll(BleError.adbFailed(state.failureMessage))
+        }
+    }
+
+    private func handleTelemetryValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil,
+              let data = characteristic.value,
+              let telemetry = DeviceTelemetry(cborData: data)
+        else { return }
+        onTelemetryReceived?(telemetry)
+    }
+
+    private func handleClipImageValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard let data = characteristic.value, !data.isEmpty else { return }
+        let bytes = [UInt8](data)
+        let action = bytes[0]
+        if action == 0x01 && bytes.count >= 41 { // Image Available
+            let port = Int(bytes[1]) << 8 | Int(bytes[2])
+            let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
+            let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
+            let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+            phoneL2capPsm = psm
+            onPhoneImageAvailable?(port, size, shaHex, psm)
+        } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
+            let port = Int(bytes[1]) << 8 | Int(bytes[2])
+            let psm = Int(bytes[3]) << 8 | Int(bytes[4])
+            phoneL2capPsm = psm
+            if let token = String(bytes: bytes[5..<(5 + PhoneHttp.tokenLength)], encoding: .utf8) {
+                PhoneHttp.setToken(token)
+            }
+            pendingImagePort.succeedAll((port: port, psm: psm))
+            onImagePushPortReady?(port, psm)
+        }
+    }
+
+    private func handleNotifForwardValue(_ characteristic: CBCharacteristic, error: Error?) {
+        guard let data = characteristic.value, !data.isEmpty else { return }
+        handleNotifPacket(data)
+    }
+
 
     private func handleNotifPacket(_ data: Data) {
         let bytes = [UInt8](data)
