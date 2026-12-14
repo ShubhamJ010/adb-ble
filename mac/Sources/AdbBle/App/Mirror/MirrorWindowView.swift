@@ -33,7 +33,8 @@ struct MirrorWindowView: View {
             if let overlay = activeOverlay {
                 MirrorStateOverlay(
                     state: overlay,
-                    tint: frameTint,
+                    theme: model.phoneTheme,
+                    fallbackTint: frameTint,
                     typedCount: session.lockedTypedCount,
                     hoverToWake: model.isMirrorHoverFocusEnabled
                 )
@@ -76,66 +77,120 @@ private enum MirrorOverlayState: Equatable {
 
 private struct MirrorStateOverlay: View {
     let state: MirrorOverlayState
-    let tint: Color
+    let theme: PhoneTheme?
+    let fallbackTint: Color
     let typedCount: Int
     let hoverToWake: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var primary: Color {
+        theme?.adaptivePrimary(for: colorScheme) ?? fallbackTint
+    }
+
+    private var secondary: Color {
+        theme?.secondaryColor ?? primary.opacity(0.8)
+    }
+
+    private var tertiary: Color {
+        theme?.tertiaryColor ?? primary.opacity(0.6)
+    }
+
     var body: some View {
         ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(Color.black.opacity(0.32))
-                .overlay(
-                    RadialGradient(
-                        colors: [tint.opacity(0.20), .clear],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 170
+            MirrorWallpaperBackdrop(
+                primary: primary,
+                secondary: secondary,
+                tertiary: tertiary,
+                container: theme?.primaryContainerColor ?? primary
+            )
+
+            GlassGroup(spacing: 14) {
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [primary.opacity(0.28), primary.opacity(0.06)],
+                                    center: .center,
+                                    startRadius: 2,
+                                    endRadius: 30
+                                )
+                            )
+                            .frame(width: 58, height: 58)
+
+                        Image(systemName: symbolName)
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(primary, secondary)
+                            .symbolRenderingMode(.palette)
+                            .symbolReplaceTransition()
+                            .symbolEffect(
+                                .pulse,
+                                options: .repeating,
+                                isActive: state == .asleep && !reduceMotion
+                            )
+                    }
+                    .frame(width: 58, height: 58)
+                    .liquidGlass(tint: primary, tintOpacity: 0.30, in: Circle())
+                    .scaleEffect(state == .lockedPin && typedCount > 0 ? 0.96 : 1.0)
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7),
+                        value: typedCount
                     )
-                )
 
-            VStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(tint.opacity(0.20))
-                        .frame(width: 52, height: 52)
-                    Circle()
-                        .strokeBorder(tint.opacity(0.45), lineWidth: 1)
-                        .frame(width: 52, height: 52)
-                    Image(systemName: symbolName)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
+                    VStack(spacing: 4) {
+                        Text(title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.96))
 
-                VStack(spacing: 4) {
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.95))
-                    Text(subtitle)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.68))
-                        .multilineTextAlignment(.center)
-                }
+                        Text(subtitle)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.70))
+                            .multilineTextAlignment(.center)
+                    }
 
-                if state == .lockedPin, typedCount > 0 {
-                    Text(String(repeating: "•", count: typedCount))
-                        .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .tracking(3)
-                        .foregroundStyle(.white.opacity(0.95))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
-                        .overlay(Capsule().strokeBorder(tint.opacity(0.4), lineWidth: 0.8))
-                } else if state == .privateScreen {
-                    Text("Biometrics on phone · Esc Back")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                    bottomAccessory
                 }
+                .padding(.horizontal, 20)
             }
-            .padding(20)
+        }
+    }
+
+    @ViewBuilder
+    private var bottomAccessory: some View {
+        switch state {
+        case .asleep:
+            Label(
+                hoverToWake ? "Hover or click to wake" : "Click to wake",
+                systemImage: hoverToWake ? "cursorarrow.motionlines" : "hand.tap"
+            )
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.white.opacity(0.80))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+
+        case .lockedPin:
+            if typedCount > 0 {
+                MirrorPinDotsPill(count: typedCount, primary: primary, secondary: secondary)
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
+            } else {
+                Text("Type on Mac · ⏎ to unlock")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+            }
+
+        case .privateScreen:
+            Text("Biometrics on phone · Esc Back")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
         }
     }
 
@@ -150,7 +205,7 @@ private struct MirrorStateOverlay: View {
     private var title: String {
         switch state {
         case .asleep: return "Phone Asleep"
-        case .lockedPin: return "Locked · Enter PIN"
+        case .lockedPin: return "Phone Locked"
         case .privateScreen: return "Private Screen"
         }
     }
@@ -158,14 +213,84 @@ private struct MirrorStateOverlay: View {
     private var subtitle: String {
         switch state {
         case .asleep:
-            return hoverToWake ? "Hover or click to wake" : "Click to wake"
+            return "Display is off to save battery"
         case .lockedPin:
-            return typedCount > 0
-                ? "Press Enter to unlock · Backspace to edit"
-                : "Type PIN or password · Enter to unlock"
+            return typedCount > 0 ? "Press ⏎ to unlock · ⌫ to edit" : "Enter PIN or password"
         case .privateScreen:
             return "Protected by Android · input active"
         }
+    }
+}
+
+/// Ambient Material You wallpaper aura behind the mirror overlay.
+private struct MirrorWallpaperBackdrop: View {
+    let primary: Color
+    let secondary: Color
+    let tertiary: Color
+    let container: Color
+
+    var body: some View {
+        ZStack {
+            if #available(macOS 15.0, *) {
+                MeshGradient(
+                    width: 3,
+                    height: 3,
+                    points: [
+                        [0.0, 0.0], [0.5, 0.0], [1.0, 0.0],
+                        [0.0, 0.5], [0.5, 0.5], [1.0, 0.5],
+                        [0.0, 1.0], [0.5, 1.0], [1.0, 1.0],
+                    ],
+                    colors: [
+                        primary.opacity(0.32), container.opacity(0.22), secondary.opacity(0.26),
+                        tertiary.opacity(0.22), Color.black.opacity(0.68), primary.opacity(0.24),
+                        secondary.opacity(0.24), Color.black.opacity(0.75), tertiary.opacity(0.28),
+                    ]
+                )
+            } else {
+                LinearGradient(
+                    colors: [primary.opacity(0.26), Color.black.opacity(0.72), secondary.opacity(0.24)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .opacity(0.72)
+
+            Rectangle()
+                .fill(Color.black.opacity(0.34))
+        }
+    }
+}
+
+/// Spring-animated masked PIN/password dots pill for blind lockscreen typing.
+private struct MirrorPinDotsPill: View {
+    let count: Int
+    let primary: Color
+    let secondary: Color
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 7) {
+            ForEach(0..<min(count, 16), id: \.self) { index in
+                Circle()
+                    .fill(index.isMultiple(of: 2) ? primary : secondary)
+                    .overlay(Circle().fill(Color.white.opacity(0.55)).padding(1.5))
+                    .frame(width: 8, height: 8)
+                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+            }
+            if count > 16 {
+                Text("+\(count - 16)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .liquidGlass(tint: primary, tintOpacity: 0.24, in: Capsule())
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.68), value: count)
     }
 }
 
