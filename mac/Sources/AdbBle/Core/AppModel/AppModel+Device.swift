@@ -443,6 +443,10 @@ extension AppModel {
         if let screenOn = telemetry.isScreenOn {
             updatePhoneScreenState(screenOn)
         }
+        if let locked = telemetry.isLocked {
+            isPhoneLocked = locked
+            phoneLockStateKnown = true
+        }
         // Whole-map payload: absence means the phone reports unknown
         // (no Usage Access), so clear rather than keep a stale app.
         phoneForegroundApp = telemetry.foregroundApp
@@ -483,6 +487,8 @@ extension AppModel {
         ringerMode = nil
         notificationCount = 0
         phoneScreenStateKnown = false
+        phoneLockStateKnown = false
+        isPhoneLocked = false
         phoneForegroundApp = nil
         phonePreviousApp = nil
     }

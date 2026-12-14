@@ -29,7 +29,20 @@ struct MirrorWindowView: View {
                 Color.black.opacity(0.01)
                     .clipShape(videoShape)
             }
+
+            if let overlay = activeOverlay {
+                MirrorStateOverlay(
+                    state: overlay,
+                    tint: frameTint,
+                    typedCount: session.lockedTypedCount,
+                    hoverToWake: model.isMirrorHoverFocusEnabled
+                )
+                .clipShape(videoShape)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.18), value: activeOverlay)
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(shape.fill(Color.black.opacity(0.22)))
@@ -39,6 +52,120 @@ struct MirrorWindowView: View {
         // follows the curve instead of outlining a square.
         .clipShape(shape)
         .accessibilityLabel("Phone mirror")
+    }
+
+    private var activeOverlay: MirrorOverlayState? {
+        if model.isGattConnected && model.phoneScreenStateKnown && !model.isPhoneScreenOn {
+            return .asleep
+        }
+        if model.isGattConnected && model.isPhoneLocked && session.isBlackFrame {
+            return .lockedPin
+        }
+        if session.isBlackFrame {
+            return .privateScreen
+        }
+        return nil
+    }
+}
+
+private enum MirrorOverlayState: Equatable {
+    case asleep
+    case lockedPin
+    case privateScreen
+}
+
+private struct MirrorStateOverlay: View {
+    let state: MirrorOverlayState
+    let tint: Color
+    let typedCount: Int
+    let hoverToWake: Bool
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.32))
+                .overlay(
+                    RadialGradient(
+                        colors: [tint.opacity(0.20), .clear],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 170
+                    )
+                )
+
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(tint.opacity(0.20))
+                        .frame(width: 52, height: 52)
+                    Circle()
+                        .strokeBorder(tint.opacity(0.45), lineWidth: 1)
+                        .frame(width: 52, height: 52)
+                    Image(systemName: symbolName)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+
+                VStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .multilineTextAlignment(.center)
+                }
+
+                if state == .lockedPin, typedCount > 0 {
+                    Text(String(repeating: "•", count: typedCount))
+                        .font(.system(size: 15, weight: .bold, design: .monospaced))
+                        .tracking(3)
+                        .foregroundStyle(.white.opacity(0.95))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .overlay(Capsule().strokeBorder(tint.opacity(0.4), lineWidth: 0.8))
+                } else if state == .privateScreen {
+                    Text("Biometrics on phone · Esc Back")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private var symbolName: String {
+        switch state {
+        case .asleep: return "moon.zzz.fill"
+        case .lockedPin: return "lock.fill"
+        case .privateScreen: return "lock.shield.fill"
+        }
+    }
+
+    private var title: String {
+        switch state {
+        case .asleep: return "Phone Asleep"
+        case .lockedPin: return "Locked · Enter PIN"
+        case .privateScreen: return "Private Screen"
+        }
+    }
+
+    private var subtitle: String {
+        switch state {
+        case .asleep:
+            return hoverToWake ? "Hover or click to wake" : "Click to wake"
+        case .lockedPin:
+            return typedCount > 0
+                ? "Press Enter to unlock · Backspace to edit"
+                : "Type PIN or password · Enter to unlock"
+        case .privateScreen:
+            return "Protected by Android · input active"
+        }
     }
 }
 

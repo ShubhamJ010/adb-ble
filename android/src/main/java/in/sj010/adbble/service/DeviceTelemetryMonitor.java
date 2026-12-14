@@ -64,6 +64,8 @@ public final class DeviceTelemetryMonitor {
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
     /** Screen awake state; the Mac uses it for the clipboard screen gate. */
     private volatile boolean screenOn = true;
+    /** Keyguard lock state (KeyguardManager.isKeyguardLocked). */
+    private volatile boolean deviceLocked = false;
     /**
      * Frontmost (most recently resumed) and previous distinct package, from
      * UsageEvents. Refreshed event-driven only (start, SCREEN_ON,
@@ -90,6 +92,7 @@ public final class DeviceTelemetryMonitor {
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
+    private boolean lastEmittedLocked = false;
     private String lastEmittedForegroundApp = null;
     private String lastEmittedPreviousApp = null;
     private int lastEmittedVersion = -2;
@@ -118,6 +121,7 @@ public final class DeviceTelemetryMonitor {
         android.os.PowerManager pm =
                 (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
         screenOn = pm == null || pm.isInteractive();
+        refreshLockedState();
         refreshForegroundApp();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -142,6 +146,7 @@ public final class DeviceTelemetryMonitor {
         filter.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
 
         receiver = new BroadcastReceiver() {
             @Override
@@ -155,10 +160,16 @@ public final class DeviceTelemetryMonitor {
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     // Unlock resumes the top activity first, so this catches
                     // the new frontmost app in the same emit as scr=true.
+                    refreshLockedState();
                     refreshForegroundApp();
                     applyScreenState(true);
                 } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    refreshLockedState();
                     applyScreenState(false);
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    deviceLocked = false;
+                    refreshForegroundApp();
+                    emitIfChanged();
                 }
             }
         };
@@ -211,6 +222,7 @@ public final class DeviceTelemetryMonitor {
         m.put("nc", notificationCount);
         m.put("name", deviceName);
         m.put("scr", screenOn);
+        m.put("lck", deviceLocked);
         if (foregroundApp != null) {
             m.put("fg", foregroundApp);
         }
@@ -509,6 +521,12 @@ public final class DeviceTelemetryMonitor {
         emitIfChanged();
     }
 
+    private void refreshLockedState() {
+        android.app.KeyguardManager km =
+                (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        deviceLocked = km != null && km.isKeyguardLocked();
+    }
+
     private void refreshNotificationCount() {
         refreshNotificationCountValue();
         emitIfChanged();
@@ -578,6 +596,7 @@ public final class DeviceTelemetryMonitor {
                     && notificationCount == lastEmittedNotifCount
                     && Objects.equals(deviceName, lastEmittedName)
                     && screenOn == lastEmittedScreen
+                    && deviceLocked == lastEmittedLocked
                     && Objects.equals(foregroundApp, lastEmittedForegroundApp)
                     && Objects.equals(previousApp, lastEmittedPreviousApp)
                     && appVersionCode == lastEmittedVersion
@@ -592,6 +611,7 @@ public final class DeviceTelemetryMonitor {
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;
+            lastEmittedLocked = deviceLocked;
             lastEmittedForegroundApp = foregroundApp;
             lastEmittedPreviousApp = previousApp;
             lastEmittedVersion = appVersionCode;

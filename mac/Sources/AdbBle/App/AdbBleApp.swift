@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         },
         screenOff: { [weak model] in
             model?.isMirrorScreenOffEnabled ?? true
+        },
+        isLocked: { [weak model] in
+            model?.isPhoneLocked ?? false
         }
     )
 

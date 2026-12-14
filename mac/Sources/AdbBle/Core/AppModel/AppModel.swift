@@ -594,6 +594,8 @@ final class AppModel {
     /// True once a screen state arrived this link; `isPhoneScreenOn` alone
     /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
     var phoneScreenStateKnown = false
+    var isPhoneLocked = false
+    var phoneLockStateKnown = false
     /// Frontmost / previous distinct package from CB07 telemetry (nil
     /// without phone Usage Access). Exposed via CLI `status`.
     var phoneForegroundApp: String?

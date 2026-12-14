@@ -16,6 +16,8 @@ struct DeviceTelemetry: Equatable, Sendable {
     let deviceName: String?
     /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
     let isScreenOn: Bool?
+    /// Keyguard lock state (`KeyguardManager.isKeyguardLocked`). Nil on older payloads.
+    let isLocked: Bool?
     /// Frontmost (most recently resumed) package, and the distinct one
     /// before it. Nil without Usage Access on the phone; when the screen
     /// is off these name the last-resumed app, not a visible one.
@@ -38,6 +40,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         notificationCount: Int,
         deviceName: String? = nil,
         isScreenOn: Bool? = nil,
+        isLocked: Bool? = nil,
         foregroundApp: String? = nil,
         previousApp: String? = nil,
         appVersionCode: Int? = nil,
@@ -52,6 +55,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
         self.isScreenOn = isScreenOn
+        self.isLocked = isLocked
         self.foregroundApp = foregroundApp
         self.previousApp = previousApp
         self.appVersionCode = appVersionCode
@@ -70,6 +74,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
         let screen = dict["scr"] as? Bool
+        let locked = dict["lck"] as? Bool
         let rawFg = (dict["fg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let fg = (rawFg?.isEmpty == false) ? rawFg : nil
         let rawPrev = (dict["prev"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,6 +102,7 @@ struct DeviceTelemetry: Equatable, Sendable {
             notificationCount: nc,
             deviceName: name,
             isScreenOn: screen,
+            isLocked: locked,
             foregroundApp: fg,
             previousApp: prev,
             appVersionCode: versionCode,

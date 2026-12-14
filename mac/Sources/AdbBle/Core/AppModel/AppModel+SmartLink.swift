@@ -253,6 +253,8 @@ extension AppModel {
             }
             phoneHttpPort = 0
             isPhoneScreenOn = false
+            isPhoneLocked = false
+            phoneLockStateKnown = false
             setMacSharePhoneScreen(false)
             activeCall = nil
             mediaState = nil

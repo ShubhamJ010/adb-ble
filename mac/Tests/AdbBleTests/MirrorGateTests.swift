@@ -137,4 +137,45 @@ final class MirrorGateTests: XCTestCase {
         model.mirrorQualityRaw = "high"
         XCTAssertFalse(model.isMirrorLowPower)
     }
+
+    func testDeviceTelemetryDecodesLockState() throws {
+        let data = CborCodec.encode([
+            "bat": 80,
+            "chg": false,
+            "rng": 2,
+            "nc": 0,
+            "scr": true,
+            "lck": true
+        ])
+        let telemetry = try XCTUnwrap(DeviceTelemetry(cborData: data))
+        XCTAssertEqual(telemetry.isLocked, true)
+    }
+
+    func testIsFrameBlackDetectsBlackVsLitBgraBuffers() throws {
+        var blackBuf: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, nil, &blackBuf),
+            kCVReturnSuccess)
+        let black = try XCTUnwrap(blackBuf)
+        CVPixelBufferLockBaseAddress(black, [])
+        if let base = CVPixelBufferGetBaseAddress(black) {
+            memset(base, 0, CVPixelBufferGetBytesPerRow(black) * 16)
+        }
+        CVPixelBufferUnlockBaseAddress(black, [])
+        XCTAssertTrue(MirrorSession.isFrameBlack(black))
+
+        var litBuf: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, nil, &litBuf),
+            kCVReturnSuccess)
+        let lit = try XCTUnwrap(litBuf)
+        CVPixelBufferLockBaseAddress(lit, [])
+        if let base = CVPixelBufferGetBaseAddress(lit) {
+            memset(base, 128, CVPixelBufferGetBytesPerRow(lit) * 16)
+        }
+        CVPixelBufferUnlockBaseAddress(lit, [])
+        XCTAssertFalse(MirrorSession.isFrameBlack(lit))
+    }
 }

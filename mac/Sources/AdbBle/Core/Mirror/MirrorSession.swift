@@ -34,6 +34,10 @@ final class MirrorSession {
     private(set) var install: ScrcpyInstall?
     /// Latest decoded picture from the stream engine.
     private(set) var latestFrame: CVPixelBuffer?
+    /// True when decoded frames stay pure black for >=350ms (FLAG_SECURE / PIN).
+    private(set) var isBlackFrame = false
+    /// Masked character count typed while locked on a black PIN/password screen.
+    private(set) var lockedTypedCount = 0
 
     /// Set by the window controller on open: start as soon as scrcpy is
     /// located, so opening the window is the only user gesture needed.
@@ -46,6 +50,8 @@ final class MirrorSession {
     @ObservationIgnored private let lowPower: () -> Bool
     /// True when physical phone display should turn off while mirroring.
     @ObservationIgnored private let screenOff: () -> Bool
+    /// True when Android Keyguard is currently locked.
+    @ObservationIgnored private let isLocked: () -> Bool
     @ObservationIgnored private var engine: ScrcpyStreamEngine?
     @ObservationIgnored private var locateTask: Task<Void, Never>?
     /// Device display size in pixels (`wm size`), fetched by the panel
@@ -68,18 +74,21 @@ final class MirrorSession {
     @ObservationIgnored private var pressedKeys: Set<UInt16> = []
     /// Caps Lock state last toggled on the phone UHID device.
     @ObservationIgnored private var capsSent = false
+    @ObservationIgnored private var blackFrameWork: DispatchWorkItem?
 
 
     init(
         adb: AdbRunning,
         serial: @escaping () -> String?,
         lowPower: @escaping () -> Bool = { false },
-        screenOff: @escaping () -> Bool = { true }
+        screenOff: @escaping () -> Bool = { true },
+        isLocked: @escaping () -> Bool = { false }
     ) {
         self.adb = adb
         self.serial = serial
         self.lowPower = lowPower
         self.screenOff = screenOff
+        self.isLocked = isLocked
     }
 
     var isMirroring: Bool {
@@ -139,6 +148,10 @@ final class MirrorSession {
             guard let self, self.runID == run else { return }
             self.displayPowerWork?.cancel()
             self.displayPowerWork = nil
+            self.blackFrameWork?.cancel()
+            self.blackFrameWork = nil
+            self.isBlackFrame = false
+            self.lockedTypedCount = 0
             self.engine = nil
             self.audioPlayer.stop()
             self.latestFrame = nil
@@ -155,6 +168,7 @@ final class MirrorSession {
             }
             guard self.phase == .starting || self.frameGate.admits() else { return }
             self.latestFrame = buffer
+            self.updateBlackFrameState(for: buffer, run: run)
             if self.phase == .starting { self.phase = .live }
         }
         let engine = ScrcpyStreamEngine(adb: adb)
@@ -181,6 +195,10 @@ final class MirrorSession {
         runID = UUID()
         displayPowerWork?.cancel()
         displayPowerWork = nil
+        blackFrameWork?.cancel()
+        blackFrameWork = nil
+        isBlackFrame = false
+        lockedTypedCount = 0
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false
@@ -197,6 +215,10 @@ final class MirrorSession {
         runID = UUID()
         displayPowerWork?.cancel()
         displayPowerWork = nil
+        blackFrameWork?.cancel()
+        blackFrameWork = nil
+        isBlackFrame = false
+        lockedTypedCount = 0
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false
@@ -339,10 +361,13 @@ final class MirrorSession {
             sendHidReport(engine: engine, modifiers: modifiers, currentKey: nil)
             return
         }
-        guard MirrorKeyboard.hidUsage(
-            for: macKeyCode, commandHeld: modifiers.contains(.command)) != nil else { return }
+        guard let usage = MirrorKeyboard.hidUsage(
+            for: macKeyCode, commandHeld: modifiers.contains(.command)) else { return }
         if isDown {
             pressedKeys.insert(macKeyCode)
+            if isLocked() && isBlackFrame && !isRepeat {
+                updateLockedTypedCount(macKeyCode: macKeyCode, usage: usage, modifiers: modifiers)
+            }
         } else {
             pressedKeys.remove(macKeyCode)
         }
@@ -449,16 +474,101 @@ final class MirrorSession {
         modifiers: NSEvent.ModifierFlags,
         currentKey: UInt16?
     ) {
-        let byte: UInt8 = if let currentKey {
-            MirrorKeyboard.modifierByte(from: modifiers, for: currentKey)
+        let byte: UInt8
+        if let currentKey {
+            if isLocked(), MirrorKeyboard.isEnterKey(currentKey) {
+                // Plain Enter submits Android Keyguard PIN/password reliably.
+                byte = 0
+            } else {
+                byte = MirrorKeyboard.modifierByte(from: modifiers, for: currentKey)
+            }
         } else {
-            MirrorKeyboard.modifierByte(from: modifiers)
+            byte = MirrorKeyboard.modifierByte(from: modifiers)
         }
         let commandHeld = modifiers.contains(.command)
         let usages = pressedKeys
             .compactMap { MirrorKeyboard.hidUsage(for: $0, commandHeld: commandHeld) }
             .sorted()
         engine.sendHidReport(MirrorKeyboard.hidReport(modifierByte: byte, usages: usages))
+    }
+
+    private func updateLockedTypedCount(
+        macKeyCode: UInt16,
+        usage: UInt8,
+        modifiers: NSEvent.ModifierFlags
+    ) {
+        if MirrorKeyboard.isEnterKey(macKeyCode) {
+            lockedTypedCount = 0
+        } else if macKeyCode == 0x33 { // Backspace
+            lockedTypedCount = max(0, lockedTypedCount - 1)
+        } else if !modifiers.contains(.command),
+                  !modifiers.contains(.control),
+                  !modifiers.contains(.option),
+                  (4...39).contains(usage) || (44...56).contains(usage) {
+            lockedTypedCount = min(32, lockedTypedCount + 1)
+        }
+    }
+
+    private func updateBlackFrameState(for buffer: CVPixelBuffer, run: UUID) {
+        if Self.isFrameBlack(buffer) {
+            guard !isBlackFrame, blackFrameWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.runID == run else { return }
+                self.blackFrameWork = nil
+                self.isBlackFrame = true
+            }
+            blackFrameWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        } else {
+            blackFrameWork?.cancel()
+            blackFrameWork = nil
+            isBlackFrame = false
+            lockedTypedCount = 0
+        }
+    }
+
+    /// Samples a 4x4 grid of pixels to detect FLAG_SECURE black frames cheaply.
+    static func isFrameBlack(_ buffer: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        switch format {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return false }
+            let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+            let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            guard width >= 8, height >= 8 else { return false }
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for row in 0..<4 {
+                let y = (row + 1) * height / 5
+                for col in 0..<4 {
+                    let x = (col + 1) * width / 5
+                    if ptr[y * stride + x] > 20 { return false }
+                }
+            }
+            return true
+        case kCVPixelFormatType_32BGRA:
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return false }
+            let width = CVPixelBufferGetWidth(buffer)
+            let height = CVPixelBufferGetHeight(buffer)
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            guard width >= 8, height >= 8 else { return false }
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for row in 0..<4 {
+                let y = (row + 1) * height / 5
+                for col in 0..<4 {
+                    let offset = y * stride + ((col + 1) * width / 5) * 4
+                    if ptr[offset] > 12 || ptr[offset + 1] > 12 || ptr[offset + 2] > 12 {
+                        return false
+                    }
+                }
+            }
+            return true
+        default:
+            return false
+        }
     }
 
     /// Drag (click, hold, move, release): one finger stays down for the
