@@ -88,6 +88,29 @@ final class MirrorSession {
     /// Caps Lock state last toggled on the phone UHID device.
     @ObservationIgnored private var capsSent = false
     @ObservationIgnored private var blackFrameWork: DispatchWorkItem?
+    /// Black streak ADB-confirmed as NOT FLAG_SECURE (e.g. ChatGPT/X dark
+    /// UI): stay suppressed until a cheap tier-1 scan sees content again.
+    /// One-shot per streak — never polled.
+    @ObservationIgnored private var blackSuppressed = false
+    /// True between the 350ms timer firing and the ADB verdict landing, so
+    /// sustained black frames cannot schedule duplicate confirms.
+    @ObservationIgnored private var blackConfirmPending = false
+    @ObservationIgnored private var blackConfirmTask: Task<Void, Never>?
+    /// Bumped whenever a black streak ends, invalidating in-flight confirms.
+    @ObservationIgnored private var blackStreak = UUID()
+    /// Last dense streak-exit check; throttles tier-2 to ~2Hz while a
+    /// streak is decided, so a wrong verdict self-heals within 0.5s.
+    @ObservationIgnored private var lastStreakCheckAt: Date = .distantPast
+
+    private func resetBlackDetection() {
+        isBlackFrame = false
+        blackSuppressed = false
+        blackConfirmPending = false
+        blackConfirmTask?.cancel()
+        blackConfirmTask = nil
+        blackStreak = UUID()
+        lastStreakCheckAt = .distantPast
+    }
 
 
     init(
@@ -170,7 +193,7 @@ final class MirrorSession {
             self.displayPowerWork = nil
             self.blackFrameWork?.cancel()
             self.blackFrameWork = nil
-            self.isBlackFrame = false
+            self.resetBlackDetection()
             self.lockedTypedCount = 0
             self.isRotating = false
             self.engine = nil
@@ -225,7 +248,7 @@ final class MirrorSession {
         displayPowerWork = nil
         blackFrameWork?.cancel()
         blackFrameWork = nil
-        isBlackFrame = false
+        resetBlackDetection()
         lockedTypedCount = 0
         isRotating = false
         swipe = nil
@@ -236,49 +259,49 @@ final class MirrorSession {
         latestFrame = nil
         engine?.stop()
         engine = nil
+        didForceRotate = false // adb is gone; the restore cannot run anyway
         phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
     }
 
-    /// Saved `accelerometer_rotation` before the first manual rotate;
-    /// restored in `stop()` (same save/restore pattern as the IME setting).
-    @ObservationIgnored private var previousAccelerometerRotation: String?
+    /// True once a manual rotate locked the user rotation via
+    /// `cmd window`; freed in `stop()` (ignore-request off included to
+    /// clean up state from the older force build).
+    @ObservationIgnored private var didForceRotate = false
 
-    /// Ask the device to toggle portrait <-> landscape (native scrcpy
-    /// `MOD+r`): user_rotation only takes effect with the accelerometer
-    /// off, so it is saved once and restored on stop. The resulting encoder
-    /// config flip drives the panel resize like a physical rotation.
+    /// Toggle the device into the other orientation via locked user
+    /// rotation. Only apps that support rotation follow (verified on
+    /// this OxygenOS: Chrome rotated, launcher/Twitter stayed portrait);
+    /// also setting ignore-orientation-request would rotate the display
+    /// under portrait-locked apps and strand their portrait layout in a
+    /// landscape frame. The encoder flip drives the panel resize.
     func rotateDevice() {
         guard phase == .live, let serial = serial() else { return }
         let target = (videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1
-        PersistentLogStore.shared.log("mirror · rotate device -> \(target == 1 ? "landscape" : "portrait")")
+        PersistentLogStore.shared.log("mirror · force rotate -> \(target == 1 ? "landscape" : "portrait")")
+        didForceRotate = true
         let adb = self.adb
-        Task { [weak self] in
-            if self?.previousAccelerometerRotation == nil,
-               let current = try? await adb.shell(
-                   ["settings get system accelerometer_rotation"], serial: serial) {
-                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                self?.previousAccelerometerRotation = trimmed == "null" ? "1" : trimmed
-            }
+        Task {
             _ = try? await adb.shell(
-                ["settings put system accelerometer_rotation 0; settings put system user_rotation \(target)"],
+                ["cmd window user-rotation lock \(target)"],
                 serial: serial)
         }
     }
 
     func stop() {
         startWhenReady = false
-        if let previous = previousAccelerometerRotation, !previous.isEmpty, let serial = serial() {
-            previousAccelerometerRotation = nil
+        if didForceRotate, let serial = serial() {
+            didForceRotate = false
             let adb = self.adb
             Task { _ = try? await adb.shell(
-                ["settings put system accelerometer_rotation \(previous)"], serial: serial) }
+                ["cmd window user-rotation free; cmd window set-ignore-orientation-request false"],
+                serial: serial) }
         }
         runID = UUID()
         displayPowerWork?.cancel()
         displayPowerWork = nil
         blackFrameWork?.cancel()
         blackFrameWork = nil
-        isBlackFrame = false
+        resetBlackDetection()
         lockedTypedCount = 0
         isRotating = false
         swipe = nil
@@ -572,65 +595,159 @@ final class MirrorSession {
     }
 
     private func updateBlackFrameState(for buffer: CVPixelBuffer, run: UUID) {
+        // Streak already decided (secure, or ADB-cleared dark UI): tier-1
+        // every frame plus a throttled dense scan spots the streak ending
+        // even on screens whose content the sparse grid points miss.
+        if isBlackFrame || blackSuppressed {
+            let now = Date()
+            let due = now.timeIntervalSince(lastStreakCheckAt) >= 0.5
+            if due { lastStreakCheckAt = now }
+            guard Self.hasVisibleContent(buffer, dense: false)
+                || (due && Self.hasVisibleContent(buffer, dense: true)) else { return }
+            blackFrameWork?.cancel()
+            blackFrameWork = nil
+            resetBlackDetection()
+            lockedTypedCount = 0
+            return
+        }
         if Self.isFrameBlack(buffer) {
-            guard !isBlackFrame, blackFrameWork == nil else { return }
+            guard blackFrameWork == nil, !blackConfirmPending else { return }
+            blackConfirmPending = true
+            let streak = blackStreak
             let work = DispatchWorkItem { [weak self] in
-                guard let self, self.runID == run else { return }
+                guard let self, self.runID == run, self.blackStreak == streak else { return }
                 self.blackFrameWork = nil
-                self.isBlackFrame = true
+                // Locked PIN screens are black by design; the lock state
+                // (CB07) already proves it, no ADB round-trip needed.
+                if self.isLocked() {
+                    self.blackConfirmPending = false
+                    self.isBlackFrame = true
+                    return
+                }
+                guard let serial = self.serial() else {
+                    self.blackConfirmPending = false
+                    self.isBlackFrame = true
+                    return
+                }
+                // Unlocked + heuristic-black: one on-device check decides.
+                // Dark apps (ChatGPT/X) are pure black in the middle with
+                // live UI only at the edges, which no sampling grid can
+                // fully rule out (dark video, OLED black screens).
+                let adb = self.adb
+                self.blackConfirmTask = Task { @MainActor [weak self] in
+                    let secure = await Self.focusedWindowIsSecure(adb: adb, serial: serial)
+                    guard let self, self.runID == run, self.blackStreak == streak else { return }
+                    self.blackConfirmPending = false
+                    self.blackConfirmTask = nil
+                    // Unknown (ADB hiccup) fails open: a secure surface is
+                    // black either way (overlay is only a label), while a
+                    // wrong Private Screen hides a normal app entirely.
+                    if secure == true {
+                        self.isBlackFrame = true
+                    } else {
+                        self.blackSuppressed = true
+                    }
+                }
             }
             blackFrameWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
         } else {
             blackFrameWork?.cancel()
             blackFrameWork = nil
-            isBlackFrame = false
+            resetBlackDetection()
             lockedTypedCount = 0
         }
     }
 
-    /// Samples a 4x4 grid of pixels to detect FLAG_SECURE black frames cheaply.
+    /// One-shot prime-truth check: does the focused window carry
+    /// FLAG_SECURE? Grepped on-device so the dump stays far under the
+    /// pipe limits in `AdbRunner`. Nil when the answer is unknown.
+    static func focusedWindowIsSecure(adb: AdbRunning, serial: String) async -> Bool? {
+        let command = "F=$(dumpsys window 2>/dev/null | grep -m1 \"mCurrentFocus=Window\" | cut -d{ -f2 | cut -d' ' -f1); "
+            + "if [ -z \"$F\" ]; then echo unknown; else "
+            + "dumpsys window windows 2>/dev/null | awk -v t=\"Window{$F\" "
+            + "'/^  Window #/{b=index($0,t)>0} b && /fl=/{print; exit}'; fi"
+        guard let output = try? await adb.shell([command], serial: serial) else { return nil }
+        return focusedWindowSecure(flagsOutput: output)
+    }
+
+    /// Parses the focused window's `fl=` token list. Nil when no flags
+    /// line came back (unknown — caller decides the fallback).
+    static func focusedWindowSecure(flagsOutput output: String) -> Bool? {
+        for line in output.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("fl=") {
+                return trimmed.split(separator: " ").contains("SECURE")
+            }
+        }
+        return nil
+    }
+
+    /// True when no sampled pixel rises above black. Tier 1 is a sparse
+    /// edge-weighted grid (35 points, early exit); tier 2 — only reached
+    /// when tier 1 sees nothing — is a stride-6 scan of the whole frame.
+    /// Pure-black frames pay ~70k byte reads at 1080x2400, sub-millisecond,
+    /// and decided streaks skip tier 2 entirely (see state machine above).
     static func isFrameBlack(_ buffer: CVPixelBuffer) -> Bool {
+        !hasVisibleContent(buffer, dense: true)
+    }
+
+    static func hasVisibleContent(_ buffer: CVPixelBuffer, dense: Bool) -> Bool {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         let format = CVPixelBufferGetPixelFormatType(buffer)
+        let width: Int
+        let height: Int
+        let isContent: (Int, Int) -> Bool
         switch format {
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
              kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-            guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return false }
-            let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
-            let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return true }
+            width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+            height = CVPixelBufferGetHeightOfPlane(buffer, 0)
             let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
-            guard width >= 8, height >= 8 else { return false }
+            // Black is Y=16 (video range) / 0 (full range); the margin
+            // absorbs encoder ringing around flat black.
+            let threshold: UInt8 = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ? 24 : 10
             let ptr = base.assumingMemoryBound(to: UInt8.self)
-            for row in 0..<4 {
-                let y = (row + 1) * height / 5
-                for col in 0..<4 {
-                    let x = (col + 1) * width / 5
-                    if ptr[y * stride + x] > 20 { return false }
-                }
-            }
-            return true
+            isContent = { x, y in ptr[y * stride + x] > threshold }
         case kCVPixelFormatType_32BGRA:
-            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return false }
-            let width = CVPixelBufferGetWidth(buffer)
-            let height = CVPixelBufferGetHeight(buffer)
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return true }
+            width = CVPixelBufferGetWidth(buffer)
+            height = CVPixelBufferGetHeight(buffer)
             let stride = CVPixelBufferGetBytesPerRow(buffer)
-            guard width >= 8, height >= 8 else { return false }
             let ptr = base.assumingMemoryBound(to: UInt8.self)
-            for row in 0..<4 {
-                let y = (row + 1) * height / 5
-                for col in 0..<4 {
-                    let offset = y * stride + ((col + 1) * width / 5) * 4
-                    if ptr[offset] > 12 || ptr[offset + 1] > 12 || ptr[offset + 2] > 12 {
-                        return false
-                    }
-                }
+            isContent = { x, y in
+                let offset = y * stride + x * 4
+                return ptr[offset] > 16 || ptr[offset + 1] > 16 || ptr[offset + 2] > 16
             }
-            return true
         default:
-            return false
+            // Unknown format: never claim black (matches the old guard).
+            return true
         }
+        guard width >= 8, height >= 8 else { return true }
+        for rowFraction in [0.08, 0.15, 0.30, 0.50, 0.70, 0.85, 0.93] {
+            let y = min(height - 1, Int(rowFraction * Double(height)))
+            for colFraction in [0.12, 0.35, 0.50, 0.65, 0.88] {
+                let x = min(width - 1, Int(colFraction * Double(width)))
+                if isContent(x, y) { return true }
+            }
+        }
+        if !dense { return false }
+        // Exclude status bar (top ~6%) and gesture bar (bottom ~4%):
+        // system bars stay rendered over FLAG_SECURE black, so scanning
+        // them would mask every secure/PIN screen.
+        var y = max(3, height / 16)
+        let yMax = height * 24 / 25
+        while y < yMax {
+            var x = 3
+            while x < width {
+                if isContent(x, y) { return true }
+                x += 6
+            }
+            y += 6
+        }
+        return false
     }
 
     /// Drag (click, hold, move, release): one finger stays down for the

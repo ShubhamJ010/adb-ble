@@ -199,4 +199,104 @@ final class MirrorGateTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(lit, [])
         XCTAssertFalse(MirrorSession.isFrameBlack(lit))
     }
+
+    // MARK: - Black-frame tuning (ChatGPT / X dark UI false positives)
+
+    private func makeBGRA(width: Int, height: Int, fill: UInt8) throws -> CVPixelBuffer {
+        var raw: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &raw),
+            kCVReturnSuccess)
+        let buffer = try XCTUnwrap(raw)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            memset(base, Int32(fill), CVPixelBufferGetBytesPerRow(buffer) * height)
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func paintBGRA(
+        _ buffer: CVPixelBuffer, x: Int, y: Int, w: Int, h: Int, value: UInt8
+    ) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        for row in y..<(y + h) {
+            for col in x..<(x + w) {
+                let offset = row * stride + col * 4
+                ptr[offset] = value
+                ptr[offset + 1] = value
+                ptr[offset + 2] = value
+                ptr[offset + 3] = 255
+            }
+        }
+    }
+
+    /// ChatGPT dark mode (measured on device): pure-black middle, live UI
+    /// only in a top bar and the bottom input pill. The old 20/40/60/80%
+    /// grid landed entirely on black and flagged Private Screen.
+    func testChatGPTLikeEdgeBandsAreNotBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 0, y: 6, w: 120, h: 9, value: 255) // top bar ~5-12%
+        paintBGRA(buffer, x: 0, y: 105, w: 120, h: 10, value: 255) // input pill ~87-95%
+        XCTAssertFalse(MirrorSession.isFrameBlack(buffer))
+    }
+
+    /// X dark mode (measured on device): pure-black middle, sparse white
+    /// icons/text at the very bottom. Tier-2 stride scan must catch what
+    /// the sparse tier-1 grid points miss.
+    func testXLikeSparseBottomContentIsNotBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 6, y: 108, w: 8, h: 8, value: 255)
+        XCTAssertFalse(MirrorSession.isFrameBlack(buffer))
+    }
+
+    /// System bars stay rendered over FLAG_SECURE black, so content in
+    /// only the top status bar / bottom gesture bar must not clear it.
+    func testBarsOnlyContentIsStillBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 0, y: 0, w: 120, h: 6, value: 255)
+        paintBGRA(buffer, x: 0, y: 116, w: 120, h: 4, value: 255)
+        XCTAssertTrue(MirrorSession.isFrameBlack(buffer))
+    }
+
+    func testPureBlackAndVideoRangeBlackAreBlack() throws {
+        let bgra = try makeBGRA(width: 120, height: 120, fill: 0)
+        XCTAssertTrue(MirrorSession.isFrameBlack(bgra))
+
+        var raw: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 120, 120,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &raw),
+            kCVReturnSuccess)
+        let video = try XCTUnwrap(raw)
+        CVPixelBufferLockBaseAddress(video, [])
+        if let base = CVPixelBufferGetBaseAddressOfPlane(video, 0) {
+            memset(
+                base, 16,
+                CVPixelBufferGetBytesPerRowOfPlane(video, 0)
+                    * CVPixelBufferGetHeightOfPlane(video, 0))
+        }
+        CVPixelBufferUnlockBaseAddress(video, [])
+        XCTAssertTrue(MirrorSession.isFrameBlack(video), "video-range black is Y=16")
+    }
+
+    /// Real fl= lines captured on device; neither app sets FLAG_SECURE.
+    func testFocusedWindowSecureParser() {
+        XCTAssertEqual(
+            MirrorSession.focusedWindowSecure(
+                flagsOutput: "      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS"),
+            false)
+        XCTAssertEqual(
+            MirrorSession.focusedWindowSecure(
+                flagsOutput: "      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN SECURE FULLSCREEN"),
+            true)
+        XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: "unknown"))
+        XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: ""))
+    }
 }

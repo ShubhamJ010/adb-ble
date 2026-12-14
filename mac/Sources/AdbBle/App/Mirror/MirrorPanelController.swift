@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 /// Exact-equality on modifier flags is fragile (Caps Lock bit breaks it):
@@ -52,6 +53,11 @@ final class MirrorPanelController: NSObject {
     private var dragUnitPoint: CGPoint?
     /// Local key monitor: the Mac keyboard types into the phone.
     private var keyMonitor: Any?
+    /// System-wide ⌘Esc hotkey, registered only while the panel shows:
+    /// a local monitor never fires while another app is frontmost, and
+    /// watching a video means the mouse (and focus) is usually elsewhere.
+    private var quitHotKey: EventHotKeyRef?
+    private var quitHotKeyHandler: EventHandlerRef?
 
     init(session: MirrorSession, model: AppModel) {
         self.session = session
@@ -275,17 +281,68 @@ final class MirrorPanelController: NSObject {
     /// ⌘R stays local via hosting performKeyEquivalent (down only;
     /// its up is swallowed here). Everything else → UHID HID reports.
     /// Modifier-only changes arrive as flagsChanged (never keyDown).
+    /// ⌘Esc as a Carbon system hotkey (no Accessibility permission, fires
+    /// whether or not AdbBle is active). Registered while shown, removed
+    /// in removeInputMonitors. The local monitor's ⌘Esc pre-guard stays
+    /// as a second path; hide() is idempotent if both ever fire.
+    private func registerQuitHotKey() {
+        guard quitHotKey == nil else { return }
+        var spec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed))
+        let handlerStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, _, userData in
+                guard let userData else { return noErr }
+                let controller = Unmanaged<MirrorPanelController>
+                    .fromOpaque(userData).takeUnretainedValue()
+                DispatchQueue.main.async { [weak controller] in
+                    guard let controller, controller.panel.isVisible else { return }
+                    PersistentLogStore.shared.log("mirror · cmd-esc quit (hotkey)")
+                    controller.hide()
+                }
+                return noErr
+            },
+            1, &spec,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &quitHotKeyHandler)
+        var hotKeyID = EventHotKeyID(signature: 0x4144_424C, id: 1) // "ADBL"
+        let registerStatus = RegisterEventHotKey(
+            53, UInt32(cmdKey), hotKeyID, GetApplicationEventTarget(), 0, &quitHotKey)
+        if handlerStatus != noErr || registerStatus != noErr {
+            PersistentLogStore.shared.log(
+                "mirror · cmd-esc hotkey failed handler=\(handlerStatus) register=\(registerStatus)")
+        }
+    }
+
+    private func unregisterQuitHotKey() {
+        if let quitHotKey {
+            UnregisterEventHotKey(quitHotKey)
+            self.quitHotKey = nil
+        }
+        if let quitHotKeyHandler {
+            RemoveEventHandler(quitHotKeyHandler)
+            self.quitHotKeyHandler = nil
+        }
+    }
+
     private func installKeyMonitor() {
+        registerQuitHotKey()
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             // ⌘Esc first, any AdbBle window: while mirror visible it quits the
             // session. No menu equivalent exists for ⌘Esc, so nothing to beat.
+            // (Local path only — dead while another app is frontmost; the
+            // Carbon hotkey above is the system-wide path.)
             if event.type != .flagsChanged {
                 let preFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if preFlags.isOnlyCommand, event.keyCode == 53, self.panel.isVisible {
-                    if event.type == .keyDown { self.hide() }
+                    if event.type == .keyDown {
+                        PersistentLogStore.shared.log("mirror · cmd-esc quit (local monitor)")
+                        self.hide()
+                    }
                     return nil
                 }
             }
@@ -354,6 +411,7 @@ final class MirrorPanelController: NSObject {
             NSEvent.removeMonitor(keyMonitor)
         }
         keyMonitor = nil
+        unregisterQuitHotKey()
         dragUnitPoint = nil
     }
 
