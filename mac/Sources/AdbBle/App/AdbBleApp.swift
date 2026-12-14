@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var animationFrameIndex = 0
     private var animationKey: String?
     private var frameCache: [String: [NSImage]] = [:]
+    /// Yellow DND crescent overlaid on the battery glyph's top-right corner.
+    private var dndMoonView: PassthroughImageView?
 
     static func main() {
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
@@ -627,7 +629,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Menu bar treatment:
-    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE alerts > 0)
+    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE alerts > 0);
+    ///   with phone DND on, a yellow moon overlaps the glyph's top-right corner
     /// - Basic BLE without battery telemetry + unread BLE alerts: bell.badge + unread count
     /// - no telemetry yet: the connection glyph only
     private func applyStatusItem() {
@@ -659,10 +662,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if let tint = style.tintColor {
                 attrs[.foregroundColor] = tint
             }
-            button.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+            // Breathing room around the DND moon overlay on its right side.
+            let paddedTitle = style.showsDndMoon ? "\u{00A0}\u{00A0}" + title : title
+            button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
         } else {
             button.attributedTitle = NSAttributedString()
         }
+
+        // Deferred one turn so the status item has laid out the new
+        // image/title before the moon is anchored to the glyph's rect.
+        let showsDndMoon = style.showsDndMoon
+        DispatchQueue.main.async { [weak self, weak button] in
+            self?.updateDndMoonOverlay(on: button, show: showsDndMoon)
+        }
+    }
+
+    /// Yellow crescent overlapping the battery glyph's top-right corner
+    /// while phone DND is on. An overlay subview, so the glyph keeps its
+    /// template tint and the moon stays yellow on top of it.
+    private func updateDndMoonOverlay(on button: NSStatusBarButton?, show: Bool) {
+        guard let button else { return }
+        guard show else {
+            dndMoonView?.removeFromSuperview()
+            dndMoonView = nil
+            return
+        }
+        let moon = Self.dndMoonImage()
+        let view = dndMoonView ?? PassthroughImageView()
+        view.image = moon
+        view.imageScaling = .scaleNone
+        view.toolTip = "Do Not Disturb on phone"
+        if view.superview !== button {
+            button.addSubview(view)
+        }
+        dndMoonView = view
+
+        guard let cell = button.cell else { return }
+        let rect = cell.imageRect(forBounds: button.bounds)
+        let moonSize = moon.size
+        // Status buttons are flipped (origin top-left): the glyph's top is
+        // rect.minY. Anchor the moon at that corner, lifted above the glyph
+        // line and nudged right so it keeps a gap from glyph and digits.
+        let y = button.isFlipped
+            ? rect.minY - moonSize.height * 0.65
+            : rect.maxY - moonSize.height * 0.35
+        view.frame = NSRect(
+            x: rect.maxX - moonSize.width * 0.05,
+            y: y,
+            width: moonSize.width,
+            height: moonSize.height
+        )
+    }
+
+    private static func dndMoonImage() -> NSImage {
+        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemYellow]))
+        let image = NSImage(
+            systemSymbolName: "moon.fill",
+            accessibilityDescription: "Do Not Disturb on phone"
+        )?.withSymbolConfiguration(config) ?? NSImage()
+        image.isTemplate = false
+        return image
     }
 
     // MARK: - Status item loading animation
@@ -801,6 +861,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
+/// Overlay image that never takes hits, so status-item clicks and the
+/// file-drop surface underneath keep working.
+private final class PassthroughImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 // MARK: - Menu bar icon rules
 
 /// Maps telemetry to the status-item glyph and optional title.
@@ -812,12 +878,19 @@ private enum MenuBarIconStyle {
         /// Native dimmed look (button.appearsDisabled) for waiting states —
         /// macOS menu-bar convention, no custom tint/animation needed.
         let dimmed: Bool
+        /// Yellow DND crescent overlapping the battery glyph's top-right.
+        /// Only set when the glyph is the battery itself.
+        let showsDndMoon: Bool
 
-        init(symbol: String, title: String?, tintColor: NSColor? = nil, dimmed: Bool = false) {
+        init(
+            symbol: String, title: String?, tintColor: NSColor? = nil,
+            dimmed: Bool = false, showsDndMoon: Bool = false
+        ) {
             self.symbol = symbol
             self.title = title
             self.tintColor = tintColor
             self.dimmed = dimmed
+            self.showsDndMoon = showsDndMoon
         }
     }
 
@@ -886,14 +959,23 @@ private enum MenuBarIconStyle {
         if let pct {
             let tint: NSColor? = model.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
             let title = unread > 0 ? "\(pct)% · \(unread)" : "\(pct)%"
-            let symbol = (unread > 0 && !model.isCharging)
-                ? "bell.badge.fill"
-                : batterySymbol(for: pct, charging: model.isCharging)
-            return Style(symbol: symbol, title: title, tintColor: tint)
+            let isBatterySymbol = !(unread > 0 && !model.isCharging)
+            let symbol = isBatterySymbol
+                ? batterySymbol(for: pct, charging: model.isCharging)
+                : "bell.badge.fill"
+            return Style(
+                symbol: symbol, title: title, tintColor: tint,
+                showsDndMoon: isBatterySymbol && model.isPhoneDndOn
+            )
         }
 
         if model.isCharging {
-            return Style(symbol: "battery.100percent.bolt", title: unread > 0 ? "\(unread)" : nil, tintColor: .systemGreen)
+            return Style(
+                symbol: "battery.100percent.bolt",
+                title: unread > 0 ? "\(unread)" : nil,
+                tintColor: .systemGreen,
+                showsDndMoon: model.isPhoneDndOn
+            )
         }
 
         return unread > 0

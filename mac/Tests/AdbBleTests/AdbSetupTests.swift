@@ -118,6 +118,7 @@ final class AdbSetupTests: XCTestCase {
             "bat": 78,
             "chg": true,
             "rng": 1,
+            "dnd": 2,
             "nc": 2,
             "name": "OnePlus 8T",
             "scr": true,
@@ -135,6 +136,7 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertEqual(telemetry?.appBuild, "32c6586a")
         XCTAssertEqual(telemetry?.permissions, ["bt": true, "shizuku": false])
         XCTAssertEqual(telemetry?.ringerMode, .vibrate)
+        XCTAssertEqual(telemetry?.dndFilter, 2)
         XCTAssertEqual(telemetry?.foregroundApp, "com.example.chat")
         XCTAssertEqual(telemetry?.previousApp, "com.example.mail")
         XCTAssertEqual(telemetry?.isScreenOn, true)
@@ -167,6 +169,29 @@ final class AdbSetupTests: XCTestCase {
 
         let relaunched = AppModel(defaults: defaults, startsControlServer: false)
         XCTAssertEqual(relaunched.phoneTheme, expected)
+    }
+
+    @MainActor
+    func testPhoneDndFilterFromTelemetry() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertFalse(model.isPhoneDndOn)
+
+        // PRIORITY (2), NONE (3), and ALARMS (4) are DND on; ALL (1) is off.
+        for filter in [2, 3, 4] {
+            model.applyTelemetry(DeviceTelemetry(
+                batteryPct: 80, isCharging: false, ringerMode: .normal,
+                dndFilter: filter, notificationCount: 0
+            ))
+            XCTAssertEqual(model.phoneDndFilter, filter)
+            XCTAssertTrue(model.isPhoneDndOn)
+        }
+        model.applyTelemetry(DeviceTelemetry(
+            batteryPct: 80, isCharging: false, ringerMode: .normal,
+            dndFilter: 1, notificationCount: 0
+        ))
+        XCTAssertFalse(model.isPhoneDndOn)
     }
 
     @MainActor

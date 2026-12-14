@@ -39,21 +39,43 @@ extension MenuBarView {
                             }
 
                             HStack(spacing: 4) {
-                                Image(systemName: batteryIcon)
+                                Image(systemName: batteryStatusLine.leaderSymbol(fallback: batteryIcon))
                                     .symbolReplaceTransition()
                                     .animation(
                                         reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.72),
-                                        value: batteryIcon
+                                        value: batteryStatusLine
                                     )
-                                Text(model.isCharging ? "Charging" : "On battery")
-                                    .contentTransition(.interpolate)
-                                    .animation(
-                                        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78),
-                                        value: model.isCharging
-                                    )
+                                Group {
+                                    if let charge = batteryStatusLine.chargeText {
+                                        Text(charge)
+                                            .foregroundStyle(batteryStatusTint)
+                                        if let state = batteryStatusLine.stateText {
+                                            Text("\u{00B7}")
+                                                .foregroundStyle(Color.secondary)
+                                            Text(state)
+                                                .foregroundStyle(Color.secondary)
+                                        }
+                                    } else if let state = batteryStatusLine.stateText {
+                                        Text(state)
+                                            .foregroundStyle(batteryStatusTint)
+                                    } else {
+                                        Text("On battery")
+                                            .foregroundStyle(batteryStatusTint)
+                                    }
+                                }
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .contentTransition(.interpolate)
+                                .animation(
+                                    reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78),
+                                    value: batteryStatusLine
+                                )
                             }
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(batteryStatusTint)
+                            .help(batteryHelpText)
+                            .accessibilityLabel(batteryHelpText)
                         }
 
                         Spacer(minLength: 0)
@@ -450,11 +472,54 @@ extension MenuBarView {
         }
     }
 
+    /// Charge state plus live screen, lock, or foreground-app state for the
+    /// line under the big percent. All inputs already arrive over CB07.
+    var batteryStatusLine: PhoneStatusLine {
+        let minutesToFull = model.batteryPct.map {
+            model.batteryTrend.minutesToFull(pct: $0)
+        } ?? nil
+        let knownLabel = model.phoneForegroundApp.flatMap { pkg in
+            model.topApps.first(where: { $0.pkg == pkg })?.label
+        }
+        return PhoneStatusLine.resolve(
+            isCharging: model.isCharging,
+            chargeText: model.isCharging
+                ? BatteryStatusText.chargeText(
+                    pct: model.batteryPct,
+                    minutesToFull: minutesToFull
+                )
+                : nil,
+            screenStateKnown: model.phoneScreenStateKnown,
+            isScreenOn: model.isPhoneScreenOn,
+            lockStateKnown: model.phoneLockStateKnown,
+            isLocked: model.isPhoneLocked,
+            foregroundApp: model.phoneForegroundApp,
+            appDisplayName: knownLabel
+        )
+    }
+
+    /// Tooltip and accessibility text for the status line. Adds the drain
+    /// rate on battery once the trend window trusts it.
+    var batteryHelpText: String {
+        var parts: [String] = []
+        if let name = model.deviceName, !name.isEmpty {
+            parts.append(name)
+        }
+        parts.append(batteryStatusLine.text)
+        if !model.isCharging,
+           let drain = BatteryStatusText.drainText(
+               pctPerHour: model.batteryTrend.drainPctPerHour
+           ) {
+            parts.append("\(drain) on battery")
+        }
+        return parts.joined(separator: ". ")
+    }
+
 
     private var notificationRow: some View {
         HStack(spacing: 7) {
             notificationCountBox
-            SoundProfileBadge(ringerMode: model.ringerMode)
+            SoundProfileBadge(ringerMode: model.ringerMode, isDnd: model.isPhoneDndOn)
             if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
                 streamButton
                     .liquidGlassMatchedTransition()

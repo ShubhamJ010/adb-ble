@@ -411,10 +411,14 @@ extension AppModel {
 
     // MARK: - GATT Telemetry
 
-    func applyTelemetry(_ telemetry: DeviceTelemetry) {
+    func applyTelemetry(_ telemetry: DeviceTelemetry, at date: Date = Date()) {
+        batteryTrend.record(pct: telemetry.batteryPct, isCharging: telemetry.isCharging, at: date)
         batteryPct = telemetry.batteryPct
         isCharging = telemetry.isCharging
         ringerMode = telemetry.ringerMode
+        if let dndFilter = telemetry.dndFilter {
+            phoneDndFilter = dndFilter
+        }
         notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
             deviceName = name
@@ -482,9 +486,11 @@ extension AppModel {
     }
 
     func resetTelemetry() {
+        batteryTrend.reset()
         batteryPct = nil
         isCharging = false
         ringerMode = nil
+        phoneDndFilter = 1
         notificationCount = 0
         phoneScreenStateKnown = false
         phoneLockStateKnown = false

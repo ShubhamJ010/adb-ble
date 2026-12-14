@@ -603,7 +603,12 @@ final class AppModel {
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
+    /// Android `NotificationManager` interruption filter (1 = ALL).
     var phoneDndFilter = 1
+    /// True for PRIORITY (2), NONE (3), and ALARMS (4) — every DND mode.
+    var isPhoneDndOn: Bool {
+        phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
+    }
     var activeCall: PhoneCallState?
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
@@ -619,6 +624,9 @@ final class AppModel {
     var batteryPct: Int?
     /// Whether the Android is charging / plugged in.
     var isCharging = false
+    /// Recent battery readings for the Device card charge ETA and drain
+    /// rate. Mac-side only, fed from CB07 telemetry in `applyTelemetry`.
+    var batteryTrend = BatteryTrendTracker()
     /// Current sound profile of the Android.
     var ringerMode: RingerMode?
     /// Number of active notifications on the Android.

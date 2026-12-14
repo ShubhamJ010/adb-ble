@@ -13,6 +13,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.app.NotificationManager;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
@@ -60,6 +61,8 @@ public final class DeviceTelemetryMonitor {
     private int batteryPct = -1;
     private boolean isCharging = false;
     private int ringerMode = -1;
+    /** Current interruption filter; != ALL means DND is on. */
+    private int dndFilter = NotificationManager.INTERRUPTION_FILTER_ALL;
     private int notificationCount = 0;
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
     /** Screen awake state; the Mac uses it for the clipboard screen gate. */
@@ -89,6 +92,7 @@ public final class DeviceTelemetryMonitor {
     private int lastEmittedBattery = -2;
     private boolean lastEmittedCharging = false;
     private int lastEmittedRinger = -2;
+    private int lastEmittedDndFilter = -2;
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
@@ -115,6 +119,7 @@ public final class DeviceTelemetryMonitor {
         refreshAppInfo();
         refreshDeviceName();
         refreshRingerMode(false);
+        refreshDndFilter(false);
         refreshNotificationCountValue();
         loadCachedThemeLocked();
         refreshThemeColorsLocked(null);
@@ -144,6 +149,7 @@ public final class DeviceTelemetryMonitor {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        filter.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_USER_PRESENT);
@@ -157,6 +163,8 @@ public final class DeviceTelemetryMonitor {
                     applyBatteryIntent(intent, true);
                 } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(action)) {
                     refreshRingerMode(true);
+                } else if (NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED.equals(action)) {
+                    refreshDndFilter(true);
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     // Unlock resumes the top activity first, so this catches
                     // the new frontmost app in the same emit as scr=true.
@@ -219,6 +227,7 @@ public final class DeviceTelemetryMonitor {
         }
         m.put("chg", isCharging);
         m.put("rng", ringerMode);
+        m.put("dnd", dndFilter);
         m.put("nc", notificationCount);
         m.put("name", deviceName);
         m.put("scr", screenOn);
@@ -568,6 +577,18 @@ public final class DeviceTelemetryMonitor {
         }
     }
 
+    private void refreshDndFilter(boolean emit) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        int filter = nf != null ? nf.getCurrentDndFilter()
+                : NotificationManager.INTERRUPTION_FILTER_ALL;
+        synchronized (this) {
+            dndFilter = filter;
+        }
+        if (emit) {
+            emitIfChanged();
+        }
+    }
+
     private void applyBatteryIntent(Intent intent, boolean emit) {
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
@@ -593,6 +614,7 @@ public final class DeviceTelemetryMonitor {
             if (batteryPct == lastEmittedBattery
                     && isCharging == lastEmittedCharging
                     && ringerMode == lastEmittedRinger
+                    && dndFilter == lastEmittedDndFilter
                     && notificationCount == lastEmittedNotifCount
                     && Objects.equals(deviceName, lastEmittedName)
                     && screenOn == lastEmittedScreen
@@ -608,6 +630,7 @@ public final class DeviceTelemetryMonitor {
             lastEmittedBattery = batteryPct;
             lastEmittedCharging = isCharging;
             lastEmittedRinger = ringerMode;
+            lastEmittedDndFilter = dndFilter;
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;

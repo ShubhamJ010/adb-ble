@@ -12,6 +12,9 @@ struct DeviceTelemetry: Equatable, Sendable {
     let batteryPct: Int?
     let isCharging: Bool
     let ringerMode: RingerMode?
+    /// Android interruption filter (`NotificationManager` constants);
+    /// nil on older payloads. != 1 (ALL) means DND is on.
+    let dndFilter: Int?
     let notificationCount: Int
     let deviceName: String?
     /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
@@ -37,6 +40,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         batteryPct: Int?,
         isCharging: Bool,
         ringerMode: RingerMode?,
+        dndFilter: Int? = nil,
         notificationCount: Int,
         deviceName: String? = nil,
         isScreenOn: Bool? = nil,
@@ -52,6 +56,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
         self.ringerMode = ringerMode
+        self.dndFilter = dndFilter
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
         self.isScreenOn = isScreenOn
@@ -70,6 +75,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let bat = (dict["bat"] as? Int64).map(Int.init)
         let chg = (dict["chg"] as? Bool) ?? false
         let rngVal = (dict["rng"] as? Int64).map(Int.init) ?? -1
+        let dnd = (dict["dnd"] as? Int64).map(Int.init)
         let nc = (dict["nc"] as? Int64).map(Int.init) ?? 0
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
@@ -99,6 +105,7 @@ struct DeviceTelemetry: Equatable, Sendable {
             batteryPct: bat,
             isCharging: chg,
             ringerMode: ringer,
+            dndFilter: dnd,
             notificationCount: nc,
             deviceName: name,
             isScreenOn: screen,
