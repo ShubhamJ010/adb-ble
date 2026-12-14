@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/product-demo.gif" alt="The adb-ble menu bar app, opened on each tab in turn" width="600" />
+  <img src="docs/assets/product-demo.gif" alt="The adb-ble menu bar popover beside phone storage in Finder and the mirrored phone screen" width="600" />
 </p>
 
-Device/Alerts/Clip/Settings tabs. Full recording: [product-demo.mp4](docs/assets/product-demo.mp4).
+Menu bar popover, phone storage in Finder, and screen mirror. Full recording: [product-demo.mp4](docs/assets/product-demo.mp4).
 
 [Features](#features) · [Install](#install) · [Set up](#set-up) · [Use](#use) · [Folder sync](#sync-a-folder-with-rclone) · [Development](docs/DEVELOPMENT.md) · [Roadmap](docs/ROADMAP.md) · [All docs](docs/INDEX.md)
 
