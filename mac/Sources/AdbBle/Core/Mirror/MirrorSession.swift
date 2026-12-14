@@ -538,7 +538,21 @@ final class MirrorSession {
     /// 220 steps down, 221 steps up (Android KEYCODE_BRIGHTNESS_*).
     func pressVolumeUp() { pressMediaKey(24, label: "volume up") }
     func pressVolumeDown() { pressMediaKey(25, label: "volume down") }
-    func pressMute() { pressMediaKey(164, label: "volume mute") }
+    /// Mute cannot ride inject-keycode: mute toggling acts on the first
+    /// down only, and the server's first down is dropped on this Android
+    /// build (see sendKeyPress) — wire presses, long holds, UHID consumer
+    /// reports and `cmd media_session dispatch mute` all verified no-op
+    /// on device, while `input keyevent 164` toggles. Mirror already
+    /// requires ADB, so shell out (same pattern as shade expand/collapse).
+    func pressMute() {
+        guard phase == .live else { return }
+        PersistentLogStore.shared.log("mirror · volume mute")
+        guard let serial = serial() else {
+            if let engine { sendKeyPress(engine: engine, keycode: 164) }
+            return
+        }
+        Task { [adb] in _ = try? await adb.shell(["input", "keyevent", "164"], serial: serial) }
+    }
     func pressBrightnessUp() { pressMediaKey(221, label: "brightness up") }
     func pressBrightnessDown() { pressMediaKey(220, label: "brightness down") }
 
