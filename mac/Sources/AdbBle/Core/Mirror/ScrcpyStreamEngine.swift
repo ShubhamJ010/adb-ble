@@ -40,6 +40,7 @@ final class ScrcpyStreamEngine {
 
     private var onExit: ((String?) -> Void)?
     private var onFrame: ((CVPixelBuffer) -> Void)?
+    private var onVideoSize: ((CGSize) -> Void)?
     private var onAudio: ((Data) -> Void)?
     private var onAudioConfig: ((Data) -> Void)?
     private var serial = ""
@@ -149,6 +150,7 @@ final class ScrcpyStreamEngine {
         screenOff: Bool = true,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
+        onVideoSize: @escaping (CGSize) -> Void = { _ in },
         onAudio: @escaping (Data) -> Void = { _ in },
         onAudioConfig: @escaping (Data) -> Void = { _ in }
     ) throws {
@@ -159,6 +161,7 @@ final class ScrcpyStreamEngine {
         stop()
         self.onExit = onExit
         self.onFrame = onFrame
+        self.onVideoSize = onVideoSize
         self.onAudio = onAudio
         self.onAudioConfig = onAudioConfig
         self.serial = serial
@@ -544,6 +547,8 @@ final class ScrcpyStreamEngine {
             let onAudioConfig = onAudioConfig
             for packet in packets {
                 switch packet {
+                case .session:
+                    break // session packets are video-only; audio ignores
                 case .config(let payload):
                     if state.audioCodecId == Self.aacAudioCodecId {
                         onAudioConfig?(payload)
@@ -561,6 +566,16 @@ final class ScrcpyStreamEngine {
 
     private func handle(_ packet: ScrcpyPacket, run: Int) {
         switch packet {
+        case .session(let width, let height):
+            // New size announced ahead of the config + first frame:
+            // surface it now so the panel blur/resize transition starts
+            // during the encoder-restart gap, not after it.
+            let size = CGSize(width: width, height: height)
+            stateLock.lock()
+            videoSize = size
+            let handler = onVideoSize
+            stateLock.unlock()
+            DispatchQueue.main.async { handler?(size) }
         case .config(let annexB):
             makeSession(config: annexB, run: run)
         case .media(let annexB, let ptsUs, _):

@@ -138,6 +138,27 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertFalse(model.isMirrorLowPower)
     }
 
+    /// Rotation resize: the long side stays 540 in both orientations
+    /// (same footprint, rotated), shrunk to fit a small screen.
+    func testFittedSizePortraitLandscapeAndClamp() {
+        let big = NSSize(width: 1512, height: 982)
+        let portrait = MirrorPanelController.fittedSize(
+            aspect: 1080.0 / 2400.0, preferredLongSide: 540, available: big)
+        XCTAssertEqual(portrait.height, 540, accuracy: 1)
+        XCTAssertEqual(portrait.width, 252, accuracy: 1)
+
+        let landscape = MirrorPanelController.fittedSize(
+            aspect: 2400.0 / 1080.0, preferredLongSide: 540, available: big)
+        XCTAssertEqual(landscape.width, 540, accuracy: 1)
+        XCTAssertEqual(landscape.height, 252, accuracy: 1)
+
+        let clamped = MirrorPanelController.fittedSize(
+            aspect: 2400.0 / 1080.0, preferredLongSide: 540,
+            available: NSSize(width: 500, height: 700))
+        XCTAssertEqual(clamped.width, 500, accuracy: 1)
+        XCTAssertEqual(clamped.height, 234, accuracy: 1)
+    }
+
     func testDeviceTelemetryDecodesLockState() throws {
         let data = CborCodec.encode([
             "bat": 80,

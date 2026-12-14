@@ -9,6 +9,10 @@ struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
     @Bindable var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var isFlipBlurred: Bool {
+        !reduceMotion && session.isRotating
+    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -22,13 +26,22 @@ struct MirrorWindowView: View {
     var body: some View {
         let frameTint = model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
         return ZStack {
-            if let frame = session.latestFrame {
-                MirrorVideoView(buffer: frame)
-                    .clipShape(videoShape)
-            } else {
-                Color.black.opacity(0.01)
-                    .clipShape(videoShape)
-            }
+            MirrorVideoCanvas(session: session)
+                .clipShape(videoShape)
+                .scaleEffect(isFlipBlurred ? 1.03 : 1.0)
+                .blur(radius: isFlipBlurred ? 20 : 0)
+                .overlay {
+                    if isFlipBlurred {
+                        videoShape
+                            .fill(.ultraThinMaterial)
+                            .opacity(0.28)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: isFlipBlurred ? 0.12 : 0.24),
+                    value: isFlipBlurred
+                )
 
             if let overlay = activeOverlay {
                 MirrorStateOverlay(
@@ -294,6 +307,20 @@ private struct MirrorPinDotsPill: View {
     }
 }
 
+/// Isolates 60fps `latestFrame` updates so `MirrorWindowView` (glass frame,
+/// overlays, blur state) never re-evaluates on every decoded video frame.
+private struct MirrorVideoCanvas: View {
+    let session: MirrorSession
+
+    var body: some View {
+        if let frame = session.latestFrame {
+            MirrorVideoView(buffer: frame)
+        } else {
+            Color.black.opacity(0.01)
+        }
+    }
+}
+
 /// The decoded phone picture as layer contents. CIImage-as-contents and
 /// IOSurface-as-contents both rendered black for VT buffers on this OS
 /// (verified offscreen against a red test frame), so frames go through one
@@ -307,7 +334,7 @@ private struct MirrorVideoView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = MirrorVideoPassthroughView()
         view.wantsLayer = true
-        view.layer?.contentsGravity = .resizeAspect
+        view.layer?.contentsGravity = .resizeAspectFill
         view.layer?.backgroundColor = NSColor.black.cgColor
         view.layer?.cornerRadius = 14
         view.layer?.masksToBounds = true
@@ -317,7 +344,10 @@ private struct MirrorVideoView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let image = CIImage(cvPixelBuffer: buffer)
         if let cgImage = Self.context.createCGImage(image, from: image.extent) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             nsView.layer?.contents = cgImage
+            CATransaction.commit()
         }
     }
 }

@@ -2,6 +2,9 @@ import Foundation
 
 /// One packet from the scrcpy server's video stream.
 enum ScrcpyPacket: Equatable {
+    /// New encoding session (start, rotation): the 12-byte header carries
+    /// width/height and NO payload. A config packet + key frame follow.
+    case session(width: Int, height: Int)
     /// Annex-B SPS+PPS. Creates the decoder format; carries no picture.
     case config(Data)
     /// One access unit in Annex-B. `ptsUs` is the presentation timestamp
@@ -13,8 +16,11 @@ enum ScrcpyPacket: Equatable {
 /// against scrcpy-server 5.0.1):
 /// - handshake — skipped: 80 bytes on the video socket (device name,
 ///   codec id, session meta), 4 bytes (codec id) on the audio socket
-/// - packets: BE u64 pts-and-flags + BE u32 size + payload. The top nibble
-///   flags the packet: 8 = session, 4 = config, 2 = key frame, 0 = normal.
+/// - packets: BE u64 pts-and-flags + BE u32 size + payload. Top nibble:
+///   4 = config, 2 = key frame, 0 = normal. Flag 8 (bit 63) is a session
+///   packet instead: 12-byte header only (flags, width, height), no
+///   payload — treating height as a payload size desyncs the stream on
+///   rotation (the first session packet hides in the 80-byte handshake).
 ///
 /// Feeds may split anywhere; incomplete bytes wait for the next feed.
 ///
@@ -54,6 +60,13 @@ final class ScrcpyStreamParser {
         }
         while buffer.count - offset >= Self.headerLength {
             let ptsAndFlags = Self.be64(buffer, at: offset)
+            if ptsAndFlags >> 63 == 1 {
+                packets.append(.session(
+                    width: Int(Self.be32(buffer, at: offset + 4)),
+                    height: Int(Self.be32(buffer, at: offset + 8))))
+                offset += Self.headerLength
+                continue
+            }
             let size = Self.be32(buffer, at: offset + 8)
             guard Int(size) <= Self.maxPacketSize else {
                 failure = "oversized packet (\(size) bytes)"
@@ -68,8 +81,6 @@ final class ScrcpyStreamParser {
             switch ptsAndFlags >> 60 {
             case 0x4:
                 packets.append(.config(payload))
-            case 0x8:
-                break // stream-info packet: no payload semantics for us
             default:
                 packets.append(.media(
                     payload,

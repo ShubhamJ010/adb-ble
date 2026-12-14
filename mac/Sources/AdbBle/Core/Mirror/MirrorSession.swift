@@ -34,6 +34,13 @@ final class MirrorSession {
     private(set) var install: ScrcpyInstall?
     /// Latest decoded picture from the stream engine.
     private(set) var latestFrame: CVPixelBuffer?
+    /// Decoded video pixel size. Flips when the device rotates: the server
+    /// sends a fresh encoder config with swapped dimensions. This is the
+    /// panel's resize + input-mapping truth; `deviceSize` below is only the
+    /// pre-first-frame fallback (`wm size` is physical, never rotates).
+    private(set) var videoSize: CGSize?
+    /// True while a rotation transition (blur + panel morph) is in flight.
+    private(set) var isRotating = false
     /// True when decoded frames stay pure black for >=350ms (FLAG_SECURE / PIN).
     private(set) var isBlackFrame = false
     /// Masked character count typed while locked on a black PIN/password screen.
@@ -57,6 +64,12 @@ final class MirrorSession {
     /// Device display size in pixels (`wm size`), fetched by the panel
     /// controller to aspect-fit the window.
     @ObservationIgnored private(set) var deviceSize: (width: Int, height: Int)?
+    /// Size the panel aspect-fits to: live video size, else `wm size`.
+    var displaySize: CGSize? {
+        if let videoSize { return videoSize }
+        guard let deviceSize else { return nil }
+        return CGSize(width: deviceSize.width, height: deviceSize.height)
+    }
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var hasLocated = false
     /// Decoded frames arrive at stream rate (up to 60/s); publishing every
@@ -93,6 +106,10 @@ final class MirrorSession {
 
     var isMirroring: Bool {
         phase == .live || phase == .starting
+    }
+
+    func setRotating(_ rotating: Bool) {
+        if isRotating != rotating { isRotating = rotating }
     }
 
     // MARK: - scrcpy
@@ -135,6 +152,8 @@ final class MirrorSession {
         let run = UUID()
         runID = run
         latestFrame = nil
+        videoSize = nil
+        isRotating = false
         frameGate.reset()
         phase = .starting
 
@@ -146,16 +165,22 @@ final class MirrorSession {
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
+            PersistentLogStore.shared.log("mirror · engine exit \(error ?? "ok")")
             self.displayPowerWork?.cancel()
             self.displayPowerWork = nil
             self.blackFrameWork?.cancel()
             self.blackFrameWork = nil
             self.isBlackFrame = false
             self.lockedTypedCount = 0
+            self.isRotating = false
             self.engine = nil
             self.audioPlayer.stop()
             self.latestFrame = nil
             self.phase = error.map { Phase.failed($0) } ?? .idle
+        }
+        let onVideoSize: (CGSize) -> Void = { [weak self] size in
+            guard let self, self.runID == run, size.width > 0, size.height > 0 else { return }
+            if size != self.videoSize { self.videoSize = size }
         }
         let onFrame: (CVPixelBuffer) -> Void = { [weak self] buffer in
             guard let self, self.runID == run else { return }
@@ -167,6 +192,9 @@ final class MirrorSession {
                 return
             }
             guard self.phase == .starting || self.frameGate.admits() else { return }
+            let size = CGSize(
+                width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+            if size != self.videoSize { self.videoSize = size }
             self.latestFrame = buffer
             self.updateBlackFrameState(for: buffer, run: run)
             if self.phase == .starting { self.phase = .live }
@@ -176,7 +204,7 @@ final class MirrorSession {
         do {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
-                onExit: onExit, onFrame: onFrame,
+                onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
                 onAudio: onAudio, onAudioConfig: onAudioConfig)
         } catch {
             self.engine = nil
@@ -199,6 +227,7 @@ final class MirrorSession {
         blackFrameWork = nil
         isBlackFrame = false
         lockedTypedCount = 0
+        isRotating = false
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false
@@ -210,8 +239,40 @@ final class MirrorSession {
         phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
     }
 
+    /// Saved `accelerometer_rotation` before the first manual rotate;
+    /// restored in `stop()` (same save/restore pattern as the IME setting).
+    @ObservationIgnored private var previousAccelerometerRotation: String?
+
+    /// Ask the device to toggle portrait <-> landscape (native scrcpy
+    /// `MOD+r`): user_rotation only takes effect with the accelerometer
+    /// off, so it is saved once and restored on stop. The resulting encoder
+    /// config flip drives the panel resize like a physical rotation.
+    func rotateDevice() {
+        guard phase == .live, let serial = serial() else { return }
+        let target = (videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1
+        PersistentLogStore.shared.log("mirror · rotate device -> \(target == 1 ? "landscape" : "portrait")")
+        let adb = self.adb
+        Task { [weak self] in
+            if self?.previousAccelerometerRotation == nil,
+               let current = try? await adb.shell(
+                   ["settings get system accelerometer_rotation"], serial: serial) {
+                let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                self?.previousAccelerometerRotation = trimmed == "null" ? "1" : trimmed
+            }
+            _ = try? await adb.shell(
+                ["settings put system accelerometer_rotation 0; settings put system user_rotation \(target)"],
+                serial: serial)
+        }
+    }
+
     func stop() {
         startWhenReady = false
+        if let previous = previousAccelerometerRotation, !previous.isEmpty, let serial = serial() {
+            previousAccelerometerRotation = nil
+            let adb = self.adb
+            Task { _ = try? await adb.shell(
+                ["settings put system accelerometer_rotation \(previous)"], serial: serial) }
+        }
         runID = UUID()
         displayPowerWork?.cancel()
         displayPowerWork = nil
@@ -219,6 +280,7 @@ final class MirrorSession {
         blackFrameWork = nil
         isBlackFrame = false
         lockedTypedCount = 0
+        isRotating = false
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false

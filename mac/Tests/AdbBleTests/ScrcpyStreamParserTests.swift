@@ -60,6 +60,32 @@ final class ScrcpyStreamParserTests: XCTestCase {
         XCTAssertEqual(packets, expected)
     }
 
+    /// Rotation: the server sends a 12-byte session packet (bit 63;
+    /// width/height in the header, NO payload) then a fresh config.
+    /// Treating height as a payload size desyncs every following packet.
+    func testSessionPacketOnRotationHasNoPayload() {
+        var data = handshake()
+        data.append(packet(ptsAndFlags: 0x4000_0000_0000_0000, payload: [0, 0, 0, 1, 0x67]))
+        data.append(packet(ptsAndFlags: 0, payload: [0x41]))
+        var session = Data(be32(0x8000_0000))
+        session.append(contentsOf: be32(1080))
+        session.append(contentsOf: be32(486))
+        data.append(session)
+        data.append(packet(ptsAndFlags: 0x4000_0000_0000_0000, payload: [0, 0, 0, 1, 0x67]))
+        data.append(packet(ptsAndFlags: 0x2000_0000_0000_0064, payload: [0x65]))
+
+        let parser = ScrcpyStreamParser()
+        let packets = parser.feed(data)
+        XCTAssertEqual(packets, [
+            .config(Data([0, 0, 0, 1, 0x67])),
+            .media(Data([0x41]), ptsUs: 0, keyFrame: false),
+            .session(width: 1080, height: 486),
+            .config(Data([0, 0, 0, 1, 0x67])),
+            .media(Data([0x65]), ptsUs: 100, keyFrame: true),
+        ])
+        XCTAssertNil(parser.failure)
+    }
+
     func testOversizedPacketFailsParserInsteadOfBufferingForever() {
         let parser = ScrcpyStreamParser()
         var data = handshake()

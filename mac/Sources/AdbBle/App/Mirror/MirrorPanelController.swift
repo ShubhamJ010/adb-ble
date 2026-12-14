@@ -32,6 +32,14 @@ final class MirrorPanelController: NSObject {
     private var isHovering = false
     private var hasUserMoved = false
     private var isObservingSession = false
+    private var isObservingVideoSize = false
+    /// Last orientation the panel was fitted to; resize only on a flip, so
+    /// mid-orientation size jitter (split-screen, fold) cannot thrash it.
+    private var lastLandscape: Bool?
+    /// Pending rotation resize, fired after the blur-in ramps up.
+    private var rotateResizeTask: Task<Void, Never>?
+    /// Monotonic counter so an older resize completion cannot clear a newer flip.
+    private var rotateGeneration = 0
     private var resignObserver: NSObjectProtocol?
     var onReadyToShow: (() -> Void)?
     /// Local scroll monitor: every trackpad scroll over the panel becomes a
@@ -121,6 +129,47 @@ final class MirrorPanelController: NSObject {
             presentPanel()
         }
         observeSessionVisibility()
+        observeVideoSize()
+    }
+
+    /// Device rotation arrives as a new encoder config, flipping
+    /// `session.videoSize`. On an orientation flip, animate the panel to
+    /// the new aspect; SwiftUI inside just fills the panel.
+    private func observeVideoSize() {
+        guard !isObservingVideoSize else { return }
+        isObservingVideoSize = true
+        withObservationTracking {
+            _ = session.videoSize
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isObservingVideoSize = false
+                let landscape = self.session.videoSize.map { $0.width > $0.height }
+                if landscape != self.lastLandscape {
+                    self.lastLandscape = landscape
+                    PersistentLogStore.shared.log(
+                        "mirror · videoSize flip landscape=\(String(describing: landscape)) size=\(String(describing: self.session.videoSize)) frame=\(self.panel.frame) visible=\(self.panel.isVisible)")
+                    if self.panel.isVisible {
+                        self.rotateResizeTask?.cancel()
+                        self.rotateGeneration &+= 1
+                        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                        if reduceMotion {
+                            self.rotateResizeTask = Task { @MainActor [weak self] in
+                                await self?.fitToDevice(animated: false)
+                            }
+                        } else {
+                            self.session.setRotating(true)
+                            self.rotateResizeTask = Task { @MainActor [weak self] in
+                                try? await Task.sleep(for: .milliseconds(50))
+                                guard !Task.isCancelled else { return }
+                                await self?.fitToDevice(animated: true)
+                            }
+                        }
+                    }
+                }
+                self.observeVideoSize()
+            }
+        }
     }
 
     private func presentPanel() {
@@ -134,7 +183,7 @@ final class MirrorPanelController: NSObject {
         installScrollMonitor()
         installMouseMonitor()
         installKeyMonitor()
-        Task { [weak self] in await self?.fitToDevice() }
+        Task { @MainActor [weak self] in await self?.fitToDevice() }
     }
 
     private func observeSessionVisibility() {
@@ -156,6 +205,7 @@ final class MirrorPanelController: NSObject {
                 case .checking, .starting:
                     self.observeSessionVisibility()
                 case .idle, .needsScrcpy, .failed:
+                    PersistentLogStore.shared.log("mirror · session \(self.session.phase) -> hide panel")
                     self.hideWithoutStopping()
                 }
             }
@@ -261,6 +311,12 @@ final class MirrorPanelController: NSObject {
             if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
                 return isDown ? event : nil
             }
+            if flags.contains(.command), flags.contains(.control),
+               !flags.contains(.option), !flags.contains(.shift),
+               event.keyCode == 15 { // ⌃⌘R rotate device (native scrcpy MOD+r)
+                if isDown { self.session.rotateDevice() }
+                return nil
+            }
             if flags.isOnlyOption, event.keyCode == 0x30 { // ⌥Tab -> phone Recents
                 if !event.isARepeat { self.session.pressRecents(isDown: isDown) }
                 return nil
@@ -334,8 +390,8 @@ final class MirrorPanelController: NSObject {
     private func videoRect(in view: NSView) -> NSRect {
         let inner = view.bounds.insetBy(dx: 8, dy: 8)
         guard inner.width > 0, inner.height > 0 else { return inner }
-        guard let device = session.deviceSize, device.width > 0, device.height > 0 else { return inner }
-        let aspect = CGFloat(device.width) / CGFloat(device.height)
+        guard let device = session.displaySize, device.width > 0, device.height > 0 else { return inner }
+        let aspect = device.width / device.height
         if inner.width / inner.height > aspect {
             let width = inner.height * aspect
             return NSRect(x: inner.midX - width / 2, y: inner.minY, width: width, height: inner.height)
@@ -372,33 +428,96 @@ final class MirrorPanelController: NSObject {
         return unitPoint(for: point, in: videoRect(in: view)) ?? center
     }
 
-    /// Size the panel so the video area inside the 8pt glass padding
-    /// exactly matches the device aspect: no letterbox bars, glass frame
-    /// intact.
-    private func fitToDevice() async {
-        await session.refreshDeviceSize()
-        guard let device = session.deviceSize, device.width > 0, device.height > 0 else { return }
-        let height = model.mirrorWindowHeight
+    /// Panel size (8pt glass padding included) for an aspect: the long
+    /// side is `preferredLongSide` in both orientations (540 portrait =
+    /// 540 tall; 540 landscape = 540 wide, same footprint rotated),
+    /// shrunk to fit the screen.
+    static func fittedSize(aspect: CGFloat, preferredLongSide: CGFloat, available: NSSize) -> NSSize {
         let padding: CGFloat = 8
-        let innerWidth = ((height - 2 * padding) * CGFloat(device.width) / CGFloat(device.height)).rounded()
-        let width = innerWidth + 2 * padding
-        let newSize = NSSize(width: width, height: height)
-        guard panel.frame.size != newSize else { return }
-        panel.minSize = newSize
-        panel.maxSize = newSize
+        guard aspect > 0 else { return NSSize(width: 300, height: 540) }
+        let maxWidth = max(100, available.width - 2 * padding)
+        let maxHeight = max(100, available.height - 2 * padding)
+        var innerWidth: CGFloat
+        var innerHeight: CGFloat
+        if aspect >= 1 {
+            innerWidth = min(preferredLongSide - 2 * padding, maxWidth)
+            innerHeight = innerWidth / aspect
+            if innerHeight > maxHeight {
+                innerHeight = maxHeight
+                innerWidth = innerHeight * aspect
+            }
+        } else {
+            innerHeight = min(preferredLongSide - 2 * padding, maxHeight)
+            innerWidth = innerHeight * aspect
+            if innerWidth > maxWidth {
+                innerWidth = maxWidth
+                innerHeight = innerWidth / aspect
+            }
+        }
+        return NSSize(
+            width: (innerWidth + 2 * padding).rounded(),
+            height: (innerHeight + 2 * padding).rounded())
+    }
+
+    /// Size the panel so the video area inside the 8pt glass padding
+    /// exactly matches the current video aspect: no letterbox bars, glass
+    /// frame intact. When `animated` is true, morphs the window smoothly
+    /// while `session.isRotating` holds the video blurred.
+    @MainActor
+    private func fitToDevice(animated: Bool = false) async {
+        if session.videoSize == nil { await session.refreshDeviceSize() }
+        guard let video = session.displaySize, video.width > 0, video.height > 0 else {
+            session.setRotating(false)
+            return
+        }
+        let screen = panel.screen ?? activeScreen()
+        let available = screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        let newSize = Self.fittedSize(
+            aspect: video.width / video.height,
+            preferredLongSide: model.mirrorWindowHeight,
+            available: available)
+        guard panel.frame.size != newSize else {
+            session.setRotating(false)
+            return
+        }
         let origin: NSPoint
-        if !hasUserMoved, let screen = panel.screen ?? activeScreen() {
+        if !hasUserMoved, let screen {
             origin = defaultOrigin(for: newSize, on: screen)
         } else {
             let center = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
-            var next = NSPoint(x: center.x - width / 2, y: center.y - height / 2)
-            if let visible = (panel.screen ?? activeScreen())?.visibleFrame {
-                next.x = min(max(next.x, visible.minX), visible.maxX - width)
-                next.y = min(max(next.y, visible.minY), visible.maxY - height)
+            var next = NSPoint(x: center.x - newSize.width / 2, y: center.y - newSize.height / 2)
+            if let visible = screen?.visibleFrame {
+                next.x = min(max(next.x, visible.minX), visible.maxX - newSize.width)
+                next.y = min(max(next.y, visible.minY), visible.maxY - newSize.height)
             }
             origin = next
         }
-        panel.setFrame(NSRect(origin: origin, size: newSize), display: true)
+        let targetFrame = NSRect(origin: origin, size: newSize)
+        if animated {
+            panel.minSize = NSSize(width: 120, height: 120)
+            panel.maxSize = NSSize(width: 4000, height: 4000)
+            let gen = rotateGeneration
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.26
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.allowsImplicitAnimation = true
+                panel.animator().setFrame(targetFrame, display: true)
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.rotateGeneration == gen else { return }
+                    self.panel.minSize = newSize
+                    self.panel.maxSize = newSize
+                    self.session.setRotating(false)
+                }
+            }
+        } else {
+            panel.minSize = newSize
+            panel.maxSize = newSize
+            panel.setFrame(targetFrame, display: true, animate: false)
+            session.setRotating(false)
+        }
+        PersistentLogStore.shared.log(
+            "mirror · fitToDevice new=\(newSize) origin=\(origin) animated=\(animated) screen=\(String(describing: screen?.frame)) visibleFrame=\(String(describing: screen?.visibleFrame))")
     }
 
     private func activeScreen() -> NSScreen? {
