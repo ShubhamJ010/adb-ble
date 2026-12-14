@@ -10,6 +10,7 @@ struct MirrorWindowView: View {
     @Bindable var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
     private var isFlipBlurred: Bool {
         !reduceMotion && session.isRotating
     }
@@ -24,7 +25,15 @@ struct MirrorWindowView: View {
     }
 
     var body: some View {
-        let frameTint = model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
+        let theme = model.phoneTheme
+        let frameTint = theme?.adaptivePrimary(for: colorScheme) ?? .teal
+        let secondaryTint = theme?.secondaryColor ?? frameTint
+        let tertiaryTint = theme?.tertiaryColor ?? secondaryTint
+        let rimHighlight = colorScheme == .dark
+            ? (theme?.primaryContainerColor ?? theme?.surfaceColor ?? frameTint)
+            : frameTint
+        let innerBezel = theme?.primaryDarkColor ?? theme?.primaryContainerColor ?? frameTint
+
         return ZStack {
             MirrorVideoCanvas(session: session)
                 .clipShape(videoShape)
@@ -46,7 +55,7 @@ struct MirrorWindowView: View {
             if let overlay = activeOverlay {
                 MirrorStateOverlay(
                     state: overlay,
-                    theme: model.phoneTheme,
+                    theme: theme,
                     fallbackTint: frameTint,
                     typedCount: session.lockedTypedCount,
                     hoverToWake: model.isMirrorHoverFocusEnabled
@@ -56,15 +65,51 @@ struct MirrorWindowView: View {
                 .transition(.opacity)
             }
         }
+        .overlay(
+            videoShape.strokeBorder(
+                (appearsActive ? innerBezel : secondaryTint).opacity(appearsActive ? 0.65 : 0.20),
+                lineWidth: 1
+            )
+        )
         .animation(.easeOut(duration: 0.18), value: activeOverlay)
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(shape.fill(Color.black.opacity(0.22)))
-        .liquidGlass(tint: frameTint, tintOpacity: 0.14, in: shape)
+        .background(
+            shape.fill(
+                LinearGradient(
+                    colors: appearsActive
+                        ? [frameTint.opacity(0.46), secondaryTint.opacity(0.40)]
+                        : [secondaryTint.opacity(0.24), secondaryTint.opacity(0.18)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        )
+        .liquidGlass(
+            tint: appearsActive ? frameTint : secondaryTint,
+            tintOpacity: appearsActive ? 0.42 : 0.18,
+            in: shape
+        )
+        .overlay(shape.strokeBorder(Color.black.opacity(0.32), lineWidth: 1))
+        .overlay(
+            shape
+                .inset(by: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: appearsActive
+                            ? [rimHighlight.opacity(0.90), tertiaryTint.opacity(0.70)]
+                            : [secondaryTint.opacity(0.38), secondaryTint.opacity(0.32)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: appearsActive ? 1.75 : 1.0
+                )
+        )
         // Clip everything (glass backdrop included) to the rounded frame:
         // the window alpha becomes the rounded shape, so the panel shadow
         // follows the curve instead of outlining a square.
         .clipShape(shape)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: appearsActive)
         .accessibilityLabel("Phone mirror")
     }
 

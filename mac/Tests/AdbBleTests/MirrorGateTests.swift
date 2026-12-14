@@ -408,4 +408,29 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(state.update(touching: [s1, moved2], at: 30.2).hold, .cancel)
         XCTAssertNil(state.update(touching: [], at: 30.3).event)
     }
+
+    func testMirrorUsageGateSeenOnlyAfterMarkSeen() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let gate = MirrorUsageGate(defaults: suite)
+        XCTAssertFalse(gate.hasSeen)
+        gate.markSeen()
+        XCTAssertTrue(gate.hasSeen)
+        XCTAssertTrue(MirrorUsageGate(defaults: suite).hasSeen)
+        gate.reset()
+        XCTAssertFalse(gate.hasSeen)
+    }
+
+    func testMirrorUsagePanelCentersOnScreen() {
+        let visible = NSRect(x: 100, y: 50, width: 1512, height: 950)
+        let origin = MirrorUsagePanelController.centeredOrigin(
+            size: MirrorUsageView.sheetSize, visibleFrame: visible)
+        XCTAssertEqual(origin.x, 526, accuracy: 0.5)
+        XCTAssertEqual(origin.y, 269, accuracy: 0.5)
+
+        // Oversized sheet clamps inside the visible frame, never offscreen.
+        let clamped = MirrorUsagePanelController.centeredOrigin(
+            size: NSSize(width: 2000, height: 2000), visibleFrame: visible)
+        XCTAssertEqual(clamped.x, 100, accuracy: 0.5)
+        XCTAssertEqual(clamped.y, 50, accuracy: 0.5)
+    }
 }

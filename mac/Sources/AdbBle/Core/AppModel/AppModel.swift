@@ -48,6 +48,7 @@ final class AppModel {
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
+        static let mirrorUsageSeen = "mirrorUsageSeen"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"

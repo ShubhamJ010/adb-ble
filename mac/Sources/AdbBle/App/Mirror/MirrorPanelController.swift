@@ -26,6 +26,7 @@ final class MirrorPanelController: NSObject {
     private let panel: MirrorPanel
     private let session: MirrorSession
     private let model: AppModel
+    private let usagePanel: MirrorUsagePanelController
     private weak var hosting: MirrorHostingView?
     /// App that was frontmost before hover-focus activated the mirror, restored on exit.
     private var previousApp: NSRunningApplication?
@@ -82,6 +83,7 @@ final class MirrorPanelController: NSObject {
     init(session: MirrorSession, model: AppModel) {
         self.session = session
         self.model = model
+        self.usagePanel = MirrorUsagePanelController(model: model)
 
         // Activating panel on purpose: a nonactivating panel never activates
         // AdbBle on click, so keys land on the frontmost app beneath.
@@ -122,6 +124,10 @@ final class MirrorPanelController: NSObject {
         hosting.onTwoFingerHold = { [weak self] point in self?.handleTwoFingerHold(at: point) }
         self.hosting = hosting
         panel.contentView = hosting
+        usagePanel.onDismiss = { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.panel.makeKeyAndOrderFront(nil)
+        }
 
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -213,6 +219,7 @@ final class MirrorPanelController: NSObject {
         installKeyMonitor()
         installMediaKeyMonitor()
         Task { @MainActor [weak self] in await self?.fitToDevice() }
+        usagePanel.showIfFirstRun(on: activeScreen())
     }
 
     private func observeSessionVisibility() {
@@ -779,6 +786,7 @@ final class MirrorPanelController: NSObject {
     private func hideWithoutStopping() {
         cancelHoverState()
         removeInputMonitors()
+        usagePanel.hide()
         panel.orderOut(nil)
     }
 
@@ -786,6 +794,7 @@ final class MirrorPanelController: NSObject {
     func shutdown() {
         cancelHoverState()
         removeInputMonitors()
+        usagePanel.hide()
         session.stop()
         panel.orderOut(nil)
     }
@@ -868,6 +877,8 @@ extension MirrorPanelController: NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        // Usage sheet taking key must not power the phone screen off.
+        guard !usagePanel.isVisible else { return }
         if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false)
         }
@@ -877,6 +888,7 @@ extension MirrorPanelController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         cancelHoverState()
         removeInputMonitors()
+        usagePanel.hide()
         session.stop()
     }
 }

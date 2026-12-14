@@ -4,6 +4,7 @@ All notable changes to ADB BLE are documented in this file.
 
 ## Unreleased
 
+- **Mirror Trackpad Gestures**: Three-finger tap switches the mirror panel snap side (was right-click/two-finger tap). Two-finger tap-or-hold over the video sends an Android long-press at the pointer (tap lift or 0.45s hold, debounced to one).
 - **Mac Drive LAN IP-change Rebind + Re-push**: A DHCP renewal that moved the Mac's Wi-Fi address (`.21` → `.48`) left the phone's saved WebDAV bookmark dead ("Failed to connect") while Settings showed a healthy new URL — the listener binds one specific IP and nothing watched it change. A Mac-side path monitor now rebinds the share when the LAN IPv4 changes, and any start on a different IP than last pushed re-sends it to the phone (new Copy Host card); an unchanged IP pushes nothing. The file-manager bookmark still needs the new host pasted once. (A `.local` hostname variant was tested same-day on a OnePlus 8T and rolled back: that device cannot resolve `.local` names — `No address associated with hostname`.)
 
 ## 0.0.63 (12 Dec 2026)
