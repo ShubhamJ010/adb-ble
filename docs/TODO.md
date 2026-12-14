@@ -8,7 +8,7 @@
 
 ## BLE / Multi-Device
 
-- [ ] **Multi-Android picker**: `Setup` pairs this Mac to an Android over `CB04` `0x07`, but discovery in [BleLink.swift:1155](/Users/sj/Desktop/ws/adb-ble/mac/Sources/AdbBle/Core/BLE/BleLink.swift#L1155) still takes the first `ADB0` peripheral. Add a picker keyed by `SetupCoordinator.registry` before claiming multi-Android links.
+- [ ] **Multi-Android picker**: `Setup` pairs this Mac to an Android over `CB04` `0x07`, but discovery in [BleLink.swift:1178](../mac/Sources/AdbBle/Core/Ble/BleLink.swift#L1178) still takes the first `ADB0` peripheral. Add a picker keyed by `SetupCoordinator.registry` before claiming multi-Android links.
 
 ## Storage / Share
 
