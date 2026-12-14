@@ -402,8 +402,8 @@ final class MirrorPanelController: NSObject {
             }
             if flags.contains(.command), flags.contains(.control),
                !flags.contains(.option), !flags.contains(.shift),
-               event.keyCode == 15 { // ⌃⌘R rotate device (native scrcpy MOD+r)
-                if isDown { self.session.rotateDevice() }
+               event.keyCode == 31 { // ⌃⌘O rotate device
+                if isDown, !event.isARepeat { self.session.rotateDevice() }
                 return nil
             }
             if flags.contains(.command), flags.contains(.control),

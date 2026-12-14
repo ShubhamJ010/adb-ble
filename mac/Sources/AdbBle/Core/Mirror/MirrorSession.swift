@@ -272,14 +272,14 @@ final class MirrorSession {
         latestFrame = nil
         engine?.stop()
         engine = nil
-        didForceRotate = false // adb is gone; the restore cannot run anyway
+        forcedRotation = nil // adb is gone; the restore cannot run anyway
         phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
     }
 
-    /// True once a manual rotate locked the user rotation via
-    /// `cmd window`; freed in `stop()` (ignore-request off included to
-    /// clean up state from the older force build).
-    @ObservationIgnored private var didForceRotate = false
+    /// Locked user rotation from a manual rotate (`cmd window`), or nil.
+    /// Freed in `stop()` (ignore-request off included to clean up state
+    /// from the older force build).
+    @ObservationIgnored private var forcedRotation: Int?
 
     /// Toggle the device into the other orientation via locked user
     /// rotation. Only apps that support rotation follow (verified on
@@ -287,11 +287,15 @@ final class MirrorSession {
     /// also setting ignore-orientation-request would rotate the display
     /// under portrait-locked apps and strand their portrait layout in a
     /// landscape frame. The encoder flip drives the panel resize.
+    /// Target flips from our own last lock, not videoSize: in a
+    /// portrait-locked app videoSize never changes, so deriving from it
+    /// re-sent landscape on every press and never toggled back.
     func rotateDevice() {
         guard phase == .live, let serial = serial() else { return }
-        let target = (videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1
+        let target = forcedRotation.map { $0 == 1 ? 0 : 1 }
+            ?? ((videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1)
         PersistentLogStore.shared.log("mirror · force rotate -> \(target == 1 ? "landscape" : "portrait")")
-        didForceRotate = true
+        forcedRotation = target
         let adb = self.adb
         Task {
             _ = try? await adb.shell(
@@ -302,8 +306,8 @@ final class MirrorSession {
 
     func stop() {
         startWhenReady = false
-        if didForceRotate, let serial = serial() {
-            didForceRotate = false
+        if forcedRotation != nil, let serial = serial() {
+            forcedRotation = nil
             let adb = self.adb
             Task { _ = try? await adb.shell(
                 ["cmd window user-rotation free; cmd window set-ignore-orientation-request false"],
