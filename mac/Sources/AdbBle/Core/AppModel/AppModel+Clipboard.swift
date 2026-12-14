@@ -146,6 +146,9 @@ extension AppModel {
         if on && !wasOn {
             flushHeldPhoneClip()
             flushHeldAdbConnect()
+            if isMirrorLive && isGattConnected && isMirrorScreenOffEnabled {
+                onMirrorDisplayPower?(false, 0.25)
+            }
         }
     }
 

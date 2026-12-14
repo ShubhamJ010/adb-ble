@@ -810,6 +810,10 @@ final class BleLink: NSObject {
         writeIfLive(\.charControl, Data([connected ? 0x04 : 0x05]))
     }
 
+    func reportMirrorState(_ live: Bool) {
+        writeIfLive(\.charControl, Data([0x0C, live ? 0x01 : 0x00]))
+    }
+
     func requestAdbPort(timeout: TimeInterval = 8, completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
         linkOp(\.charControl, park: \.pendingAdbPort, .write(Data([0x01])), deadline: timeout,
                timeout: "requesting ADB port from Android", connectTimeout: timeout,

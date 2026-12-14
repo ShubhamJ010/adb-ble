@@ -44,6 +44,8 @@ final class MirrorSession {
     @ObservationIgnored private let serial: () -> String?
     /// True when phone battery is low and unplugged, to drop FPS/bitrate.
     @ObservationIgnored private let lowPower: () -> Bool
+    /// True when physical phone display should turn off while mirroring.
+    @ObservationIgnored private let screenOff: () -> Bool
     @ObservationIgnored private var engine: ScrcpyStreamEngine?
     @ObservationIgnored private var locateTask: Task<Void, Never>?
     /// Device display size in pixels (`wm size`), fetched by the panel
@@ -71,11 +73,13 @@ final class MirrorSession {
     init(
         adb: AdbRunning,
         serial: @escaping () -> String?,
-        lowPower: @escaping () -> Bool = { false }
+        lowPower: @escaping () -> Bool = { false },
+        screenOff: @escaping () -> Bool = { true }
     ) {
         self.adb = adb
         self.serial = serial
         self.lowPower = lowPower
+        self.screenOff = screenOff
     }
 
     var isMirroring: Bool {
@@ -133,6 +137,8 @@ final class MirrorSession {
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
+            self.displayPowerWork?.cancel()
+            self.displayPowerWork = nil
             self.engine = nil
             self.audioPlayer.stop()
             self.latestFrame = nil
@@ -155,7 +161,7 @@ final class MirrorSession {
         self.engine = engine
         do {
             try engine.start(
-                install: install, serial: serial, lowPower: lowPower(),
+                install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
                 onExit: onExit, onFrame: onFrame,
                 onAudio: onAudio, onAudioConfig: onAudioConfig)
         } catch {
@@ -173,6 +179,8 @@ final class MirrorSession {
     func handleAdbDisconnect() {
         guard isMirroring else { return }
         runID = UUID()
+        displayPowerWork?.cancel()
+        displayPowerWork = nil
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false
@@ -187,6 +195,8 @@ final class MirrorSession {
     func stop() {
         startWhenReady = false
         runID = UUID()
+        displayPowerWork?.cancel()
+        displayPowerWork = nil
         swipe = nil
         pressedKeys.removeAll()
         capsSent = false
@@ -342,6 +352,9 @@ final class MirrorSession {
 
     /// Timestamp of the last wake keycode so rapid hover/focus does not spam.
     private var lastWakeAt: Date = .distantPast
+    /// Timestamp of the last display-off re-assertion to avoid spamming control socket.
+    @ObservationIgnored private var lastDisplayOffAt: Date = .distantPast
+    @ObservationIgnored private var displayPowerWork: DispatchWorkItem?
     /// Android system Back/Home via inject-keycode (Esc / ⌘W in window).
     func pressBack(isDown: Bool) {
         guard phase == .live, let engine else { return }
@@ -370,6 +383,33 @@ final class MirrorSession {
         PersistentLogStore.shared.log("mirror · wake device")
         engine.sendKey(action: 0, keycode: 224, repeatCount: 0, metaState: 0)
         engine.sendKey(action: 1, keycode: 224, repeatCount: 0, metaState: 0)
+    }
+
+    /// Re-asserts display power off (debounced) or restores normal power on live mirror.
+    func setDisplayPower(on: Bool, after delay: TimeInterval = 0) {
+        displayPowerWork?.cancel()
+        displayPowerWork = nil
+        guard phase == .live else { return }
+        if delay > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                self?.displayPowerWork = nil
+                self?.applyDisplayPower(on: on)
+            }
+            displayPowerWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            applyDisplayPower(on: on)
+        }
+    }
+
+    private func applyDisplayPower(on: Bool) {
+        guard phase == .live, let engine else { return }
+        if !on {
+            let now = Date()
+            guard now.timeIntervalSince(lastDisplayOffAt) >= 1.0 else { return }
+            lastDisplayOffAt = now
+        }
+        engine.setDisplayPower(on: on)
     }
 
     /// Notification shade down/up (⌥↑ / ⌥↓ in window). Via `cmd statusbar`:

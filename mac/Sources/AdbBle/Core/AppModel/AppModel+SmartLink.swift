@@ -234,6 +234,12 @@ extension AppModel {
             if isAdbConnected {
                 ble.reportAdbConnectionState(true)
             }
+            if isMirrorLive {
+                ble.reportMirrorState(true)
+                if isMirrorScreenOffEnabled {
+                    onMirrorDisplayPower?(false, 0)
+                }
+            }
             if isNotifForwardEnabled {
                 syncPhoneNotifSettings()
             } else {
@@ -242,6 +248,9 @@ extension AppModel {
                 ble.writeNotifCommand(opcode: 0x06, body: ["forwarding": false, "clipLimit": clipHistoryLimit])
             }
         } else {
+            if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
+                onMirrorDisplayPower?(true, 0)
+            }
             phoneHttpPort = 0
             isPhoneScreenOn = false
             setMacSharePhoneScreen(false)

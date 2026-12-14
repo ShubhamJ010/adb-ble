@@ -21,8 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return model.endpoint?.address
         },
         lowPower: { [weak model] in
-            guard let model, let pct = model.batteryPct else { return false }
-            return !model.isCharging && pct <= 20
+            model?.isMirrorLowPower ?? false
+        },
+        screenOff: { [weak model] in
+            model?.isMirrorScreenOffEnabled ?? true
         }
     )
 
@@ -290,10 +292,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.mirrorPanel?.hide()
             }
         }
+        model.onMirrorDisplayPower = { [weak self] on, delay in
+            self?.mirrorSession.setDisplayPower(on: on, after: delay)
+        }
 
         observeMenuIcon()
         observeActiveCall()
         observeTransfer()
+        observeMirrorState()
         setupDistributedNotifications()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
@@ -377,22 +383,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// window opens as soon as the transport lands — a dead tap with no
     /// feedback was the bug. The pending open times out after 30s so a
     /// failed connect cannot pop the window up minutes later.
-    private var mirrorAfterAdb = false
+    private var mirrorAfterAdb = false {
+        didSet { syncMirrorLaunchState() }
+    }
     private var mirrorAdbObservationArmed = false
 
     private func showMirrorWindow() {
         guard model.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
+            model.mirrorErrorText = nil
             mirrorAfterAdb = true
             model.enableAdb()
             observeMirrorAdb()
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(30))
-                self?.mirrorAfterAdb = false
+                guard let self, self.mirrorAfterAdb else { return }
+                self.mirrorAfterAdb = false
+                if !self.model.isAdbConnected {
+                    self.model.mirrorErrorText = "ADB did not connect in 30s"
+                }
             }
             return
         }
         openMirrorWindow()
+    }
+
+    private func syncMirrorLaunchState() {
+        let phase = mirrorSession.phase
+        model.setMirrorLive(phase == .live)
+        model.isMirrorLaunching = mirrorAfterAdb || phase == .checking || phase == .starting
+        switch phase {
+        case .failed(let message):
+            model.mirrorErrorText = message
+        case .needsScrcpy:
+            model.mirrorErrorText = "scrcpy is missing — brew install scrcpy"
+        case .starting, .live:
+            model.mirrorErrorText = nil
+        case .checking, .idle:
+            break
+        }
+    }
+
+    private func observeMirrorState() {
+        withObservationTracking {
+            _ = mirrorSession.phase
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncMirrorLaunchState()
+                self.observeMirrorState()
+            }
+        }
     }
 
     /// One observation serves both mirror ADB gates: the pending open
@@ -425,8 +466,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func openMirrorWindow() {
-        popover?.performClose(nil)
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
+        controller.onReadyToShow = { [weak self] in
+            self?.popover?.performClose(nil)
+        }
         mirrorPanel = controller
         controller.show()
         observeMirrorAdb()

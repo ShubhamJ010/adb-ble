@@ -135,6 +135,8 @@ final class ScrcpyStreamEngine {
     private var watchdogItem: DispatchWorkItem?
     private var lastPacketAt: TimeInterval = 0
     private var sawPacket = false
+    private var didTurnDisplayOff = false
+    private var startScreenOff = true
 
     init(adb: AdbRunning) {
         self.adb = adb
@@ -144,6 +146,7 @@ final class ScrcpyStreamEngine {
         install: ScrcpyInstall,
         serial: String,
         lowPower: Bool = false,
+        screenOff: Bool = true,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onAudio: @escaping (Data) -> Void = { _ in },
@@ -164,6 +167,8 @@ final class ScrcpyStreamEngine {
         stateLock.lock()
         generation &+= 1
         exitReported = false
+        didTurnDisplayOff = false
+        startScreenOff = screenOff
         let run = generation
         let priorCleanup = cleanupTask
         stateLock.unlock()
@@ -246,24 +251,36 @@ final class ScrcpyStreamEngine {
         let listener = self.listener
         let connections = self.connections
         let control = self.controlConnection
+        let needsWakeFallback = self.didTurnDisplayOff && control == nil && message != nil
+        self.didTurnDisplayOff = false
         self.listener = nil
         self.connections = []
         self.controlConnection = nil
         self.videoSize = nil
         stateLock.unlock()
-        control?.send(
-            content: ScrcpyControlMessage.setDisplayPower(on: true),
-            completion: .contentProcessed { _ in })
-        control?.send(content: ScrcpyControlMessage.uhidDestroy(), completion: .contentProcessed { _ in })
+        let nonControl = connections.filter { $0.connection !== control }
         queue.async { [weak self] in
             listener?.cancel()
-            connections.forEach { $0.connection.cancel() }
+            nonControl.forEach { $0.connection.cancel() }
             self?.watchdogItem?.cancel()
             self?.watchdogItem = nil
         }
+        if let control {
+            let cancelTimeout = DispatchWorkItem { control.cancel() }
+            queue.asyncAfter(deadline: .now() + 0.15, execute: cancelTimeout)
+            control.send(
+                content: ScrcpyControlMessage.setDisplayPower(on: true),
+                completion: .contentProcessed { _ in })
+            control.send(
+                content: ScrcpyControlMessage.uhidDestroy(),
+                completion: .contentProcessed { _ in
+                    cancelTimeout.cancel()
+                    control.cancel()
+                })
+        }
         teardownDecoder()
         reportExit(message)
-        cleanUpRemote()
+        cleanUpRemote(wakeFallback: needsWakeFallback)
     }
 
     private func reportExit(_ message: String?) {
@@ -338,7 +355,7 @@ final class ScrcpyStreamEngine {
         sawPacket = true
     }
 
-    private func cleanUpRemote() {
+    private func cleanUpRemote(wakeFallback: Bool = false) {
         guard !serial.isEmpty else { return }
         let adb = self.adb
         let serial = self.serial
@@ -352,6 +369,9 @@ final class ScrcpyStreamEngine {
         previousImeSetting = nil
         stateLock.unlock()
         let task = Task {
+            if wakeFallback {
+                _ = try? await adb.shell(["input keyevent 224"], serial: serial)
+            }
             if let restoreIme, !restoreIme.isEmpty {
                 _ = try? await adb.shell(
                     ["settings put secure show_ime_with_hard_keyboard \(restoreIme)"], serial: serial)
@@ -432,6 +452,8 @@ final class ScrcpyStreamEngine {
         if order == 2 {
             stateLock.lock()
             controlConnection = connection
+            let shouldTurnOff = startScreenOff
+            didTurnDisplayOff = shouldTurnOff
             stateLock.unlock()
             // Hardware keyboard (native scrcpy UHID mode): keys ride this
             // socket as HID reports so Android hides the soft keyboard.
@@ -440,9 +462,11 @@ final class ScrcpyStreamEngine {
                     name: "AdbBle Keyboard",
                     descriptor: MirrorKeyboard.hidReportDescriptor),
                 completion: .contentProcessed { _ in })
-            connection.send(
-                content: ScrcpyControlMessage.setDisplayPower(on: false),
-                completion: .contentProcessed { _ in })
+            if shouldTurnOff {
+                connection.send(
+                    content: ScrcpyControlMessage.setDisplayPower(on: false),
+                    completion: .contentProcessed { _ in })
+            }
             PersistentLogStore.shared.log("mirror · input channel ready")
         }
         connection.stateUpdateHandler = { [weak self] state in
@@ -573,6 +597,11 @@ final class ScrcpyStreamEngine {
     func sendKey(action: UInt8, keycode: Int, repeatCount: Int, metaState: Int32) {
         sendControl(ScrcpyControlMessage.keycode(
             action: action, keycode: keycode, repeatCount: repeatCount, metaState: metaState))
+    }
+
+    /// Re-asserts or restores the phone's physical display power mode.
+    func setDisplayPower(on: Bool) {
+        sendControl(ScrcpyControlMessage.setDisplayPower(on: on))
     }
 
     /// One-shot at run start: if the soft IME is already shown (latched

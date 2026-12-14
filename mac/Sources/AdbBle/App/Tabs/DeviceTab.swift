@@ -57,7 +57,12 @@ extension MenuBarView {
 
                         Spacer(minLength: 0)
 
-                        ScrcpyLaunchTile(isEnabled: model.isAdbConnected) {
+                        ScrcpyLaunchTile(
+                            isEnabled: model.isAdbConnected,
+                            isLoading: model.isMirrorLaunching,
+                            theme: model.phoneTheme,
+                            errorText: model.mirrorErrorText
+                        ) {
                             onMirror?()
                         }
 

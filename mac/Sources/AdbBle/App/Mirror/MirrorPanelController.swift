@@ -31,7 +31,9 @@ final class MirrorPanelController: NSObject {
     private var hoverWork: DispatchWorkItem?
     private var isHovering = false
     private var hasUserMoved = false
+    private var isObservingSession = false
     private var resignObserver: NSObjectProtocol?
+    var onReadyToShow: (() -> Void)?
     /// Local scroll monitor: every trackpad scroll over the panel becomes a
     /// phone scroll. Installed while shown, removed on hide/quit.
     private var scrollMonitor: Any?
@@ -56,8 +58,7 @@ final class MirrorPanelController: NSObject {
             defer: false
         )
         panel.isFloatingPanel = true
-        // Always on top of normal windows (default behaviour, no toggle).
-        panel.level = .floating
+        panel.level = model.isMirrorAlwaysOnTop ? .floating : .normal
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // Window shadow follows the backing-store alpha, which the view
@@ -98,6 +99,7 @@ final class MirrorPanelController: NSObject {
         if let screen = activeScreen() {
             panel.setFrameOrigin(defaultOrigin(for: Self.size, on: screen))
         }
+        observeMirrorSettings()
     }
 
     deinit {
@@ -107,20 +109,57 @@ final class MirrorPanelController: NSObject {
     }
 
     func show() {
+        session.startWhenReady = true
+        session.prepareIfNeeded()
+        if session.phase == .idle || {
+            if case .failed = session.phase { return true }
+            return false
+        }() {
+            session.start()
+        }
+        if session.phase == .live && session.latestFrame != nil {
+            presentPanel()
+        }
+        observeSessionVisibility()
+    }
+
+    private func presentPanel() {
+        panel.level = model.isMirrorAlwaysOnTop ? .floating : .normal
         if !panel.isVisible && !hasUserMoved, let screen = activeScreen() {
             panel.setFrameOrigin(defaultOrigin(for: panel.frame.size, on: screen))
         }
-        session.startWhenReady = true
-        session.prepareIfNeeded()
-        if session.phase == .idle {
-            session.start()
-        }
+        onReadyToShow?()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate()
         installScrollMonitor()
         installMouseMonitor()
         installKeyMonitor()
         Task { [weak self] in await self?.fitToDevice() }
+    }
+
+    private func observeSessionVisibility() {
+        guard !isObservingSession else { return }
+        isObservingSession = true
+        withObservationTracking {
+            _ = session.phase
+            _ = session.latestFrame
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isObservingSession = false
+                switch self.session.phase {
+                case .live:
+                    if self.session.latestFrame != nil, !self.panel.isVisible {
+                        self.presentPanel()
+                    }
+                    self.observeSessionVisibility()
+                case .checking, .starting:
+                    self.observeSessionVisibility()
+                case .idle, .needsScrcpy, .failed:
+                    self.hideWithoutStopping()
+                }
+            }
+        }
     }
 
     // MARK: - Trackpad input
@@ -339,7 +378,7 @@ final class MirrorPanelController: NSObject {
     private func fitToDevice() async {
         await session.refreshDeviceSize()
         guard let device = session.deviceSize, device.width > 0, device.height > 0 else { return }
-        let height = Self.size.height
+        let height = model.mirrorWindowHeight
         let padding: CGFloat = 8
         let innerWidth = ((height - 2 * padding) * CGFloat(device.width) / CGFloat(device.height)).rounded()
         let width = innerWidth + 2 * padding
@@ -377,10 +416,14 @@ final class MirrorPanelController: NSObject {
     }
 
     func hide() {
+        hideWithoutStopping()
+        session.stop()
+    }
+
+    private func hideWithoutStopping() {
         cancelHoverState()
         removeInputMonitors()
         panel.orderOut(nil)
-        session.stop()
     }
 
     /// App quit: stop the mirror first, then hide (no second stop).
@@ -406,6 +449,9 @@ final class MirrorPanelController: NSObject {
                 app.activate()
             }
             previousApp = nil
+            if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
+                session.setDisplayPower(on: false)
+            }
             return
         }
 
@@ -436,6 +482,25 @@ final class MirrorPanelController: NSObject {
     private func wakePhoneIfAsleep() {
         if model.phoneScreenStateKnown && !model.isPhoneScreenOn {
             session.wakeDevice()
+            if model.isGattConnected && model.isMirrorScreenOffEnabled {
+                session.setDisplayPower(on: false, after: 0.30)
+            }
+        }
+    }
+
+    private func observeMirrorSettings() {
+        withObservationTracking {
+            _ = model.isMirrorAlwaysOnTop
+            _ = model.mirrorSizeRaw
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.panel.level = self.model.isMirrorAlwaysOnTop ? .floating : .normal
+                if self.panel.isVisible {
+                    await self.fitToDevice()
+                }
+                self.observeMirrorSettings()
+            }
         }
     }
 }
@@ -444,6 +509,12 @@ extension MirrorPanelController: NSWindowDelegate {
     /// Wake sleeping phone when mirror gains focus (covers click-to-focus mode).
     func windowDidBecomeKey(_ notification: Notification) {
         wakePhoneIfAsleep()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
+            session.setDisplayPower(on: false)
+        }
     }
 
     /// Any close path must still stop scrcpy + monitors.

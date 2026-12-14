@@ -22,15 +22,12 @@ struct MirrorWindowView: View {
     var body: some View {
         let frameTint = model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
         return ZStack {
-            if session.phase == .live, let frame = session.latestFrame {
+            if let frame = session.latestFrame {
                 MirrorVideoView(buffer: frame)
                     .clipShape(videoShape)
             } else {
-                Text(statusText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(16)
+                Color.black.opacity(0.01)
+                    .clipShape(videoShape)
             }
         }
         .padding(8)
@@ -42,17 +39,6 @@ struct MirrorWindowView: View {
         // follows the curve instead of outlining a square.
         .clipShape(shape)
         .accessibilityLabel("Phone mirror")
-    }
-
-    private var statusText: String {
-        switch session.phase {
-        case .failed(let message):
-            return message
-        case .needsScrcpy:
-            return "scrcpy is missing — brew install scrcpy, then ⌘R"
-        default:
-            return session.phase.statusLabel
-        }
     }
 }
 

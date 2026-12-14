@@ -198,6 +198,12 @@ Known gap: app killed by signal → cleanup may not run → orphan server proces
 - Termux-class apps flip under Enter contract (above).
 - Caps sync approximate (toggle-tap on change detection only).
 
+## Parked / TODO
+
+- **Mirror quiet mode (phone vibration + system sounds):** Silence haptics (`haptic_feedback_enabled`), UI/lock sounds (`sound_effects_enabled`, `lockscreen_sounds_enabled`, `STREAM_SYSTEM`), and notif/call chime + vibrate (DND `INTERRUPTION_FILTER_ALARMS` or `RINGER_MODE_SILENT` — OS blocks `AudioPlaybackCapture` for `USAGE_NOTIFICATION`/`RINGTONE`/`ALARM`/`ASSISTANCE_SONIFICATION`, so phone system sounds cannot be routed to Mac).
+  - **Recommended hook:** Android `CB04 0x0C` (`AdbBleService.setScrcpyLive`) + `SharedPreferences` snapshot/restore + Shizuku for `Settings.System` — auto-restores on GATT disconnect, BT off, and service restart.
+  - **Alternative (fast, riskier):** Mac-only `adb shell` in `ScrcpyStreamEngine` beside `show_ime_with_hard_keyboard` (no APK change, but Wi-Fi drop or Mac crash leaves phone silenced).
+
 ## Verify
 
 - Unit: `MirrorKeyboardTests` (usage table, B/bracket regressions, modifier bytes, Enter byte, report layout, UHID wire bytes), `MirrorGateTests` (version gate, watchdog live-silence, socket classification).

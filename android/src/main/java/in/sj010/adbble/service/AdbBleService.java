@@ -33,6 +33,8 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
+import android.media.AudioManager;
+import android.view.KeyEvent;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -118,6 +120,8 @@ public class AdbBleService extends Service {
     private static final byte SHARE_OP_MANIFEST = 0x0A;
     /** CB04 opcode: Mac asks to install an APK the transfer layer just PUT. */
     private static final byte INSTALL_OP_APK = 0x0B;
+    /** CB04 opcode: Mac reports whether scrcpy mirror stream is live (0x01) or off (0x00). */
+    private static final byte MIRROR_OP_STATE = 0x0C;
     /** Cancel action on the ongoing card, only while a share is waiting. */
     public static final String ACTION_CANCEL_SHARE = "in.sj010.adbble.CANCEL_SHARE";
     /** Cancel action while the Mac is pushing: aborts the PUT body here. */
@@ -322,6 +326,7 @@ public class AdbBleService extends Service {
     private volatile byte[] storedPairTokenBytes = null;
     private volatile byte[] pendingPairProof = null;
     private volatile boolean isMacAdbConnected = false;
+    private volatile boolean isScrcpyLive = false;
     /** Computer name the Mac advertises in its BLE probe; null until first seen. */
     private volatile String macDeviceName = null;
 
@@ -508,6 +513,7 @@ public class AdbBleService extends Service {
                 macPaired = false;
                 pendingPairProof = null;
                 isMacAdbConnected = false;
+                setScrcpyLive(false);
                 if (macMediaNotifier != null) macMediaNotifier.cancel();
                 if (handoverNotifications != null) handoverNotifications.cancelStream();
                 notifForwardingRequested = false;
@@ -959,6 +965,11 @@ public class AdbBleService extends Service {
             installApkFromTransfer(payload);
             return;
         }
+        if (opcode == MIRROR_OP_STATE) {
+            boolean live = payload.length >= 2 && payload[1] == 0x01;
+            setScrcpyLive(live);
+            return;
+        }
         if (opcode == 0x04 || opcode == 0x05) {
             boolean connected = opcode == 0x04;
             handler.post(() -> {
@@ -1265,6 +1276,24 @@ public class AdbBleService extends Service {
             }
             requestTileUpdateIfChanged();
         });
+    }
+
+    private void setScrcpyLive(boolean live) {
+        boolean wasLive = isScrcpyLive;
+        isScrcpyLive = live;
+        if (wasLive && !live) {
+            handler.post(this::pausePhoneMedia);
+        }
+    }
+
+    private void pausePhoneMedia() {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf != null && nf.pauseMedia()) return;
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am != null && am.isMusicActive()) {
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE));
+        }
     }
 
     private void requestTileUpdateIfChanged() {
@@ -2317,6 +2346,7 @@ public class AdbBleService extends Service {
                 macPaired = false;
                 pendingPairProof = null;
                 isMacAdbConnected = false;
+                setScrcpyLive(false);
                 notifForwardingRequested = false;
                 offlineClipGuardUntilMs = 0L;
                 NotificationForwarder nf = NotificationForwarder.getInstance();

@@ -16,6 +16,7 @@ extension MenuBarView {
                 alertsCategory
                 notificationAppsCategory
                 clipboardCategory
+                mirrorCategory
                 systemCategory
             }
             .toggleStyle(.switch)
@@ -590,6 +591,78 @@ extension MenuBarView {
     }
 
 
+    var mirrorCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Mirror", icon: "iphone")
+            SettingCard {
+                SettingRow(
+                    title: "Focus mirror on hover",
+                    subtitle: "Hover to focus and wake; move away to unfocus. Off = click to focus."
+                ) {
+                    Toggle("", isOn: $model.isMirrorHoverFocusEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Keep phone screen off",
+                    subtitle: "Turns off the physical display while mirroring."
+                ) {
+                    Toggle("", isOn: $model.isMirrorScreenOffEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Always on top",
+                    subtitle: "Keep the mirror window above other apps."
+                ) {
+                    Toggle("", isOn: $model.isMirrorAlwaysOnTop)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Stream quality",
+                    subtitle: "Auto drops to 30 fps on low phone battery."
+                ) {
+                    Picker("", selection: $model.mirrorQualityRaw) {
+                        Text("Auto").tag("auto")
+                        Text("60 fps").tag("high")
+                        Text("Saver").tag("saver")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 156)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Window size",
+                    subtitle: "Mirror panel height in points."
+                ) {
+                    Picker("", selection: $model.mirrorSizeRaw) {
+                        Text("S").tag("s")
+                        Text("M").tag("m")
+                        Text("L").tag("l")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 112)
+                }
+            }
+        }
+    }
+
     var systemCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "System", icon: "gearshape")
@@ -607,17 +680,6 @@ extension MenuBarView {
                     )
                     .labelsHidden()
                     .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Focus mirror on hover",
-                    subtitle: "Hover to focus and wake; move away to unfocus. Off = click to focus."
-                ) {
-                    Toggle("", isOn: $model.isMirrorHoverFocusEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
                 }
 
                 // Phone storage lives on the Device tab now, next to its capacity.

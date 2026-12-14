@@ -43,6 +43,10 @@ final class AppModel {
         static let filterMacPushes = "filterMacPushes"
         static let phoneTheme = "phoneTheme"
         static let mirrorHoverFocus = "mirrorHoverFocus"
+        static let mirrorScreenOff = "mirrorScreenOff"
+        static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
+        static let mirrorQuality = "mirrorQuality"
+        static let mirrorSize = "mirrorSize"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
@@ -115,6 +119,16 @@ final class AppModel {
     /// Set once at launch: the CLI `mirror` command calls it (true = open,
     /// false = close).
     @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
+    @ObservationIgnored var onMirrorDisplayPower: ((Bool, TimeInterval) -> Void)?
+    var isMirrorLaunching = false
+    var isMirrorLive = false
+    var mirrorErrorText: String?
+
+    func setMirrorLive(_ live: Bool) {
+        guard live != isMirrorLive else { return }
+        isMirrorLive = live
+        ble.reportMirrorState(live)
+    }
 
     struct ErrorPresentation {
         let title: String
@@ -246,6 +260,51 @@ final class AppModel {
     var isMirrorHoverFocusEnabled: Bool {
         didSet {
             defaults.set(isMirrorHoverFocusEnabled, forKey: Keys.mirrorHoverFocus)
+        }
+    }
+    /// Keep physical phone display dark (`SET_DISPLAY_POWER(0)`) while mirroring.
+    var isMirrorScreenOffEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorScreenOffEnabled, forKey: Keys.mirrorScreenOff)
+            if isMirrorLive && isGattConnected {
+                onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
+            }
+        }
+    }
+    /// Keep mirror window above normal windows (`.floating` vs `.normal`).
+    var isMirrorAlwaysOnTop: Bool {
+        didSet {
+            defaults.set(isMirrorAlwaysOnTop, forKey: Keys.mirrorAlwaysOnTop)
+        }
+    }
+    /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
+    var mirrorQualityRaw: String {
+        didSet {
+            defaults.set(mirrorQualityRaw, forKey: Keys.mirrorQuality)
+        }
+    }
+    /// Window height preset: `"s"` (440), `"m"` (540), or `"l"` (660).
+    var mirrorSizeRaw: String {
+        didSet {
+            defaults.set(mirrorSizeRaw, forKey: Keys.mirrorSize)
+        }
+    }
+
+    var mirrorWindowHeight: CGFloat {
+        switch mirrorSizeRaw {
+        case "s": return 440
+        case "l": return 660
+        default: return 540
+        }
+    }
+
+    var isMirrorLowPower: Bool {
+        switch mirrorQualityRaw {
+        case "saver": return true
+        case "high": return false
+        default:
+            guard let pct = batteryPct else { return false }
+            return !isCharging && pct <= 20
         }
     }
     /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
@@ -784,6 +843,10 @@ final class AppModel {
             Keys.autoVideoHandover: false,
             Keys.macMediaMirror: false,
             Keys.mirrorHoverFocus: true,
+            Keys.mirrorScreenOff: true,
+            Keys.mirrorAlwaysOnTop: true,
+            Keys.mirrorQuality: "auto",
+            Keys.mirrorSize: "m",
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -794,6 +857,10 @@ final class AppModel {
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
         isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
+        isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
+        isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
+        mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
+        mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)

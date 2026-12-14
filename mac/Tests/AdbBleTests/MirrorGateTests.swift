@@ -83,4 +83,58 @@ final class MirrorGateTests: XCTestCase {
                 .unsupportedVersion("3.3"))
         }
     }
+
+    func testSetDisplayPowerEncodesOffAndNormalModes() {
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: false), Data([10, 0]))
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: true), Data([10, 2]))
+    }
+
+    func testPhoneScreenWakeReassertsMirrorDisplayOffOnlyWhenLiveAndConnected() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        var calls: [(Bool, TimeInterval)] = []
+        model.onMirrorDisplayPower = { on, delay in
+            calls.append((on, delay))
+        }
+
+        // Not live, not connected -> no-op.
+        model.updatePhoneScreenState(true)
+        XCTAssertTrue(calls.isEmpty)
+
+        // Reset off, mark live + connected -> false->true schedules display off.
+        model.updatePhoneScreenState(false)
+        model.isGattConnected = true
+        model.setMirrorLive(true)
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls[0].0, false)
+        XCTAssertEqual(calls[0].1, 0.25, accuracy: 0.001)
+
+        // Repeated true->true does not re-trigger.
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testMirrorSettingsDefaultsAndQualitySizeMapping() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+
+        XCTAssertTrue(model.isMirrorHoverFocusEnabled)
+        XCTAssertTrue(model.isMirrorScreenOffEnabled)
+        XCTAssertTrue(model.isMirrorAlwaysOnTop)
+        XCTAssertEqual(model.mirrorQualityRaw, "auto")
+        XCTAssertEqual(model.mirrorSizeRaw, "m")
+        XCTAssertEqual(model.mirrorWindowHeight, 540)
+        XCTAssertFalse(model.isMirrorLowPower)
+
+        model.mirrorSizeRaw = "s"
+        XCTAssertEqual(model.mirrorWindowHeight, 440)
+        model.mirrorSizeRaw = "l"
+        XCTAssertEqual(model.mirrorWindowHeight, 660)
+
+        model.mirrorQualityRaw = "saver"
+        XCTAssertTrue(model.isMirrorLowPower)
+        model.mirrorQualityRaw = "high"
+        XCTAssertFalse(model.isMirrorLowPower)
+    }
 }
