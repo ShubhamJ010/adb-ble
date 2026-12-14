@@ -32,7 +32,7 @@ No account/cloud/analytics. Data stays on devices.
 - **Phone screen mirror**: mirror/control from Device tab (click/drag/scroll/keyboard back to phone; three-finger tap switches panel side, two-finger tap-or-hold long-presses at pointer); phone audio on Mac. No separate scrcpy window.
 - Images/screenshot-to-clipboard: token-guarded LAN HTTP or BLE L2CAP (12 MB cap).
 - **Phone storage in Finder & two-way share**: `/sdcard` over local WebDAV (or `--headless` rclone URL); drag to menu icon/Finder Share (`Send to Android`); Share Sheet batches → `~/Downloads`.
-- **Mac Drive for Phone**: opt-in BLE-gated WebDAV (curated/home/custom; read-only default; screen-lock gate); one-tap `Send to Phone` creds (Android file managers).
+- **Mac Drive for Phone**: opt-in BLE-gated WebDAV (curated, home, or custom scope; read-only default; screen-lock gate); one-tap `Send to Phone` creds (Android file managers).
 - **Folder sync with rclone**: `adbble mount --headless` = loopback WebDAV `/sdcard`, no Finder mount; scripts copy whole folders (e.g. Music) to Mac. See [Sync a folder with rclone](#sync-a-folder-with-rclone).
 - **Stream Mac video & mirror playback**: local (zero-copy LAN HTTP Range)/browser video → Android; resume, pause auto-offer (`Smart Stream`), phone-notification Mac control (`Mirror Mac Media`).
 - **Agent CLI (`adbble`)**: opt-in `0600` JSON socket: file search/transfer, headless mounts, stream offers, ADB, caffeinate.
