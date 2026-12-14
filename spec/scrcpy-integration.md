@@ -2,7 +2,7 @@
 
 Status: current for `0.0.63` build `63`
 Owners: Mac app (`mac/`) only. Phone runs stock scrcpy-server, zero app code.
-Related: [ADR-012](../docs/decisions/0012-native-scrcpy-mirror-window.md), [ADR-013](../docs/decisions/0013-scrcpy-control-input-and-uhid-keyboard.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md)
+Related: [ADR-012](../docs/decisions/0012-native-scrcpy-mirror-window.md), [ADR-013](../docs/decisions/0013-scrcpy-control-input-and-uhid-keyboard.md), [ADR-014](../docs/decisions/0014-native-scrcpy-clipboard-while-mirroring.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md)
 
 ## Scope
 
@@ -13,14 +13,14 @@ In scope:
 - scrcpy install locate + version gate + server-jar sourcing.
 - Server launch (reverse tunnel, args), socket lifecycle, watchdog.
 - Video wire format + decode, audio wire format + playback.
-- Control-socket wire formats: touch, scroll, UHID keyboard.
+- Control-socket wire formats: touch, scroll, UHID keyboard, clipboard.
 - Input translation: mouse, trackpad, keyboard, Enter semantics.
 - Soft-IME suppression. CLI `adbble mirror`. Teardown.
 
 Out of scope:
 
 - Running the `scrcpy` client binary. Binary used only for `--version` + jar path.
-- Clipboard autosync (off; BLE clipboard owns sync).
+- Clipboard *images* while mirroring (native clipboard is text-only; BLE image auto-sync pauses — §Clipboard ownership).
 - Non-5.x scrcpy versions (fail loud, §Version gate).
 - Multi-mirror / multi-phone. One mirror per window.
 - Pinch zoom (dropped — no magnify handling; trackpad pinch does nothing in mirror).
@@ -51,7 +51,7 @@ Locate order: `$SCRCPY` → `/opt/homebrew/bin/scrcpy` → `/usr/local/bin/scrcp
 4. Shell launch, log → `/data/local/tmp/scrcpy.log`:
 
 ```
-CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_bit_rate=8000000 audio=true audio_codec=raw control=true max_size=1080 max_fps=60 clipboard_autosync=false > /data/local/tmp/scrcpy.log 2>&1 & echo started
+CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_bit_rate=8000000 audio=true audio_codec=raw control=true max_size=1080 max_fps=60 clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started
 ```
 
 5. IME setting save + set 0 (§IME suppression).
@@ -67,7 +67,7 @@ Exactly 3 accepted connections, in server order: **video, audio, control**. 4th+
 |--------|---------------|---------------|
 | Video | 80-byte handshake parse | Socket fail → run ends with message |
 | Audio | First 4 bytes = codec id: `raw`=`0x00726177` played; `opus`/`aac`/`flac` discarded | Stream lives without it |
-| Control | 3rd by order (silent, unclassifiable by data) | Dead alone → input silently dropped, stream lives |
+| Control | 3rd by order (marked at accept; carries device messages back) | Dead alone → input silently dropped, stream lives |
 
 Generation token: every callback carries run generation; stale run events ignored, cannot kill newer run.
 
@@ -94,12 +94,28 @@ All big-endian. Verified vs server 5.0.1 `ControlMessageReader`. Encoders: `Scrc
 | 12 | UHID create | `u16 id=1`, `u16 vendor=0x0B6C`, `u16 product=0`, `u8 nameLen` + `"AdbBle Keyboard"`, `u16 descLen` + boot descriptor |
 | 13 | UHID input | `u16 id`, `u16 len=8`, report `[modifierByte, 0, usage×6]` |
 | 14 | UHID destroy | `u16 id` |
+| 9 | Set clipboard | `i64 sequence=0` (no ack), `u8 paste`, `u32 len` + UTF-8 text (≤256KB−14) |
+
+Device messages back on the same socket (`ScrcpyDeviceMessageParser`): type 0 clipboard (`u32 len` + UTF-8 → Mac pasteboard), type 1 ack (`i64 sequence`, consumed), type 2 UHID output (`u16 id`, `u16 len`, bytes — consumed). Unknown type → buffer dropped, stream survives.
 
 Coordinate rule: `x = round(unitX × decodedW)`, clamped `[0, W-1]` (same Y). Server drops positional events with `screenW/H ≠ decoded size` → send exact decoded size always. Input dropped as no-op until control socket + video size known.
 
 Pointer id: generic finger `-2`. Mouse id `-1` never used. Pressure: `0xFFFF` down/move, `0` up.
 
 Scroll units: wire `i16 = units × 2048` (1/16 fixed point), clamped i16.
+
+## Clipboard ownership (ADR-014 — no tug of war)
+
+Exactly one auto-sync owner, switched by mirror liveness (`AppModel.setMirrorLive`):
+
+| | Mirror live | Mirror stopped |
+|---|---|---|
+| Phone → Mac | Server `clipboard_autosync=true` → device message type 0 → `applyMirrorPhoneClipboard` (pasteboard + history + log) | BLE CB01 notify → `handlePhoneClipNotify` |
+| Mac → phone | Pasteboard watcher rerouted native: `SET_CLIPBOARD(paste=false)`; ⌘V in window intercepts to `SET_CLIPBOARD(paste=true)` (no HID Ctrl+V) | BLE watcher → CB03 write |
+| Images | No sync (native is text-only; CB05 downloads dropped) | BLE CB05 image sync |
+| Alerts | Suppressed (mirror is on screen) | Per settings |
+
+Pause mechanics: `BleLink.setMirrorClipboardPaused(true)` at live — watcher runs (mirror-only if smart sync is off), fires `onMacClipWhileMirrorLive` instead of writing; `completeLatestClip` still completes explicit pulls but does not dispatch the auto notify. Switch resets the watcher change count, so nothing replays stale. Echo guards: `MirrorSession` drops text equal to its last sent/received this run (trimmed), and applying a phone clip marks the BleLink change count. Manual Pull/Push/refresh are never paused.
 
 ## Touch + trackpad semantics
 
@@ -140,7 +156,9 @@ Shortcut translation (`MirrorKeyboard.modifierByte(from:for:)`):
 
 Caps sync: when `flags.capsLock` differs from last-sent state, tap usage 57 once before main report. Caps key itself = usage 57 slot while held.
 
-System keys (monitor-consumed, both edges, never HID): `Esc` → `KEYCODE_BACK`=4 inject-keycode (not live → hide window; HID usage 41 rejected, app-dependent) · `⌘W` → `KEYCODE_HOME`=3 inject-keycode (HID 74 = cursor Home, wrong) · `⌘Esc` → quit session+close window (pre-guard any-window while visible; no menu equivalent) · `⌘Q` → normal app quit · `⌥↑`/`⌥↓` → `cmd statusbar expand-notifications/collapse` via adb shell (protocol types 5/7 reach server but OxygenOS silently ignores reflection call — verified on device) · `⌘R` → restart (local; key-up swallowed). Inject-keycode revived for Back/Home only.
+Mac media keys while panel hovered/key (`.systemDefined` local monitor, subtype 8; app-consumed only — Mac volume/brightness still move, system acts below app dispatch): NX sound up/down (0/1) → `KEYCODE_VOLUME_UP`=24/`DOWN`=25, mute (7) → 164, brightness up/down (2/3) → 221/220 (device-verified: 220 steps brightness down, 221 up), power (6) → `KEYCODE_POWER`=26 toggle (awake→sleep/lock, asleep→wake); each is an inject-keycode down+up pair, auto-repeat re-sends. F6/F15 in F-key mode also power-toggle via the key monitor (media-mode F6 DND never reaches the app — system consumes it). `⌃⌘P` = power toggle, `⌃⌘+/−/0` = volume up/down/mute in the key monitor (repeat ramps). Unmapped NX codes pass through and log `media key unmapped`.
+
+System keys (monitor-consumed, both edges, never HID — except ⌘Q passthrough): `Esc` → `KEYCODE_BACK`=4 inject-keycode (not live → hide window; HID usage 41 rejected, app-dependent) · `⌘W` → `KEYCODE_HOME`=3 inject-keycode (HID 74 = cursor Home, wrong) · `⌘Esc` → quit session+close window (pre-guard any-window while visible; no menu equivalent) · `⌘Q` → passthrough on key-down (up swallowed, no HID) → app-menu Quit terminates AdbBle (mirror stops first in `applicationWillTerminate`); ⇧⌘Q stays HID · `⌥↑`/`⌥↓` → `cmd statusbar expand-notifications/collapse` via adb shell (protocol types 5/7 reach server but OxygenOS silently ignores reflection call — verified on device) · `⌘R` → restart (local; key-up swallowed). Inject-keycode scoped to Back/Home/Recents + media keys above; regular typing stays HID-only.
 
 ### Enter contract (universal, no per-app gate)
 
@@ -162,7 +180,7 @@ Gotcha: never parse full `dumpsys` via `AdbRunner` — pipe drains only at exit,
 
 ## Window contract
 
-Frameless non-resizable `NSPanel`, `.floating` level, height 540 aspect-fit to device (`wm size` on open), glass 8pt frame, video fills inner rect edge-to-edge (no letterbox). Auto-start on open (`startWhenReady`); ⌘Esc quits session (monitor pre-guard while visible; no menu equivalent to beat), ⌘R restart, Esc=Back/⌘W=Home per §Keyboard HID, ⌘Q = normal app quit. Panel is activating (click activates app) — nonactivating left keys landing on frontmost app beneath. Draggable by frame strip only (`MirrorHostingView` manual tracking; interior pass-through to monitors). ADB-gated tile: dimmed without transport, always tappable → starts `enableAdb()`, window auto-opens on connect (30s pending).
+Frameless non-resizable `NSPanel`, `.floating` level, height 540 aspect-fit to device (`wm size` on open), glass 8pt frame, video fills inner rect edge-to-edge (no letterbox). Right-click anywhere toggles snap side (`nextSnapSide`: snapped right→left, left→right, user-moved→left; 24pt margin, vertically centered, animated). Auto-start on open (`startWhenReady`); ⌘Esc quits session (monitor pre-guard while visible; no menu equivalent to beat), ⌘R restart, Esc=Back/⌘W=Home per §Keyboard HID, ⌘Q = normal app quit. Panel is activating (click activates app) — nonactivating left keys landing on frontmost app beneath. Draggable by frame strip only (`MirrorHostingView` manual tracking; interior pass-through to monitors). ADB-gated tile: dimmed without transport, always tappable → starts `enableAdb()`, window auto-opens on connect (30s pending).
 
 CLI: `adbble mirror [--close]` → control method `mirror` `{open: bool}` → `AppDelegate.mirrorWindowRequest` closure (window owned by delegate, not `AppModel`) → `{open, adbConnected}`.
 
@@ -206,6 +224,6 @@ Known gap: app killed by signal → cleanup may not run → orphan server proces
 
 ## Verify
 
-- Unit: `MirrorKeyboardTests` (usage table, B/bracket regressions, modifier bytes, Enter byte, report layout, UHID wire bytes), `MirrorGateTests` (version gate, watchdog live-silence, socket classification).
+- Unit: `MirrorKeyboardTests` (usage table, B/bracket regressions, modifier bytes, Enter byte, report layout, UHID wire bytes), `MirrorGateTests` (version gate, watchdog live-silence, socket classification, SET_CLIPBOARD encoding, device-message parser incl. fragmentation/ack/UHID output).
 - Live (gated): `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.
-- Manual device: IME hidden at start even if latched before launch; type incl. `b`; ⌘C/V/X/A/Z in a text field; Enter sends in WhatsApp; Shift+Enter newlines there; ⌘←/→ jump line ends; 2-finger scroll swipes lists; quit → no orphan server (`adb shell pgrep -f scrcpy.Server` empty), IME setting restored.
+- Manual device: IME hidden at start even if latched before launch; type incl. `b`; ⌘C/V/X/A/Z in a text field (⌘C on phone → Mac pasteboard; copy on Mac → ⌘V in mirror pastes phone-side); Enter sends in WhatsApp; Shift+Enter newlines there; ⌘←/→ jump line ends; 2-finger scroll swipes lists; quit → no orphan server (`adb shell pgrep -f scrcpy.Server` empty), IME setting restored, BLE clipboard resumes.

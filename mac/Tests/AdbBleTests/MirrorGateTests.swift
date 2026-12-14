@@ -89,6 +89,39 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: true), Data([10, 2]))
     }
 
+    /// SET_CLIPBOARD (type 9): BE i64 sequence, u8 paste, BE u32 len + UTF-8.
+    func testSetClipboardEncoding() {
+        var expected = Data([9])
+        expected.append(contentsOf: [UInt8](repeating: 0, count: 8)) // sequence 0 = no ack
+        expected.append(1) // paste
+        expected.append(contentsOf: [0, 0, 0, 2])
+        expected.append(contentsOf: "hi".utf8)
+        XCTAssertEqual(ScrcpyControlMessage.setClipboard(text: "hi", paste: true), expected)
+
+        var noPaste = Data([9])
+        noPaste.append(contentsOf: [UInt8](repeating: 0, count: 9)) // sequence + paste=0
+        noPaste.append(contentsOf: [0, 0, 0, 0])
+        XCTAssertEqual(ScrcpyControlMessage.setClipboard(text: "", paste: false), noPaste)
+    }
+
+    /// Device messages: fragmented clipboard, ack (9B) and UHID output are
+    /// consumed framed; only clipboard texts surface.
+    func testDeviceMessageParserClipboardAckAndFragmentation() {
+        var parser = ScrcpyDeviceMessageParser()
+        var frame = Data([0, 0, 0, 0, 5])
+        frame.append(contentsOf: "hello".utf8)
+        frame.append(contentsOf: [1] + [UInt8](repeating: 0, count: 8)) // ack
+        frame.append(contentsOf: [2, 0, 1, 0, 1, 0x05]) // UHID output id=1 len=1
+        var second = Data([0, 0, 0, 0, 2])
+        second.append(contentsOf: "yo".utf8)
+        frame.append(second)
+
+        XCTAssertTrue(parser.feed(Data(frame.prefix(3))).isEmpty)
+        XCTAssertEqual(parser.feed(Data(frame.dropFirst(3))), ["hello", "yo"])
+        // Unknown type drops the buffer without surfacing garbage.
+        XCTAssertTrue(parser.feed(Data([99, 1, 2, 3])).isEmpty)
+    }
+
     func testPhoneScreenWakeReassertsMirrorDisplayOffOnlyWhenLiveAndConnected() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
@@ -113,6 +146,54 @@ final class MirrorGateTests: XCTestCase {
         // Repeated true->true does not re-trigger.
         model.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
+    }
+
+    /// ⌘Q passthrough: plain ⌘Q (Caps ignored) only — ⇧⌘Q / ⌃⌘Q / plain Q
+    /// stay phone HID input, other ⌘ keys keep their monitor handling.
+    func testPassthroughQuitKeyClassification() {
+        XCTAssertTrue(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 12))
+        XCTAssertTrue(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .capsLock], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .shift], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .control], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .option], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 13))
+    }
+
+    /// NX_KEYTYPE decode (ev_keymap.h): sound 0/1, brightness 2/3, power 6,
+    /// mute 7. Down (0x0A) and repeat (0x0C) act in both nibble forms;
+    /// key-up (0x0B) and unmapped codes (play 16, F6-Focus unknown) don't.
+    func testMediaKeyDecode() {
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 0, stateByte: 0x0A), .volumeUp)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 1, stateByte: 0x0C), .volumeDown)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 2, stateByte: 0xA0), .brightnessUp)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 3, stateByte: 0xAD), .brightnessDown)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 7, stateByte: 0x0A), .mute)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 6, stateByte: 0x0A), .power)
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 0, stateByte: 0x0B))
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 16, stateByte: 0x0A))
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 21, stateByte: 0x0A))
+    }
+
+    /// Right-click snap: right -> left, left -> right, user-moved -> left.
+    func testNextSnapSideToggleRule() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 252, height: 540)
+        let right = MirrorPanelController.snapOrigin(size: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.snapOrigin(size: size, side: .left, visibleFrame: visible)
+        XCTAssertEqual(right.x, 1470 - 252 - 24, accuracy: 0.5)
+        XCTAssertEqual(left.x, 24, accuracy: 0.5)
+        XCTAssertEqual(right.y, 922 / 2 - 270, accuracy: 0.5)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(currentOrigin: right, size: size, visibleFrame: visible),
+            .left)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(currentOrigin: left, size: size, visibleFrame: visible),
+            .right)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(
+                currentOrigin: NSPoint(x: 500, y: 100), size: size, visibleFrame: visible),
+            .left)
     }
 
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {

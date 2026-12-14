@@ -28,6 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
+        },
+        phoneClipboard: { [weak model] text in
+            model?.applyMirrorPhoneClipboard(text)
         }
     )
 
@@ -299,6 +302,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         model.onMirrorDisplayPower = { [weak self] on, delay in
             self?.mirrorSession.setDisplayPower(on: on, after: delay)
+        }
+        // Mac copies while mirror-live route native (ADR-0014).
+        model.onMirrorMacClip = { [weak self] text in
+            self?.mirrorSession.sendMacClipboard(text)
         }
 
         observeMenuIcon()

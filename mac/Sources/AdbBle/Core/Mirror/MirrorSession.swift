@@ -59,6 +59,11 @@ final class MirrorSession {
     @ObservationIgnored private let screenOff: () -> Bool
     /// True when Android Keyguard is currently locked.
     @ObservationIgnored private let isLocked: () -> Bool
+    /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
+    @ObservationIgnored private let phoneClipboard: (String) -> Void
+    /// Echo guards: last text sent to / received from the phone this run.
+    @ObservationIgnored private var mirrorClipSent = ""
+    @ObservationIgnored private var mirrorClipReceived = ""
     @ObservationIgnored private var engine: ScrcpyStreamEngine?
     @ObservationIgnored private var locateTask: Task<Void, Never>?
     /// Device display size in pixels (`wm size`), fetched by the panel
@@ -118,13 +123,15 @@ final class MirrorSession {
         serial: @escaping () -> String?,
         lowPower: @escaping () -> Bool = { false },
         screenOff: @escaping () -> Bool = { true },
-        isLocked: @escaping () -> Bool = { false }
+        isLocked: @escaping () -> Bool = { false },
+        phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
         self.adb = adb
         self.serial = serial
         self.lowPower = lowPower
         self.screenOff = screenOff
         self.isLocked = isLocked
+        self.phoneClipboard = phoneClipboard
     }
 
     var isMirroring: Bool {
@@ -174,6 +181,8 @@ final class MirrorSession {
 
         let run = UUID()
         runID = run
+        mirrorClipSent = ""
+        mirrorClipReceived = ""
         latestFrame = nil
         videoSize = nil
         isRotating = false
@@ -185,6 +194,10 @@ final class MirrorSession {
         }
         let onAudioConfig: (Data) -> Void = { [weak self] data in
             self?.audioPlayer.configureAac(data)
+        }
+        let onClipboard: (String) -> Void = { [weak self] text in
+            guard let self, self.runID == run else { return }
+            self.applyPhoneClipboard(text)
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
@@ -228,7 +241,7 @@ final class MirrorSession {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
-                onAudio: onAudio, onAudioConfig: onAudioConfig)
+                onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard)
         } catch {
             self.engine = nil
             phase = .failed(error.localizedDescription)
@@ -322,6 +335,30 @@ final class MirrorSession {
     func restart() {
         stop()
         start()
+    }
+
+    // MARK: - Native clipboard (while live, sole owner — ADR-0014)
+
+    /// Phone -> Mac: server autosync reports every phone copy. The echo
+    /// guard drops our own Mac->phone sets bouncing back.
+    private func applyPhoneClipboard(_ text: String) {
+        guard phase == .live || phase == .starting else { return }
+        // Trimmed up front: the BLE watcher trims too, so its bounce-back
+        // of this same clip must hit the echo guard, not re-send trimmed.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard trimmed != mirrorClipSent, trimmed != mirrorClipReceived else { return }
+        mirrorClipReceived = trimmed
+        phoneClipboard(trimmed)
+    }
+
+    /// Mac -> phone. Non-paste sends dedup against both directions; a ⌘V
+    /// intercept always sends (paste=true must still trigger the paste).
+    func sendMacClipboard(_ text: String, paste: Bool = false) {
+        guard phase == .live || phase == .starting, let engine, !text.isEmpty else { return }
+        if !paste, text == mirrorClipSent || text == mirrorClipReceived { return }
+        mirrorClipSent = text
+        engine.sendClipboard(text: text, paste: paste)
     }
 
     // MARK: - Trackpad input
@@ -446,6 +483,16 @@ final class MirrorSession {
             sendHidReport(engine: engine, modifiers: modifiers, currentKey: nil)
             return
         }
+        // ⌘V: native paste (upstream semantics) — set the phone clip from
+        // the Mac pasteboard and let the server press KEYCODE_PASTE, so a
+        // copy made <1 poll ago still lands. No HID Ctrl+V is sent.
+        if isDown, !isRepeat, macKeyCode == 0x09, modifiers.contains(.command),
+           !modifiers.contains(.shift), !modifiers.contains(.control),
+           !modifiers.contains(.option),
+           let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+            sendMacClipboard(text, paste: true)
+            return
+        }
         guard let usage = MirrorKeyboard.hidUsage(
             for: macKeyCode, commandHeld: modifiers.contains(.command)) else { return }
         if isDown {
@@ -482,6 +529,28 @@ final class MirrorSession {
         guard phase == .live, let engine else { return }
         if isDown { PersistentLogStore.shared.log("mirror · system key recents") }
         engine.sendKey(action: isDown ? 0 : 1, keycode: 187, repeatCount: 0, metaState: 0)
+    }
+
+    // MARK: - Media keys (Mac media keys -> phone, via inject-keycode)
+
+    /// One down+up pair per press (held-key auto-repeat re-sends the pair,
+    /// so holding a media key ramps). Brightness codes verified on device:
+    /// 220 steps down, 221 steps up (Android KEYCODE_BRIGHTNESS_*).
+    func pressVolumeUp() { pressMediaKey(24, label: "volume up") }
+    func pressVolumeDown() { pressMediaKey(25, label: "volume down") }
+    func pressMute() { pressMediaKey(164, label: "volume mute") }
+    func pressBrightnessUp() { pressMediaKey(221, label: "brightness up") }
+    func pressBrightnessDown() { pressMediaKey(220, label: "brightness down") }
+
+    /// Android toggles power on KEYCODE_POWER: awake -> sleep/lock,
+    /// asleep -> wake to lockscreen. Mac Power/DND key lands here.
+    func pressPowerToggle() { pressMediaKey(26, label: "power toggle") }
+
+    private func pressMediaKey(_ keycode: Int, label: String) {
+        guard phase == .live, let engine else { return }
+        PersistentLogStore.shared.log("mirror · \(label)")
+        engine.sendKey(action: 0, keycode: keycode, repeatCount: 0, metaState: 0)
+        engine.sendKey(action: 1, keycode: keycode, repeatCount: 0, metaState: 0)
     }
 
     /// Wake sleeping phone via Android KEYCODE_WAKEUP (224); idempotent if awake.

@@ -53,6 +53,26 @@ final class MirrorPanelController: NSObject {
     private var dragUnitPoint: CGPoint?
     /// Local key monitor: the Mac keyboard types into the phone.
     private var keyMonitor: Any?
+    /// Local system-defined monitor: Mac media keys (volume/brightness/
+    /// mute/power) drive the phone while the panel shows.
+    private var mediaKeyMonitor: Any?
+    /// Side the panel snaps to on spawn/right-click (default right edge).
+    private var snapSide: SnapSide = .right
+
+    enum SnapSide: Equatable {
+        case left
+        case right
+    }
+
+    /// Mac media key (NX_KEYTYPE_*, ev_keymap.h) mapped to a phone action.
+    enum MediaKeyAction: Equatable {
+        case volumeUp
+        case volumeDown
+        case brightnessUp
+        case brightnessDown
+        case mute
+        case power
+    }
     /// System-wide ⌘Esc hotkey, registered only while the panel shows:
     /// a local monitor never fires while another app is frontmost, and
     /// watching a video means the mouse (and focus) is usually elsewhere.
@@ -189,6 +209,7 @@ final class MirrorPanelController: NSObject {
         installScrollMonitor()
         installMouseMonitor()
         installKeyMonitor()
+        installMediaKeyMonitor()
         Task { @MainActor [weak self] in await self?.fitToDevice() }
     }
 
@@ -235,9 +256,13 @@ final class MirrorPanelController: NSObject {
     private func installMouseMonitor() {
         guard mouseMonitor == nil else { return }
         mouseMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown]
         ) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            if event.type == .rightMouseDown {
+                self.toggleSnapSide()
+                return nil
+            }
             self.handleMouse(event)
             // Not consumed: AppKit still makes the panel key on click, and
             // the video area has no other mouse targets.
@@ -275,11 +300,13 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    /// System keys handled here (both edges consumed, no HID leak):
-    /// Esc = Android Back (hide when not live), ⌘Esc = quit session,
+    /// System keys handled here (both edges consumed, no HID leak, unless
+    /// noted): Esc = Android Back (hide when not live), ⌘Esc = quit session,
     /// ⌘W = phone Home, ⌥↑/⌥↓ = notification shade/collapse.
     /// ⌘R stays local via hosting performKeyEquivalent (down only;
-    /// its up is swallowed here). Everything else → UHID HID reports.
+    /// its up is swallowed here). ⌘Q passes through on down (up swallowed)
+    /// so the app-menu Quit equivalent fires normal app quit. Everything
+    /// else → UHID HID reports.
     /// Modifier-only changes arrive as flagsChanged (never keyDown).
     /// ⌘Esc as a Carbon system hotkey (no Accessibility permission, fires
     /// whether or not AdbBle is active). Registered while shown, removed
@@ -368,11 +395,35 @@ final class MirrorPanelController: NSObject {
             if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
                 return isDown ? event : nil
             }
+            if Self.isPassthroughQuitKey(flags: flags, keyCode: event.keyCode) {
+                // ⌘Q: don't consume — AppKit menu dispatch runs Quit
+                // (terminate stops the mirror first via the app delegate).
+                return isDown ? event : nil
+            }
             if flags.contains(.command), flags.contains(.control),
                !flags.contains(.option), !flags.contains(.shift),
                event.keyCode == 15 { // ⌃⌘R rotate device (native scrcpy MOD+r)
                 if isDown { self.session.rotateDevice() }
                 return nil
+            }
+            if flags.contains(.command), flags.contains(.control),
+               !flags.contains(.option), !flags.contains(.shift),
+               event.keyCode == 35 { // ⌃⌘P power toggle (F6 DND never reaches app)
+                if isDown, !event.isARepeat { self.session.pressPowerToggle() }
+                return nil
+            }
+            if flags.contains(.command), flags.contains(.control),
+               !flags.contains(.option), !flags.contains(.shift) {
+                // ⌃⌘ + / - / 0 volume up/down/mute (repeat ramps).
+                if isDown {
+                    switch event.keyCode {
+                    case 24: self.session.pressVolumeUp()
+                    case 27: self.session.pressVolumeDown()
+                    case 29: self.session.pressMute()
+                    default: break
+                    }
+                }
+                if [24, 27, 29].contains(event.keyCode) { return nil }
             }
             if flags.isOnlyOption, event.keyCode == 0x30 { // ⌥Tab -> phone Recents
                 if !event.isARepeat { self.session.pressRecents(isDown: isDown) }
@@ -386,6 +437,11 @@ final class MirrorPanelController: NSObject {
                 if isDown { self.session.collapsePanels() }
                 return nil
             }
+            if flags.isPlain, event.keyCode == 0x61 || event.keyCode == 0x71 {
+                // F6 (DND/moon) / F15 (power) in F-key mode: phone power toggle.
+                if isDown, !event.isARepeat { self.session.pressPowerToggle() }
+                return nil
+            }
             if event.type == .keyDown || event.type == .keyUp {
                 self.session.handleKey(
                     isDown: event.type == .keyDown,
@@ -396,6 +452,62 @@ final class MirrorPanelController: NSObject {
             }
             return nil
         }
+    }
+
+    /// Mac media keys arrive as system-defined events (subtype 8, NX
+    /// aux-control buttons). Only while the panel is hovered or key does a
+    /// mapped key drive the phone (consumed); otherwise it passes through
+    /// untouched so Mac volume/brightness behave normally. Note: consuming
+    /// here stops app dispatch only — the system still acts on the key, so
+    /// Mac volume moves too while focused (no-Accessibility limit).
+    /// Unmapped codes pass through and are logged once per press so an
+    /// undocumented key (e.g. Focus) is seen.
+    private func installMediaKeyMonitor() {
+        guard mediaKeyMonitor == nil else { return }
+        mediaKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
+            guard let self, self.panel.isVisible,
+                  self.isHovering || self.panel.isKeyWindow else { return event }
+            guard event.subtype.rawValue == 8 else { return event }
+            let code = Int((event.data1 >> 16) & 0xFF)
+            let stateByte = Int((event.data1 >> 8) & 0xFF)
+            guard let action = Self.mediaKeyAction(code: code, stateByte: stateByte) else {
+                if Self.isMediaKeyDown(stateByte: stateByte) {
+                    PersistentLogStore.shared.log("mirror · media key unmapped code=\(code)")
+                }
+                return event
+            }
+            switch action {
+            case .volumeUp: self.session.pressVolumeUp()
+            case .volumeDown: self.session.pressVolumeDown()
+            case .brightnessUp: self.session.pressBrightnessUp()
+            case .brightnessDown: self.session.pressBrightnessDown()
+            case .mute: self.session.pressMute()
+            case .power: self.session.pressPowerToggle()
+            }
+            return nil
+        }
+    }
+
+    /// NX_KEYTYPE decode (ev_keymap.h: sound 0/1, brightness 2/3, power 6,
+    /// mute 7). Down and auto-repeat act; key-up returns nil like unmapped.
+    static func mediaKeyAction(code: Int, stateByte: Int) -> MediaKeyAction? {
+        guard isMediaKeyDown(stateByte: stateByte) else { return nil }
+        switch code {
+        case 0: return .volumeUp
+        case 1: return .volumeDown
+        case 2: return .brightnessUp
+        case 3: return .brightnessDown
+        case 6: return .power
+        case 7: return .mute
+        default: return nil
+        }
+    }
+
+    /// State byte: 0x0A = down, 0x0C = repeat (Chromium form); some sources
+    /// report the phase in the high nibble (0xA0/0xC0) — accept both.
+    static func isMediaKeyDown(stateByte: Int) -> Bool {
+        stateByte == 0x0A || stateByte == 0x0C
+            || (stateByte >> 4) == 0x0A || (stateByte >> 4) == 0x0C
     }
 
     private func removeInputMonitors() {
@@ -411,6 +523,10 @@ final class MirrorPanelController: NSObject {
             NSEvent.removeMonitor(keyMonitor)
         }
         keyMonitor = nil
+        if let mediaKeyMonitor {
+            NSEvent.removeMonitor(mediaKeyMonitor)
+        }
+        mediaKeyMonitor = nil
         unregisterQuitHotKey()
         dragUnitPoint = nil
     }
@@ -490,6 +606,12 @@ final class MirrorPanelController: NSObject {
     /// side is `preferredLongSide` in both orientations (540 portrait =
     /// 540 tall; 540 landscape = 540 wide, same footprint rotated),
     /// shrunk to fit the screen.
+    /// ⌘Q classification for monitor passthrough: plain ⌘ only (⇧⌘Q stays
+    /// phone input), Caps Lock bit ignored via `isOnlyCommand`.
+    static func isPassthroughQuitKey(flags: NSEvent.ModifierFlags, keyCode: UInt16) -> Bool {
+        flags.isOnlyCommand && keyCode == 12
+    }
+
     static func fittedSize(aspect: CGFloat, preferredLongSide: CGFloat, available: NSSize) -> NSSize {
         let padding: CGFloat = 8
         guard aspect > 0 else { return NSSize(width: 300, height: 540) }
@@ -584,12 +706,46 @@ final class MirrorPanelController: NSObject {
     }
 
     private func defaultOrigin(for size: NSSize, on screen: NSScreen) -> NSPoint {
+        Self.snapOrigin(size: size, side: snapSide, visibleFrame: screen.visibleFrame)
+    }
+
+    /// Right-click anywhere on the panel: toggle snapped side. A panel the
+    /// user dragged elsewhere snaps back to the left (see `nextSnapSide`).
+    private func toggleSnapSide() {
+        guard let screen = panel.screen ?? activeScreen() else { return }
         let visible = screen.visibleFrame
+        let next = Self.nextSnapSide(
+            currentOrigin: panel.frame.origin, size: panel.frame.size, visibleFrame: visible)
+        snapSide = next
+        hasUserMoved = false
+        let origin = Self.snapOrigin(size: panel.frame.size, side: next, visibleFrame: visible)
+        panel.setFrame(NSRect(origin: origin, size: panel.frame.size), display: true, animate: true)
+        PersistentLogStore.shared.log("mirror · snap \(next == .left ? "left" : "right")")
+    }
+
+    /// Edge origin (24pt margin, vertically centered) for a snap side,
+    /// clamped inside the visible frame on narrow displays.
+    static func snapOrigin(size: NSSize, side: SnapSide, visibleFrame: NSRect) -> NSPoint {
         let margin: CGFloat = 24
-        return NSPoint(
-            x: max(visible.minX, visible.maxX - size.width - margin),
-            y: visible.midY - size.height / 2
-        )
+        let x: CGFloat
+        switch side {
+        case .right: x = max(visibleFrame.minX, visibleFrame.maxX - size.width - margin)
+        case .left: x = min(visibleFrame.minX + margin, max(visibleFrame.minX, visibleFrame.maxX - size.width))
+        }
+        return NSPoint(x: x, y: visibleFrame.midY - size.height / 2)
+    }
+
+    /// Toggle rule: snapped right -> left, snapped left -> right, anywhere
+    /// else (user-moved) -> left. X edge only: a vertical-only shift (e.g.
+    /// after resize) keeps toggle state instead of falling through to left.
+    static func nextSnapSide(currentOrigin: NSPoint, size: NSSize, visibleFrame: NSRect) -> SnapSide {
+        func isAt(_ side: SnapSide) -> Bool {
+            let snapped = snapOrigin(size: size, side: side, visibleFrame: visibleFrame)
+            return abs(snapped.x - currentOrigin.x) <= 1
+        }
+        if isAt(.right), !isAt(.left) { return .left }
+        if isAt(.left), !isAt(.right) { return .right }
+        return .left
     }
 
     func hide() {

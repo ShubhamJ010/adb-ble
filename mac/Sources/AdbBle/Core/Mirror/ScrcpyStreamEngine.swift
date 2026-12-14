@@ -7,8 +7,8 @@ import VideoToolbox
 /// Runs the scrcpy server ourselves and decodes its H.264 stream in-window:
 /// push the server jar, reverse-tunnel a local listener to the phone, launch
 /// the server with the client's exact arguments, parse the video socket and
-/// feed VideoToolbox. No scrcpy window appears; input still rides the
-/// existing `adb shell` path, so the control socket is accepted and ignored.
+/// feed VideoToolbox. No scrcpy window appears; input rides the
+/// control socket, which also carries native clipboard device messages.
 ///
 /// The wire format was verified against scrcpy-server 5.0.1 on a real
 /// device (see `ScrcpyStreamParser`). The process engine remains the
@@ -43,6 +43,7 @@ final class ScrcpyStreamEngine {
     private var onVideoSize: ((CGSize) -> Void)?
     private var onAudio: ((Data) -> Void)?
     private var onAudioConfig: ((Data) -> Void)?
+    private var onClipboard: ((String) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
 
@@ -50,10 +51,9 @@ final class ScrcpyStreamEngine {
     /// One parser per socket: video/audio/control connections must never
     /// interleave bytes into a shared framing state.
     private var connections: [ConnState] = []
-    /// The silent third socket: input messages go out here. The server
-    /// accepts video, audio, control in that order, so it is the third
-    /// connection (it never sends bytes, so it cannot be classified by
-    /// data).
+    /// The third socket: input goes out, clipboard device messages come
+    /// back. The server accepts video, audio, control in that order, so
+    /// it is the third connection (marked control by accept order).
     private var controlConnection: NWConnection?
     /// Android's `show_ime_with_hard_keyboard` before this run, set back on
     /// stop. Nil = never changed it.
@@ -67,12 +67,13 @@ final class ScrcpyStreamEngine {
     /// control sockets that accept in connection order, but we classify
     /// by the bytes each socket actually sends (audio starts with its
     /// 4-byte codec id, video with the 80-byte device handshake) instead
-    /// of trusting order. The control socket is silent — it stays
-    /// unclassified and its (nonexistent) bytes are never read as media.
+    /// of trusting order. The control socket is the exception: marked by
+    /// accept order, its device messages are never read as media.
     private final class ConnState {
         let connection: NWConnection
         var kind: SocketKind = .unclassified
         var parser: ScrcpyStreamParser?
+        var deviceParser = ScrcpyDeviceMessageParser()
         var pending = Data()
         var videoCodec: VideoCodec = .h264
         var audioCodecId: UInt32 = rawAudioCodecId
@@ -93,6 +94,8 @@ final class ScrcpyStreamEngine {
         /// Audio socket speaking a codec we did not ask for: drain
         /// silently so video is unaffected.
         case discard
+        /// Third socket by accept order: device messages (clipboard).
+        case control
         case unclassified
     }
 
@@ -152,7 +155,8 @@ final class ScrcpyStreamEngine {
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
         onAudio: @escaping (Data) -> Void = { _ in },
-        onAudioConfig: @escaping (Data) -> Void = { _ in }
+        onAudioConfig: @escaping (Data) -> Void = { _ in },
+        onClipboard: @escaping (String) -> Void = { _ in }
     ) throws {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
@@ -164,6 +168,7 @@ final class ScrcpyStreamEngine {
         self.onVideoSize = onVideoSize
         self.onAudio = onAudio
         self.onAudioConfig = onAudioConfig
+        self.onClipboard = onClipboard
         self.serial = serial
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
@@ -202,7 +207,7 @@ final class ScrcpyStreamEngine {
                 video_codec=h265 video_bit_rate=\(bitRate) \
                 audio=true audio_codec=aac control=true \
                 max_size=1080 max_fps=\(maxFps) stay_awake=true \
-                clipboard_autosync=false > \(Self.remoteLog) 2>&1 & echo started
+                clipboard_autosync=true > \(Self.remoteLog) 2>&1 & echo started
                 """
                 _ = try await adb.shell([command], serial: serial)
                 // A UHID keyboard is attached while the mirror runs, so hide
@@ -453,6 +458,7 @@ final class ScrcpyStreamEngine {
         let state = ConnState(connection: connection)
         connections.append(state)
         if order == 2 {
+            state.kind = .control
             stateLock.lock()
             controlConnection = connection
             let shouldTurnOff = startScreenOff
@@ -502,6 +508,13 @@ final class ScrcpyStreamEngine {
     /// handshake), then feed the socket's own parser and route packets:
     /// video -> decoder, raw audio -> player sink, anything else dropped.
     private func feedSocket(_ state: ConnState, data: Data, run: Int) {
+        if state.kind == .control {
+            let handler = onClipboard
+            for text in state.deviceParser.feed(data) {
+                DispatchQueue.main.async { handler?(text) }
+            }
+            return
+        }
         if state.parser == nil {
             state.pending.append(data)
             guard let kind = Self.classifySocket(firstBytes: state.pending) else { return }
@@ -523,8 +536,8 @@ final class ScrcpyStreamEngine {
             case .discard:
                 state.kind = .discard
                 state.parser = ScrcpyStreamParser(handshakeLength: ScrcpyStreamParser.audioHandshakeLength)
-            case .unclassified:
-                break // classifySocket never returns this; pending waits
+            case .control, .unclassified:
+                break // control handled above; classify never returns unclassified
             }
         }
         guard let parser = state.parser else { return }
@@ -557,7 +570,7 @@ final class ScrcpyStreamEngine {
                     onAudio?(payload)
                 }
             }
-        case .discard, .unclassified:
+        case .discard, .control, .unclassified:
             break
         }
     }
@@ -600,6 +613,12 @@ final class ScrcpyStreamEngine {
         stateLock.lock()
         videoSize = CGSize(width: Int(dimensions.width), height: Int(dimensions.height))
         stateLock.unlock()
+    }
+
+    /// Mac -> phone clipboard (native ⌘V paste sends paste=true so the
+    /// server also presses KEYCODE_PASTE after setting the clip).
+    func sendClipboard(text: String, paste: Bool) {
+        sendControl(ScrcpyControlMessage.setClipboard(text: text, paste: paste))
     }
 
     /// Sends one UHID HID report (keyboard currently held keys + modifiers).

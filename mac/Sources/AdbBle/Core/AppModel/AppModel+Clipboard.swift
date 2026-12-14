@@ -114,6 +114,21 @@ extension AppModel {
         }
     }
 
+    /// Native mirror phone -> Mac clip (ADR-0014): same apply as the BLE
+    /// notify path, minus the alert — the mirror is on screen. Echoes of
+    /// our own Mac -> phone sets are dropped by the session before here.
+    func applyMirrorPhoneClipboard(_ text: String) {
+        guard isMirrorLive else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        phoneClipboard = trimmed
+        recordHistoryEntry(trimmed)
+        copyToMacPasteboard(trimmed)
+        lastSync = Date()
+        let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
+        appendLog("mirror clipboard from phone: \"\(preview)\"")
+    }
+
     // MARK: - Phone Screen Gate (Mac-side hold)
 
     /// Gate-aware image send shared by manual push and the pasteboard watcher.
@@ -166,7 +181,12 @@ extension AppModel {
         switch held {
         case .text(let text):
             appendLog("sending held clip")
-            pushClipboardText(text)
+            // Mirror live owns text sync natively (ADR-0014).
+            if isMirrorLive {
+                onMirrorMacClip?(text)
+            } else {
+                pushClipboardText(text)
+            }
         case .image(let data, let mimeType):
             appendLog("sending held image")
             prepareAndPushMacImage(data, mimeType: mimeType, ignoreShaMatch: true)

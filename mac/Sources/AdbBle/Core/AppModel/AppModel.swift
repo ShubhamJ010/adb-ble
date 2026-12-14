@@ -120,6 +120,9 @@ final class AppModel {
     /// false = close).
     @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
     @ObservationIgnored var onMirrorDisplayPower: ((Bool, TimeInterval) -> Void)?
+    /// Mirror session sink for Mac copies detected while mirror-live
+    /// routes them native instead of over BLE (set by the app delegate).
+    @ObservationIgnored var onMirrorMacClip: ((String) -> Void)?
     var isMirrorLaunching = false
     var isMirrorLive = false
     var mirrorErrorText: String?
@@ -128,6 +131,10 @@ final class AppModel {
         guard live != isMirrorLive else { return }
         isMirrorLive = live
         ble.reportMirrorState(live)
+        // Native scrcpy clipboard owns sync while live (ADR-0014); BLE
+        // auto-sync pauses and resumes when the mirror stops.
+        ble.setMirrorClipboardPaused(live)
+        appendLog(live ? "mirror live · clipboard native (BLE auto-sync paused)" : "mirror stopped · BLE clipboard auto-sync resumed")
     }
 
     struct ErrorPresentation {
@@ -983,6 +990,9 @@ final class AppModel {
             self.lastNotifiedClip = text
             self.notifyClipAlert(text, source: "Mac")
         }
+        ble.onMacClipWhileMirrorLive = { [weak self] text in
+            self?.onMirrorMacClip?(text)
+        }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
         }
@@ -1290,7 +1300,9 @@ final class AppModel {
     }
 
     func handlePhoneClipNotify(_ text: String) {
-        guard !text.isEmpty else { return }
+        // Mirror live: native scrcpy clipboard is the only phone -> Mac
+        // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
+        guard !text.isEmpty, !isMirrorLive else { return }
         phoneClipboard = text
         recordHistoryEntry(text)
 

@@ -17,6 +17,25 @@ enum ScrcpyControlMessage {
     static let setDisplayPowerType: UInt8 = 10
     static let uhidCreateType: UInt8 = 12
     static let uhidDestroyType: UInt8 = 14
+    /// SET_CLIPBOARD (9): BE i64 sequence, u8 paste flag,
+    /// BE u32 byte length + UTF-8 text (ControlMessageReader.parseSetClipboard).
+    static let setClipboardType: UInt8 = 9
+    /// Server caps a clipboard message at 256KB total on each direction.
+    static let clipboardTextMaxBytes = (1 << 18) - 14
+
+    /// Mac -> phone clipboard. Sequence 0 = SEQUENCE_INVALID (no ACK
+    /// requested), as upstream sends for a plain ⌘V sync paste.
+    static func setClipboard(text: String, paste: Bool, sequence: Int64 = 0) -> Data {
+        var bytes = Array(text.utf8)
+        if bytes.count > clipboardTextMaxBytes { bytes = Array(bytes.prefix(clipboardTextMaxBytes)) }
+        var data = Data(capacity: 14 + bytes.count)
+        data.append(setClipboardType)
+        appendBE(sequence, to: &data)
+        data.append(paste ? 1 : 0)
+        appendBE(UInt32(clamping: bytes.count), to: &data)
+        data.append(contentsOf: bytes)
+        return data
+    }
     /// i16 fixed-point value for one scroll unit.
     static let scrollUnit: Double = 2048
 
@@ -160,5 +179,50 @@ enum ScrcpyControlMessage {
 
     private static func appendBE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
         withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+}
+
+/// Phone -> Mac device messages on the control socket (DeviceMessageWriter):
+/// type 0 clipboard (BE u32 len + UTF-8), type 1 ack (BE i64 sequence),
+/// type 2 UHID output (BE u16 id, BE u16 len, bytes). Only clipboard texts
+/// surface; acks/output are consumed to keep the stream framed. Unknown
+/// types drop the buffer — clipboard loss must never kill a live stream.
+struct ScrcpyDeviceMessageParser {
+    private var buffer: [UInt8] = []
+
+    mutating func feed(_ data: Data) -> [String] {
+        buffer.append(contentsOf: data)
+        var texts: [String] = []
+        while !buffer.isEmpty {
+            switch buffer[0] {
+            case 0:
+                guard buffer.count >= 5 else { return texts }
+                let length = Int(Self.be32(buffer, at: 1))
+                guard buffer.count >= 5 + length else { return texts }
+                texts.append(String(decoding: buffer[5..<(5 + length)], as: UTF8.self))
+                buffer.removeFirst(5 + length)
+            case 1:
+                guard buffer.count >= 9 else { return texts }
+                buffer.removeFirst(9)
+            case 2:
+                guard buffer.count >= 5 else { return texts }
+                let length = Int(Self.be16(buffer, at: 3))
+                guard buffer.count >= 5 + length else { return texts }
+                buffer.removeFirst(5 + length)
+            default:
+                buffer.removeAll(keepingCapacity: true)
+                return texts
+            }
+        }
+        return texts
+    }
+
+    private static func be16(_ data: [UInt8], at offset: Int) -> UInt16 {
+        UInt16(data[offset]) << 8 | UInt16(data[offset + 1])
+    }
+
+    private static func be32(_ data: [UInt8], at offset: Int) -> UInt32 {
+        UInt32(data[offset]) << 24 | UInt32(data[offset + 1]) << 16
+            | UInt32(data[offset + 2]) << 8 | UInt32(data[offset + 3])
     }
 }
