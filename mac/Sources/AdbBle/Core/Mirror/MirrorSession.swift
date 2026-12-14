@@ -282,11 +282,12 @@ final class MirrorSession {
     @ObservationIgnored private var forcedRotation: Int?
 
     /// Toggle the device into the other orientation via locked user
-    /// rotation. Only apps that support rotation follow (verified on
-    /// this OxygenOS: Chrome rotated, launcher/Twitter stayed portrait);
-    /// also setting ignore-orientation-request would rotate the display
-    /// under portrait-locked apps and strand their portrait layout in a
-    /// landscape frame. The encoder flip drives the panel resize.
+    /// rotation with orientation requests ignored, so even
+    /// portrait-locked apps (YouTube feed/watch) rotate. Tradeoff,
+    /// device-verified: while forced, portrait-locked launcher strands
+    /// its portrait layout in the landscape frame — toggle back or
+    /// stop the mirror (stop frees both) to restore. The encoder flip
+    /// drives the panel resize.
     /// Target flips from our own last lock, not videoSize: in a
     /// portrait-locked app videoSize never changes, so deriving from it
     /// re-sent landscape on every press and never toggled back.
@@ -299,7 +300,7 @@ final class MirrorSession {
         let adb = self.adb
         Task {
             _ = try? await adb.shell(
-                ["cmd window user-rotation lock \(target)"],
+                ["cmd window set-ignore-orientation-request true; cmd window user-rotation lock \(target)"],
                 serial: serial)
         }
     }
