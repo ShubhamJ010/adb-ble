@@ -1152,9 +1152,6 @@ extension BleLink: CBCentralManagerDelegate {
         }
     }
 
-    // TODO(multi-device): Setup pairs this Mac to a Android over CB04 0x07, but
-    // discovery still takes the first ADB0 peripheral. Add a picker keyed by
-    // SetupCoordinator.registry before claiming multi-Android links.
     func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
