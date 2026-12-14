@@ -2,7 +2,7 @@
 
 The contract between the apps. Sequences in [FLOWS.md](FLOWS.md), ADB lifecycle in [spec/adb-integration.md](../spec/adb-integration.md).
 
-Status: current for `0.0.61` build `61`.
+Status: current. Version pinned only in trio files — see `scripts/check-version.sh`.
 
 ## Transports
 

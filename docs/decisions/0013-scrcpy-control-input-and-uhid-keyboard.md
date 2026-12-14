@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-14
-- Related: ADR-0012 (mirror video/audio foundation), ADR-004 (Mac owns ADB lifecycle), `AGENTS.md` → "Mirror window"
+- Related: ADR-0012 (mirror video/audio foundation), ADR-004 (Mac owns ADB lifecycle), `spec/scrcpy-integration.md` → "Keyboard HID"
 
 ## Context
 

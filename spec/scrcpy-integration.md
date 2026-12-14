@@ -184,6 +184,14 @@ Frameless non-resizable `NSPanel`, `.floating` level, height 540 aspect-fit to d
 
 CLI: `adbble mirror [--close]` → control method `mirror` `{open: bool}` → `AppDelegate.mirrorWindowRequest` closure (window owned by delegate, not `AppModel`) → `{open, adbConnected}`.
 
+Panel details (verified on device):
+
+- Spawn: right-middle on active display, 24 pt margin, clamped; `fitToDevice` preserves right anchor until user drags (`hasUserMoved` until next snap).
+- Focus: `Focus mirror on hover` default ON — 140 ms hover activates + restores `previousApp` on exit; off = click-to-focus. On focus, `KEYCODE_WAKEUP` 224 if `CB07` says screen off.
+- Orientation flip (device rotate, YouTube fullscreen, ⌃⌘R `cmd window user-rotation lock` toggle — only rotation-supporting apps follow, verified Chrome yes / portrait-locked launcher+Twitter no; never re-add ignore-orientation-request; freed on stop): session packet announces ahead of first frame -> SwiftUI blur out ~120 ms, panel swaps size instantly at peak, blur back in; same long side both orientations (252×540 ↔ 540×252), clamped to screen; reduce-motion disables blur; input mapping follows `displaySize`. Panel sized to live video aspect (`MirrorSession.videoSize` from decoded frames; `wm size` only pre-first-frame) so video fills edge-to-edge.
+- Display power: `setDisplayPower(on: false)` self-heals on `wakeDevice()` (+300 ms), `CB07` `false->true` (+250 ms), blur/hover-exit (1 s cooldown) while `isGattConnected`; BLE drop restores `on: true`; `finish()` flushes `on: true` before cancelling `control` (crash fallback: `input keyevent 224` in `cleanUpRemote`). Mac sends CB04 `[0x0C, 0x01|0x00]` live/off; Android `AdbBleService.setScrcpyLive` pauses media (`MediaSessionRelay.pause` -> `KEYCODE_MEDIA_PAUSE` fallback) on `true->false` or GATT disconnect.
+- Overlays (`MirrorWindowView`, passthrough `allowsHitTesting(false)`): asleep (`!isPhoneScreenOn` -> `moon.zzz.fill`); locked PIN (`isPhoneLocked` from `CB07` `lck` + `isBlackFrame` 350 ms luma check -> `lock.fill` + masked `lockedTypedCount` dots + plain Enter submit); unlocked `FLAG_SECURE` (`lock.shield.fill`).
+
 ## Lifecycle + cleanup
 
 Stop paths (all → same teardown): window close/Esc/⌘W, hide, quit (immediate kill), ADB disconnect (session → failed+reason), socket failure, watchdog timeout. No automatic retry anywhere. One mirror per window.

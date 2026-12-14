@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-14
-- Related: ADR-006 (tiered BLE clipboard sync), ADR-012/013 (mirror window) `AGENTS.md` → "Mirror window", `spec/scrcpy-integration.md` → "Clipboard ownership"
+- Related: ADR-006 (tiered BLE clipboard sync), ADR-012/013 (mirror window) `spec/scrcpy-integration.md` → "Clipboard ownership"
 
 ## Context
 

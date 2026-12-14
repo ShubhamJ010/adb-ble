@@ -113,6 +113,17 @@ adb shell "appops set in.sj010.adbble SYSTEM_ALERT_WINDOW allow"
 - Offer vanished: untapped offers expire after 2 minutes, and resuming playback on the Mac cancels an untapped auto offer. Tapping (or Copy) settles it: tap opens and stops resume-cancel, Copy cancels the server at once.
 - Stream stalls or dies mid-film: the server re-arms 5 minutes after the last GET, so a paused player left idle past that stops. Re-tap the offer flow from the Mac.
 
+## Finder froze / dead WebDAV mount
+
+- Cause: crashed probe left `/Volumes/TestIcon` (`127.0.0.1:55223` dead) -> Finder+apps froze; `umount -f` blocks -> kill `webdavfs_agent`.
+- Fix: `scripts/mount-doctor.sh --fix` after mount experiments. Never scratch-mount without `trap` cleanup. Never remove `StorageMountDoctor` sweep.
+- Never `NetFSMountURLSync`/unbounded `umount`/`waitUntilExit` on main thread. Unguarded crashes/leaked listeners in mount paths -> dead mounts freeze Finder system-wide.
+
+## APK Quick Look stale or wrong icon
+
+- Cache: `$(getconf DARWIN_USER_CACHE_DIR)/com.apple.quicklook.ThumbnailsAgent/com.apple.QuickLook.thumbnailcache` (`~/Library/Caches/...` wrong). After renderer change: remove it + `$(getconf DARWIN_USER_CACHE_DIR)/com.apple.iconservices/*`, restart Finder.
+- Design traps (UTI, container view, adaptive icon, bounded parse): [ARCHITECTURE.md](ARCHITECTURE.md#apk-quick-look-finder-icon-install).
+
 ## Build fails
 
 - `Android build-tools not found`: install `build-tools;35.0.0` and `platforms;android-35`, or set `BUILD_TOOLS` and `PLATFORM`.

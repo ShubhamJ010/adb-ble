@@ -147,6 +147,41 @@ mac/Sources/AdbBle/
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Pruned by the image cache |
 | Log | `LogStore.swift`, logcat tag `AdbBleService` | Per session |
 
+## APK Quick Look, Finder icon, install
+
+Files: `mac/APKQuickLook/{APKPreview,APKThumbnail}.swift`, `Core/APK/{ApkMetadata,ApkIconRenderer,ApkFinderIcons}.swift`.
+
+- macOS 26: `.apk` = `public.archive.apk`, not `com.android.package-archive`; `public.zip-archive` conformance -> system archive previewer. Both QL extensions list `public.archive.apk`; app exports type as `public.data` only. Else QL never calls extension.
+- Preview: card = subview of one container. Replace `view` after `loadView` -> Quick Look "extension failed during preview".
+- Two `.appex` built by `scripts/mac-build.sh` like `AdbBleShare.appex` (sandbox entitlements, else PlugInKit rejects); signed individually before app; plists take app version at build.
+- UTI `com.android.package-archive` in `mac/Resources/Info.plist` -> Finder reports `.apk` with no Android tooling. Card: icon, label, package, version, SDK levels, ABIs, signing schemes, size, DEX/permission counts.
+- Icon: legacy = one bitmap edge-to-edge. Adaptive: keep `<background>` (image or `resources.arsc` colour) + `<foreground>` apart, stack launcher-style. Never crop to pixels (looks zoomed). Vector = render art. No usable/unreadable icon -> letter tile, colour from package name. Never blank.
+- Finder icon: macOS 26 draws QL thumbnail inside document card -> art fills corner only. `ApkFinderIcons` stamps custom icon (`NSWorkspace.setIcon`) on every `.apk` in `~/Downloads` + `~/Desktop`; `ApkIconWatcher` (started in `AdbBleApp`) stamps new files. No menu/dialog. Thumbnail extension stays for unstamped folders.
+- Parse bounded/read-only: manifest/arsc/icon/dex/lib names only. No extraction, network, Android SDK calls. `ZipArchive` caps entry count + per-entry compressed/uncompressed size before allocating.
+- Default opener: `CFBundleDocumentTypes` (`LSHandlerRank Owner`, both `.apk` UTIs) + one-time `LSSetDefaultRoleHandlerForContentType` in `AdbBleApp` (`didClaimAPKDefaultHandler`; later Get Info choice sticks). Export-only loses: Keka wins `.apk` via `public.zip-archive`.
+- Install: Finder double-click -> `application(_:open:)` file URL -> `AppModel.installAPK(_:)`, transfer-layer only, no ADB transport (on-demand ADB = AdbBle self-update only). Pill `Sending %` while share engine PUTs to `/Download`, then CB04 `0x0B` (`[0x0B][path]`, reply `[0x0B][0x00|0x01+err]`) -> phone `pm install -r -g` via Shizuku (`Installing…` spinner, no cancel, temp copy deleted phone-side) -> succeeded chip / failed row, Retry re-installs, never silent. Blocked while transfer active; works screen-off.
+- Android confirm: transfer installs post `Installed`/`Updated` from `installApkFromTransfer` (handover channel, tap opens app). Shizuku `pm install` -> null installer, so `PACKAGE_ADDED/REPLACED` receiver accepts null/shell only; Play/manual silent; own package skipped.
+- Preflight `ApkMetadata.requiredSplitTypes`: Play base APK requiring `__abi` splits but shipping no native libs -> fail fast in pill. Splits absent from file; no `.apks` install-multiple yet.
+
+## Storage mount traps
+
+Files: `Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `AppModel+Storage.swift`, `transfer/FsServer.java`. CB04 `0x08` start / `0x09` stop, reply `[0x08][port 2B][IPv4 4B][token]`. Why: [ADR-007](decisions/0007-native-mac-storage-mount-via-webdav-and-ble.md).
+
+- Phone verbs only: `/fs/list|stat|raw(+Range)|mkdir|move` + `/dev/info` (capacity/model/OS/RAM). Sandboxed `/sdcard`, `Handler` idle-stop 5 min, stop on disconnect, no wake lock.
+- Mac owns all WebDAV verbs/keep-alive/LOCK/`NetFSMountURLSync` (`guest:` in URL + `UIOption: NoUI`). Trap: `PUT CL:0` -> `LOCK` -> body `PUT` same socket unframed; socket must stay open + uploads retained, else stalls ~64 KB.
+- PUT body -> temp via `write(2)` fd. Never `FileHandle.write(contentsOf:)` (retains slice backing; 128 MB upload +128 MB RSS). 256 KB socket buffer = only copy. Unmount on quit+sleep.
+- UI: `DeviceStorageCard.swift` (not settings): glass mount/reveal/refresh, capacity ring, peak/RAM/root pills. `/Volumes/127.0.0.1` stays out of card.
+- Wi-Fi pill: best throughput (`transferRate` >=512 KB & >=50 ms/direction around `fs.stream`/`fs.write`, loopback recv excluded). Max in `UserDefaults` by LAN IP+model. Refresh never reprices. No phone counters/polling.
+
+## Agent search/control + share traps
+
+Why: [ADR-009](decisions/0009-ai-agentic-local-cli-control.md) (control/CLI), [ADR-008](decisions/0008-bidirectional-share-flow.md) + [ADR-010](decisions/0010-phone-to-mac-webdav-share.md) (share). Usage: `skills/adbble/SKILL.md`.
+
+- `files.list/find/stat`: Mac bounded BFS over `PhoneFs.list()`, no new Android verb/mount. Caps/pre-prune/cache rules -> ADR-009. Content questions = `SKILL.md` recipe (capped batch share -> local inspect), never phone OCR/scan. `fd` over mount = external accelerator only; app never spawns it.
+- `control.sock` self-heal: `start()` rebinds if file unlinked/stolen under running listener (bind-time inode ID; Darwin fd `fstat` useless). Ensures: wake+activate+30 s periodic while ON. Foreign live listener -> stand down. `stop()` unlinks own inode only.
+- Share: one phone slot; new batch replaces+deletes old. Metadata RAM, bytes disk (`/sdcard` zero-copy else cache). Phone->Mac: CB04 `0x0A`=`[0x0A][count]` only; `GET /share`, `GET /share/<id>` on existing `FsServer`; downloaded item deleted phone-side. Mac->phone: wake `FsServer` (`0x08`) -> `mkdir /Download` + `PUT /fs/raw`, folders recurse, no offline queue (error -> pill retry).
+- Batch name both sides: `<adj>_<noun>_<yyyyMMdd_HHmmss>` snake (multi-item only; single keeps name; word lists `batchFolderName`/`ShareStore.defaultBatchName`). Image exception: one `image/*` <=12 MB -> `pushManualImage` clipboard; else transfer flow.
+
 ## Design records
 
 - [ADR-001](decisions/0001-passive-ble-beacon-and-lazy-connection-gating.md) passive beacon, connection gating
@@ -162,3 +197,4 @@ mac/Sources/AdbBle/
 - [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md) Mac to phone stream offer and media mirror
 - [ADR-012](decisions/0012-native-scrcpy-mirror-window.md) native scrcpy mirror window (video/audio foundation)
 - [ADR-013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md) scrcpy control-socket input, UHID keyboard, universal Enter semantics
+- [ADR-014](decisions/0014-native-scrcpy-clipboard-while-mirroring.md) native scrcpy clipboard while mirroring
