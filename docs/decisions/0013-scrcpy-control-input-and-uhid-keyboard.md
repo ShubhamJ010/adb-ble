@@ -72,9 +72,9 @@ Constraints: no Android code, no new BLE characteristic, no phone polling. All r
 Window keys moved from local-close to phone-system actions, all consumed in the panel key monitor (both edges, no HID leak):
 
 - `Esc` → Android Back (`KEYCODE_BACK`=4 via inject-keycode; HID usage 41 rejected — app-dependent). Not live → hide window.
-- `⌘W` → phone Home (`KEYCODE_HOME`=3, same channel; HID usage 74 = cursor Home, wrong).
+- `⌥W` → phone Home (`KEYCODE_HOME`=3, same channel; HID usage 74 = cursor Home, wrong).
 - `⌘Esc` → quit mirror session + close window. (`⌘Q` reverted to normal app quit — see routing note below.)
-- `⌥↑`/`⌥↓` → `cmd statusbar expand-notifications/collapse` via adb shell. Protocol types 5/7 tried first: bytes reach server handler, but OxygenOS/Android 14 silently ignores its reflection call (no error in server log; `cmd statusbar` verified working on device).
+- `⌥E` toggles notification shade → `cmd statusbar expand-notifications/collapse` via adb shell; `⌥E` then `E` within 1s → `cmd statusbar expand-settings` (quick tiles). Protocol types 5/7 tried first: bytes reach server handler, but OxygenOS/Android 14 silently ignores its reflection call (no error in server log; `cmd statusbar` verified working on device, commands listed by `cmd statusbar help`).
 - `⌘R` restart unchanged (hosting `performKeyEquivalent`; its key-up now swallowed).
 
 Inject-keycode encoder revived for Back/Home only. Keyboard still HID-only.

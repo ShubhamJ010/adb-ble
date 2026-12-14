@@ -1,6 +1,6 @@
 # scrcpy integration spec
 
-Status: current for `0.0.63` build `63`
+Status: current for `0.0.64` build `64`
 Owners: Mac app (`mac/`) only. Phone: stock scrcpy-server, zero app code.
 Related: [ADR-012](../docs/decisions/0012-native-scrcpy-mirror-window.md), [ADR-013](../docs/decisions/0013-scrcpy-control-input-and-uhid-keyboard.md), [ADR-014](../docs/decisions/0014-native-scrcpy-clipboard-while-mirroring.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md)
 
@@ -158,7 +158,7 @@ Caps: `flags.capsLock` ≠ last-sent → tap 57 once pre-report. Held Caps: 57 s
 
 Media keys (panel hovered/key, `.systemDefined`, subtype 8, app-only, Mac volume/brightness still move): NX up/down (0/1)→`KEYCODE_VOLUME_UP`=24/`DOWN`=25, mute (7)→164, brightness (2/3)→221/220 (220 down, 221 up, verified), power (6)→`KEYCODE_POWER`=26 toggle (awake→sleep/lock, asleep→wake). Inject-keycode each (down r0, down r1, up; lone first down dropped, `eventTime==downTime` verified, repeat counts once), auto-repeat resends. F6/F15 F-key mode: power via key monitor (media F6 DND system-consumed). `⌃⌘P` power, `⌃⌘+/−/0` volume/mute (repeat ramps). Unmapped NX: passthrough, log `media key unmapped`.
 
-System keys (monitor, both edges, no HID except ⌘Q passthrough): `Esc`→`KEYCODE_BACK`=4 inject-keycode (not live→hide, HID 41 app-dependent rejected), `⌘W`→`KEYCODE_HOME`=3 (HID 74=cursor Home, wrong), `⌘Esc`→quit+close (any-window pre-guard, no menu equivalent), `⌘Q`→passthrough down (up swallowed)→menu Quit ends AdbBle (mirror stops first, `applicationWillTerminate`), ⇧⌘Q HID, `⌥↑`/`⌥↓`→`cmd statusbar expand-notifications/collapse` shell (types 5/7 OxygenOS-ignored, verified), `⌘R`→local restart (up swallowed). Inject-keycode: Back/Home/Recents+media only. Typing HID only.
+System keys (monitor, both edges, no HID except ⌘Q passthrough): `Esc`→`KEYCODE_BACK`=4 inject-keycode (not live→hide, HID 41 app-dependent rejected), `⌥W`→`KEYCODE_HOME`=3 (HID 74=cursor Home, wrong), `⌘Esc`→quit+close (any-window pre-guard, no menu equivalent), `⌘Q`→passthrough down (up swallowed)→menu Quit ends AdbBle (mirror stops first, `applicationWillTerminate`), ⇧⌘Q HID, `⌥E` toggle shade→`cmd statusbar expand-notifications/collapse` shell, `⌥E` then `E` within 1s→`cmd statusbar expand-settings` quick tiles (types 5/7 OxygenOS-ignored, verified; command list via `cmd statusbar help`), `⌘R`→local restart (up swallowed). Inject-keycode: Back/Home/Recents+media only. Typing HID only.
 
 ### Enter contract (universal, no per-app gate)
 
@@ -180,7 +180,7 @@ Never full `dumpsys` via `AdbRunner` (drains at exit, >64KB deadlocks writer→2
 
 ## Window contract
 
-Frameless non-resizable `NSPanel` `.floating`, 540 aspect-fit (`wm size`), 8pt glass, video edge-to-edge (no letterbox). 3-finger tap toggles snap (`nextSnapSide`: right→left/left→right/moved→left, 24pt, centered, animated). 2-finger tap/hold video: pointer long-press (tap via `rightMouseDown`, hold 0.45s via `NSTouch`, debounced 0.8s). `MirrorHostingView` sets `allowedTouchTypes = [.indirect]` (`MirrorTouchGestureState` in `Core/Mirror/MirrorTouchGestures.swift`); `scrollWheel` cancels hold. Was right-click/2-finger. Auto-start `startWhenReady`. ⌘Esc quit (visible pre-guard), ⌘R restart, Esc/⌘W (§Keyboard HID), ⌘Q quit. Activating panel, nonactivating keys→app beneath. Drag frame-strip only (manual `MirrorHostingView`). Tile dimmed w/o ADB, tappable→`enableAdb()`, auto-open (30s pending).
+Frameless non-resizable `NSPanel` `.floating`, 540 aspect-fit (`wm size`), 8pt glass, video edge-to-edge (no letterbox). 3-finger tap toggles snap (`nextSnapSide`: right→left/left→right/moved→left, 24pt, centered, animated). 2-finger tap/hold video: pointer long-press (tap via `rightMouseDown`, hold 0.45s via `NSTouch`, debounced 0.8s). `MirrorHostingView` sets `allowedTouchTypes = [.indirect]` (`MirrorTouchGestureState` in `Core/Mirror/MirrorTouchGestures.swift`); `scrollWheel` cancels hold. Was right-click/2-finger. Auto-start `startWhenReady`. ⌘Esc quit (visible pre-guard), ⌘R restart, Esc/⌥W (§Keyboard HID), ⌘Q quit. Activating panel, nonactivating keys→app beneath. Drag frame-strip only (manual `MirrorHostingView`). Tile dimmed w/o ADB, tappable→`enableAdb()`, auto-open (30s pending).
 
 CLI: `adbble mirror [--close]` → `mirror` `{open: bool}` → `AppDelegate.mirrorWindowRequest` (delegate owns window, not `AppModel`) → `{open, adbConnected}`.
 
@@ -194,7 +194,7 @@ Panel details (device-verified):
 
 ## Lifecycle + cleanup
 
-Stop (same teardown): close/Esc/⌘W, hide, quit (immediate kill), ADB disconnect (failed+reason), socket fail, watchdog. No auto retry, one mirror/window.
+Stop (same teardown): close/⌘Esc, hide, quit (immediate kill), ADB disconnect (failed+reason), socket fail, watchdog. No auto retry, one mirror/window.
 
 Teardown:
 

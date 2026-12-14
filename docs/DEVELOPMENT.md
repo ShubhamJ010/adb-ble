@@ -47,15 +47,17 @@ CI adds `javac -Xlint:all -Werror`, Android unit test, SpotBugs/PMD/gitleaks. PR
 
 ## Versioning
 
-Same version, 3 files.
+Same version everywhere. One PR = one bump + one `CHANGELOG.md` section.
 
 | File | Fields |
 |------|--------|
 | `android/src/main/AndroidManifest.xml` | `versionName`, `versionCode` |
 | `mac/Resources/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` |
 | `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift` | `bundledAppVersionName`, `bundledAppVersionCode` |
+| `mac/Sources/AdbBleControl/ControlProtocol.swift` | `schemaVersion` |
+| `mac/APKQuickLook/Preview-Info.plist`, `Thumbnail-Info.plist`, `mac/ShareExtension/Info.plist` | `CFBundleShortVersionString`, `CFBundleVersion` |
 
-Bump all + `CHANGELOG.md` section. `mac-build.sh`/`check-version.sh` fail on mismatch.
+Bump all + the `CHANGELOG.md` section for that version. `mac-build.sh`/`check-version.sh` fail on mismatch.
 
 ## Changing the link
 

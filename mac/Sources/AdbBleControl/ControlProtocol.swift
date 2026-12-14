@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.63"
+    public static let schemaVersion = "0.0.64"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -537,7 +537,7 @@ public enum ControlCommandSchema {
                 ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true))
             ],
             result: "{open, adbConnected}",
-            since: "0.0.63"
+            since: "0.0.64"
         ),
         ControlCommandDescriptor(
             method: "schema",

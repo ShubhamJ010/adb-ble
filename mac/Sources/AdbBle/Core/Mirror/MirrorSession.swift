@@ -50,7 +50,11 @@ final class MirrorSession {
     /// located, so opening the window is the only user gesture needed.
     var startWhenReady = false
 
+    static let rotationDirtyKey = "mirror.forcedRotationPending"
+    static let priorAutoRotateKey = "mirror.priorAutoRotate"
+
     @ObservationIgnored private let adb: AdbRunning
+    @ObservationIgnored private let defaults: UserDefaults
     /// ADB serial (`ip:port`) while the transport is live, nil otherwise.
     @ObservationIgnored private let serial: () -> String?
     /// True when phone battery is low and unplugged, to drop FPS/bitrate.
@@ -120,6 +124,7 @@ final class MirrorSession {
 
     init(
         adb: AdbRunning,
+        defaults: UserDefaults = .standard,
         serial: @escaping () -> String?,
         lowPower: @escaping () -> Bool = { false },
         screenOff: @escaping () -> Bool = { true },
@@ -127,6 +132,7 @@ final class MirrorSession {
         phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
         self.adb = adb
+        self.defaults = defaults
         self.serial = serial
         self.lowPower = lowPower
         self.screenOff = screenOff
@@ -177,6 +183,10 @@ final class MirrorSession {
         guard let install else {
             phase = .needsScrcpy
             return
+        }
+
+        if hasPendingDeviceRestore {
+            restorePendingDeviceState()
         }
 
         let run = UUID()
@@ -235,7 +245,7 @@ final class MirrorSession {
             self.updateBlackFrameState(for: buffer, run: run)
             if self.phase == .starting { self.phase = .live }
         }
-        let engine = ScrcpyStreamEngine(adb: adb)
+        let engine = ScrcpyStreamEngine(adb: adb, defaults: defaults)
         self.engine = engine
         do {
             try engine.start(
@@ -272,14 +282,22 @@ final class MirrorSession {
         latestFrame = nil
         engine?.stop()
         engine = nil
-        forcedRotation = nil // adb is gone; the restore cannot run anyway
+        forcedRotation = nil // in-memory toggle ends with stream; persisted flag heals on ADB reconnect
         phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
     }
 
     /// Locked user rotation from a manual rotate (`cmd window`), or nil.
-    /// Freed in `stop()` (ignore-request off included to clean up state
-    /// from the older force build).
+    /// Persisted in `UserDefaults` (`rotationDirtyKey`) so an ADB drop,
+    /// crash, or quick app quit still clears `set-ignore-orientation-request`
+    /// and `user-rotation lock` on the next connect or start.
     @ObservationIgnored private var forcedRotation: Int?
+    @ObservationIgnored private var rotationGeneration = 0
+
+    var hasPendingDeviceRestore: Bool {
+        forcedRotation != nil
+            || defaults.bool(forKey: Self.rotationDirtyKey)
+            || defaults.string(forKey: ScrcpyStreamEngine.imeRestoreKey) != nil
+    }
 
     /// Toggle the device into the other orientation via locked user
     /// rotation with orientation requests ignored, so even
@@ -296,24 +314,69 @@ final class MirrorSession {
         let target = forcedRotation.map { $0 == 1 ? 0 : 1 }
             ?? ((videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1)
         PersistentLogStore.shared.log("mirror · force rotate -> \(target == 1 ? "landscape" : "portrait")")
+        rotationGeneration &+= 1
+        defaults.set(true, forKey: Self.rotationDirtyKey)
         forcedRotation = target
         let adb = self.adb
+        let defaults = self.defaults
         Task {
+            if defaults.object(forKey: Self.priorAutoRotateKey) == nil,
+               let raw = try? await adb.shell(["settings get system accelerometer_rotation"], serial: serial) {
+                let val = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if val == "0" || val == "1" {
+                    await MainActor.run {
+                        if defaults.object(forKey: Self.priorAutoRotateKey) == nil {
+                            defaults.set(val, forKey: Self.priorAutoRotateKey)
+                        }
+                    }
+                }
+            }
             _ = try? await adb.shell(
                 ["cmd window set-ignore-orientation-request true; cmd window user-rotation lock \(target)"],
                 serial: serial)
         }
     }
 
+    /// Clears `set-ignore-orientation-request`, `user-rotation lock`, and
+    /// any stranded `show_ime_with_hard_keyboard` override on the phone.
+    /// Keeps persisted dirty flags until `adb.shell` actually succeeds so
+    /// an ADB drop or mid-quit termination self-heals on the next connect.
+    func restorePendingDeviceState() {
+        let needsRotation = forcedRotation != nil || defaults.bool(forKey: Self.rotationDirtyKey)
+        let needsIme = defaults.string(forKey: ScrcpyStreamEngine.imeRestoreKey) != nil
+        guard needsRotation || needsIme else { return }
+        forcedRotation = nil
+        rotationGeneration &+= 1
+        let gen = rotationGeneration
+        guard let serial = serial() else { return }
+        let adb = self.adb
+        let defaults = self.defaults
+        let priorAutoRotate = defaults.string(forKey: Self.priorAutoRotateKey)
+        Task { @MainActor [weak self] in
+            if needsRotation {
+                var cmd = "cmd window set-ignore-orientation-request false; cmd window user-rotation free"
+                if priorAutoRotate == "0" {
+                    cmd += "; settings put system accelerometer_rotation 0"
+                }
+                do {
+                    _ = try await adb.shell([cmd], serial: serial)
+                    if let self, self.rotationGeneration == gen {
+                        self.defaults.set(false, forKey: Self.rotationDirtyKey)
+                        self.defaults.removeObject(forKey: Self.priorAutoRotateKey)
+                    }
+                } catch {
+                    // Leave rotationDirtyKey = true so the next ADB connect retries.
+                }
+            }
+            if needsIme {
+                await ScrcpyStreamEngine.restorePendingIme(adb: adb, serial: serial, defaults: defaults)
+            }
+        }
+    }
+
     func stop() {
         startWhenReady = false
-        if forcedRotation != nil, let serial = serial() {
-            forcedRotation = nil
-            let adb = self.adb
-            Task { _ = try? await adb.shell(
-                ["cmd window user-rotation free; cmd window set-ignore-orientation-request false"],
-                serial: serial) }
-        }
+        restorePendingDeviceState()
         runID = UUID()
         displayPowerWork?.cancel()
         displayPowerWork = nil
@@ -517,7 +580,7 @@ final class MirrorSession {
     /// Timestamp of the last display-off re-assertion to avoid spamming control socket.
     @ObservationIgnored private var lastDisplayOffAt: Date = .distantPast
     @ObservationIgnored private var displayPowerWork: DispatchWorkItem?
-    /// Android system Back/Home via inject-keycode (Esc / ⌘W in window).
+    /// Android system Back/Home via inject-keycode (Esc / ⌥W in window).
     func pressBack(isDown: Bool) {
         guard phase == .live, let engine else { return }
         if isDown { PersistentLogStore.shared.log("mirror · system key back") }
@@ -618,13 +681,20 @@ final class MirrorSession {
         engine.setDisplayPower(on: on)
     }
 
-    /// Notification shade down/up (⌥↑ / ⌥↓ in window). Via `cmd statusbar`:
-    /// protocol types 5/7 reach the server handler but OxygenOS/Android 14
-    /// silently ignores its reflection call (verified on device; cmd works).
+    /// Notification shade / quick settings (⌥E toggle, then E within 1s).
+    /// Via `cmd statusbar`: protocol types 5/7 reach the server handler
+    /// but OxygenOS/Android 14 silently ignores its reflection call
+    /// (verified on device; cmd works, `expand-settings` = quick tiles).
     func expandNotifications() {
         guard phase == .live, let serial = serial() else { return }
         PersistentLogStore.shared.log("mirror · shade expand")
         Task { [adb] in _ = try? await adb.shell(["cmd statusbar expand-notifications"], serial: serial) }
+    }
+
+    func expandQuickSettings() {
+        guard phase == .live, let serial = serial() else { return }
+        PersistentLogStore.shared.log("mirror · quick settings expand")
+        Task { [adb] in _ = try? await adb.shell(["cmd statusbar expand-settings"], serial: serial) }
     }
 
     func collapsePanels() {

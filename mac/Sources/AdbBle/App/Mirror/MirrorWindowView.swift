@@ -4,7 +4,7 @@ import QuartzCore
 import SwiftUI
 
 /// The whole mirror window: a glass frame with the phone picture inside.
-/// No chrome — closing is Esc/⌘W, starting is automatic on open.
+/// No chrome — closing is ⌘Esc, starting is automatic on open.
 struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
     @Bindable var model: AppModel

@@ -19,7 +19,7 @@ private extension NSEvent.ModifierFlags {
 }
 
 /// The mirror window: one fixed-size borderless glass panel. No chrome —
-/// Esc/⌘W closes it, and the mirror auto-starts on open.
+/// ⌘Esc closes it, and the mirror auto-starts on open.
 final class MirrorPanelController: NSObject {
     private static let size = NSSize(width: 300, height: 540)
 
@@ -59,6 +59,12 @@ final class MirrorPanelController: NSObject {
     private var mediaKeyMonitor: Any?
     /// Side the panel snaps to on spawn/three-finger tap (default right edge).
     private var snapSide: SnapSide = .right
+    /// ⌥E shade toggle state: true while shade/quick-tiles opened by ⌥E.
+    private var shadeOpen = false
+    /// Timestamp of ⌥E shade open; E within 1s expands quick tiles.
+    private var shadeOpenedAt: Date?
+    /// True once quick tiles opened for this shade session (E latches once).
+    private var quickSettingsOpen = false
 
     enum SnapSide: Equatable {
         case left
@@ -317,7 +323,7 @@ final class MirrorPanelController: NSObject {
 
     /// System keys handled here (both edges consumed, no HID leak, unless
     /// noted): Esc = Android Back (hide when not live), ⌘Esc = quit session,
-    /// ⌘W = phone Home, ⌥↑/⌥↓ = notification shade/collapse.
+    /// ⌥W = phone Home, ⌥E = notification shade toggle, ⌥E then E = quick tiles.
     /// ⌘R stays local via hosting performKeyEquivalent (down only;
     /// its up is swallowed here). ⌘Q passes through on down (up swallowed)
     /// so the app-menu Quit equivalent fires normal app quit. Everything
@@ -403,7 +409,7 @@ final class MirrorPanelController: NSObject {
                 }
                 return nil
             }
-            if flags.isOnlyCommand, event.keyCode == 13 { // ⌘W -> phone Home
+            if flags.isOnlyOption, event.keyCode == 13 { // ⌥W -> phone Home
                 self.session.pressHome(isDown: isDown)
                 return nil
             }
@@ -444,12 +450,19 @@ final class MirrorPanelController: NSObject {
                 if !event.isARepeat { self.session.pressRecents(isDown: isDown) }
                 return nil
             }
-            if flags.isOnlyOption, event.keyCode == 0x7E { // ⌥↑ shade
-                if isDown { self.session.expandNotifications() }
+            if (flags.isPlain || flags.isOnlyOption), event.keyCode == 0x0E,
+               self.shadeOpen, !self.quickSettingsOpen,
+               let openedAt = self.shadeOpenedAt,
+               Date().timeIntervalSince(openedAt) <= 1.0 { // E within 1s of ⌥E -> quick tiles
+                if isDown, !event.isARepeat {
+                    self.session.expandQuickSettings()
+                    self.quickSettingsOpen = true
+                    self.shadeOpenedAt = nil
+                }
                 return nil
             }
-            if flags.isOnlyOption, event.keyCode == 0x7D { // ⌥↓ collapse
-                if isDown { self.session.collapsePanels() }
+            if flags.isOnlyOption, event.keyCode == 0x0E { // ⌥E toggle shade
+                if isDown, !event.isARepeat { self.toggleShade() }
                 return nil
             }
             if flags.isPlain, event.keyCode == 0x61 || event.keyCode == 0x71 {
@@ -466,6 +479,21 @@ final class MirrorPanelController: NSObject {
                 )
             }
             return nil
+        }
+    }
+
+    /// ⌥E: open shade when closed, collapse both panels when open.
+    private func toggleShade() {
+        if shadeOpen {
+            session.collapsePanels()
+            shadeOpen = false
+            quickSettingsOpen = false
+            shadeOpenedAt = nil
+        } else {
+            session.expandNotifications()
+            shadeOpen = true
+            quickSettingsOpen = false
+            shadeOpenedAt = Date()
         }
     }
 
@@ -787,6 +815,9 @@ final class MirrorPanelController: NSObject {
         cancelHoverState()
         removeInputMonitors()
         usagePanel.hide()
+        shadeOpen = false
+        quickSettingsOpen = false
+        shadeOpenedAt = nil
         panel.orderOut(nil)
     }
 
@@ -900,7 +931,7 @@ final class MirrorPanel: NSPanel {
 }
 
 /// Hosts the SwiftUI content and owns the AppKit seam SwiftUI cannot give
-/// us: the ⌘R key equivalent (Esc/⌘W/⌘Esc live in the panel key monitor).
+/// us: the ⌘R key equivalent (Esc/⌥W/⌘Esc live in the panel key monitor).
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     var onRestart: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?

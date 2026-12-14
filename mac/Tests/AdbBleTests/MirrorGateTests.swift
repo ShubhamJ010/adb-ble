@@ -433,4 +433,55 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(clamped.x, 100, accuracy: 0.5)
         XCTAssertEqual(clamped.y, 50, accuracy: 0.5)
     }
+
+    @MainActor
+    func testPendingDeviceRestorePersistsAcrossDisconnectAndClearsOnSuccess() async {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        suite.set(true, forKey: MirrorSession.rotationDirtyKey)
+        suite.set("0", forKey: MirrorSession.priorAutoRotateKey)
+        suite.set("1", forKey: ScrcpyStreamEngine.imeRestoreKey)
+        let adb = MockAdbRunner()
+        var currentSerial: String? = nil
+        let session = MirrorSession(adb: adb, defaults: suite, serial: { currentSerial })
+
+        // ADB still down: flags stay dirty and no shell command runs.
+        XCTAssertTrue(session.hasPendingDeviceRestore)
+        session.restorePendingDeviceState()
+        await Task.yield()
+        XCTAssertTrue(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertEqual(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey), "1")
+        XCTAssertTrue(adb.shellCommands.isEmpty)
+
+        // ADB reconnects, but shell fails: flags stay dirty for retry.
+        currentSerial = "192.168.1.2:37123"
+        adb.shellErrorForCommand = { _ in NSError(domain: "test", code: 1) }
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertEqual(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey), "1")
+
+        // ADB succeeds: frees rotation, preserves prior auto-rotate=0, restores IME, clears flags.
+        adb.shellErrorForCommand = nil
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertNil(suite.string(forKey: MirrorSession.priorAutoRotateKey))
+        XCTAssertNil(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey))
+        XCTAssertFalse(session.hasPendingDeviceRestore)
+        XCTAssertTrue(adb.shellCommands.contains([
+            "cmd window set-ignore-orientation-request false; cmd window user-rotation free; settings put system accelerometer_rotation 0"
+        ]))
+        XCTAssertTrue(adb.shellCommands.contains([
+            "settings put secure show_ime_with_hard_keyboard 1"
+        ]))
+
+        // Unset prior IME ("null") deletes the secure setting instead of writing "null".
+        suite.set("null", forKey: ScrcpyStreamEngine.imeRestoreKey)
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey))
+        XCTAssertTrue(adb.shellCommands.contains([
+            "settings delete secure show_ime_with_hard_keyboard"
+        ]))
+    }
 }

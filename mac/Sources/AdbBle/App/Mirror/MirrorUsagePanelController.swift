@@ -97,7 +97,7 @@ final class MirrorUsagePanelController: NSObject {
 }
 
 extension MirrorUsagePanelController: NSWindowDelegate {
-    /// ⌘W/close while sheet is key: treat as dismiss, mirror refocuses.
+    /// Window close while sheet is key: treat as dismiss, mirror refocuses.
     func windowWillClose(_ notification: Notification) {
         gate.markSeen()
         removeEscMonitor()

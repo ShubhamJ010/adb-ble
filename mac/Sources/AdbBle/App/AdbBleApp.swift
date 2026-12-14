@@ -312,6 +312,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeActiveCall()
         observeTransfer()
         observeMirrorState()
+        if mirrorSession.hasPendingDeviceRestore {
+            if model.isAdbConnected {
+                mirrorSession.restorePendingDeviceState()
+            } else {
+                observeMirrorAdb()
+            }
+        }
         setupDistributedNotifications()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
@@ -461,6 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.mirrorAdbObservationArmed = false
                 if self.model.isAdbConnected {
+                    self.mirrorSession.restorePendingDeviceState()
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false
                         self.openMirrorWindow()
@@ -469,7 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     if self.mirrorSession.isMirroring {
                         self.mirrorSession.handleAdbDisconnect()
                     }
-                    if self.mirrorAfterAdb || self.mirrorSession.isMirroring {
+                    if self.mirrorAfterAdb || self.mirrorSession.isMirroring || self.mirrorSession.hasPendingDeviceRestore {
                         self.observeMirrorAdb()
                     }
                 }

@@ -30,8 +30,10 @@ final class ScrcpyStreamEngine {
 
     private static let remoteJar = "/data/local/tmp/scrcpy-server.jar"
     private static let remoteLog = "/data/local/tmp/scrcpy.log"
+    static let imeRestoreKey = "mirror.pendingImeRestore"
 
     private let adb: AdbRunning
+    private let defaults: UserDefaults
     private let queue = DispatchQueue(label: "adbble.mirror-stream", qos: .userInitiated)
 
     private let stateLock = NSLock()
@@ -57,7 +59,9 @@ final class ScrcpyStreamEngine {
     private var controlConnection: NWConnection?
     /// Android's `show_ime_with_hard_keyboard` before this run, set back on
     /// stop. Nil = never changed it.
-    private var previousImeSetting: String?
+    /// True when this run changed `show_ime_with_hard_keyboard` and should
+    /// restore it on exit (the prior value itself is persisted in `defaults`
+    /// so a crash, ADB drop, or quick quit still heals on next connect).
     private var changedImeSetting = false
     /// Decoded video pixel size from the H.264 format description. The
     /// server drops positional input whose screen size differs from it.
@@ -142,8 +146,26 @@ final class ScrcpyStreamEngine {
     private var didTurnDisplayOff = false
     private var startScreenOff = true
 
-    init(adb: AdbRunning) {
+    init(adb: AdbRunning, defaults: UserDefaults = .standard) {
         self.adb = adb
+        self.defaults = defaults
+    }
+
+    static func restorePendingIme(
+        adb: AdbRunning,
+        serial: String,
+        defaults: UserDefaults = .standard
+    ) async {
+        guard let prev = defaults.string(forKey: imeRestoreKey), !prev.isEmpty else { return }
+        let cmd = prev == "null"
+            ? "settings delete secure show_ime_with_hard_keyboard"
+            : "settings put secure show_ime_with_hard_keyboard \(prev)"
+        do {
+            _ = try await adb.shell([cmd], serial: serial)
+            defaults.removeObject(forKey: imeRestoreKey)
+        } catch {
+            // Leave imeRestoreKey set so the next ADB connect retries.
+        }
     }
 
     func start(
@@ -211,13 +233,16 @@ final class ScrcpyStreamEngine {
                 """
                 _ = try await adb.shell([command], serial: serial)
                 // A UHID keyboard is attached while the mirror runs, so hide
-                // the soft keyboard: Mac keys are the keyboard. The previous
-                // value is restored on stop.
-                if let current = try? await adb.shell(
+                // the soft keyboard: Mac keys are the keyboard. Persist the
+                // prior value before changing it so a crash or ADB drop
+                // still restores it on the next connect.
+                if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
+                   let current = try? await adb.shell(
                     ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
-                    self.stateLock.lock()
-                    self.previousImeSetting = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                    self.stateLock.unlock()
+                    let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
+                    }
                 }
                 _ = try? await adb.shell(
                     ["settings put secure show_ime_with_hard_keyboard 0"], serial: serial)
@@ -372,17 +397,16 @@ final class ScrcpyStreamEngine {
         // unrelated scrcpy the user runs themselves.
         let scidHex = String(format: "%08x", scid)
         stateLock.lock()
-        let restoreIme = changedImeSetting ? previousImeSetting : nil
+        let shouldRestoreIme = changedImeSetting
         changedImeSetting = false
-        previousImeSetting = nil
         stateLock.unlock()
+        let defaults = self.defaults
         let task = Task {
             if wakeFallback {
                 _ = try? await adb.shell(["input keyevent 224"], serial: serial)
             }
-            if let restoreIme, !restoreIme.isEmpty {
-                _ = try? await adb.shell(
-                    ["settings put secure show_ime_with_hard_keyboard \(restoreIme)"], serial: serial)
+            if shouldRestoreIme {
+                await Self.restorePendingIme(adb: adb, serial: serial, defaults: defaults)
             }
             _ = try? await adb.removeReverse(remote: abstractName, serial: serial)
             _ = try? await adb.shell(

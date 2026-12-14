@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify AndroidManifest.xml, Info.plist, and SetupConfig.swift share one version
-# and (when given a tag or version arg) match that release version.
+# Verify every version carrier (AndroidManifest, SetupConfig, ControlProtocol
+# schemaVersion, app + extension Info.plists) shares one version, and (when
+# given a tag or version arg) matches that release version.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,6 +19,11 @@ manifest = (root / "android/src/main/AndroidManifest.xml").read_text()
 setup = (root / "mac/Sources/AdbBle/Core/Setup/SetupConfig.swift").read_text()
 control = (root / "mac/Sources/AdbBleControl/ControlProtocol.swift").read_text()
 plist = plistlib.loads((root / "mac/Resources/Info.plist").read_bytes())
+ext_plists = {
+    "APKPreview": root / "mac/APKQuickLook/Preview-Info.plist",
+    "APKThumbnail": root / "mac/APKQuickLook/Thumbnail-Info.plist",
+    "ShareExtension": root / "mac/ShareExtension/Info.plist",
+}
 
 def grab(pattern, text, label):
     m = re.search(pattern, text)
@@ -35,6 +41,10 @@ ctrl_name = grab(r'schemaVersion\s*=\s*"([^"]+)"', control, "ControlProtocol sch
 
 names = {"AndroidManifest": apk_name, "SetupConfig": cfg_name, "Info.plist": mac_name, "ControlProtocol": ctrl_name}
 codes = {"AndroidManifest": apk_code, "SetupConfig": cfg_code, "Info.plist": mac_code}
+for label, path in ext_plists.items():
+    ext = plistlib.loads(path.read_bytes())
+    names[label] = str(ext.get("CFBundleShortVersionString", ""))
+    codes[label] = str(ext.get("CFBundleVersion", ""))
 
 if len(set(names.values())) != 1 or not apk_name:
     sys.exit(f"error: versionName mismatch: {names}")
