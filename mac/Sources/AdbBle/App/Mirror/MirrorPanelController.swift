@@ -56,7 +56,7 @@ final class MirrorPanelController: NSObject {
     /// Local system-defined monitor: Mac media keys (volume/brightness/
     /// mute/power) drive the phone while the panel shows.
     private var mediaKeyMonitor: Any?
-    /// Side the panel snaps to on spawn/right-click (default right edge).
+    /// Side the panel snaps to on spawn/three-finger tap (default right edge).
     private var snapSide: SnapSide = .right
 
     enum SnapSide: Equatable {
@@ -118,6 +118,8 @@ final class MirrorPanelController: NSObject {
         hosting.onRestart = { [weak self] in self?.session.restart() }
         hosting.onHoverChanged = { [weak self] inside in self?.handleHover(inside) }
         hosting.onDragMoved = { [weak self] in self?.hasUserMoved = true }
+        hosting.onThreeFingerTap = { [weak self] in self?.toggleSnapSide() }
+        hosting.onTwoFingerHold = { [weak self] point in self?.handleTwoFingerHold(at: point) }
         self.hosting = hosting
         panel.contentView = hosting
 
@@ -248,6 +250,7 @@ final class MirrorPanelController: NSObject {
         guard scrollMonitor == nil else { return }
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            self.hosting?.cancelTwoFingerHold()
             self.handleScroll(event)
             return nil
         }
@@ -260,7 +263,12 @@ final class MirrorPanelController: NSObject {
         ) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
             if event.type == .rightMouseDown {
-                self.toggleSnapSide()
+                // Two-finger tap/click (synthetic secondary click) triggers
+                // Android long-press at the pointer.
+                if let view = self.panel.contentView {
+                    let point = view.convert(event.locationInWindow, from: nil)
+                    self.handleTwoFingerHold(at: point)
+                }
                 return nil
             }
             self.handleMouse(event)
@@ -709,7 +717,22 @@ final class MirrorPanelController: NSObject {
         Self.snapOrigin(size: size, side: snapSide, visibleFrame: screen.visibleFrame)
     }
 
-    /// Right-click anywhere on the panel: toggle snapped side. A panel the
+    /// Two-finger tap-or-hold over the video: Android long-press at the
+    /// pointer (see `MirrorSession.handleLongPress`). Tap and press
+    /// recognizers can both fire for one gesture — debounce to one.
+    private var lastLongPressAt: Date = .distantPast
+
+    private func handleTwoFingerHold(at point: NSPoint) {
+        guard session.phase == .live, let view = panel.contentView else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastLongPressAt) > 0.8 else { return }
+        lastLongPressAt = now
+        guard let unit = unitPoint(for: point, in: videoRect(in: view)) else { return }
+        PersistentLogStore.shared.log("mirror · two-finger hold -> long-press")
+        session.handleLongPress(atUnitPoint: unit)
+    }
+
+    /// Three-finger tap anywhere on the panel: toggle snapped side. A panel the
     /// user dragged elsewhere snaps back to the left (see `nextSnapSide`).
     private func toggleSnapSide() {
         guard let screen = panel.screen ?? activeScreen() else { return }
@@ -869,6 +892,10 @@ final class MirrorPanel: NSPanel {
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     var onRestart: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
+    /// Three-finger tap on the trackpad: switch the panel's snap side.
+    var onThreeFingerTap: (() -> Void)?
+    /// Two-finger tap-or-hold: Android long-press at this view point.
+    var onTwoFingerHold: ((NSPoint) -> Void)?
     var onDragMoved: (() -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
     var isDragging: Bool { dragStart != nil }
@@ -876,6 +903,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
 
     required init(rootView: MirrorWindowView) {
         super.init(rootView: rootView)
+        allowedTouchTypes = [.indirect]
     }
 
     @available(*, unavailable)
@@ -952,6 +980,81 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     override func mouseUp(with event: NSEvent) {
         dragStart = nil
         windowStartOrigin = nil
+    }
+
+    // MARK: - Trackpad finger gestures
+
+    // Indirect NSTouch tracking (`allowedTouchTypes = [.indirect]`):
+    // NSClickGestureRecognizer defaults to `.direct` (Touch Bar) and left
+    // mouse button, so it never saw trackpad 3-finger taps and fired 2-finger
+    // handlers on 1-finger clicks. Two-finger taps are also handled via
+    // `rightMouseDown` in `MirrorPanelController` (macOS secondary click).
+    private var touchGestureState = MirrorTouchGestureState()
+    private var twoFingerHoldTimer: DispatchWorkItem?
+
+    func cancelTwoFingerHold() {
+        twoFingerHoldTimer?.cancel()
+        twoFingerHoldTimer = nil
+        touchGestureState.cancelHold()
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        handleTouchEvent(event)
+        super.touchesBegan(with: event)
+    }
+
+    override func touchesMoved(with event: NSEvent) {
+        handleTouchEvent(event)
+        super.touchesMoved(with: event)
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        handleTouchEvent(event)
+        super.touchesEnded(with: event)
+    }
+
+    override func touchesCancelled(with event: NSEvent) {
+        cancelTwoFingerHold()
+        touchGestureState.reset()
+        super.touchesCancelled(with: event)
+    }
+
+    private func handleTouchEvent(_ event: NSEvent) {
+        let touching = event.touches(matching: .touching, in: self).map {
+            MirrorTouchGestureState.TouchSample(
+                id: ObjectIdentifier($0.identity),
+                position: $0.normalizedPosition
+            )
+        }
+        let result = touchGestureState.update(touching: touching, at: event.timestamp)
+        switch result.hold {
+        case .arm:
+            armTwoFingerHoldTimer()
+        case .cancel:
+            twoFingerHoldTimer?.cancel()
+            twoFingerHoldTimer = nil
+        case .none:
+            break
+        }
+        if result.event == .threeFingerTap {
+            onThreeFingerTap?()
+        }
+    }
+
+    private func armTwoFingerHoldTimer() {
+        twoFingerHoldTimer?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let window = self.window else { return }
+            self.touchGestureState.markHoldFired()
+            self.twoFingerHoldTimer = nil
+            let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            self.onTwoFingerHold?(point)
+        }
+        twoFingerHoldTimer = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + MirrorTouchGestureState.holdDuration,
+            execute: work
+        )
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

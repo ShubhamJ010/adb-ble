@@ -8,65 +8,46 @@ Accepted
 
 ## Context
 
-Android 11 and later run wireless debugging on a random port. The port is exposed through `service.adb.tls.port` and the ADB mDNS service `_adb-tls-connect._tcp`. A Mac can find it in three common ways:
+Android 11+ wireless debugging uses a random port: `service.adb.tls.port`, mDNS `_adb-tls-connect._tcp`. Discovery options: mDNS (`adb mdns services` or browse), fixed port (`adb tcpip 5555` over USB), or existing out-of-band phone channel.
 
-1. mDNS, through `adb mdns services` or a direct browse of `_adb-tls-connect._tcp`.
-2. A fixed port, usually by running `adb tcpip 5555` over USB.
-3. An out-of-band channel that already talks to the phone.
-
-The app already has a BLE GATT link for clipboard, notifications, telemetry, and keepalive. It also already has Shizuku on the phone, which can turn wireless debugging on and read the live port.
-
-The endpoint alone is not enough. The Mac also needs to know whether wireless debugging is enabled, whether Shizuku is running, whether AdbBle has permission, and whether the phone has a usable Wi-Fi address. mDNS answers only the port question.
+App already has BLE GATT (clipboard, notifications, telemetry, keepalive) and phone Shizuku (enable wireless debugging, read live port). Mac needs more than port: wireless debugging enabled?, Shizuku running?, AdbBle permission?, usable Wi-Fi address?. mDNS answers only port.
 
 ## Decision
 
-Use the existing CB04 characteristic for ADB discovery.
+Use existing CB04.
 
-- The Mac writes `0x01` when it needs an endpoint, or `0x02` to refresh.
-- The phone checks Shizuku, permission, Wi-Fi transport, and `adb_wifi_enabled`.
-- The phone enables wireless debugging when needed, resolves the live listening port, and notifies `[status][port BE][ip]`.
-- The Mac runs `adb connect ip:port` only after it receives a usable status.
-- No mDNS browse, no `adb mdns services`, no fixed port.
-
-`AdbRunner` keeps `ADB_MDNS_OPENSCREEN=0`, so adb does not start its own mDNS advertiser for this app.
+- Mac writes `0x01` need endpoint, `0x02` refresh.
+- Phone checks Shizuku, permission, Wi-Fi transport, `adb_wifi_enabled`; enables wireless debugging if needed; resolves live port; notifies `[status][port BE][ip]`.
+- Mac runs `adb connect ip:port` only on usable status.
+- No mDNS browse, `adb mdns services`, or fixed port. `AdbRunner` keeps `ADB_MDNS_OPENSCREEN=0` (no adb mDNS advertiser for this app).
 
 ## Alternatives considered
 
 ### Browse mDNS with `adb mdns services`
 
-- **Pros**: No custom protocol. Works with Android Studio and other adb clients.
-- **Cons**: Requires multicast on the same LAN. Guest Wi-Fi, client isolation, VLANs, and some mesh APs block it. It returns a port without enablement or Shizuku state. Service names and TXT records vary by OEM and Android release. It adds a second discovery path to debug when the port changes.
-- **Rejected**: The BLE link is already connected and can return status, IP, port, and the reason it failed in one round trip. mDNS can still return nothing while the phone is reachable.
+No custom protocol, works with Android Studio/other adb clients. Needs same-LAN multicast, blocked by guest Wi-Fi, client isolation, VLANs, some mesh APs. Returns port only, no enablement/Shizuku state. Names/TXT vary by OEM/release. Adds second discovery path to debug. Rejected: BLE already connected, returns status/IP/port/failure reason in one trip. mDNS can return nothing while phone reachable.
 
 ### Fixed port with `adb tcpip 5555`
 
-- **Pros**: One known port, no discovery.
-- **Cons**: Needs a USB connection to run the command, or root. Port 5555 is a well-known target and stays open after the command. Android 11 wireless debugging does not use it by default.
-- **Rejected**: The product is cable-free and must work without root.
+One known port, no discovery. Needs USB or root, leaves well-known port open, not Android 11 default. Rejected: product is cable-free, rootless.
 
 ### Manual port entry in the Mac app
 
-- **Pros**: No protocol, no extra permission.
-- **Cons**: The user has to open Developer options, read a random port, and retype it every time wireless debugging restarts. The port changes on reboot, Wi-Fi change, and app restart.
-- **Rejected**: Too much friction for a menu bar app and it breaks the on-demand update path.
+No protocol or permission. User opens Developer options, reads random port, retypes after every restart (reboot, Wi-Fi change, app restart). Rejected: too much friction, breaks on-demand update.
 
 ### QR or pairing-code flow
 
-- **Pros**: Standard Android wireless debugging pairing.
-- **Cons**: Requires a camera or manual code entry on the Mac, a second pairing service, and user interaction every time the pairing is lost.
-- **Rejected**: Shizuku already grants the shell-level access needed to enable wireless debugging. Pairing would add a second trust flow without removing the Shizuku requirement.
+Standard pairing. Needs camera/manual code, second pairing service, interaction on every lost pairing. Rejected: Shizuku already gives shell access to enable wireless debugging. Pairing adds second trust flow, removes nothing.
 
 ### Phone connects to the Mac
 
-- **Pros**: The phone could push its endpoint to a known Mac address.
-- **Cons**: The Mac would need a listener and a stable address. Retry and liveness would move to the phone, against the project rule that the Mac owns retry.
-- **Rejected**: The Mac is central by design.
+Phone could push endpoint to known Mac address. Mac needs listener/stable address. Retry/liveness move to phone, against Mac-owns-retry rule. Rejected: Mac is central.
 
 ## Consequences
 
-- The endpoint path needs BLE and Shizuku. If either is down, the phone reports a specific status instead of a generic empty mDNS result.
-- Phone Wi-Fi is still required for ADB itself. BLE does not replace the TCP transport, it only reports why the transport cannot be opened.
-- Discovery adds one GATT write and one notify, not a scan or a polling loop.
-- The port is always the live port, so the Mac never needs to assume 5555 or parse mDNS records.
-- The phone must stay reachable over BLE while ADB is being opened. That is already true for the rest of the app.
-- mDNS remains an option for a future non-Shizuku mode, but it would be a separate ADR and a separate enablement flow.
+- Endpoint path needs BLE+Shizuku. Either down, phone reports specific status, not empty mDNS result.
+- ADB still needs phone Wi-Fi TCP. BLE only reports why transport cannot open.
+- Discovery costs one GATT write + one notify. No scan, no polling.
+- Port always live. Mac never assumes 5555 or parses mDNS.
+- Phone must stay BLE-reachable while ADB opens, already true app-wide.
+- mDNS could serve future non-Shizuku mode, under separate ADR and enablement flow. Any such mode would still need another way to report enablement, permission, and Shizuku state, because a port alone cannot explain why connecting failed.

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Lock-screen gate shared with the WebDAV queue. AppModel state is
 /// main-thread only, so the flag the server reads lives behind a lock.
@@ -99,6 +100,11 @@ extension AppModel {
             self.macShareBindIP = ip
             self.macSharePublicURL = server.publicURL
             self.appendLog("mac share · \(server.publicURL ?? "")")
+            // Endpoint changed since the phone last heard from us (or never
+            // heard): re-push so its Copy Host card carries the live IP.
+            if Self.macShareNeedsPush(host: ip, lastPushedHost: self.macShareLastPushedHost) {
+                self.sendMacShareToPhone()
+            }
         }
     }
 
@@ -115,6 +121,41 @@ extension AppModel {
         guard macShareServer != nil || macShareStarting else { return }
         stopMacShare()
         syncMacShare()
+    }
+
+    /// True when the phone still holds an older endpoint: push on start.
+    static func macShareNeedsPush(host: String?, lastPushedHost: String?) -> Bool {
+        guard let host else { return false }
+        return host != lastPushedHost
+    }
+
+
+    /// True when the listener's bound IP no longer matches the Mac's LAN IP.
+    static func macShareNeedsRebind(boundIP: String?, currentIP: String?) -> Bool {
+        guard let currentIP else { return false }
+        return currentIP != boundIP
+    }
+
+    /// The listener binds one specific LAN IP (not 0.0.0.0), so a DHCP
+    /// renewal/roam silently strands it on the old address while the UI
+    /// keeps showing the stale URL. Watch the path and rebind through the
+    /// same restart the scope picker uses; the start completion then
+    /// re-pushes the new endpoint to the phone.
+    func observeMacSharePath() {
+        macSharePathMonitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleMacSharePathChange() }
+        }
+        macSharePathMonitor.start(queue: DispatchQueue(label: "in.sj010.adbble.macsharepath", qos: .utility))
+    }
+
+    func handleMacSharePathChange() {
+        guard macShareServer != nil || macShareStarting else { return }
+        // During a start, bind IP is set only on completion; a path flap in
+        // that window restarts once and the epoch guard drops the stale try.
+        let boundIP = macShareServer != nil ? macShareBindIP : nil
+        guard Self.macShareNeedsRebind(boundIP: boundIP, currentIP: MacStreamServer.lanIPv4()) else { return }
+        appendLog("mac share · LAN IPv4 changed, rebinding")
+        restartMacShareIfServing()
     }
 
     func refreshMacShareGate() {
@@ -135,6 +176,7 @@ extension AppModel {
             "user": macShareUser,
             "pass": macShareToken
         ])
+        macShareLastPushedHost = ip
         appendLog("mac share sent to phone · \(ip):\(server.port)")
     }
 }

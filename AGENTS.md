@@ -1,6 +1,6 @@
 # Agent Instructions
 
-Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship both together.
+Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship both.
 
 ## Commands
 
@@ -15,36 +15,36 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 
 ## Hard rules
 
-- No backward compat/shims/legacy paths. No new characteristic/UUID/service/timer/opcode where one exists. CB04 layout + UUIDs fixed.
-- Android cheap: no polling/wake-locks/extra threads/work in BLE callback. Mac owns retry+liveness; phone answers.
+- No backward-compat/shims/legacy-paths. No new characteristic/UUID/service/timer/opcode if one exists. CB04 layout + UUIDs fixed.
+- Android cheap: no polling/wake-locks/extra threads/BLE-callback work. Mac owns retry+liveness; phone answers.
 - Version must match: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift`, `schemaVersion` in `mac/Sources/AdbBleControl/ControlProtocol.swift`. Enforced: `scripts/check-version.sh`.
 - ADB independent of BLE: GATT connect/drop never opens/closes ADB. Launch starts no `adb` daemon.
-- Never block main thread: `NetFSMountURLSync`, unbounded `umount`, `waitUntilExit`. Never scratch WebDAV mount without `trap` cleanup -> dead mount freezes Finder. Fix: `scripts/mount-doctor.sh --fix`.
+- Never block main thread: `NetFSMountURLSync`, unbounded `umount`, `waitUntilExit`. Never scratch-mount WebDAV without `trap` cleanup, or dead mount freezes Finder. Fix: `scripts/mount-doctor.sh --fix`.
 
 ## Subsystems — read linked doc before touching
 
-- BLE link (Mac owns): CB04 ping `0x06` only (never CB01), no payload; 1-slot op replay; backoff + slow probe. Android ping = log+return, no thread hop. -> [ARCHITECTURE](docs/ARCHITECTURE.md#reliability-and-power), [FLOWS](docs/FLOWS.md), [PROTOCOL](docs/PROTOCOL.md)
+- BLE link (Mac owns): CB04 ping `0x06` only (never CB01), no payload; 1-slot replay; backoff + slow probe. Android ping = log+return, no thread hop. -> [ARCHITECTURE](docs/ARCHITECTURE.md#reliability-and-power), [FLOWS](docs/FLOWS.md), [PROTOCOL](docs/PROTOCOL.md)
 - Mirror (`Core/Mirror/`, `App/Mirror/`): Mac-only scrcpy, no Android code. Native clipboard = sole auto-sync owner while live (`AppModel.setMirrorLive` pauses BLE). -> [spec/scrcpy-integration.md](spec/scrcpy-integration.md), ADR-012/013/014 in `docs/decisions/`
 - Storage mount: Mac owns WebDAV/LOCK/mount; phone `FsServer` verbs only. `write(2)` only, never `FileHandle.write(contentsOf:)`. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#storage-mount-traps), ADR-007
-- Share: 1 phone slot, CB04 `0x0A` = count only, bytes via existing `FsServer`. No offline queue. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-008/010
-- Agent CLI/control: bounded BFS over `PhoneFs.list()`, no new verb/mount. `control.sock` self-heals by inode rebind. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-009, `skills/adbble/SKILL.md`
+- Share: 1 phone slot, CB04 `0x0A` = count only, bytes via `FsServer`. No offline queue. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-008/010
+- Agent CLI/control: bounded BFS over `PhoneFs.list()`, no new verb/mount. `control.sock` self-heals (inode rebind). -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-009, `skills/adbble/SKILL.md`
 - APK Quick Look/install (`mac/APKQuickLook/`, `Core/APK/`): `public.archive.apk` + `public.data` export, bounded parse, CB04 `0x0B` transfer install (no ADB transport). -> [ARCHITECTURE](docs/ARCHITECTURE.md#apk-quick-look-finder-icon-install)
 
 ## External references
 
 | Need | File |
 |---|---|
-| Architecture, module map, feature traps | `docs/ARCHITECTURE.md` |
-| Wire opcodes, CB04/CB05/CB06, HTTP routes | `docs/PROTOCOL.md` |
-| Sequences, state machines | `docs/FLOWS.md` |
-| ADB lifecycle contract | `spec/adb-integration.md` |
-| Mirror contract + verify | `spec/scrcpy-integration.md` |
+| Architecture/modules/traps | `docs/ARCHITECTURE.md` |
+| Opcodes/CB04/CB05/CB06/HTTP-routes | `docs/PROTOCOL.md` |
+| Sequences/state-machines | `docs/FLOWS.md` |
+| ADB lifecycle | `spec/adb-integration.md` |
+| Mirror contract/verify | `spec/scrcpy-integration.md` |
 | Decisions (why) | `docs/decisions/` (ADR-001..ADR-014) |
-| Dead mount, Quick Look cache, build/link failures | `docs/TROUBLESHOOTING.md` |
+| Dead-mount/Quick-Look/build-link | `docs/TROUBLESHOOTING.md` |
 | Resource costs | `docs/PERFORMANCE.md` |
-| `adbble files.*` usage | `skills/adbble/SKILL.md` |
+| `adbble files.*` | `skills/adbble/SKILL.md` |
 
 ## Verify
 
-- `./scripts/check-version.sh` + scoped tests for touched area. Live must-hold checks: [CONTRIBUTING.md](CONTRIBUTING.md#verify-must-hold).
+- `./scripts/check-version.sh` + scoped tests. Must-hold: [CONTRIBUTING.md](CONTRIBUTING.md#verify-must-hold).
 - Mirror live (gated): `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.

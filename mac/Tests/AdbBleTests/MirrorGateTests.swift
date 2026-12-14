@@ -175,7 +175,7 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 21, stateByte: 0x0A))
     }
 
-    /// Right-click snap: right -> left, left -> right, user-moved -> left.
+    /// Snap toggle rule: right -> left, left -> right, user-moved -> left.
     func testNextSnapSideToggleRule() {
         let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
         let size = NSSize(width: 252, height: 540)
@@ -379,5 +379,33 @@ final class MirrorGateTests: XCTestCase {
             true)
         XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: "unknown"))
         XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: ""))
+    }
+
+    func testTouchGestureStateThreeTapAndTwoHold() {
+        typealias Sample = MirrorTouchGestureState.TouchSample
+        var state = MirrorTouchGestureState()
+
+        // Quick 3-finger tap fires once on lift.
+        let s1 = Sample(id: 1, position: CGPoint(x: 0.3, y: 0.5))
+        let s2 = Sample(id: 2, position: CGPoint(x: 0.5, y: 0.5))
+        let s3 = Sample(id: 3, position: CGPoint(x: 0.7, y: 0.5))
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 10.0).hold, .arm)
+        XCTAssertEqual(state.update(touching: [s1, s2, s3], at: 10.02).hold, .cancel)
+        let lift = state.update(touching: [], at: 10.12)
+        XCTAssertEqual(lift.event, .threeFingerTap)
+        XCTAssertEqual(lift.hold, .none)
+
+        // Drifting 3-finger swipe does NOT fire tap.
+        _ = state.update(touching: [s1, s2, s3], at: 20.0)
+        let moved3 = Sample(id: 3, position: CGPoint(x: 0.85, y: 0.5))
+        _ = state.update(touching: [s1, s2, moved3], at: 20.05)
+        XCTAssertNil(state.update(touching: [], at: 20.12).event)
+
+        // Two-finger still hold arms once; drift cancels it.
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 30.0).hold, .arm)
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 30.1).hold, .none)
+        let moved2 = Sample(id: 2, position: CGPoint(x: 0.6, y: 0.5))
+        XCTAssertEqual(state.update(touching: [s1, moved2], at: 30.2).hold, .cancel)
+        XCTAssertNil(state.update(touching: [], at: 30.3).event)
     }
 }

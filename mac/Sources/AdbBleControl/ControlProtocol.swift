@@ -531,7 +531,7 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "mirror",
             cli: "adbble mirror [--close]",
-            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way. --close stops the mirror",
+            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --close stops the mirror",
             mutating: true,
             params: [
                 ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true))

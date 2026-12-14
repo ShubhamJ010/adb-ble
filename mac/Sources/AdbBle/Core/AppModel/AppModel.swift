@@ -3,6 +3,7 @@ import AppKit
 import CoreBluetooth
 import CryptoKit
 import Foundation
+import Network
 import Observation
 
 extension String {
@@ -738,6 +739,12 @@ final class AppModel {
     @ObservationIgnored var macShareServer: WebDavServer?
     @ObservationIgnored var macShareStarting = false
     @ObservationIgnored var macShareBindIP: String?
+    /// Last LAN IP pushed to the phone (CB06 0x1B). A start whose IP differs
+    /// re-pushes, so a DHCP change while disconnected still lands the new
+    /// Copy Host card on the next connect — the fixed-IP bookmark in a
+    /// third-party file manager is otherwise stale forever (ADR-010).
+    @ObservationIgnored var macShareLastPushedHost: String?
+    @ObservationIgnored let macSharePathMonitor = NWPathMonitor()
     @ObservationIgnored var macShareEpoch = 0
     /// Lock-screen gate read on the WebDAV queue; lock-protected because
     /// AppModel state itself is main-thread only.
@@ -1127,11 +1134,13 @@ final class AppModel {
             self?.mediaRemoteSource.stop()
             self?.stopStream(sendCancel: false)
             self?.stopMacShare()
+            self?.macSharePathMonitor.cancel()
             self?.unmountStorage(synchronous: true)
             self?.shutdownAdbForQuit()
         }
 
         observeSystemWake()
+        observeMacSharePath()
         ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.

@@ -720,6 +720,23 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(dotPut.statusCode, 404)
     }
 
+    /// Regression (2026-12-14): phone bookmark kept the pre-renewal DHCP
+    /// address (192.168.1.21) after the Mac lease became .48, so every
+    /// connect failed. A changed LAN IP must rebind the share and re-push
+    /// the endpoint; an unchanged IP must do neither (no notification spam
+    /// on every BLE reconnect).
+    func testMacSharePushAndRebindOnlyWhenLANIPChanges() {
+        XCTAssertTrue(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: nil))
+        XCTAssertTrue(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.21"))
+        XCTAssertFalse(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.48"))
+        XCTAssertFalse(AppModel.macShareNeedsPush(host: nil, lastPushedHost: nil))
+
+        XCTAssertTrue(AppModel.macShareNeedsRebind(boundIP: "192.168.1.21", currentIP: "192.168.1.48"))
+        XCTAssertFalse(AppModel.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: "192.168.1.48"))
+        XCTAssertFalse(AppModel.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: nil))
+    }
+
+
     /// Regression: root/child getlastmodified must be identical across
     /// polls. Fresh Date() values sent Material Files into a reload loop.
     func testMacSharePropfindMtimesStableAcrossPolls() async throws {

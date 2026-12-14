@@ -863,6 +863,19 @@ final class MirrorSession {
         engine.sendTouch(.up, atUnitPoint: point)
     }
 
+    /// Android long-press (two-finger hold on the trackpad): one finger
+    /// down, held past Android's ~500ms long-press timeout, then up. No
+    /// move events, so the target must stay still — same result as holding
+    /// a finger on the phone (context menus, "hold to edit", drag pickup).
+    func handleLongPress(atUnitPoint point: CGPoint) {
+        guard phase == .live, let engine else { return }
+        engine.sendTouch(.down, atUnitPoint: point)
+        Task { [weak engine] in
+            try? await Task.sleep(for: .milliseconds(650))
+            engine?.sendTouch(.up, atUnitPoint: point)
+        }
+    }
+
     func refreshDeviceSize() async {
         guard let serial = serial(),
               let output = try? await adb.shell(["wm", "size"], serial: serial)
