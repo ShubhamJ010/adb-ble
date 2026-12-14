@@ -148,6 +148,27 @@ if [[ -f "$APK_QL_SRC/APKPreview.swift" || -f "$APK_QL_SRC/APKThumbnail.swift" ]
   fi
 fi
 
+# Live Activities (macOS 27.3+): widget extension with media/call/transfer
+# activities. Built with swiftc like the other appex; minimum OS 27.3 so it
+# simply never loads on older systems (the main app gates ActivityKit too).
+LA_SRC="$ROOT/mac/LiveActivityExtension"
+if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
+  echo "🟢 [2/3] live activities widget extension"
+  LA_APPEX="$APP/Contents/PlugIns/AdbBleLiveActivities.appex"
+  rm -rf "$LA_APPEX"
+  mkdir -p "$LA_APPEX/Contents/MacOS"
+  cp "$LA_SRC/Info.plist" "$LA_APPEX/Contents/Info.plist"
+  xcrun swiftc -O -parse-as-library -application-extension \
+    -target "$(uname -m)-apple-macos27.3" \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework AppKit -framework SwiftUI -framework WidgetKit -framework ActivityKit \
+    -o "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
+    "$LA_SRC/LiveActivities.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift"
+  chmod +x "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities"
+fi
+
 # The release APK ships inside the bundle, so the app signature covers it.
 # Refuse any APK whose signer is not the pinned release key.
 APK_SRC="$ROOT/build/android/adb-ble.apk"
@@ -253,6 +274,11 @@ for name in AdbBleAPKPreview AdbBleAPKThumbnail; do
       "$APP/Contents/PlugIns/$name.appex"
   fi
 done
+if [[ -d "$APP/Contents/PlugIns/AdbBleLiveActivities.appex" ]]; then
+  codesign --force --sign "$IDENTITY" \
+    --entitlements "$LA_SRC/AdbBleLiveActivities.entitlements" \
+    "$APP/Contents/PlugIns/AdbBleLiveActivities.appex"
+fi
 codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/adbble"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"

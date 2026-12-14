@@ -6,6 +6,9 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static var instance: AppDelegate?
 
+    /// macOS 27.3+ Live Activities owner; nil below 27.3 (custom pills only).
+    private var liveActivities: AnyObject?
+
     private var statusItem: NSStatusItem?
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
@@ -312,6 +315,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeActiveCall()
         observeTransfer()
         observeMirrorState()
+        LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
+        LiveActivityActionHandler.onTransferAction = { [weak model] action in
+            guard let model else { return }
+            switch action {
+            case "cancel": model.cancelTransfer()
+            case "accept": model.acceptPendingShares()
+            case "reject": model.rejectPendingShares()
+            case "retry": model.retryTransfer()
+            case "install": model.installSharedAPK()
+            case "finder": model.revealTransferInFinder()
+            case "dismiss": model.dismissTransfer()
+            default: break
+            }
+        }
+        if #available(macOS 27.3, *) {
+            let manager = LiveActivityManager(model: model)
+            manager.onStateChanged = { [weak self] in
+                self?.refreshCallPill()
+                self?.refreshTransferPill()
+            }
+            liveActivities = manager
+            manager.start()
+        }
         if mirrorSession.hasPendingDeviceRestore {
             if model.isAdbConnected {
                 mirrorSession.restorePendingDeviceState()
@@ -522,6 +548,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             dismissCallPill()
             return
         }
+        // macOS 27.3+: the Live Activity owns the call UI while it is active.
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.isCallActivityActive {
+            dismissCallPill()
+            return
+        }
         // The pill is the only call UI; the popover never opens during a call.
         if popover?.isShown == true {
             popover?.performClose(nil)
@@ -571,6 +603,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func refreshTransferPill() {
         guard let transfer = model.transfer else {
             // A drag hovering the icon owns the capsule until it drops or leaves.
+            if transferPill?.isShowingDropHint != true {
+                dismissTransferPill()
+            }
+            return
+        }
+        // macOS 27.3+: the Live Activity owns the transfer UI while it is
+        // active. The drop hint still uses the pill (no Live Activity can
+        // show before a drop).
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.isTransferActivityActive {
             if transferPill?.isShowingDropHint != true {
                 dismissTransferPill()
             }
