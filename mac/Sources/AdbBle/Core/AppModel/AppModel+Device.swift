@@ -411,10 +411,14 @@ extension AppModel {
 
     // MARK: - GATT Telemetry
 
-    func applyTelemetry(_ telemetry: DeviceTelemetry) {
+    func applyTelemetry(_ telemetry: DeviceTelemetry, at date: Date = Date()) {
+        batteryTrend.record(pct: telemetry.batteryPct, isCharging: telemetry.isCharging, at: date)
         batteryPct = telemetry.batteryPct
         isCharging = telemetry.isCharging
         ringerMode = telemetry.ringerMode
+        if let dndFilter = telemetry.dndFilter {
+            phoneDndFilter = dndFilter
+        }
         notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
             deviceName = name
@@ -427,6 +431,10 @@ extension AppModel {
         phoneAppVersionName = telemetry.appVersionName
         phoneAppBuild = telemetry.appBuild
         phonePermissions = telemetry.permissions
+        if let theme = telemetry.theme, theme != phoneTheme {
+            phoneTheme = theme
+            theme.saveCached(to: defaults, key: Keys.phoneTheme)
+        }
         if versionChanged || buildChanged {
             let buildSuffix = telemetry.appBuild.map { " [\($0)]" } ?? ""
             appendLog(
@@ -438,6 +446,10 @@ extension AppModel {
         // when notification forwarding (the other screen-state source) is off.
         if let screenOn = telemetry.isScreenOn {
             updatePhoneScreenState(screenOn)
+        }
+        if let locked = telemetry.isLocked {
+            isPhoneLocked = locked
+            phoneLockStateKnown = true
         }
         // Whole-map payload: absence means the phone reports unknown
         // (no Usage Access), so clear rather than keep a stale app.
@@ -474,11 +486,15 @@ extension AppModel {
     }
 
     func resetTelemetry() {
+        batteryTrend.reset()
         batteryPct = nil
         isCharging = false
         ringerMode = nil
+        phoneDndFilter = 1
         notificationCount = 0
         phoneScreenStateKnown = false
+        phoneLockStateKnown = false
+        isPhoneLocked = false
         phoneForegroundApp = nil
         phonePreviousApp = nil
     }

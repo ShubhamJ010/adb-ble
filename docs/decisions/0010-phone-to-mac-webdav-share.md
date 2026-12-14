@@ -26,6 +26,6 @@ Plain HTTP on LAN has two real risks. Any device on the same Wi-Fi can reach the
 
 ## Consequences
 
-- Saved bookmarks break when the Mac LAN address changes. Re-send from Settings, or use the shown URL. Automatic IP-change push is deferred until watchers prove simpler than manual resend.
+- Saved bookmarks break when the Mac LAN address changes. Re-send from Settings, or use the shown URL. Automatic IP-change push is deferred until watchers prove simpler than manual resend. *(Update 2026-12-14: shipped — a Mac-side `NWPathMonitor` rebinds the single-IP listener when `lanIPv4()` changes, and a start whose IP differs from the last pushed endpoint re-sends CB06 `0x1B`. The third-party bookmark still needs the new Copy Host pasted once; the phone cannot edit another app's stored server. Second update same day: a `.local` Bonjour host variant was implemented and tested on the paired OnePlus 8T — Material Files there fails with `Unable to resolve host "…local": No address associated with hostname` (no `.local` variant resolves on that device), so it was rolled back the same day; pushed host remains the LAN IP.)*
 - USB `adb reverse` fallback for AP-isolated Wi-Fi is deferred. It needs reverse-rule lifecycle plumbing in the ADB runner.
 - HTTPS is out of scope. Basic credentials and file bytes cross LAN Wi-Fi unencrypted. The BLE gate, lock gate, read-only default, and random password bound who can reach the port and what they can do. Untrusted Wi-Fi remains a known exposure.

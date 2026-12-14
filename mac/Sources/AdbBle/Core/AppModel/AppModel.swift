@@ -3,6 +3,7 @@ import AppKit
 import CoreBluetooth
 import CryptoKit
 import Foundation
+import Network
 import Observation
 
 extension String {
@@ -41,6 +42,13 @@ final class AppModel {
         static let clipHistoryLimit = "clipHistoryLimit"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
+        static let phoneTheme = "phoneTheme"
+        static let mirrorHoverFocus = "mirrorHoverFocus"
+        static let mirrorScreenOff = "mirrorScreenOff"
+        static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
+        static let mirrorQuality = "mirrorQuality"
+        static let mirrorSize = "mirrorSize"
+        static let mirrorUsageSeen = "mirrorUsageSeen"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
@@ -109,6 +117,27 @@ final class AppModel {
     var bluetoothState: CBManagerState = .unknown
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
+    /// The mirror window is owned by the app delegate, not by this model.
+    /// Set once at launch: the CLI `mirror` command calls it (true = open,
+    /// false = close).
+    @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
+    @ObservationIgnored var onMirrorDisplayPower: ((Bool, TimeInterval) -> Void)?
+    /// Mirror session sink for Mac copies detected while mirror-live
+    /// routes them native instead of over BLE (set by the app delegate).
+    @ObservationIgnored var onMirrorMacClip: ((String) -> Void)?
+    var isMirrorLaunching = false
+    var isMirrorLive = false
+    var mirrorErrorText: String?
+
+    func setMirrorLive(_ live: Bool) {
+        guard live != isMirrorLive else { return }
+        isMirrorLive = live
+        ble.reportMirrorState(live)
+        // Native scrcpy clipboard owns sync while live (ADR-0014); BLE
+        // auto-sync pauses and resumes when the mirror stops.
+        ble.setMirrorClipboardPaused(live)
+        appendLog(live ? "mirror live · clipboard native (BLE auto-sync paused)" : "mirror stopped · BLE clipboard auto-sync resumed")
+    }
 
     struct ErrorPresentation {
         let title: String
@@ -236,6 +265,57 @@ final class AppModel {
     /// respawned helper's first paused emit still counts as an edge.
     @ObservationIgnored var lastMediaWasPlaying = false
 
+    /// Mirror window focus mode: true = focus/wake on hover, false = click to focus.
+    var isMirrorHoverFocusEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorHoverFocusEnabled, forKey: Keys.mirrorHoverFocus)
+        }
+    }
+    /// Keep physical phone display dark (`SET_DISPLAY_POWER(0)`) while mirroring.
+    var isMirrorScreenOffEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorScreenOffEnabled, forKey: Keys.mirrorScreenOff)
+            if isMirrorLive && isGattConnected {
+                onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
+            }
+        }
+    }
+    /// Keep mirror window above normal windows (`.floating` vs `.normal`).
+    var isMirrorAlwaysOnTop: Bool {
+        didSet {
+            defaults.set(isMirrorAlwaysOnTop, forKey: Keys.mirrorAlwaysOnTop)
+        }
+    }
+    /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
+    var mirrorQualityRaw: String {
+        didSet {
+            defaults.set(mirrorQualityRaw, forKey: Keys.mirrorQuality)
+        }
+    }
+    /// Window height preset: `"s"` (440), `"m"` (540), or `"l"` (660).
+    var mirrorSizeRaw: String {
+        didSet {
+            defaults.set(mirrorSizeRaw, forKey: Keys.mirrorSize)
+        }
+    }
+
+    var mirrorWindowHeight: CGFloat {
+        switch mirrorSizeRaw {
+        case "s": return 440
+        case "l": return 660
+        default: return 540
+        }
+    }
+
+    var isMirrorLowPower: Bool {
+        switch mirrorQualityRaw {
+        case "saver": return true
+        case "high": return false
+        default:
+            guard let pct = batteryPct else { return false }
+            return !isCharging && pct <= 20
+        }
+    }
     /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
     var macMediaState: PhoneMediaState?
     var isMacMediaMirrorEnabled: Bool {
@@ -523,6 +603,8 @@ final class AppModel {
     /// True once a screen state arrived this link; `isPhoneScreenOn` alone
     /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
     var phoneScreenStateKnown = false
+    var isPhoneLocked = false
+    var phoneLockStateKnown = false
     /// Frontmost / previous distinct package from CB07 telemetry (nil
     /// without phone Usage Access). Exposed via CLI `status`.
     var phoneForegroundApp: String?
@@ -530,7 +612,12 @@ final class AppModel {
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
+    /// Android `NotificationManager` interruption filter (1 = ALL).
     var phoneDndFilter = 1
+    /// True for PRIORITY (2), NONE (3), and ALARMS (4) — every DND mode.
+    var isPhoneDndOn: Bool {
+        phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
+    }
     var activeCall: PhoneCallState?
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
@@ -546,6 +633,9 @@ final class AppModel {
     var batteryPct: Int?
     /// Whether the Android is charging / plugged in.
     var isCharging = false
+    /// Recent battery readings for the Device card charge ETA and drain
+    /// rate. Mac-side only, fed from CB07 telemetry in `applyTelemetry`.
+    var batteryTrend = BatteryTrendTracker()
     /// Current sound profile of the Android.
     var ringerMode: RingerMode?
     /// Number of active notifications on the Android.
@@ -556,6 +646,8 @@ final class AppModel {
     var phoneAppBuild: String?
     /// Which optional access the Android app holds, keyed like `bt`, `notif`.
     var phonePermissions: [String: Bool] = [:]
+    /// Cached Material You wallpaper palette from the phone, updated on change.
+    var phoneTheme: PhoneTheme?
     /// State of the on-demand ADB update, shown on the Device tab.
     var phoneUpdateState: PhoneUpdateState = .idle
     /// True while an on-demand ADB session is open for any task.
@@ -648,6 +740,12 @@ final class AppModel {
     @ObservationIgnored var macShareServer: WebDavServer?
     @ObservationIgnored var macShareStarting = false
     @ObservationIgnored var macShareBindIP: String?
+    /// Last LAN IP pushed to the phone (CB06 0x1B). A start whose IP differs
+    /// re-pushes, so a DHCP change while disconnected still lands the new
+    /// Copy Host card on the next connect — the fixed-IP bookmark in a
+    /// third-party file manager is otherwise stale forever (ADR-010).
+    @ObservationIgnored var macShareLastPushedHost: String?
+    @ObservationIgnored let macSharePathMonitor = NWPathMonitor()
     @ObservationIgnored var macShareEpoch = 0
     /// Lock-screen gate read on the WebDAV queue; lock-protected because
     /// AppModel state itself is main-thread only.
@@ -752,6 +850,7 @@ final class AppModel {
         self.defaults = defaults
         self.adbEndpointCacheURL = adbEndpointCacheURL
         cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
+        phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
             Keys.filterMacPushes: true,
@@ -768,6 +867,11 @@ final class AppModel {
             Keys.aiAgentControlEnabled: false,
             Keys.autoVideoHandover: false,
             Keys.macMediaMirror: false,
+            Keys.mirrorHoverFocus: true,
+            Keys.mirrorScreenOff: true,
+            Keys.mirrorAlwaysOnTop: true,
+            Keys.mirrorQuality: "auto",
+            Keys.mirrorSize: "m",
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -777,6 +881,11 @@ final class AppModel {
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
+        isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
+        isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
+        isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
+        mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
+        mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
@@ -888,6 +997,9 @@ final class AppModel {
             guard let self, text != self.lastNotifiedClip else { return }
             self.lastNotifiedClip = text
             self.notifyClipAlert(text, source: "Mac")
+        }
+        ble.onMacClipWhileMirrorLive = { [weak self] text in
+            self?.onMirrorMacClip?(text)
         }
         ble.onClipPushed = { [weak self] text in
             self?.recordPushedClip(text)
@@ -1023,11 +1135,13 @@ final class AppModel {
             self?.mediaRemoteSource.stop()
             self?.stopStream(sendCancel: false)
             self?.stopMacShare()
+            self?.macSharePathMonitor.cancel()
             self?.unmountStorage(synchronous: true)
             self?.shutdownAdbForQuit()
         }
 
         observeSystemWake()
+        observeMacSharePath()
         ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.
@@ -1196,7 +1310,9 @@ final class AppModel {
     }
 
     func handlePhoneClipNotify(_ text: String) {
-        guard !text.isEmpty else { return }
+        // Mirror live: native scrcpy clipboard is the only phone -> Mac
+        // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
+        guard !text.isEmpty, !isMirrorLive else { return }
         phoneClipboard = text
         recordHistoryEntry(text)
 

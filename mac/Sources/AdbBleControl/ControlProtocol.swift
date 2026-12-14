@@ -5,7 +5,7 @@ import Foundation
 public enum ControlSocketConfig {
     /// Must match the app version trio (AndroidManifest/Info.plist/SetupConfig);
     /// `scripts/check-version.sh` enforces it so the schema can never drift.
-    public static let schemaVersion = "0.0.63"
+    public static let schemaVersion = "0.0.64"
     public static let maxPayloadBytes = 64 * 1024
 
     /// Exit codes: 0 ok, 1 command/validation error, 2 control disabled or app
@@ -193,7 +193,8 @@ public struct ControlError: Codable, Sendable {
         "fetch_port_failed": "Keep AdbBle open with BLE connected on the same Wi-Fi, then retry (retryable).",
         "adb_connect_failed": "Run 'adbble status'; use 'adbble adb connect' to re-establish wireless ADB, then retry (retryable).",
         "mount_failed": "Run 'adbble doctor'; keep BLE connected and the phone on this Wi-Fi, then retry (retryable).",
-        "socket_error": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable)."
+        "socket_error": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable).",
+        "window_unavailable": "Update AdbBle; this build has no mirror window."
     ]
 
     public init(code: String, message: String, exitCode: Int32 = 1, retryable: Bool? = nil, hint: String? = nil) {
@@ -526,6 +527,17 @@ public enum ControlCommandSchema {
             summary: "Stop the active Mac->phone video stream and dismiss the phone banner (idempotent)",
             mutating: true,
             result: "{streaming:false}"
+        ),
+        ControlCommandDescriptor(
+            method: "mirror",
+            cli: "adbble mirror [--close]",
+            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --close stops the mirror",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true))
+            ],
+            result: "{open, adbConnected}",
+            since: "0.0.64"
         ),
         ControlCommandDescriptor(
             method: "schema",

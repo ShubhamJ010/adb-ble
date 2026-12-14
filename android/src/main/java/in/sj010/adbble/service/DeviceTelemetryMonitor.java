@@ -5,12 +5,16 @@ import in.sj010.adbble.protocol.CborCodec;
 
 import android.Manifest;
 import android.app.AppOpsManager;
+import android.app.WallpaperColors;
+import android.app.WallpaperManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.app.NotificationManager;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.BatteryManager;
@@ -41,6 +45,8 @@ public final class DeviceTelemetryMonitor {
     }
 
     private static final long NOTIF_DEBOUNCE_MS = 350L;
+    private static final String THEME_PREFS = "adbble_telemetry_prefs";
+    private static final String KEY_THEME = "wallpaper_theme_v1";
 
     private final Context context;
     private final AudioManager audioManager;
@@ -49,15 +55,20 @@ public final class DeviceTelemetryMonitor {
 
     private Listener listener;
     private BroadcastReceiver receiver;
+    private WallpaperManager.OnColorsChangedListener colorsChangedListener;
     private volatile boolean active = false;
 
     private int batteryPct = -1;
     private boolean isCharging = false;
     private int ringerMode = -1;
+    /** Current interruption filter; != ALL means DND is on. */
+    private int dndFilter = NotificationManager.INTERRUPTION_FILTER_ALL;
     private int notificationCount = 0;
     private String deviceName = Build.MODEL != null ? Build.MODEL : "Android";
     /** Screen awake state; the Mac uses it for the clipboard screen gate. */
     private volatile boolean screenOn = true;
+    /** Keyguard lock state (KeyguardManager.isKeyguardLocked). */
+    private volatile boolean deviceLocked = false;
     /**
      * Frontmost (most recently resumed) and previous distinct package, from
      * UsageEvents. Refreshed event-driven only (start, SCREEN_ON,
@@ -75,18 +86,23 @@ public final class DeviceTelemetryMonitor {
     private String appBuild = null;
     /** Which optional access the app currently holds, keyed for the Mac. */
     private Map<String, Boolean> permissionState = new LinkedHashMap<>();
+    /** Cached Material You wallpaper palette (0xRRGGBB ints keyed by role). */
+    private Map<String, Integer> themeColors = new LinkedHashMap<>();
 
     private int lastEmittedBattery = -2;
     private boolean lastEmittedCharging = false;
     private int lastEmittedRinger = -2;
+    private int lastEmittedDndFilter = -2;
     private int lastEmittedNotifCount = -1;
     private String lastEmittedName = null;
     private boolean lastEmittedScreen = true;
+    private boolean lastEmittedLocked = false;
     private String lastEmittedForegroundApp = null;
     private String lastEmittedPreviousApp = null;
     private int lastEmittedVersion = -2;
     private String lastEmittedBuild = null;
     private String lastEmittedPermissionSignature = null;
+    private String lastEmittedThemeSignature = null;
 
     public DeviceTelemetryMonitor(Context context) {
         this.context = context.getApplicationContext();
@@ -103,17 +119,40 @@ public final class DeviceTelemetryMonitor {
         refreshAppInfo();
         refreshDeviceName();
         refreshRingerMode(false);
+        refreshDndFilter(false);
         refreshNotificationCountValue();
+        loadCachedThemeLocked();
+        refreshThemeColorsLocked(null);
         android.os.PowerManager pm =
                 (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
         screenOn = pm == null || pm.isInteractive();
+        refreshLockedState();
         refreshForegroundApp();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            try {
+                WallpaperManager wm = WallpaperManager.getInstance(context);
+                if (wm != null) {
+                    colorsChangedListener = (colors, which) -> {
+                        if ((which & WallpaperManager.FLAG_SYSTEM) != 0) {
+                            synchronized (DeviceTelemetryMonitor.this) {
+                                refreshThemeColorsLocked(colors);
+                            }
+                            emitIfChanged();
+                        }
+                    };
+                    wm.addOnColorsChangedListener(colorsChangedListener, handler);
+                }
+            } catch (Throwable ignored) {}
+        }
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        filter.addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
 
         receiver = new BroadcastReceiver() {
             @Override
@@ -124,13 +163,21 @@ public final class DeviceTelemetryMonitor {
                     applyBatteryIntent(intent, true);
                 } else if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(action)) {
                     refreshRingerMode(true);
+                } else if (NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED.equals(action)) {
+                    refreshDndFilter(true);
                 } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
                     // Unlock resumes the top activity first, so this catches
                     // the new frontmost app in the same emit as scr=true.
+                    refreshLockedState();
                     refreshForegroundApp();
                     applyScreenState(true);
                 } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    refreshLockedState();
                     applyScreenState(false);
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    deviceLocked = false;
+                    refreshForegroundApp();
+                    emitIfChanged();
                 }
             }
         };
@@ -156,6 +203,15 @@ public final class DeviceTelemetryMonitor {
             } catch (Exception ignored) {}
             receiver = null;
         }
+        if (colorsChangedListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            try {
+                WallpaperManager wm = WallpaperManager.getInstance(context);
+                if (wm != null) {
+                    wm.removeOnColorsChangedListener(colorsChangedListener);
+                }
+            } catch (Throwable ignored) {}
+            colorsChangedListener = null;
+        }
     }
 
     public void notifyNotificationsChanged() {
@@ -171,9 +227,11 @@ public final class DeviceTelemetryMonitor {
         }
         m.put("chg", isCharging);
         m.put("rng", ringerMode);
+        m.put("dnd", dndFilter);
         m.put("nc", notificationCount);
         m.put("name", deviceName);
         m.put("scr", screenOn);
+        m.put("lck", deviceLocked);
         if (foregroundApp != null) {
             m.put("fg", foregroundApp);
         }
@@ -191,6 +249,9 @@ public final class DeviceTelemetryMonitor {
         }
         if (!permissionState.isEmpty()) {
             m.put("perm", new LinkedHashMap<>(permissionState));
+        }
+        if (!themeColors.isEmpty()) {
+            m.put("thm", new LinkedHashMap<>(themeColors));
         }
         return CborCodec.encode(m);
     }
@@ -387,10 +448,92 @@ public final class DeviceTelemetryMonitor {
         return sb.toString();
     }
 
+    private synchronized String themeSignature() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, Integer> e : themeColors.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+        }
+        return sb.toString();
+    }
+
+    private void loadCachedThemeLocked() {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(THEME_PREFS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_THEME, null);
+            if (raw == null || raw.isEmpty()) return;
+            Map<String, Integer> loaded = new LinkedHashMap<>();
+            for (String part : raw.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq <= 0 || eq + 1 >= part.length()) continue;
+                loaded.put(part.substring(0, eq), Integer.parseInt(part.substring(eq + 1)));
+            }
+            if (!loaded.isEmpty()) {
+                themeColors = loaded;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshThemeColorsLocked(WallpaperColors fallbackColors) {
+        Map<String, Integer> next = new LinkedHashMap<>();
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                putSystemColor(next, "p", android.R.color.system_primary_light);
+                putSystemColor(next, "pd", android.R.color.system_primary_dark);
+                putSystemColor(next, "pc", android.R.color.system_primary_container_light);
+                putSystemColor(next, "s", android.R.color.system_secondary_light);
+                putSystemColor(next, "t", android.R.color.system_tertiary_light);
+                putSystemColor(next, "sf", android.R.color.system_surface_light);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                putSystemColor(next, "p", android.R.color.system_accent1_600);
+                putSystemColor(next, "pd", android.R.color.system_accent1_200);
+                putSystemColor(next, "pc", android.R.color.system_accent1_100);
+                putSystemColor(next, "s", android.R.color.system_accent2_600);
+                putSystemColor(next, "t", android.R.color.system_accent3_600);
+                putSystemColor(next, "sf", android.R.color.system_neutral1_50);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                WallpaperColors wc = fallbackColors;
+                if (wc == null) {
+                    WallpaperManager wm = WallpaperManager.getInstance(context);
+                    if (wm != null) wc = wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+                }
+                if (wc != null) {
+                    next.put("p", wc.getPrimaryColor().toArgb() & 0xFFFFFF);
+                    if (wc.getSecondaryColor() != null) {
+                        next.put("s", wc.getSecondaryColor().toArgb() & 0xFFFFFF);
+                    }
+                    if (wc.getTertiaryColor() != null) {
+                        next.put("t", wc.getTertiaryColor().toArgb() & 0xFFFFFF);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (!next.isEmpty() && !next.equals(themeColors)) {
+            themeColors = next;
+            try {
+                context.getSharedPreferences(THEME_PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_THEME, themeSignature())
+                        .apply();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void putSystemColor(Map<String, Integer> out, String key, int resId) {
+        try {
+            out.put(key, context.getResources().getColor(resId, null) & 0xFFFFFF);
+        } catch (Throwable ignored) {}
+    }
+
     private void applyScreenState(boolean on) {
         if (screenOn == on) return;
         screenOn = on;
         emitIfChanged();
+    }
+
+    private void refreshLockedState() {
+        android.app.KeyguardManager km =
+                (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        deviceLocked = km != null && km.isKeyguardLocked();
     }
 
     private void refreshNotificationCount() {
@@ -434,6 +577,18 @@ public final class DeviceTelemetryMonitor {
         }
     }
 
+    private void refreshDndFilter(boolean emit) {
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        int filter = nf != null ? nf.getCurrentDndFilter()
+                : NotificationManager.INTERRUPTION_FILTER_ALL;
+        synchronized (this) {
+            dndFilter = filter;
+        }
+        if (emit) {
+            emitIfChanged();
+        }
+    }
+
     private void applyBatteryIntent(Intent intent, boolean emit) {
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
@@ -459,27 +614,33 @@ public final class DeviceTelemetryMonitor {
             if (batteryPct == lastEmittedBattery
                     && isCharging == lastEmittedCharging
                     && ringerMode == lastEmittedRinger
+                    && dndFilter == lastEmittedDndFilter
                     && notificationCount == lastEmittedNotifCount
                     && Objects.equals(deviceName, lastEmittedName)
                     && screenOn == lastEmittedScreen
+                    && deviceLocked == lastEmittedLocked
                     && Objects.equals(foregroundApp, lastEmittedForegroundApp)
                     && Objects.equals(previousApp, lastEmittedPreviousApp)
                     && appVersionCode == lastEmittedVersion
                     && Objects.equals(appBuild, lastEmittedBuild)
-                    && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)) {
+                    && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)
+                    && Objects.equals(themeSignature(), lastEmittedThemeSignature)) {
                 return;
             }
             lastEmittedBattery = batteryPct;
             lastEmittedCharging = isCharging;
             lastEmittedRinger = ringerMode;
+            lastEmittedDndFilter = dndFilter;
             lastEmittedNotifCount = notificationCount;
             lastEmittedName = deviceName;
             lastEmittedScreen = screenOn;
+            lastEmittedLocked = deviceLocked;
             lastEmittedForegroundApp = foregroundApp;
             lastEmittedPreviousApp = previousApp;
             lastEmittedVersion = appVersionCode;
             lastEmittedBuild = appBuild;
             lastEmittedPermissionSignature = permissionSignature();
+            lastEmittedThemeSignature = themeSignature();
             target = listener;
             payload = target != null ? toCborBytes() : null;
         }

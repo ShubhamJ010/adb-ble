@@ -8,54 +8,42 @@ Accepted
 
 ## Context
 
-Enabling wireless debugging and reading its random port needs shell-level access. The options are root, USB, manual developer settings, accessibility automation, or Shizuku.
+Enabling wireless debugging, reading its random port, needs shell access: root, USB, manual settings, accessibility automation, or Shizuku. App is cable-free, stock-phone only. User installs Android app once, grants access, uses Mac menu bar.
 
-The app is cable-free and must work on a stock phone. The user installs the Android app once, grants access, and then uses the Mac menu bar.
-
-Shizuku provides an ADB-level service through a user-granted binder. It does not need root. It can run `settings`, `getprop`, `netstat`, and read `/proc` with shell UID.
+Shizuku gives ADB-level service via user-granted binder, no root. Runs `settings`, `getprop`, `netstat`, reads `/proc` as shell UID.
 
 ## Decision
 
-Use Shizuku as the only privilege path for wireless ADB.
+Shizuku is sole privilege path for wireless ADB.
 
-- Enable with `settings put global adb_wifi_enabled 1`.
-- Disable with `settings put global adb_wifi_enabled 0`.
-- Read the port from `service.adb.tls.port`, then confirm it against `netstat` and `/proc/net/tcp*`.
-- Report `NO_SHIZUKU_APP`, `SHIZUKU_STOPPED`, or `SHIZUKU_NO_PERM` so the Mac can show a specific fix.
-- Keep every shell command a fixed string. No value from the Mac is interpolated into a command.
-
-Shizuku commands run on the existing bounded I/O executor, off the GATT callback thread. The 0x06 keepalive returns before any executor work.
+- Enable: `settings put global adb_wifi_enabled 1`. Disable: `settings put global adb_wifi_enabled 0`.
+- Port: read `service.adb.tls.port`, confirm via `netstat` and `/proc/net/tcp*`.
+- Status: report `NO_SHIZUKU_APP`, `SHIZUKU_STOPPED`, or `SHIZUKU_NO_PERM` for a specific Mac fix.
+- Commands are fixed strings. No Mac value is interpolated.
+- Commands run on bounded I/O executor, off GATT callback. `0x06` keepalive returns before executor work.
 
 ## Alternatives considered
 
 ### Root
 
-- **Pros**: Direct access, no extra app.
-- **Cons**: Not available on most retail phones. Requires unlocking and a security tradeoff users should not need for clipboard sync.
-- **Rejected**: Cannot be the default path.
+Direct, no extra app. Unavailable on most retail phones, needs unlocking/security tradeoff unjustified for clipboard sync. Rejected: cannot be default.
 
 ### `adb tcpip 5555` over USB
 
-- **Pros**: Standard adb command, well understood.
-- **Cons**: Needs a cable for every phone and every reset. Opens a fixed, well-known port. Does not match Android 11 wireless debugging.
-- **Rejected**: The product is specifically cable-free.
+Standard command. Needs cable per phone and reset, opens fixed well-known port, does not match Android 11 wireless debugging. Rejected: product is cable-free.
 
 ### Ask the user to toggle Wireless debugging by hand
 
-- **Pros**: No extra permission or app.
-- **Cons**: Multiple taps in Developer options, per session. The port changes each time. The on-demand APK update cannot run unattended.
-- **Rejected**: Breaks the on-demand update and the menu bar flow.
+No extra permission or app. Multiple Developer options taps per session, port changes each time, on-demand APK update cannot run unattended. Rejected: breaks that update and menu bar flow.
 
 ### Accessibility automation
 
-- **Pros**: No Shizuku.
-- **Cons**: Fragile across OEM settings layouts and languages. Can break on any Settings redesign. Often blocked or discouraged by OEMs.
-- **Rejected**: Too brittle for a core transport.
+No Shizuku. Fragile across OEM layouts, languages, Settings redesigns. Often blocked by OEMs. Rejected: too brittle for core transport.
 
 ## Consequences
 
-- The user must install Shizuku and authorize AdbBle. Setup grants Shizuku's permission over ADB when possible, and the Device tab reports it when missing.
-- Shizuku must be running after a reboot. The phone reports `SHIZUKU_STOPPED` until it is.
-- `adb_wifi_enabled` and `service.adb.tls.port` are platform details, not public API. They have been stable since Android 11, but a future release could change them. The resolver already falls back from the property to `netstat` and `/proc`.
-- No root, no USB, no accessibility service.
-- If Shizuku is missing or unauthorized, ADB stays off and the Mac shows the exact fix instead of a generic connect error.
+- User installs Shizuku, authorizes AdbBle. Setup grants its ADB permission when possible. Device tab reports missing.
+- After reboot Shizuku must restart. Phone reports `SHIZUKU_STOPPED` until then.
+- `adb_wifi_enabled`, `service.adb.tls.port`: platform details, not public API, stable since Android 11, changeable. Resolver falls back to `netstat`, `/proc`.
+- No root/USB/accessibility service.
+- Missing or unauthorized Shizuku keeps ADB off. Mac shows exact fix, not generic connect error.

@@ -143,6 +143,14 @@ final class MediaSessionRelay {
         }
     }
 
+    /** Idempotent pause for mirror-end safety; false if no session is bound. */
+    boolean pause() {
+        MediaController current = controller;
+        if (current == null) return false;
+        current.getTransportControls().pause();
+        return true;
+    }
+
     private void start() {
         if (listenerRegistered) return;
         try {

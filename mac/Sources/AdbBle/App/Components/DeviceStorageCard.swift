@@ -283,7 +283,15 @@ struct DeviceStorageCard: View {
 
     private var compactMountButton: some View {
         HStack(spacing: 10) {
-            MountDriveIcon(tint: finderFolderTint, light: accentLight, deep: accentDeep, isBusy: model.isStorageBusy)
+            LiquidGlassCircleSymbolBadge(
+                systemImage: "externaldrive.fill",
+                tint: finderFolderTint,
+                size: 36,
+                symbolSize: 16,
+                tintOpacity: model.isStorageBusy ? 0.36 : 0.24,
+                isPulsing: model.isStorageBusy,
+                trigger: model.isStorageBusy
+            )
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Mount SD Card")

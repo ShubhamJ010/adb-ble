@@ -1,7 +1,7 @@
 import XCTest
 @testable import AdbBle
 
-private final class MockAdbRunner: AdbRunning {
+final class MockAdbRunner: AdbRunning {
     var hasExecutable = true
     var serverRunning = false
     var devicesToList: [AdbDevice] = []
@@ -46,6 +46,10 @@ private final class MockAdbRunner: AdbRunning {
     }
     func installApp(atPath path: String, serial: String) async throws -> String { "Success" }
     func uninstallApp(_ package: String, serial: String) async throws -> String { "Success" }
+
+    func push(local: String, remote: String, serial: String) async throws -> String { "pushed" }
+    func reverse(remote: String, localPort: Int, serial: String) async throws -> String { "" }
+    func removeReverse(remote: String, serial: String) async throws -> String { "" }
 
     func shell(_ command: [String], serial: String) async throws -> String {
         shellCommands.append(command)
@@ -114,6 +118,7 @@ final class AdbSetupTests: XCTestCase {
             "bat": 78,
             "chg": true,
             "rng": 1,
+            "dnd": 2,
             "nc": 2,
             "name": "OnePlus 8T",
             "scr": true,
@@ -123,6 +128,7 @@ final class AdbSetupTests: XCTestCase {
             "ver": "0.0.50",
             "bld": "32c6586a",
             "perm": ["bt": true, "shizuku": false] as [String: Any],
+            "thm": ["p": 0x6750A4, "pd": 0xD0BCFF, "s": 0x625B71] as [String: Any],
         ] as [String: Any])
         let telemetry = DeviceTelemetry(cborData: cbor)
         XCTAssertEqual(telemetry?.appVersionCode, 50)
@@ -130,15 +136,75 @@ final class AdbSetupTests: XCTestCase {
         XCTAssertEqual(telemetry?.appBuild, "32c6586a")
         XCTAssertEqual(telemetry?.permissions, ["bt": true, "shizuku": false])
         XCTAssertEqual(telemetry?.ringerMode, .vibrate)
+        XCTAssertEqual(telemetry?.dndFilter, 2)
         XCTAssertEqual(telemetry?.foregroundApp, "com.example.chat")
         XCTAssertEqual(telemetry?.previousApp, "com.example.mail")
         XCTAssertEqual(telemetry?.isScreenOn, true)
+        XCTAssertEqual(telemetry?.theme, PhoneTheme(primary: 0x6750A4, primaryDark: 0xD0BCFF, secondary: 0x625B71))
 
         XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 49, phoneBuild: "abcd1234", bundledVersionCode: 50, bundledBuild: "abcd1234"))
         XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: nil, bundledVersionCode: 50, bundledBuild: "32c6586a"))
         XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: "32c6586a"))
         XCTAssertFalse(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "32c6586a", bundledVersionCode: 50, bundledBuild: "32c6586a"))
         XCTAssertFalse(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: nil))
+    }
+
+    @MainActor
+    func testPhoneThemePersistsAcrossModelLaunches() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let first = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertNil(first.phoneTheme)
+
+        let expected = PhoneTheme(primary: 0x6750A4, primaryDark: 0xD0BCFF, secondary: 0x625B71)
+        first.applyTelemetry(DeviceTelemetry(
+            batteryPct: 80,
+            isCharging: false,
+            ringerMode: .normal,
+            notificationCount: 0,
+            theme: expected
+        ))
+        XCTAssertEqual(first.phoneTheme, expected)
+
+        let relaunched = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertEqual(relaunched.phoneTheme, expected)
+    }
+
+    @MainActor
+    func testPhoneDndFilterFromTelemetry() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertFalse(model.isPhoneDndOn)
+
+        // PRIORITY (2), NONE (3), and ALARMS (4) are DND on; ALL (1) is off.
+        for filter in [2, 3, 4] {
+            model.applyTelemetry(DeviceTelemetry(
+                batteryPct: 80, isCharging: false, ringerMode: .normal,
+                dndFilter: filter, notificationCount: 0
+            ))
+            XCTAssertEqual(model.phoneDndFilter, filter)
+            XCTAssertTrue(model.isPhoneDndOn)
+        }
+        model.applyTelemetry(DeviceTelemetry(
+            batteryPct: 80, isCharging: false, ringerMode: .normal,
+            dndFilter: 1, notificationCount: 0
+        ))
+        XCTAssertFalse(model.isPhoneDndOn)
+    }
+
+    @MainActor
+    func testMirrorHoverFocusDefaultsTrueAndPersistsToggle() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertTrue(model.isMirrorHoverFocusEnabled)
+
+        model.isMirrorHoverFocusEnabled = false
+        let relaunched = AppModel(defaults: defaults, startsControlServer: false)
+        XCTAssertFalse(relaunched.isMirrorHoverFocusEnabled)
     }
 
     @MainActor

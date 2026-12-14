@@ -108,6 +108,18 @@ final class BleLink: NSObject {
 
     private(set) var isLiveSyncing = false
     private(set) var isPasteboardAlertEnabled = false
+    /// Mirror live: native scrcpy clipboard owns sync (ADR-0014). The
+    /// pasteboard watcher keeps running but routes Mac copies to the
+    /// mirror instead of BLE; CB01-notify phone clips are not dispatched.
+    private(set) var isMirrorClipboardPaused = false
+    var onMacClipWhileMirrorLive: ((String) -> Void)?
+
+    func setMirrorClipboardPaused(_ paused: Bool) {
+        guard paused != isMirrorClipboardPaused else { return }
+        isMirrorClipboardPaused = paused
+        lastMacChangeCount = NSPasteboard.general.changeCount
+        syncPasteboardWatcher()
+    }
     /// Gates whether Mac pasteboard image changes are read & pushed.
     var syncClipboardImagesEnabled = true
     /// `CB01` is watched for alerts even when the two-way bridge is off.
@@ -810,6 +822,10 @@ final class BleLink: NSObject {
         writeIfLive(\.charControl, Data([connected ? 0x04 : 0x05]))
     }
 
+    func reportMirrorState(_ live: Bool) {
+        writeIfLive(\.charControl, Data([0x0C, live ? 0x01 : 0x00]))
+    }
+
     func requestAdbPort(timeout: TimeInterval = 8, completion: @escaping (Result<(ip: String?, port: Int), Error>) -> Void) {
         linkOp(\.charControl, park: \.pendingAdbPort, .write(Data([0x01])), deadline: timeout,
                timeout: "requesting ADB port from Android", connectTimeout: timeout,
@@ -1050,7 +1066,7 @@ final class BleLink: NSObject {
     }
 
     private var wantsPasteboardWatcher: Bool {
-        isLiveSyncing || isPasteboardAlertEnabled
+        isLiveSyncing || isPasteboardAlertEnabled || isMirrorClipboardPaused
     }
 
     private func syncPasteboardWatcher() {
@@ -1079,6 +1095,15 @@ final class BleLink: NSObject {
         let currentCount = NSPasteboard.general.changeCount
         guard currentCount != lastMacChangeCount else { return }
         lastMacChangeCount = currentCount
+
+        // Mirror live: native scrcpy clipboard owns Mac -> phone (text only).
+        if isMirrorClipboardPaused {
+            if let text = NSPasteboard.general.string(forType: .string)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                onMacClipWhileMirrorLive?(text)
+            }
+            return
+        }
 
         if isLiveSyncing, syncClipboardImagesEnabled, let picked = Self.readPasteboardImage() {
             onMacImageDetected?(picked.data, picked.mimeType)
@@ -1148,9 +1173,6 @@ extension BleLink: CBCentralManagerDelegate {
         }
     }
 
-    // TODO(multi-device): Setup pairs this Mac to a Android over CB04 0x07, but
-    // discovery still takes the first ADB0 peripheral. Add a picker keyed by
-    // SetupCoordinator.registry before claiming multi-Android links.
     func centralManager(
         _ central: CBCentralManager,
         didDiscover peripheral: CBPeripheral,
@@ -1363,7 +1385,10 @@ extension BleLink: CBPeripheralDelegate {
     private func completeLatestClip(_ text: String, ops: [PendingOp<String>]) {
         lastKnownClipText = text
         ops.forEach { $0.completion(.success(text)) }
-        onPhoneClipReceived?(text)
+        // Auto-sync dispatch only: an explicit pull still completes above.
+        if !isMirrorClipboardPaused {
+            onPhoneClipReceived?(text)
+        }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {

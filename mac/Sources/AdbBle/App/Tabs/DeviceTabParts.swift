@@ -2,11 +2,17 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// Sound-profile badge (Ring/Vibrate/Silent + tint), icon-only at 32pt to
+/// match the clear/stream buttons it sits between in the notification row.
+/// Do Not Disturb overrides the ringer profile: the phone reports Silent
+/// under DND, and the moon glyph reads as the stronger state. The mode
+/// name is the tooltip/accessibility label.
 struct SoundProfileBadge: View {
     let ringerMode: RingerMode?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var isDnd: Bool = false
 
     private var icon: String {
+        if isDnd { return "moon.fill" }
         switch ringerMode {
         case .normal:  return "speaker.wave.2.fill"
         case .vibrate: return "iphone.radiowaves.left.and.right"
@@ -16,6 +22,7 @@ struct SoundProfileBadge: View {
     }
 
     private var label: String {
+        if isDnd { return "Do Not Disturb" }
         switch ringerMode {
         case .normal:  return "Ring"
         case .vibrate: return "Vibrate"
@@ -25,6 +32,7 @@ struct SoundProfileBadge: View {
     }
 
     private var tint: Color {
+        if isDnd { return .purple }
         switch ringerMode {
         case .normal:  return .green
         case .vibrate: return .indigo
@@ -34,27 +42,16 @@ struct SoundProfileBadge: View {
     }
 
     var body: some View {
-        VStack(spacing: 3) {
-            LiquidGlassCircleSymbolBadge(
-                systemImage: icon,
-                tint: tint,
-                size: 38,
-                symbolSize: 18.5,
-                tintOpacity: 0.46,
-                trigger: ringerMode
-            )
-            .help(label)
-
-            Text(label)
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .contentTransition(.interpolate)
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.65),
-                    value: ringerMode
-                )
-        }
+        LiquidGlassCircleSymbolBadge(
+            systemImage: icon,
+            tint: tint,
+            size: 32,
+            symbolSize: 15.5,
+            tintOpacity: 0.46,
+            trigger: label
+        )
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

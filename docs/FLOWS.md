@@ -1,6 +1,6 @@
 # Flows
 
-Sequences behind the link. Payloads in [PROTOCOL.md](PROTOCOL.md), modules in [ARCHITECTURE.md](ARCHITECTURE.md).
+Payloads: [PROTOCOL.md](PROTOCOL.md). Modules: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Discovery, handshake, keepalive recovery
 
@@ -151,26 +151,20 @@ sequenceDiagram
     M->>M: MediaRemote command to the Mac app
 ```
 
-Auto-handover watches the same edges: a play-to-pause transition (or the
-CoreAudio watcher) scans for a paused player/tab and offers it. Enabling the
-toggle arms a one-shot check against the helper's next emit, so toggling on
-while already paused offers without waiting for the next pause. Helper
-emits that are echoes of phone media mirrored into Mac Now Playing by
-`MacNowPlayingBridge` (matching phone media title + artist) are gated to
-nil at entry: they never stash as Mac media, re-mirror, or drive handover edges.
+Auto-handover: play-to-pause/CoreAudio watcher scans paused player/tab, offers it. Toggle-on arms one-shot check on helper's next emit: already-paused offers immediately. Echoes (phone media in Mac Now Playing via `MacNowPlayingBridge`, matching title+artist) gated nil at entry: never stashed as Mac media, re-mirrored, handover-driving.
 
-Source: [ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md).
+[ADR-011](decisions/0011-mac-to-phone-stream-offer-and-media-mirror.md).
 
 ## Clipboard routing
 
-Android 10 and later block background clipboard access, so `AdbBleService` tries three paths in order. Source: [ADR-006](decisions/0006-tiered-android-clipboard-sync.md).
+Android 10+ blocks background clipboard access. `AdbBleService` tries three paths in order: [ADR-006](decisions/0006-tiered-android-clipboard-sync.md).
 
 | Tier | Condition | Phone to Mac | Mac to phone |
 |------|-----------|--------------|--------------|
-| 1 | Shizuku hooked | Background watch updates history, `CB01` pull reads live | Direct or Shizuku write |
-| 2 | No Shizuku, overlay granted | `ClipboardSyncActivity` takes focus, reads, answers the parked `CB01` within 2.5 s | Same activity writes while focused, image clip through `ClipFileProvider` |
-| 3 | Neither | `CB01` answers from history cache, notification hints at Shizuku or overlay | Write waits. A later manual copy is not suppressed |
+| 1 | Shizuku hooked | Watch updates history; `CB01` pull live | Direct/Shizuku write |
+| 2 | No Shizuku, overlay granted | `ClipboardSyncActivity`: focus, read, parked `CB01` answered <=2.5 s | Same activity writes focused; image via `ClipFileProvider` |
+| 3 | Neither | `CB01`: history-cache answer; notification hints Shizuku/overlay | Write waits; later manual copy unsuppressed |
 
-Manual doors skip the tiers. Tile and share sheet call `ClipboardSyncActivity`, need no special permission, and queue the newest item while the Mac is away.
+Manual doors skip tiers: tile/share call `ClipboardSyncActivity` (no permission needed), queue newest while Mac away.
 
-Echoes are suppressed once. `ClipboardEchoGuard` holds one text slot and one SHA-256 slot for 3000 ms, so a Mac-pushed clip never bounces back.
+Echo suppressed once: `ClipboardEchoGuard` 1 text + 1 SHA-256 slot, 3000 ms. Mac-pushed clip never bounces.

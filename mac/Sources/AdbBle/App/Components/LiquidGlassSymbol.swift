@@ -17,11 +17,13 @@ extension View {
         tint: Color? = nil,
         tintOpacity: Double = 0.22,
         interactive: Bool = false,
+        clear: Bool = false,
         in shape: S,
         fallbackMaterial: Material = .ultraThinMaterial
     ) -> some View {
         if #available(macOS 26.0, *) {
-            let tinted = tint.map { Glass.regular.tint($0.opacity(tintOpacity)) } ?? Glass.regular
+            let baseGlass: Glass = clear ? .clear : .regular
+            let tinted = tint.map { baseGlass.tint($0.opacity(tintOpacity)) } ?? baseGlass
             self.glassEffect(interactive ? tinted.interactive() : tinted, in: shape)
         } else {
             let strokeTint = tint ?? .white

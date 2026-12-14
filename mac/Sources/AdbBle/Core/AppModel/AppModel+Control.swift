@@ -399,6 +399,7 @@ extension AppModel {
         case "mount", "unmount": return await executeControlMount(request)
         case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
         case "caffeinate.on", "stream", "stream.stop", "caffeinate.off": return await executeControlMedia(request)
+        case "mirror": return executeControlMirror(request)
         default:
             return .failure(
                 id: request.id,
@@ -689,6 +690,30 @@ extension AppModel {
         default:
             return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)
         }
+    }
+
+    /// Open or close the native mirror window. The window lives in the app
+    /// delegate; this only forwards. Opening with ADB down starts the ADB
+    /// connect and the window appears once the transport lands.
+    @MainActor
+    private func executeControlMirror(_ request: ControlRequest) -> ControlResponse {
+        guard let handler = mirrorWindowRequest else {
+            return .failure(
+                id: request.id, method: request.method, code: "window_unavailable",
+                message: "Mirror window is not available in this build", exitCode: 1, retryable: false)
+        }
+        let open = request.params["open"]?.boolValue ?? true
+        handler(open)
+        return .success(
+            id: request.id, method: request.method,
+            result: [
+                "open": .bool(open),
+                "adbConnected": .bool(isAdbConnected)
+            ],
+            next: open
+                ? ["Two-finger scroll over the mirror window scrolls the phone"]
+                : ["adbble mirror"]
+        )
     }
 
     // MARK: - Helpers

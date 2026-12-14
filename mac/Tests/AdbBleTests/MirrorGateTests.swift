@@ -1,0 +1,487 @@
+import XCTest
+@testable import AdbBle
+
+/// Gates added after review: unsupported scrcpy versions fail loudly
+/// instead of guessing server arguments, and a dropped ADB transport
+/// tears a live session down instead of freezing the last frame.
+final class MirrorGateTests: XCTestCase {
+    func testSupportedVersionIsScrcpy5Only() {
+        XCTAssertTrue(ScrcpyInstall(path: "/usr/bin/scrcpy", version: "5.0.1").isSupportedVersion)
+        XCTAssertFalse(ScrcpyInstall(path: "/usr/bin/scrcpy", version: "3.3").isSupportedVersion)
+        XCTAssertFalse(ScrcpyInstall(path: "/usr/bin/scrcpy", version: "unknown").isSupportedVersion)
+        XCTAssertFalse(ScrcpyInstall(path: "/usr/bin/scrcpy", version: "").isSupportedVersion)
+    }
+
+    /// Regression: a static phone screen makes scrcpy-server go silent
+    /// (no new frames captured). That silence must never kill a live
+    /// stream — only a stream that never produced a packet times out.
+    func testWatchdogNeverFailsLiveStreamOnPacketSilence() {
+        XCTAssertFalse(ScrcpyStreamEngine.shouldFailStartup(sawPacket: true, idleSeconds: 3))
+        XCTAssertFalse(ScrcpyStreamEngine.shouldFailStartup(sawPacket: true, idleSeconds: 3600))
+        XCTAssertFalse(ScrcpyStreamEngine.shouldFailStartup(sawPacket: false, idleSeconds: 9))
+        XCTAssertTrue(ScrcpyStreamEngine.shouldFailStartup(sawPacket: false, idleSeconds: 10))
+    }
+
+    func testSocketClassificationByFirstBytes() {
+        // Audio socket: 4-byte codec id first.
+        XCTAssertEqual(
+            ScrcpyStreamEngine.classifySocket(firstBytes: Data([0x00, 0x72, 0x61, 0x77])),
+            .audio)
+        XCTAssertEqual(
+            ScrcpyStreamEngine.classifySocket(firstBytes: Data([0x00, 0x61, 0x61, 0x63])),
+            .audio)
+        XCTAssertEqual(
+            ScrcpyStreamEngine.classifySocket(firstBytes: Data("opus".utf8)),
+            .discard)
+        // Video socket: 80-byte device handshake (name + "h264"/"h265" + meta).
+        var video = Data(repeating: 0, count: 64)
+        video.append(contentsOf: "h264".utf8)
+        video.append(contentsOf: [UInt8](repeating: 0, count: 12))
+        XCTAssertEqual(ScrcpyStreamEngine.classifySocket(firstBytes: video), .video)
+        XCTAssertEqual(ScrcpyStreamEngine.detectVideoCodec(handshake: video), .h264)
+        var videoHevc = Data(repeating: 0, count: 64)
+        videoHevc.append(contentsOf: "h265".utf8)
+        videoHevc.append(contentsOf: [UInt8](repeating: 0, count: 12))
+        XCTAssertEqual(ScrcpyStreamEngine.detectVideoCodec(handshake: videoHevc), .h265)
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: false), Data([10, 0]))
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: true), Data([10, 2]))
+        // Too few bytes to tell yet.
+        XCTAssertNil(ScrcpyStreamEngine.classifySocket(firstBytes: Data("KB".utf8)))
+        XCTAssertNil(ScrcpyStreamEngine.classifySocket(firstBytes: Data(repeating: 0x41, count: 40)))
+    }
+
+    func testAudioParserSkipsFourByteCodecHandshake() {
+        let parser = ScrcpyStreamParser(handshakeLength: ScrcpyStreamParser.audioHandshakeLength)
+        var data = Data([0x00, 0x72, 0x61, 0x77]) // "\0raw"
+        data.append(contentsOf: (0..<8).map { _ in UInt8(0) }) // pts = 0
+        data.append(contentsOf: [0, 0, 0, 4]) // size = 4
+        data.append(contentsOf: [1, 2, 3, 4])
+        XCTAssertEqual(parser.feed(data), [.media(Data([1, 2, 3, 4]), ptsUs: 0, keyFrame: false)])
+    }
+
+    func testRawPcmConversionDeinterleavesAndScales() throws {
+        // One stereo frame: L = 16384 (0.5), R = -32768 (-1.0), little-endian.
+        var data = Data()
+        data.append(contentsOf: [0x00, 0x40])
+        data.append(contentsOf: [0x00, 0x80])
+        let buffer = try XCTUnwrap(MirrorAudioPlayer.pcmBuffer(fromS16Le: data))
+        XCTAssertEqual(buffer.frameLength, 1)
+        XCTAssertEqual(buffer.floatChannelData?[0][0] ?? 0, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(buffer.floatChannelData?[1][0] ?? 0, -1.0, accuracy: 0.0001)
+        XCTAssertNil(MirrorAudioPlayer.pcmBuffer(fromS16Le: Data([0x00, 0x01])))
+    }
+
+    func testEngineRejectsUnsupportedVersionBeforeJarLookup() {
+        let engine = ScrcpyStreamEngine(adb: MockAdbRunner())
+        XCTAssertThrowsError(try engine.start(
+            install: ScrcpyInstall(path: "/nonexistent/scrcpy", version: "3.3"),
+            serial: "192.168.1.2:37123",
+            onExit: { _ in },
+            onFrame: { _ in })) { error in
+            XCTAssertEqual(
+                (error as? ScrcpyStreamEngine.StreamError),
+                .unsupportedVersion("3.3"))
+        }
+    }
+
+    func testSetDisplayPowerEncodesOffAndNormalModes() {
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: false), Data([10, 0]))
+        XCTAssertEqual(ScrcpyControlMessage.setDisplayPower(on: true), Data([10, 2]))
+    }
+
+    /// SET_CLIPBOARD (type 9): BE i64 sequence, u8 paste, BE u32 len + UTF-8.
+    func testSetClipboardEncoding() {
+        var expected = Data([9])
+        expected.append(contentsOf: [UInt8](repeating: 0, count: 8)) // sequence 0 = no ack
+        expected.append(1) // paste
+        expected.append(contentsOf: [0, 0, 0, 2])
+        expected.append(contentsOf: "hi".utf8)
+        XCTAssertEqual(ScrcpyControlMessage.setClipboard(text: "hi", paste: true), expected)
+
+        var noPaste = Data([9])
+        noPaste.append(contentsOf: [UInt8](repeating: 0, count: 9)) // sequence + paste=0
+        noPaste.append(contentsOf: [0, 0, 0, 0])
+        XCTAssertEqual(ScrcpyControlMessage.setClipboard(text: "", paste: false), noPaste)
+    }
+
+    /// Device messages: fragmented clipboard, ack (9B) and UHID output are
+    /// consumed framed; only clipboard texts surface.
+    func testDeviceMessageParserClipboardAckAndFragmentation() {
+        var parser = ScrcpyDeviceMessageParser()
+        var frame = Data([0, 0, 0, 0, 5])
+        frame.append(contentsOf: "hello".utf8)
+        frame.append(contentsOf: [1] + [UInt8](repeating: 0, count: 8)) // ack
+        frame.append(contentsOf: [2, 0, 1, 0, 1, 0x05]) // UHID output id=1 len=1
+        var second = Data([0, 0, 0, 0, 2])
+        second.append(contentsOf: "yo".utf8)
+        frame.append(second)
+
+        XCTAssertTrue(parser.feed(Data(frame.prefix(3))).isEmpty)
+        XCTAssertEqual(parser.feed(Data(frame.dropFirst(3))), ["hello", "yo"])
+        // Unknown type drops the buffer without surfacing garbage.
+        XCTAssertTrue(parser.feed(Data([99, 1, 2, 3])).isEmpty)
+    }
+
+    func testPhoneScreenWakeReassertsMirrorDisplayOffOnlyWhenLiveAndConnected() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        var calls: [(Bool, TimeInterval)] = []
+        model.onMirrorDisplayPower = { on, delay in
+            calls.append((on, delay))
+        }
+
+        // Not live, not connected -> no-op.
+        model.updatePhoneScreenState(true)
+        XCTAssertTrue(calls.isEmpty)
+
+        // Reset off, mark live + connected -> false->true schedules display off.
+        model.updatePhoneScreenState(false)
+        model.isGattConnected = true
+        model.setMirrorLive(true)
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls[0].0, false)
+        XCTAssertEqual(calls[0].1, 0.25, accuracy: 0.001)
+
+        // Repeated true->true does not re-trigger.
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    /// ⌘Q passthrough: plain ⌘Q (Caps ignored) only — ⇧⌘Q / ⌃⌘Q / plain Q
+    /// stay phone HID input, other ⌘ keys keep their monitor handling.
+    func testPassthroughQuitKeyClassification() {
+        XCTAssertTrue(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 12))
+        XCTAssertTrue(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .capsLock], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .shift], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .control], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .option], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [], keyCode: 12))
+        XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 13))
+    }
+
+    /// NX_KEYTYPE decode (ev_keymap.h): sound 0/1, brightness 2/3, power 6,
+    /// mute 7. Down (0x0A) and repeat (0x0C) act in both nibble forms;
+    /// key-up (0x0B) and unmapped codes (play 16, F6-Focus unknown) don't.
+    func testMediaKeyDecode() {
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 0, stateByte: 0x0A), .volumeUp)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 1, stateByte: 0x0C), .volumeDown)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 2, stateByte: 0xA0), .brightnessUp)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 3, stateByte: 0xAD), .brightnessDown)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 7, stateByte: 0x0A), .mute)
+        XCTAssertEqual(MirrorPanelController.mediaKeyAction(code: 6, stateByte: 0x0A), .power)
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 0, stateByte: 0x0B))
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 16, stateByte: 0x0A))
+        XCTAssertNil(MirrorPanelController.mediaKeyAction(code: 21, stateByte: 0x0A))
+    }
+
+    /// Snap toggle rule: right -> left, left -> right, user-moved -> left.
+    func testNextSnapSideToggleRule() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 252, height: 540)
+        let right = MirrorPanelController.snapOrigin(size: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.snapOrigin(size: size, side: .left, visibleFrame: visible)
+        XCTAssertEqual(right.x, 1470 - 252 - 24, accuracy: 0.5)
+        XCTAssertEqual(left.x, 24, accuracy: 0.5)
+        XCTAssertEqual(right.y, 922 / 2 - 270, accuracy: 0.5)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(currentOrigin: right, size: size, visibleFrame: visible),
+            .left)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(currentOrigin: left, size: size, visibleFrame: visible),
+            .right)
+        XCTAssertEqual(
+            MirrorPanelController.nextSnapSide(
+                currentOrigin: NSPoint(x: 500, y: 100), size: size, visibleFrame: visible),
+            .left)
+    }
+
+    func testMirrorSettingsDefaultsAndQualitySizeMapping() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+
+        XCTAssertTrue(model.isMirrorHoverFocusEnabled)
+        XCTAssertTrue(model.isMirrorScreenOffEnabled)
+        XCTAssertTrue(model.isMirrorAlwaysOnTop)
+        XCTAssertEqual(model.mirrorQualityRaw, "auto")
+        XCTAssertEqual(model.mirrorSizeRaw, "m")
+        XCTAssertEqual(model.mirrorWindowHeight, 540)
+        XCTAssertFalse(model.isMirrorLowPower)
+
+        model.mirrorSizeRaw = "s"
+        XCTAssertEqual(model.mirrorWindowHeight, 440)
+        model.mirrorSizeRaw = "l"
+        XCTAssertEqual(model.mirrorWindowHeight, 660)
+
+        model.mirrorQualityRaw = "saver"
+        XCTAssertTrue(model.isMirrorLowPower)
+        model.mirrorQualityRaw = "high"
+        XCTAssertFalse(model.isMirrorLowPower)
+    }
+
+    /// Rotation resize: the long side stays 540 in both orientations
+    /// (same footprint, rotated), shrunk to fit a small screen.
+    func testFittedSizePortraitLandscapeAndClamp() {
+        let big = NSSize(width: 1512, height: 982)
+        let portrait = MirrorPanelController.fittedSize(
+            aspect: 1080.0 / 2400.0, preferredLongSide: 540, available: big)
+        XCTAssertEqual(portrait.height, 540, accuracy: 1)
+        XCTAssertEqual(portrait.width, 252, accuracy: 1)
+
+        let landscape = MirrorPanelController.fittedSize(
+            aspect: 2400.0 / 1080.0, preferredLongSide: 540, available: big)
+        XCTAssertEqual(landscape.width, 540, accuracy: 1)
+        XCTAssertEqual(landscape.height, 252, accuracy: 1)
+
+        let clamped = MirrorPanelController.fittedSize(
+            aspect: 2400.0 / 1080.0, preferredLongSide: 540,
+            available: NSSize(width: 500, height: 700))
+        XCTAssertEqual(clamped.width, 500, accuracy: 1)
+        XCTAssertEqual(clamped.height, 234, accuracy: 1)
+    }
+
+    func testDeviceTelemetryDecodesLockState() throws {
+        let data = CborCodec.encode([
+            "bat": 80,
+            "chg": false,
+            "rng": 2,
+            "nc": 0,
+            "scr": true,
+            "lck": true
+        ])
+        let telemetry = try XCTUnwrap(DeviceTelemetry(cborData: data))
+        XCTAssertEqual(telemetry.isLocked, true)
+    }
+
+    func testIsFrameBlackDetectsBlackVsLitBgraBuffers() throws {
+        var blackBuf: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, nil, &blackBuf),
+            kCVReturnSuccess)
+        let black = try XCTUnwrap(blackBuf)
+        CVPixelBufferLockBaseAddress(black, [])
+        if let base = CVPixelBufferGetBaseAddress(black) {
+            memset(base, 0, CVPixelBufferGetBytesPerRow(black) * 16)
+        }
+        CVPixelBufferUnlockBaseAddress(black, [])
+        XCTAssertTrue(MirrorSession.isFrameBlack(black))
+
+        var litBuf: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 16, 16, kCVPixelFormatType_32BGRA, nil, &litBuf),
+            kCVReturnSuccess)
+        let lit = try XCTUnwrap(litBuf)
+        CVPixelBufferLockBaseAddress(lit, [])
+        if let base = CVPixelBufferGetBaseAddress(lit) {
+            memset(base, 128, CVPixelBufferGetBytesPerRow(lit) * 16)
+        }
+        CVPixelBufferUnlockBaseAddress(lit, [])
+        XCTAssertFalse(MirrorSession.isFrameBlack(lit))
+    }
+
+    // MARK: - Black-frame tuning (ChatGPT / X dark UI false positives)
+
+    private func makeBGRA(width: Int, height: Int, fill: UInt8) throws -> CVPixelBuffer {
+        var raw: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &raw),
+            kCVReturnSuccess)
+        let buffer = try XCTUnwrap(raw)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            memset(base, Int32(fill), CVPixelBufferGetBytesPerRow(buffer) * height)
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func paintBGRA(
+        _ buffer: CVPixelBuffer, x: Int, y: Int, w: Int, h: Int, value: UInt8
+    ) {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+        for row in y..<(y + h) {
+            for col in x..<(x + w) {
+                let offset = row * stride + col * 4
+                ptr[offset] = value
+                ptr[offset + 1] = value
+                ptr[offset + 2] = value
+                ptr[offset + 3] = 255
+            }
+        }
+    }
+
+    /// ChatGPT dark mode (measured on device): pure-black middle, live UI
+    /// only in a top bar and the bottom input pill. The old 20/40/60/80%
+    /// grid landed entirely on black and flagged Private Screen.
+    func testChatGPTLikeEdgeBandsAreNotBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 0, y: 6, w: 120, h: 9, value: 255) // top bar ~5-12%
+        paintBGRA(buffer, x: 0, y: 105, w: 120, h: 10, value: 255) // input pill ~87-95%
+        XCTAssertFalse(MirrorSession.isFrameBlack(buffer))
+    }
+
+    /// X dark mode (measured on device): pure-black middle, sparse white
+    /// icons/text at the very bottom. Tier-2 stride scan must catch what
+    /// the sparse tier-1 grid points miss.
+    func testXLikeSparseBottomContentIsNotBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 6, y: 108, w: 8, h: 8, value: 255)
+        XCTAssertFalse(MirrorSession.isFrameBlack(buffer))
+    }
+
+    /// System bars stay rendered over FLAG_SECURE black, so content in
+    /// only the top status bar / bottom gesture bar must not clear it.
+    func testBarsOnlyContentIsStillBlack() throws {
+        let buffer = try makeBGRA(width: 120, height: 120, fill: 0)
+        paintBGRA(buffer, x: 0, y: 0, w: 120, h: 6, value: 255)
+        paintBGRA(buffer, x: 0, y: 116, w: 120, h: 4, value: 255)
+        XCTAssertTrue(MirrorSession.isFrameBlack(buffer))
+    }
+
+    func testPureBlackAndVideoRangeBlackAreBlack() throws {
+        let bgra = try makeBGRA(width: 120, height: 120, fill: 0)
+        XCTAssertTrue(MirrorSession.isFrameBlack(bgra))
+
+        var raw: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(
+                kCFAllocatorDefault, 120, 120,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &raw),
+            kCVReturnSuccess)
+        let video = try XCTUnwrap(raw)
+        CVPixelBufferLockBaseAddress(video, [])
+        if let base = CVPixelBufferGetBaseAddressOfPlane(video, 0) {
+            memset(
+                base, 16,
+                CVPixelBufferGetBytesPerRowOfPlane(video, 0)
+                    * CVPixelBufferGetHeightOfPlane(video, 0))
+        }
+        CVPixelBufferUnlockBaseAddress(video, [])
+        XCTAssertTrue(MirrorSession.isFrameBlack(video), "video-range black is Y=16")
+    }
+
+    /// Real fl= lines captured on device; neither app sets FLAG_SECURE.
+    func testFocusedWindowSecureParser() {
+        XCTAssertEqual(
+            MirrorSession.focusedWindowSecure(
+                flagsOutput: "      fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SPLIT_TOUCH HARDWARE_ACCELERATED DRAWS_SYSTEM_BAR_BACKGROUNDS"),
+            false)
+        XCTAssertEqual(
+            MirrorSession.focusedWindowSecure(
+                flagsOutput: "      fl=KEEP_SCREEN_ON LAYOUT_IN_SCREEN SECURE FULLSCREEN"),
+            true)
+        XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: "unknown"))
+        XCTAssertNil(MirrorSession.focusedWindowSecure(flagsOutput: ""))
+    }
+
+    func testTouchGestureStateThreeTapAndTwoHold() {
+        typealias Sample = MirrorTouchGestureState.TouchSample
+        var state = MirrorTouchGestureState()
+
+        // Quick 3-finger tap fires once on lift.
+        let s1 = Sample(id: 1, position: CGPoint(x: 0.3, y: 0.5))
+        let s2 = Sample(id: 2, position: CGPoint(x: 0.5, y: 0.5))
+        let s3 = Sample(id: 3, position: CGPoint(x: 0.7, y: 0.5))
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 10.0).hold, .arm)
+        XCTAssertEqual(state.update(touching: [s1, s2, s3], at: 10.02).hold, .cancel)
+        let lift = state.update(touching: [], at: 10.12)
+        XCTAssertEqual(lift.event, .threeFingerTap)
+        XCTAssertEqual(lift.hold, .none)
+
+        // Drifting 3-finger swipe does NOT fire tap.
+        _ = state.update(touching: [s1, s2, s3], at: 20.0)
+        let moved3 = Sample(id: 3, position: CGPoint(x: 0.85, y: 0.5))
+        _ = state.update(touching: [s1, s2, moved3], at: 20.05)
+        XCTAssertNil(state.update(touching: [], at: 20.12).event)
+
+        // Two-finger still hold arms once; drift cancels it.
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 30.0).hold, .arm)
+        XCTAssertEqual(state.update(touching: [s1, s2], at: 30.1).hold, .none)
+        let moved2 = Sample(id: 2, position: CGPoint(x: 0.6, y: 0.5))
+        XCTAssertEqual(state.update(touching: [s1, moved2], at: 30.2).hold, .cancel)
+        XCTAssertNil(state.update(touching: [], at: 30.3).event)
+    }
+
+    func testMirrorUsageGateSeenOnlyAfterMarkSeen() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let gate = MirrorUsageGate(defaults: suite)
+        XCTAssertFalse(gate.hasSeen)
+        gate.markSeen()
+        XCTAssertTrue(gate.hasSeen)
+        XCTAssertTrue(MirrorUsageGate(defaults: suite).hasSeen)
+        gate.reset()
+        XCTAssertFalse(gate.hasSeen)
+    }
+
+    func testMirrorUsagePanelCentersOnScreen() {
+        let visible = NSRect(x: 100, y: 50, width: 1512, height: 950)
+        let origin = MirrorUsagePanelController.centeredOrigin(
+            size: MirrorUsageView.sheetSize, visibleFrame: visible)
+        XCTAssertEqual(origin.x, 526, accuracy: 0.5)
+        XCTAssertEqual(origin.y, 269, accuracy: 0.5)
+
+        // Oversized sheet clamps inside the visible frame, never offscreen.
+        let clamped = MirrorUsagePanelController.centeredOrigin(
+            size: NSSize(width: 2000, height: 2000), visibleFrame: visible)
+        XCTAssertEqual(clamped.x, 100, accuracy: 0.5)
+        XCTAssertEqual(clamped.y, 50, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testPendingDeviceRestorePersistsAcrossDisconnectAndClearsOnSuccess() async {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        suite.set(true, forKey: MirrorSession.rotationDirtyKey)
+        suite.set("0", forKey: MirrorSession.priorAutoRotateKey)
+        suite.set("1", forKey: ScrcpyStreamEngine.imeRestoreKey)
+        let adb = MockAdbRunner()
+        var currentSerial: String? = nil
+        let session = MirrorSession(adb: adb, defaults: suite, serial: { currentSerial })
+
+        // ADB still down: flags stay dirty and no shell command runs.
+        XCTAssertTrue(session.hasPendingDeviceRestore)
+        session.restorePendingDeviceState()
+        await Task.yield()
+        XCTAssertTrue(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertEqual(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey), "1")
+        XCTAssertTrue(adb.shellCommands.isEmpty)
+
+        // ADB reconnects, but shell fails: flags stay dirty for retry.
+        currentSerial = "192.168.1.2:37123"
+        adb.shellErrorForCommand = { _ in NSError(domain: "test", code: 1) }
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertEqual(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey), "1")
+
+        // ADB succeeds: frees rotation, preserves prior auto-rotate=0, restores IME, clears flags.
+        adb.shellErrorForCommand = nil
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(suite.bool(forKey: MirrorSession.rotationDirtyKey))
+        XCTAssertNil(suite.string(forKey: MirrorSession.priorAutoRotateKey))
+        XCTAssertNil(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey))
+        XCTAssertFalse(session.hasPendingDeviceRestore)
+        XCTAssertTrue(adb.shellCommands.contains([
+            "cmd window set-ignore-orientation-request false; cmd window user-rotation free; settings put system accelerometer_rotation 0"
+        ]))
+        XCTAssertTrue(adb.shellCommands.contains([
+            "settings put secure show_ime_with_hard_keyboard 1"
+        ]))
+
+        // Unset prior IME ("null") deletes the secure setting instead of writing "null".
+        suite.set("null", forKey: ScrcpyStreamEngine.imeRestoreKey)
+        session.restorePendingDeviceState()
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(suite.string(forKey: ScrcpyStreamEngine.imeRestoreKey))
+        XCTAssertTrue(adb.shellCommands.contains([
+            "settings delete secure show_ime_with_hard_keyboard"
+        ]))
+    }
+}

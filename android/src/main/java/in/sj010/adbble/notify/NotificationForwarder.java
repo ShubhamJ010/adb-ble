@@ -548,6 +548,10 @@ public class NotificationForwarder extends NotificationListenerService {
         }
     }
 
+    public boolean pauseMedia() {
+        return media.pause();
+    }
+
     private void executeInlineReply(String notifKey, String replyText) {
         ActiveNotifRecord rec = activeNotifs.get(notifKey);
         if (rec == null || rec.replyAction == null || rec.replyAction.actionIntent == null) return;

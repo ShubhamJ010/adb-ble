@@ -12,10 +12,15 @@ struct DeviceTelemetry: Equatable, Sendable {
     let batteryPct: Int?
     let isCharging: Bool
     let ringerMode: RingerMode?
+    /// Android interruption filter (`NotificationManager` constants);
+    /// nil on older payloads. != 1 (ALL) means DND is on.
+    let dndFilter: Int?
     let notificationCount: Int
     let deviceName: String?
     /// Screen awake state, used by the clipboard screen gate. Nil on older payloads.
     let isScreenOn: Bool?
+    /// Keyguard lock state (`KeyguardManager.isKeyguardLocked`). Nil on older payloads.
+    let isLocked: Bool?
     /// Frontmost (most recently resumed) package, and the distinct one
     /// before it. Nil without Usage Access on the phone; when the screen
     /// is off these name the last-resumed app, not a visible one.
@@ -28,33 +33,41 @@ struct DeviceTelemetry: Equatable, Sendable {
     let appBuild: String?
     /// Which optional access the phone app currently holds, keyed like `bt`, `notif`.
     let permissions: [String: Bool]
+    /// Material You wallpaper palette reported by the phone, nil when omitted.
+    let theme: PhoneTheme?
 
     init(
         batteryPct: Int?,
         isCharging: Bool,
         ringerMode: RingerMode?,
+        dndFilter: Int? = nil,
         notificationCount: Int,
         deviceName: String? = nil,
         isScreenOn: Bool? = nil,
+        isLocked: Bool? = nil,
         foregroundApp: String? = nil,
         previousApp: String? = nil,
         appVersionCode: Int? = nil,
         appVersionName: String? = nil,
         appBuild: String? = nil,
-        permissions: [String: Bool] = [:]
+        permissions: [String: Bool] = [:],
+        theme: PhoneTheme? = nil
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
         self.ringerMode = ringerMode
+        self.dndFilter = dndFilter
         self.notificationCount = max(0, notificationCount)
         self.deviceName = deviceName
         self.isScreenOn = isScreenOn
+        self.isLocked = isLocked
         self.foregroundApp = foregroundApp
         self.previousApp = previousApp
         self.appVersionCode = appVersionCode
         self.appVersionName = appVersionName
         self.appBuild = appBuild
         self.permissions = permissions
+        self.theme = theme
     }
 
     init?(cborData: Data) {
@@ -62,10 +75,12 @@ struct DeviceTelemetry: Equatable, Sendable {
         let bat = (dict["bat"] as? Int64).map(Int.init)
         let chg = (dict["chg"] as? Bool) ?? false
         let rngVal = (dict["rng"] as? Int64).map(Int.init) ?? -1
+        let dnd = (dict["dnd"] as? Int64).map(Int.init)
         let nc = (dict["nc"] as? Int64).map(Int.init) ?? 0
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = (rawName?.isEmpty == false) ? rawName : nil
         let screen = dict["scr"] as? Bool
+        let locked = dict["lck"] as? Bool
         let rawFg = (dict["fg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let fg = (rawFg?.isEmpty == false) ? rawFg : nil
         let rawPrev = (dict["prev"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -76,6 +91,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let rawBuild = (dict["bld"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let appBuild = (rawBuild?.isEmpty == false) ? rawBuild : nil
         let perms = (dict["perm"] as? [String: Any])?.compactMapValues { $0 as? Bool } ?? [:]
+        let theme = (dict["thm"] as? [String: Any]).flatMap { PhoneTheme(cborDict: $0) }
 
         let ringer: RingerMode?
         switch rngVal {
@@ -89,15 +105,18 @@ struct DeviceTelemetry: Equatable, Sendable {
             batteryPct: bat,
             isCharging: chg,
             ringerMode: ringer,
+            dndFilter: dnd,
             notificationCount: nc,
             deviceName: name,
             isScreenOn: screen,
+            isLocked: locked,
             foregroundApp: fg,
             previousApp: prev,
             appVersionCode: versionCode,
             appVersionName: versionName,
             appBuild: appBuild,
-            permissions: perms
+            permissions: perms,
+            theme: theme
         )
     }
 }
