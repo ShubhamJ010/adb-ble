@@ -549,7 +549,16 @@ final class MirrorSession {
     private func pressMediaKey(_ keycode: Int, label: String) {
         guard phase == .live, let engine else { return }
         PersistentLogStore.shared.log("mirror · \(label)")
+        sendKeyPress(engine: engine, keycode: keycode)
+    }
+
+    /// Down + synthetic repeat + up. The server stamps the first down with
+    /// eventTime == downTime, which this Android build drops for
+    /// volume/power keys (verified on device: lone down/up pairs never
+    /// adjust volume; the repeat down counts exactly once per press).
+    private func sendKeyPress(engine: ScrcpyStreamEngine, keycode: Int) {
         engine.sendKey(action: 0, keycode: keycode, repeatCount: 0, metaState: 0)
+        engine.sendKey(action: 0, keycode: keycode, repeatCount: 1, metaState: 0)
         engine.sendKey(action: 1, keycode: keycode, repeatCount: 0, metaState: 0)
     }
 
@@ -560,8 +569,7 @@ final class MirrorSession {
         guard now.timeIntervalSince(lastWakeAt) >= 1.0 else { return }
         lastWakeAt = now
         PersistentLogStore.shared.log("mirror · wake device")
-        engine.sendKey(action: 0, keycode: 224, repeatCount: 0, metaState: 0)
-        engine.sendKey(action: 1, keycode: 224, repeatCount: 0, metaState: 0)
+        sendKeyPress(engine: engine, keycode: 224)
     }
 
     /// Re-asserts display power off (debounced) or restores normal power on live mirror.
