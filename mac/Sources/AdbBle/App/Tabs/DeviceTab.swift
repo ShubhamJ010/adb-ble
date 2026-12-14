@@ -16,8 +16,9 @@ extension MenuBarView {
 
     // MARK: - Device telemetry
 
-    /// Big battery readout on the left, sound-profile symbols on the right,
-    /// then a notification count with inbox and clear controls beside it.
+    /// Big battery readout on the left, mirror tile on the right,
+    /// then a notification count with the sound-profile badge and clear
+    /// controls beside it.
     @ViewBuilder
     var telemetryCard: some View {
         if model.isGattConnected {
@@ -65,8 +66,6 @@ extension MenuBarView {
                         ) {
                             onMirror?()
                         }
-
-                        SoundProfileBadge(ringerMode: model.ringerMode)
                     }
 
                     notificationRow
@@ -455,7 +454,7 @@ extension MenuBarView {
     private var notificationRow: some View {
         HStack(spacing: 7) {
             notificationCountBox
-            notificationForwardingButton
+            SoundProfileBadge(ringerMode: model.ringerMode)
             if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
                 streamButton
                     .liquidGlassMatchedTransition()
@@ -558,56 +557,6 @@ extension MenuBarView {
         notifOverflow > 0 ? 18 : 20
     }
 
-    /// Toggles the phone-side notification stream; CB06 unsubscribes when disabled.
-    var notificationForwardingButton: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80)) {
-                model.setNotifForwardEnabled(!model.isNotifForwardEnabled)
-            }
-        } label: {
-            Image(systemName: notificationForwardingBellSymbol)
-                .font(.system(size: 13, weight: .semibold))
-                .symbolReplaceTransition()
-                .symbolEffect(
-                    .bounce,
-                    value: reduceMotion || !model.isNotifForwardEnabled ? 0 : model.notificationCount
-                )
-                .foregroundStyle(notificationForwardingBellTint)
-                .frame(width: 32, height: 32)
-                .contentShape(notificationPillShape)
-                .liquidGlass(
-                    tint: .orange,
-                    tintOpacity: model.isNotifForwardEnabled
-                        ? (model.notificationCount > 0 ? 0.42 : 0.32)
-                        : 0.0,
-                    interactive: true,
-                    in: notificationPillShape
-                )
-                .liquidGlassID("notifBell", in: notifRowGlass)
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80),
-                    value: model.isNotifForwardEnabled
-                )
-        }
-        .buttonStyle(.plain)
-        .help(model.isNotifForwardEnabled
-            ? "Pause notification forwarding on the phone"
-            : "Enable notification forwarding on the phone")
-        .accessibilityLabel(model.isNotifForwardEnabled
-            ? "Pause notification forwarding on the phone"
-            : "Enable notification forwarding on the phone")
-    }
-
-    private var notificationForwardingBellSymbol: String {
-        guard model.isNotifForwardEnabled else { return "bell.slash.fill" }
-        return model.notificationCount > 0 ? "bell.badge.fill" : "bell.fill"
-    }
-
-    private var notificationForwardingBellTint: Color {
-        model.isNotifForwardEnabled ? .orange : .secondary
-    }
-
-
     /// Red glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
@@ -632,7 +581,7 @@ extension MenuBarView {
         .accessibilityLabel("Clear all notifications on the phone")
     }
 
-    /// Stream the Mac's current video to the phone, next to the bell.
+    /// Stream the Mac's current video to the phone, next to the sound profile.
     /// Shown while the mirror has sent current Mac media (`macMediaState`),
     /// the helper knows current media (`lastMediaInfo`, auto-handover path —
     /// helper only runs when mirror or auto-handover is on), or a local
