@@ -159,9 +159,10 @@ final class LiveActivityManager {
             await endCall()
             resetCall()
             callIdentity = identity
+            suppressesCallPill = true
         }
         if dismissedCall || callStartRefused { suppressesCallPill = false; return }
-        guard activitiesEnabled else { await endCall(); return }
+        guard activitiesEnabled else { suppressesCallPill = false; await endCall(); return }
 
         if call.state == CallActivityPhase.active {
             if callAnsweredAt == nil { callAnsweredAt = Date() }
@@ -191,6 +192,7 @@ final class LiveActivityManager {
             callerName: call.name,
             callerNumber: call.number ?? ""
         )
+        suppressesCallPill = true
         do {
             let activity = try await requestActivity(
                 make: {
@@ -261,6 +263,7 @@ final class LiveActivityManager {
     }
 
     private func resetCall() {
+        suppressesCallPill = false
         callTickTask?.cancel()
         callTickTask = nil
         dismissedCall = false
@@ -277,12 +280,8 @@ final class LiveActivityManager {
     private func endCall() async {
         callTickTask?.cancel()
         callTickTask = nil
-        guard let activity = callActivity else {
-            suppressesCallPill = false
-            return
-        }
+        guard let activity = callActivity else { return }
         callActivity = nil
-        suppressesCallPill = false
         await activity.end(nil, dismissalPolicy: .immediate)
     }
 
@@ -298,7 +297,7 @@ final class LiveActivityManager {
             suppressesTransferPill = false
             return
         }
-        guard activitiesEnabled else { await endTransfer(); return }
+        guard activitiesEnabled else { suppressesTransferPill = false; await endTransfer(); return }
 
         let content = Self.transferContent(for: transfer)
         if let activity = transferActivity, activity.attributes.transferID == transferID {
@@ -308,6 +307,7 @@ final class LiveActivityManager {
             }
         } else {
             await endTransfer()
+            suppressesTransferPill = true
             let attributes = TransferActivityAttributes(
                 transferID: transferID,
                 displayName: transfer.displayName,
@@ -383,6 +383,7 @@ final class LiveActivityManager {
     }
 
     private func resetTransfer() async {
+        suppressesTransferPill = false
         dismissedTransferID = nil
         transferStartRefusedID = nil
         lastTransferContent = nil
@@ -409,12 +410,8 @@ final class LiveActivityManager {
     }
 
     private func endTransfer() async {
-        guard let activity = transferActivity else {
-            suppressesTransferPill = false
-            return
-        }
+        guard let activity = transferActivity else { return }
         transferActivity = nil
-        suppressesTransferPill = false
         await activity.end(nil, dismissalPolicy: .immediate)
     }
 
