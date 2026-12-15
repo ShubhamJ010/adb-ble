@@ -58,6 +58,8 @@ final class BleLink: NSObject {
     var onClipHeld: ((String) -> Void)?
     var onAutoWriteFailed: ((String, Error) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
+    /// Live RSSI (dBm) while proximity polling is on (auto-Mirror gate).
+    var onRSSI: ((Int) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
     var onLinkLost: (() -> Void)?
@@ -634,6 +636,48 @@ final class BleLink: NSObject {
         keepaliveMisses += 1
         guard keepaliveMisses >= Self.keepaliveMaxMisses else { return }
         invalidateDeadLink(reason: "keepalive timeout")
+    }
+
+    // MARK: - Proximity RSSI polling (auto-Mirror gate, Mac-side)
+
+    private var proximityTimer: Timer?
+    private var proximityReadInFlight = false
+    private var proximityTimeoutWork: DispatchWorkItem?
+
+    /// Polls `readRSSI()` while on. Controller-layer read: zero Android work.
+    /// No-op ticks while disconnected, so a reconnect resumes automatically.
+    func setProximityPolling(_ enabled: Bool) {
+        if !enabled {
+            proximityTimer?.invalidate()
+            proximityTimer = nil
+            proximityTimeoutWork?.cancel()
+            proximityTimeoutWork = nil
+            proximityReadInFlight = false
+            return
+        }
+        guard proximityTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            self?.pollRSSIOnce()
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        proximityTimer = timer
+        pollRSSIOnce()
+    }
+
+    private func pollRSSIOnce() {
+        guard !proximityReadInFlight,
+              let p = activePeripheral,
+              p.state == .connected
+        else { return }
+        proximityReadInFlight = true
+        let work = DispatchWorkItem { [weak self] in
+            self?.proximityReadInFlight = false
+        }
+        proximityTimeoutWork?.cancel()
+        proximityTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        p.readRSSI()
     }
 
     // MARK: - Link ops
@@ -1665,6 +1709,14 @@ extension BleLink: CBPeripheralDelegate {
         } else {
             ops.forEach { $0.completion(.success(())) }
         }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        proximityReadInFlight = false
+        proximityTimeoutWork?.cancel()
+        proximityTimeoutWork = nil
+        guard error == nil, proximityTimer != nil else { return }
+        onRSSI?(RSSI.intValue)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {

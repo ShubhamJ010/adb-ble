@@ -659,6 +659,18 @@ extension MenuBarView {
                     .controlSize(.small)
                     .frame(width: 112)
                 }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Auto-open Mirror when phone is close",
+                    subtitle: "Opens Mirror when the phone is right next to the Mac and tilted up",
+                    tooltip: "Watches BLE signal strength on this Mac: phone very close for 1.5 seconds, tilted up (not flat or face-down), opens the Mirror window. Off by default."
+                ) {
+                    Toggle("", isOn: $model.isProximityMirrorEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
             }
         }
     }
