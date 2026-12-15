@@ -37,6 +37,13 @@ jobs:
         with:
           ref: ${{ steps.meta.outputs.tag }}
 
+      - name: Select Xcode 27.3
+        run: |
+          app="$(ls -d /Applications/Xcode_27.3*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$app" ] || { echo "::error::Xcode 27.3 not found on runner"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$app"
+          xcodebuild -version
+
       - name: Verify version sync against tag
         run: ./scripts/check-version.sh "${{ steps.meta.outputs.tag }}"
 

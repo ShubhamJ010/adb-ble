@@ -262,6 +262,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # Image default is Xcode 27.1 (SDK 27.0), where macOS ActivityKit
+      # is unavailable; Live Activities need the 27.3 SDK.
+      - name: Select Xcode 27.3
+        run: |
+          app="$(ls -d /Applications/Xcode_27.3*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$app" ] || { echo "::error::Xcode 27.3 not found on runner"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$app"
+          xcodebuild -version
+
       - name: Verify version alignment
         run: ./scripts/check-version.sh
 
