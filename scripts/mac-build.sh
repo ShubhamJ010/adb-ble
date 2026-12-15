@@ -245,7 +245,10 @@ if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
   rm -rf "$LA_APPEX"
   mkdir -p "$LA_APPEX/Contents/MacOS"
   cp "$LA_SRC/Info.plist" "$LA_APPEX/Contents/Info.plist"
-  xcrun swiftc -O -parse-as-library -application-extension \
+  # -module-name AdbBle (not the appex name): intent types must mangle
+  # identically in app and extension, or the system cannot resolve the
+  # button intents in the app process and every button is dead.
+  xcrun swiftc -O -parse-as-library -application-extension -module-name AdbBle \
     -target "$(uname -m)-apple-macos27.3" \
     -Xlinker -e -Xlinker _NSExtensionMain \
     -framework AppKit -framework SwiftUI -framework WidgetKit -framework ActivityKit \
@@ -257,7 +260,7 @@ if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
   chmod +x "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities"
   mkdir -p "$LA_APPEX/Contents/Resources"
   emit_intents_metadata \
-    "$LA_APPEX/Contents/Resources" AdbBleLiveActivities in.sj010.adbble.mac.liveactivities 27.3 \
+    "$LA_APPEX/Contents/Resources" AdbBle in.sj010.adbble.mac.liveactivities 27.3 \
     "$(uname -m)-apple-macos27.3" "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
     "$LA_SRC/LiveActivities.swift" \
     "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \

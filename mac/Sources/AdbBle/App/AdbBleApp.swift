@@ -47,6 +47,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
 
+    @MainActor override init() {
+        super.init()
+        // Register Live Activity intent handlers at init, not in
+        // applicationDidFinishLaunching: when the system relaunches the
+        // app just to run a button intent, perform() can arrive before
+        // didFinishLaunching.
+        if #available(macOS 27.3, *) {
+            let model = self.model
+            LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
+            LiveActivityActionHandler.onTransferAction = { [weak model] action in
+                guard let model else { return }
+                switch action {
+                case "cancel": model.cancelTransfer()
+                case "accept": model.acceptPendingShares()
+                case "reject": model.rejectPendingShares()
+                case "retry": model.retryTransfer()
+                case "install": model.installSharedAPK()
+                case "finder": model.revealTransferInFinder()
+                case "dismiss": model.dismissTransfer()
+                default: break
+                }
+            }
+        }
+    }
+
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
     private var animationTimer: Timer?
@@ -348,21 +373,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeTransfer()
         observeMirrorState()
         if #available(macOS 27.3, *) {
-            let model = self.model
-            LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
-            LiveActivityActionHandler.onTransferAction = { [weak model] action in
-                guard let model else { return }
-                switch action {
-                case "cancel": model.cancelTransfer()
-                case "accept": model.acceptPendingShares()
-                case "reject": model.rejectPendingShares()
-                case "retry": model.retryTransfer()
-                case "install": model.installSharedAPK()
-                case "finder": model.revealTransferInFinder()
-                case "dismiss": model.dismissTransfer()
-                default: break
-                }
-            }
             let manager = LiveActivityManager(model: model)
             manager.onStateChanged = { [weak self] in
                 self?.refreshCallPill()
@@ -596,7 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         // macOS 27.3+: the Live Activity owns the call UI while it is active.
         if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.isCallActivityActive {
+           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
             dismissCallPill()
             return
         }
@@ -665,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // active. The drop hint still uses the pill (no Live Activity can
         // show before a drop).
         if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.isTransferActivityActive {
+           let manager = liveActivities as? LiveActivityManager, manager.suppressesTransferPill {
             dismissTransferPill()
             return
         }

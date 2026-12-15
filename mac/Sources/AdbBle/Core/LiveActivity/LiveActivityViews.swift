@@ -336,9 +336,22 @@ struct LiveTransferButton: View {
     let title: String
     var prominent = false
     var tint: Color? = nil
+    /// When set, renders like the call buttons: filled circle + glyph.
+    var symbol: String? = nil
 
     var body: some View {
-        if prominent {
+        if let symbol {
+            Button(intent: TransferActionIntent(action: action)) {
+                ZStack {
+                    Circle().fill(tint ?? Color(nsColor: .systemRed))
+                    Image(systemName: symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+        } else if prominent {
             Button(intent: TransferActionIntent(action: action)) {
                 Text(title)
             }
@@ -365,7 +378,7 @@ struct LiveTransferActions: View {
         HStack(spacing: 8) {
             switch state.phase {
             case TransferActivityPhase.progress:
-                LiveTransferButton(action: "cancel", title: "Cancel", tint: Color(nsColor: .systemRed))
+                LiveTransferButton(action: "cancel", title: "Cancel", tint: Color(nsColor: .systemRed), symbol: "xmark")
                     .accessibilityLabel("Cancel transfer")
             case TransferActivityPhase.awaitingAcceptance:
                 LiveTransferButton(action: "accept", title: "Accept", prominent: true)

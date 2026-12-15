@@ -20,8 +20,12 @@ final class LiveActivityManager {
     var onStateChanged: (() -> Void)?
 
     /// Read from `AppDelegate`'s pill sync, which runs on the main thread.
-    nonisolated(unsafe) private(set) var isCallActivityActive = false
-    nonisolated(unsafe) private(set) var isTransferActivityActive = false
+    /// Set optimistically in `observe()`'s onChange (synchronous, before
+    /// either observer's async hop runs) so the pill never flashes while
+    /// the activity start is in flight; cleared by sync when the start is
+    /// refused, the user dismisses, or activities are disabled.
+    nonisolated(unsafe) private(set) var suppressesCallPill = false
+    nonisolated(unsafe) private(set) var suppressesTransferPill = false
 
     private var callActivity: Activity<CallActivityAttributes>?
     private var transferActivity: Activity<TransferActivityAttributes>?
@@ -111,6 +115,8 @@ final class LiveActivityManager {
             _ = model.transfer
             _ = model.iconCacheEpoch
         } onChange: { [weak self] in
+            self?.suppressesCallPill = true
+            self?.suppressesTransferPill = true
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observe()
@@ -154,7 +160,7 @@ final class LiveActivityManager {
             resetCall()
             callIdentity = identity
         }
-        if dismissedCall || callStartRefused { return }
+        if dismissedCall || callStartRefused { suppressesCallPill = false; return }
         guard activitiesEnabled else { await endCall(); return }
 
         if call.state == CallActivityPhase.active {
@@ -217,13 +223,14 @@ final class LiveActivityManager {
             )
             callActivity = activity
             lastCallContent = content
-            isCallActivityActive = true
+            suppressesCallPill = true
             observeStateUpdates(activity)
             startCallTickerIfNeeded()
             liveActivityLog.debug("call activity started")
         } catch {
             liveActivityLog.error("call activity start failed: \(error.localizedDescription, privacy: .public)")
             callStartRefused = true
+            suppressesCallPill = false
         }
     }
 
@@ -271,11 +278,11 @@ final class LiveActivityManager {
         callTickTask?.cancel()
         callTickTask = nil
         guard let activity = callActivity else {
-            isCallActivityActive = false
+            suppressesCallPill = false
             return
         }
         callActivity = nil
-        isCallActivityActive = false
+        suppressesCallPill = false
         await activity.end(nil, dismissalPolicy: .immediate)
     }
 
@@ -287,7 +294,10 @@ final class LiveActivityManager {
             return
         }
         let transferID = transfer.id.uuidString
-        if dismissedTransferID == transferID || transferStartRefusedID == transferID { return }
+        if dismissedTransferID == transferID || transferStartRefusedID == transferID {
+            suppressesTransferPill = false
+            return
+        }
         guard activitiesEnabled else { await endTransfer(); return }
 
         let content = Self.transferContent(for: transfer)
@@ -322,12 +332,13 @@ final class LiveActivityManager {
                 )
                 transferActivity = activity
                 lastTransferContent = content
-                isTransferActivityActive = true
+                suppressesTransferPill = true
                 observeStateUpdates(activity)
                 liveActivityLog.debug("transfer activity started")
             } catch {
                 liveActivityLog.error("transfer activity start failed: \(error.localizedDescription, privacy: .public)")
                 transferStartRefusedID = transferID
+                suppressesTransferPill = false
                 return
             }
         }
@@ -399,11 +410,11 @@ final class LiveActivityManager {
 
     private func endTransfer() async {
         guard let activity = transferActivity else {
-            isTransferActivityActive = false
+            suppressesTransferPill = false
             return
         }
         transferActivity = nil
-        isTransferActivityActive = false
+        suppressesTransferPill = false
         await activity.end(nil, dismissalPolicy: .immediate)
     }
 
@@ -419,7 +430,7 @@ final class LiveActivityManager {
                 guard state == .dismissed || state == .ended else { continue }
                 guard let self, self.callActivity?.id == id else { return }
                 self.callActivity = nil
-                self.isCallActivityActive = false
+                self.suppressesCallPill = false
                 self.dismissedCall = true
                 self.onStateChanged?()
                 return
@@ -436,7 +447,7 @@ final class LiveActivityManager {
                 guard state == .dismissed || state == .ended else { continue }
                 guard let self, self.transferActivity?.id == id else { return }
                 self.transferActivity = nil
-                self.isTransferActivityActive = false
+                self.suppressesTransferPill = false
                 self.dismissedTransferID = transferID
                 self.onStateChanged?()
                 return
