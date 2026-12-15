@@ -256,7 +256,9 @@ jobs:
 
   mac:
     name: Mac Build, Lint & Profile
-    runs-on: macos-latest
+    # Xcode 27 runner: Live Activities need the macOS 27.3 SDK/API,
+    # absent from the macos-latest (Xcode 26) image.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 

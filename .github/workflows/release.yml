@@ -19,7 +19,7 @@ permissions:
 jobs:
   release:
     name: Build, Sign, Release & Update Homebrew Tap
-    runs-on: macos-latest
+    runs-on: xcode-27
     environment: release
     steps:
       - name: Resolve release tag

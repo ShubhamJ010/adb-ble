@@ -23,7 +23,7 @@ jobs:
           - language: java-kotlin
             os: ubuntu-latest
           - language: swift
-            os: macos-latest
+            os: xcode-27
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
