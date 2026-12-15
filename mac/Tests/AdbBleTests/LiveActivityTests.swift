@@ -23,41 +23,67 @@ final class LiveActivityTests: XCTestCase {
         )
     }
 
-    func testTransferContentMapsPhases() {
-        let progress = LiveActivityManager.transferContent(for: transfer(phase: .progress))
-        XCTAssertEqual(progress.phase, TransferActivityPhase.progress)
-        XCTAssertEqual(progress.percent, 25)
-        XCTAssertEqual(progress.detailText, progress.statusText)
-        XCTAssertFalse(progress.hasInstall)
-
-        let succeeded = LiveActivityManager.transferContent(for: transfer(phase: .succeeded))
-        XCTAssertEqual(succeeded.phase, TransferActivityPhase.succeeded)
-        XCTAssertEqual(succeeded.detailText, "Sent to Android")
-
-        let failed = LiveActivityManager.transferContent(
-            for: transfer(phase: .failed(String(repeating: "x", count: 300))))
-        XCTAssertEqual(failed.phase, TransferActivityPhase.failed)
-        XCTAssertEqual(failed.detailText.count, 140)
+    /// One row per phase: the widget keys its UI (buttons, progress, tint)
+    /// off `phase`, and `detailText` is the status line it shows.
+    func testTransferContentMapsEveryPhase() {
+        let cases: [(state: TransferState, phase: String, detail: String)] = [
+            (transfer(phase: .progress), TransferActivityPhase.progress, "Sending · 25%"),
+            (transfer(phase: .installing), TransferActivityPhase.installing, "Installing…"),
+            (transfer(phase: .awaitingAcceptance), TransferActivityPhase.awaitingAcceptance, transfer(phase: .awaitingAcceptance).statusText),
+            (transfer(phase: .succeeded), TransferActivityPhase.succeeded, "Sent to Android"),
+            (transfer(phase: .failed("boom")), TransferActivityPhase.failed, "boom"),
+        ]
+        for row in cases {
+            let content = LiveActivityManager.transferContent(for: row.state)
+            XCTAssertEqual(content.phase, row.phase, row.phase)
+            XCTAssertEqual(content.detailText, row.detail, row.phase)
+        }
     }
 
-    func testTransferContentKeepsInstallOffer() {
-        let content = LiveActivityManager.transferContent(
+    func testTransferContentTruncatesFailureDetailAtStateBudget() {
+        // ContentState must stay small for ActivityKit; 140 chars is the cap.
+        let exact = String(repeating: "x", count: 140)
+        XCTAssertEqual(
+            LiveActivityManager.transferContent(for: transfer(phase: .failed(exact))).detailText, exact)
+        let over = LiveActivityManager.transferContent(
+            for: transfer(phase: .failed(exact + "y")))
+        XCTAssertEqual(over.detailText.count, 140)
+    }
+
+    func testTransferContentRoundsPercentAtBoundaries() {
+        XCTAssertEqual(
+            LiveActivityManager.transferContent(for: transfer(phase: .progress, total: 200, done: 0)).percent, 0)
+        XCTAssertEqual(
+            LiveActivityManager.transferContent(for: transfer(phase: .progress, total: 3, done: 2)).percent, 67)
+        XCTAssertEqual(
+            LiveActivityManager.transferContent(for: transfer(phase: .progress, total: 200, done: 200)).percent, 100)
+    }
+
+    func testSucceededTransferWithApkKeepsInstallOffer() {
+        let withInstall = LiveActivityManager.transferContent(
             for: transfer(phase: .succeeded, installURL: URL(fileURLWithPath: "/tmp/app.apk")))
-        XCTAssertTrue(content.hasInstall)
+        XCTAssertTrue(withInstall.hasInstall)
+        let without = LiveActivityManager.transferContent(for: transfer(phase: .succeeded))
+        XCTAssertFalse(without.hasInstall)
     }
 
-    func testLiveCallElapsed() {
-        XCTAssertEqual(liveCallElapsed(0), "0:00")
-        XCTAssertEqual(liveCallElapsed(7), "0:07")
-        XCTAssertEqual(liveCallElapsed(95), "1:35")
-        XCTAssertEqual(liveCallElapsed(3723), "1:02:03")
-        XCTAssertEqual(liveCallElapsed(-5), "0:00")
+    func testCallTimerFormatsMinutesHoursAndClampsNegative() {
+        let cases: [(tick: Int, expected: String)] = [
+            (-5, "0:00"), (0, "0:00"), (7, "0:07"), (59, "0:59"), (60, "1:00"),
+            (95, "1:35"), (3599, "59:59"), (3600, "1:00:00"), (3723, "1:02:03"),
+        ]
+        for row in cases {
+            XCTAssertEqual(liveCallElapsed(row.tick), row.expected, "\(row.tick)s")
+        }
     }
 
-    func testArtFileNameRejectsTraversal() {
-        XCTAssertEqual(LiveActivityArt.fileName(kind: "call", hash: "abc-123"), "call-abc-123.png")
+    func testArtFileNameRejectsPathTraversalInHashAndKind() {
+        XCTAssertEqual(LiveActivityArt.fileName(kind: "call", hash: "abc-123_x"), "call-abc-123_x.png")
         XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: ""))
         XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "../evil"))
         XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "a/b"))
+        XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "a.b"))
+        XCTAssertNil(LiveActivityArt.fileName(kind: "../evil", hash: "abc"))
+        XCTAssertNil(LiveActivityArt.fileName(kind: "", hash: "abc"))
     }
 }

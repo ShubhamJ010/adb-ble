@@ -16,9 +16,12 @@ enum LiveActivityArt {
     static let directoryName = "LiveActivityArt"
 
     static func fileName(kind: String, hash: String) -> String? {
-        guard !hash.isEmpty, hash.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
-            return nil
+        // Both parts become one path component; neither may escape the
+        // art directory (kind is a literal at every call site today).
+        func isSafe(_ s: String) -> Bool {
+            !s.isEmpty && s.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         }
+        guard isSafe(kind), isSafe(hash) else { return nil }
         return "\(kind)-\(hash).png"
     }
 
