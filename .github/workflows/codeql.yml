@@ -22,8 +22,12 @@ jobs:
         include:
           - language: java-kotlin
             os: ubuntu-latest
-          - language: swift
-            os: xcode-27
+          # Swift leg removed: CodeQL traced extraction is unsupported on
+          # macOS 27/Xcode 27 (and build-mode none is not offered for
+          # Swift), while the Xcode 26 SDK cannot compile the macOS 27.3
+          # ActivityKit APIs this app now uses. Re-add on macos-26 +
+          # Xcode 26 (or xcode-27) once CodeQL supports traced Swift
+          # there. See https://github.blog/changelog/2026-10-19-codeql-changes-for-macos-27-xcode-27-and-swift-6-4/
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -53,10 +57,6 @@ jobs:
       - name: Build Android for CodeQL
         if: matrix.language == 'java-kotlin'
         run: ./scripts/android-build.sh
-
-      - name: Build Mac for CodeQL
-        if: matrix.language == 'swift'
-        run: swift build --package-path mac
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
