@@ -43,58 +43,6 @@ select_toolchain
 
 MIN_MACOS="14.0"
 
-# App Intents metadata: the system runs widget/Live Activity buttons from the
-# intent index in the bundle (Metadata.appintents). Xcode writes it in a build
-# step; a swiftc build must do the same or every gem button is dead.
-TOOLCHAIN_DIR="$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")"
-APPINTENTS_PROTOCOLS="$TOOLCHAIN_DIR/usr/share/swift/SwiftConstantValues/AppIntents.json"
-
-# The frontend wants a bare JSON array of protocol names, not the toolchain's
-# versioned object, and records constant values per module.
-intents_const_values() {
-  local work="$1" module="$2" triple="$3"; shift 3
-  python3 - "$APPINTENTS_PROTOCOLS" "$work/protocols.json" <<'PY'
-import json, sys
-json.dump(json.load(open(sys.argv[1]))["constValueProtocols"], open(sys.argv[2], "w"))
-PY
-  printf '%s\n' "$@" > "$work/sources.txt"
-  xcrun swiftc -c -O -wmo -parse-as-library -module-name "$module" -target "$triple" \
-    -Xfrontend -const-gather-protocols-file -Xfrontend "$work/protocols.json" \
-    -emit-const-values-path "$work/const.swiftconstvalues" \
-    -o "$work/module.o" "$@"
-  printf '%s\n' "$work/const.swiftconstvalues" > "$work/const-list.txt"
-}
-
-intents_metadata() {
-  local work="$1" output="$2" module="$3" bundle_id="$4" deployment="$5" triple="$6" binary="$7"
-  xcrun appintentsmetadataprocessor \
-    --output "$output" \
-    --toolchain-dir "$TOOLCHAIN_DIR" \
-    --module-name "$module" \
-    --sdk-root "$(xcrun --show-sdk-path)" \
-    --xcode-version "$(defaults read "${DEVELOPER_DIR:-$(xcode-select -p)}/../version.plist" ProductBuildVersion 2>/dev/null || echo unknown)" \
-    --platform-family macos \
-    --deployment-target "$deployment" \
-    --target-triple "$triple" \
-    --source-file-list "$work/sources.txt" \
-    --swift-const-vals-list "$work/const-list.txt" \
-    --bundle-identifier "$bundle_id" \
-    --binary-file "$binary" \
-    --force
-}
-
-emit_intents_metadata() {
-  local output="$1" module="$2" bundle_id="$3" deployment="$4" triple="$5" binary="$6"; shift 6
-  local work
-  work="$(mktemp -d -t adbble-intents)"
-  if intents_const_values "$work" "$module" "$triple" "$@" \
-    && intents_metadata "$work" "$output" "$module" "$bundle_id" "$deployment" "$triple" "$binary" >/dev/null; then
-    :
-  else
-    echo "warning: App Intents metadata not written for $module (Live Activity buttons may not run)" >&2
-  fi
-  rm -rf "$work"
-}
 SDK_VERSION="$(xcrun --show-sdk-version --sdk macosx 2>/dev/null || true)"
 BUILD_FLAGS=(-c "$CONFIG")
 if [[ -n "$SDK_VERSION" ]]; then
@@ -245,27 +193,16 @@ if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
   rm -rf "$LA_APPEX"
   mkdir -p "$LA_APPEX/Contents/MacOS"
   cp "$LA_SRC/Info.plist" "$LA_APPEX/Contents/Info.plist"
-  # -module-name AdbBle (not the appex name): intent types must mangle
-  # identically in app and extension, or the system cannot resolve the
-  # button intents in the app process and every button is dead.
-  xcrun swiftc -O -parse-as-library -application-extension -module-name AdbBle \
+  xcrun swiftc -O -parse-as-library -application-extension \
     -target "$(uname -m)-apple-macos27.3" \
     -Xlinker -e -Xlinker _NSExtensionMain \
     -framework AppKit -framework SwiftUI -framework WidgetKit -framework ActivityKit \
     -o "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
     "$LA_SRC/LiveActivities.swift" \
     "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
-    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift" \
     "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityViews.swift"
   chmod +x "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities"
   mkdir -p "$LA_APPEX/Contents/Resources"
-  emit_intents_metadata \
-    "$LA_APPEX/Contents/Resources" AdbBle in.sj010.adbble.mac.liveactivities 27.3 \
-    "$(uname -m)-apple-macos27.3" "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
-    "$LA_SRC/LiveActivities.swift" \
-    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
-    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift" \
-    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityViews.swift"
 fi
 
 # The release APK ships inside the bundle, so the app signature covers it.
@@ -356,13 +293,6 @@ resolve_sign_identity() {
   done
   echo "-"
 }
-
-# The app process runs the Live Activity intents, so its own bundle needs the
-# intent index too (the intent types live in Core/LiveActivity).
-emit_intents_metadata \
-  "$APP/Contents/Resources" AdbBle in.sj010.adbble.mac "$MIN_MACOS" \
-  "$(uname -m)-apple-macos$MIN_MACOS" "$APP/Contents/MacOS/AdbBle" \
-  "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift"
 
 IDENTITY="$(resolve_sign_identity)"
 # PlugInKit refuses an appex that is not sandboxed, so it is signed on its own

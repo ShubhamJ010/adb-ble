@@ -1,4 +1,3 @@
-import AppIntents
 import AppKit
 import SwiftUI
 
@@ -93,7 +92,17 @@ struct LiveCallStatusText: View {
     }
 }
 
-/// Icon-only circular push button wired to a call Live Activity intent.
+/// Card buttons are `adbble://` links, not App Intents: this app ships
+/// ad-hoc/self-signed (no teamId), and linkd rejects AppIntents
+/// registration from unvalidated bundles, so intent buttons never reach
+/// the app process. A URL tap goes through LaunchServices instead and
+/// `AppDelegate`'s existing open-url handler dispatches it.
+enum LiveActivityURL {
+    static func call(action: String) -> URL { URL(string: "adbble://call?action=\(action)")! }
+    static func transfer(action: String) -> URL { URL(string: "adbble://transfer?action=\(action)")! }
+}
+
+/// Icon-only circular push button wired to a call link.
 @available(macOS 27.3, *)
 struct LiveCallButton: View {
     let action: String
@@ -102,7 +111,7 @@ struct LiveCallButton: View {
     let tint: Color
 
     var body: some View {
-        Button(intent: CallActionIntent(action: action)) {
+        Link(destination: LiveActivityURL.call(action: action)) {
             ZStack {
                 Circle().fill(tint)
                 Image(systemName: symbol)
@@ -329,7 +338,7 @@ struct LiveTransferProgress: View {
     }
 }
 
-/// Standard push button wired to a Live Activity intent.
+/// Standard push button wired to a transfer link.
 @available(macOS 27.3, *)
 struct LiveTransferButton: View {
     let action: String
@@ -341,7 +350,7 @@ struct LiveTransferButton: View {
 
     var body: some View {
         if let symbol {
-            Button(intent: TransferActionIntent(action: action)) {
+            Link(destination: LiveActivityURL.transfer(action: action)) {
                 ZStack {
                     Circle().fill(tint ?? Color(nsColor: .systemRed))
                     Image(systemName: symbol)
@@ -352,14 +361,14 @@ struct LiveTransferButton: View {
             }
             .buttonStyle(.plain)
         } else if prominent {
-            Button(intent: TransferActionIntent(action: action)) {
+            Link(destination: LiveActivityURL.transfer(action: action)) {
                 Text(title)
             }
             .buttonStyle(.borderedProminent)
             .tint(tint)
             .controlSize(.small)
         } else {
-            Button(intent: TransferActionIntent(action: action)) {
+            Link(destination: LiveActivityURL.transfer(action: action)) {
                 Text(title)
             }
             .buttonStyle(.bordered)

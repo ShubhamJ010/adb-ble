@@ -47,30 +47,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
 
-    @MainActor override init() {
-        super.init()
-        // Register Live Activity intent handlers at init, not in
-        // applicationDidFinishLaunching: when the system relaunches the
-        // app just to run a button intent, perform() can arrive before
-        // didFinishLaunching.
-        if #available(macOS 27.3, *) {
-            let model = self.model
-            LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
-            LiveActivityActionHandler.onTransferAction = { [weak model] action in
-                guard let model else { return }
-                switch action {
-                case "cancel": model.cancelTransfer()
-                case "accept": model.acceptPendingShares()
-                case "reject": model.rejectPendingShares()
-                case "retry": model.retryTransfer()
-                case "install": model.installSharedAPK()
-                case "finder": model.revealTransferInFinder()
-                case "dismiss": model.dismissTransfer()
-                default: break
-                }
-            }
-        }
-    }
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -473,6 +449,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.ingestShareURL(url)
             case "download-shares":
                 model.downloadAllShares()
+            case "call":
+                // Live Activity card buttons (adbble:// links; see
+                // LiveActivityURL for why these are not App Intents).
+                if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "action" })?.value {
+                    model.respondToCall(action)
+                }
+            case "transfer":
+                if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "action" })?.value {
+                    switch action {
+                    case "cancel": model.cancelTransfer()
+                    case "accept": model.acceptPendingShares()
+                    case "reject": model.rejectPendingShares()
+                    case "retry": model.retryTransfer()
+                    case "install": model.installSharedAPK()
+                    case "finder": model.revealTransferInFinder()
+                    case "dismiss": model.dismissTransfer()
+                    default: break
+                    }
+                }
             default:
                 break
             }

@@ -24,7 +24,6 @@ prompt             = no
 
 [ dn ]
 CN = $CERT_NAME
-OU = ADBLE12345
 
 [ ext ]
 basicConstraints = critical,CA:false
