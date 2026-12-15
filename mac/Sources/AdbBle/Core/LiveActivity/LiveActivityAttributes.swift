@@ -1,15 +1,16 @@
 import ActivityKit
 import Foundation
 
-/// Shared constants for Live Activity artwork files.
+/// Shared location of the artwork the widget extension reads.
 ///
 /// The widget extension is sandboxed and has no network, so the main app
-/// (unsandboxed) writes a resized copy of each artwork image into the
+/// (unsandboxed) writes a resized copy of the caller photo into the
 /// extension's own container:
 /// `~/Library/Containers/<widget bundle id>/Data/Library/Application Support/LiveActivityArt/<file>`.
-/// Attributes/ContentState carry only the hash string (total state ≤ 4 KB);
-/// the widget views read the file by name. Proper App Groups need a
-/// sandboxed main app — out of scope for this prototype.
+/// Activity state carries only the photo hash (total state stays under 4 KB);
+/// the widget reads the file by name. Proper App Groups need a signed team
+/// entitlement, which this ad-hoc build does not have.
+@available(macOS 27.3, *)
 enum LiveActivityArt {
     static let widgetBundleID = "in.sj010.adbble.mac.liveactivities"
     static let directoryName = "LiveActivityArt"
@@ -27,38 +28,80 @@ enum LiveActivityArt {
             .appendingPathComponent(directoryName, isDirectory: true)
     }
 
-    /// Same directory by absolute path (main-app side, unsandboxed).
-    static func directoryFromMainApp() -> URL {
+    /// Data root of the widget extension's container. The system creates the
+    /// container the first time the extension runs, so this can be absent on
+    /// the very first activity; callers retry until it exists.
+    static func widgetContainerData() -> URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Containers/\(widgetBundleID)/Data/Library/Application Support/\(directoryName)", isDirectory: true)
+            .appendingPathComponent("Library/Containers/\(widgetBundleID)/Data", isDirectory: true)
     }
+
+    /// Same directory by absolute path (main-app side, unsandboxed). Nil until
+    /// the system has created the widget container.
+    static func directoryFromMainApp() -> URL? {
+        let data = widgetContainerData()
+        guard FileManager.default.fileExists(atPath: data.path) else { return nil }
+        return data.appendingPathComponent("Library/Application Support/\(directoryName)", isDirectory: true)
+    }
+
+    /// True when the main app has already written this artwork file.
+    static func artExists(kind: String, hash: String) -> Bool {
+        guard let fileName = fileName(kind: kind, hash: hash),
+              let directory = directoryFromMainApp() else { return false }
+        return FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
+    }
+}
+
+/// Phase strings shared by the manager and the widget views.
+@available(macOS 27.3, *)
+enum CallActivityPhase {
+    static let ringing = "ringing"
+    static let active = "active"
+}
+
+@available(macOS 27.3, *)
+enum TransferActivityPhase {
+    static let progress = "progress"
+    static let installing = "installing"
+    static let awaitingAcceptance = "awaitingAcceptance"
+    static let succeeded = "succeeded"
+    static let failed = "failed"
 }
 
 @available(macOS 27.3, *)
 struct CallActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// "ringing" | "active"
+        /// `CallActivityPhase.ringing` | `active`
         var phase: String
         /// Ringing start while ringing; answer time once active.
         var startedAt: Date
+        /// Photo hash; changes are rare but stay in state so the activity
+        /// never needs to be restarted when the photo arrives.
+        var contactHash: String?
+        /// True once the resized photo exists in the widget container.
+        var hasArt: Bool
+        /// Seconds since `startedAt`, pushed 1x/s by the manager. Mac
+        /// compact snapshots ignore timer layers/timelines/symbol effects,
+        /// so timer + waveform are rendered from this tick instead.
+        var tick: Int = 0
     }
 
     var callerName: String
+    /// Empty when the caller is not in the contacts.
     var callerNumber: String
-    var contactHash: String?
 }
 
 @available(macOS 27.3, *)
 struct TransferActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// progress | installing | awaitingAcceptance | succeeded | failed
+        /// See `TransferActivityPhase`.
         var phase: String
         var percent: Int
         var fraction: Double
         var statusText: String
         var detailText: String
-        var completedBytes: Int64
         var totalBytes: Int64
+        /// A sent `.apk` still offers the one-tap Install action.
         var hasInstall: Bool
     }
 
@@ -66,9 +109,4 @@ struct TransferActivityAttributes: ActivityAttributes {
     var displayName: String
     var isIncoming: Bool
     var isFolder: Bool
-}
-
-@available(macOS 27.3, *)
-extension TransferActivityAttributes.ContentState {
-    var remainingBytes: Int64 { max(0, totalBytes - completedBytes) }
 }

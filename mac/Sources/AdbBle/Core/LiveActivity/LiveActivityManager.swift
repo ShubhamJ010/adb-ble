@@ -1,23 +1,27 @@
 import ActivityKit
 import AppKit
 import Foundation
+import Observation
 import OSLog
 
 private let liveActivityLog = Logger(subsystem: "in.sj010.adbble.mac", category: "LiveActivity")
 
-/// Mac-side owner of the two Live Activities (call, transfer).
-/// Mirrors the custom pills' state: one activity per feature, updated in
-/// place, ended when the feature ends. When an activity is running the
-/// matching custom pill is suppressed; when Live Activities are disabled,
-/// not yet available, or the user hides an activity, the pill takes over.
+/// Mac-side owner of the two Live Activities (call, transfer) on macOS 27.3+.
+///
+/// Mirrors the custom pills: one activity per feature, updated in place, ended
+/// when the feature ends. While an activity is live the matching pill is
+/// suppressed; when Live Activities are disabled, start is refused, or the
+/// user hides an activity, the pill takes over.
 @available(macOS 27.3, *)
+@MainActor
 final class LiveActivityManager {
     private let model: AppModel
     /// Called after any sync that may have changed pill suppression.
     var onStateChanged: (() -> Void)?
 
-    private(set) var isCallActivityActive = false
-    private(set) var isTransferActivityActive = false
+    /// Read from `AppDelegate`'s pill sync, which runs on the main thread.
+    nonisolated(unsafe) private(set) var isCallActivityActive = false
+    nonisolated(unsafe) private(set) var isTransferActivityActive = false
 
     private var callActivity: Activity<CallActivityAttributes>?
     private var transferActivity: Activity<TransferActivityAttributes>?
@@ -25,73 +29,46 @@ final class LiveActivityManager {
     private var lastCallContent: CallActivityAttributes.ContentState?
     private var lastTransferContent: TransferActivityAttributes.ContentState?
 
-    /// Latches set when the user hides/dismisses an activity, so we do not
-    /// immediately restart it against their choice. Cleared when the
-    /// underlying feature ends (or a new transfer/call arrives).
+    /// Latches set when the user hides/dismisses an activity, so it is not
+    /// restarted against their choice. Cleared when the feature ends or a new
+    /// call/transfer arrives.
     private var dismissedCall = false
     private var dismissedTransferID: String?
 
+    /// Identity of the call the current activity belongs to. A new call resets
+    /// timers and latches.
+    private var callIdentity: String?
     private var ringingStartedAt: Date?
     private var callAnsweredAt: Date?
-    private var artFetchInFlight: Set<String> = []
+
+    /// A start the system refused for the current call/transfer is not retried
+    /// for that same instance: repeated foreground activation would steal focus
+    /// from whatever the person is doing. The pill owns the UI instead.
+    private var callStartRefused = false
+    private var transferStartRefusedID: String?
+
+    /// A succeeded transfer closes itself after a short look at the result,
+    /// unless the Install action is still on offer.
     private var succeededEndGeneration: UUID?
+    private var succeededEndTransferID: String?
 
-    /// ActivityKit refuses `request` unless the target app is foreground
-    /// ("Target is not foreground") — even for scheduled starts. This
-    /// accessory app briefly activates itself (the popover already does
-    /// this), runs the synchronous request, then hands activation back.
-    /// Starts an activity; if the system rejects because stale activities
-    /// exhausted the per-target maximum, ends all existing ones of that
-    /// type and retries once.
-    private func requestWithOrphanCleanup<A: ActivityAttributes>(
-        _ make: () throws -> Activity<A>
-    ) async throws -> Activity<A> {
-        do {
-            return try await withForeground(make)
-        } catch {
-            for activity in Activity<A>.activities {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
-            return try await withForeground(make)
-        }
-    }
+    private var activitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
 
-    private func withForeground<T>(_ body: () throws -> T) async rethrows -> T {
-        let bundleID = Bundle.main.bundleIdentifier
-        let previous = NSWorkspace.shared.frontmostApplication
-        let needsActivation = previous?.bundleIdentifier != bundleID
-        // Accessory (LSUIElement) apps may never count as a foreground
-        // "target" for ActivityKit; brief regular policy for the request.
-        let previousPolicy = NSApp.activationPolicy()
-        if previousPolicy != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
-        if needsActivation {
-            NSApp.activate()
-            // Activation lands async; wait until we really are frontmost
-            // (bounded, then try anyway — the pill remains as fallback).
-            for _ in 0..<100 {
-                if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID { break }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-        }
-        defer {
-            if needsActivation, let previous, previous.bundleIdentifier != bundleID {
-                previous.activate(options: [])
-            }
-            if previousPolicy != .regular {
-                NSApp.setActivationPolicy(previousPolicy)
-            }
-        }
-        return try body()
-    }
+    private var artHash: String?
+    private var artTask: Task<Void, Never>?
+    private var callTickTask: Task<Void, Never>?
+
+    private var syncInProgress = false
+    private var syncDirty = false
 
     init(model: AppModel) {
         self.model = model
     }
 
     func start() {
+        observeEnablement()
         observe()
+        liveActivityLog.debug("activities enabled at launch: \(self.activitiesEnabled, privacy: .public)")
         Task { @MainActor in
             // Activities outlive the process; clear leftovers from a
             // previous run so stale cards never resurrect on launch.
@@ -101,11 +78,30 @@ final class LiveActivityManager {
     }
 
     private func endOrphanedActivities() async {
-        for activity in Activity<CallActivityAttributes>.activities {
+        let calls = Activity<CallActivityAttributes>.activities
+        let transfers = Activity<TransferActivityAttributes>.activities
+        guard !calls.isEmpty || !transfers.isEmpty else { return }
+        liveActivityLog.debug("ending orphans: call=\(calls.count, privacy: .public) transfer=\(transfers.count, privacy: .public)")
+        for activity in calls {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
-        for activity in Activity<TransferActivityAttributes>.activities {
+        for activity in transfers {
             await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    /// The user can switch Live Activities off (or back on) in System
+    /// Settings at any time; follow that so the pill takes over or steps back.
+    private func observeEnablement() {
+        let updates = ActivityAuthorizationInfo().activityEnablementUpdates
+        Task { @MainActor [weak self] in
+            var iterator = updates.makeAsyncIterator()
+            while let enabled = await iterator.next() {
+                guard let self else { return }
+                self.activitiesEnabled = enabled
+                liveActivityLog.debug("activities enabled: \(enabled, privacy: .public)")
+                await self.syncAll()
+            }
         }
     }
 
@@ -123,19 +119,10 @@ final class LiveActivityManager {
         }
     }
 
-    private var activitiesEnabled: Bool {
-        ActivityAuthorizationInfo().areActivitiesEnabled
-    }
-
-    private var syncInProgress = false
-    private var syncDirty = false
-
     /// Single-flight sync loop: activity requests await (activation polling,
-    /// system replies) while model state keeps changing underneath — a
-    /// 0.3s transfer can finish before its activity even starts. Concurrent
-    /// syncs used to race and land stale content that never refreshed.
-    /// Here, changes during a sync just set `syncDirty`; the loop re-reads
-    /// fresh model state until clean.
+    /// system replies) while model state keeps changing underneath — a 0.3s
+    /// transfer can finish before its activity even starts. Changes during a
+    /// sync just set `syncDirty`; the loop re-reads fresh state until clean.
     private func syncAll() async {
         if syncInProgress {
             syncDirty = true
@@ -157,64 +144,136 @@ final class LiveActivityManager {
 
     private func syncCall() async {
         guard let call = model.activeCall, call.state != "ended" else {
-            dismissedCall = false
-            ringingStartedAt = nil
-            callAnsweredAt = nil
-            lastCallContent = nil
+            resetCall()
             await endCall()
             return
         }
-        if dismissedCall { return }
+        let identity = [call.name, call.number ?? "", call.notifKey ?? ""].joined(separator: "\u{1F}")
+        if callIdentity != identity {
+            await endCall()
+            resetCall()
+            callIdentity = identity
+        }
+        if dismissedCall || callStartRefused { return }
         guard activitiesEnabled else { await endCall(); return }
 
-        if call.state == "active" {
+        if call.state == CallActivityPhase.active {
             if callAnsweredAt == nil { callAnsweredAt = Date() }
         } else if ringingStartedAt == nil {
             ringingStartedAt = Date()
         }
-        let startedAt = call.state == "active" ? (callAnsweredAt ?? Date()) : (ringingStartedAt ?? Date())
-        let content = CallActivityAttributes.ContentState(phase: call.state, startedAt: startedAt)
-        copyAndFetchArt(kind: "call", hash: call.contactHash)
+        let startedAt = call.state == CallActivityPhase.active ? (callAnsweredAt ?? Date()) : (ringingStartedAt ?? Date())
+        prepareCallArt(hash: call.contactHash)
+        let content = CallActivityAttributes.ContentState(
+            phase: call.state,
+            startedAt: startedAt,
+            contactHash: call.contactHash,
+            hasArt: LiveActivityArt.artExists(kind: "call", hash: call.contactHash ?? ""),
+            tick: max(0, Int(Date().timeIntervalSince(startedAt)))
+        )
 
         if let activity = callActivity {
             if lastCallContent != content {
                 await activity.update(ActivityContent(state: content, staleDate: nil))
                 lastCallContent = content
             }
+            startCallTickerIfNeeded()
             return
         }
 
         let attributes = CallActivityAttributes(
             callerName: call.name,
-            callerNumber: call.number ?? "Incoming call",
-            contactHash: call.contactHash
+            callerNumber: call.number ?? ""
         )
         do {
-            let activity = try await requestWithOrphanCleanup {
-                try Activity.request(
-                    attributes: attributes,
-                    content: ActivityContent(state: content, staleDate: nil),
-                    pushType: nil,
-                    style: .standard,
-                    alertConfiguration: AlertConfiguration(
-                        title: "Incoming call",
-                        body: "\(call.name)",
-                        sound: .default
-                    ),
-                    start: Date()
-                )
-            }
+            let activity = try await requestActivity(
+                make: {
+                    if call.state == CallActivityPhase.ringing {
+                        return try Activity.request(
+                            attributes: attributes,
+                            content: ActivityContent(state: content, staleDate: nil),
+                            pushType: nil,
+                            style: .standard,
+                            alertConfiguration: AlertConfiguration(
+                                title: "Incoming call",
+                                body: "\(call.name)",
+                                sound: .default
+                            ),
+                            start: Date()
+                        )
+                    }
+                    return try Activity.request(
+                        attributes: attributes,
+                        content: ActivityContent(state: content, staleDate: nil),
+                        pushType: nil,
+                        style: .standard
+                    )
+                },
+                endExisting: {
+                    for existing in Activity<CallActivityAttributes>.activities {
+                        await existing.end(nil, dismissalPolicy: .immediate)
+                    }
+                }
+            )
             callActivity = activity
             lastCallContent = content
             isCallActivityActive = true
-            observeStateUpdates(id: activity.id, kind: "call")
+            observeStateUpdates(activity)
+            startCallTickerIfNeeded()
+            liveActivityLog.debug("call activity started")
         } catch {
             liveActivityLog.error("call activity start failed: \(error.localizedDescription, privacy: .public)")
+            callStartRefused = true
         }
     }
 
+    /// 1 Hz `activity.update` while a call is live: Mac compact snapshots
+    /// ignore timer layers, timelines, and indefinite symbol effects, so
+    /// the timer text and waveform bars re-render from `ContentState.tick`.
+    private func startCallTickerIfNeeded() {
+        guard callTickTask == nil else { return }
+        callTickTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled,
+                      let activity = self.callActivity,
+                      let call = self.model.activeCall, call.state != "ended",
+                      var content = self.lastCallContent
+                else { return }
+                let startedAt = call.state == CallActivityPhase.active
+                    ? (self.callAnsweredAt ?? Date()) : (self.ringingStartedAt ?? Date())
+                content.phase = call.state
+                content.startedAt = startedAt
+                content.tick = max(0, Int(Date().timeIntervalSince(startedAt)))
+                if content != self.lastCallContent {
+                    await activity.update(ActivityContent(state: content, staleDate: nil))
+                    self.lastCallContent = content
+                }
+            }
+        }
+    }
+
+    private func resetCall() {
+        callTickTask?.cancel()
+        callTickTask = nil
+        dismissedCall = false
+        callIdentity = nil
+        ringingStartedAt = nil
+        callAnsweredAt = nil
+        lastCallContent = nil
+        callStartRefused = false
+        artTask?.cancel()
+        artTask = nil
+        artHash = nil
+    }
+
     private func endCall() async {
-        guard let activity = callActivity else { isCallActivityActive = false; return }
+        callTickTask?.cancel()
+        callTickTask = nil
+        guard let activity = callActivity else {
+            isCallActivityActive = false
+            return
+        }
         callActivity = nil
         isCallActivityActive = false
         await activity.end(nil, dismissalPolicy: .immediate)
@@ -224,14 +283,11 @@ final class LiveActivityManager {
 
     private func syncTransfer() async {
         guard let transfer = model.transfer else {
-            dismissedTransferID = nil
-            lastTransferContent = nil
-            succeededEndGeneration = nil
-            await endTransfer()
+            await resetTransfer()
             return
         }
         let transferID = transfer.id.uuidString
-        if dismissedTransferID == transferID { return }
+        if dismissedTransferID == transferID || transferStartRefusedID == transferID { return }
         guard activitiesEnabled else { await endTransfer(); return }
 
         let content = Self.transferContent(for: transfer)
@@ -249,52 +305,60 @@ final class LiveActivityManager {
                 isFolder: transfer.isFolder
             )
             do {
-                let activity = try await requestWithOrphanCleanup {
-                    try Activity.request(
-                        attributes: attributes,
-                        content: ActivityContent(state: content, staleDate: nil),
-                        pushType: nil,
-                        style: .standard,
-                        alertConfiguration: AlertConfiguration(
-                            title: "\(transfer.displayName)",
-                            body: "\(transfer.statusText)",
-                            sound: .default
-                        ),
-                        start: Date()
-                    )
-                }
+                let activity = try await requestActivity(
+                    make: {
+                        try Activity.request(
+                            attributes: attributes,
+                            content: ActivityContent(state: content, staleDate: nil),
+                            pushType: nil,
+                            style: .standard
+                        )
+                    },
+                    endExisting: {
+                        for existing in Activity<TransferActivityAttributes>.activities {
+                            await existing.end(nil, dismissalPolicy: .immediate)
+                        }
+                    }
+                )
                 transferActivity = activity
                 lastTransferContent = content
                 isTransferActivityActive = true
-                observeStateUpdates(id: activity.id, kind: "transfer")
+                observeStateUpdates(activity)
+                liveActivityLog.debug("transfer activity started")
             } catch {
                 liveActivityLog.error("transfer activity start failed: \(error.localizedDescription, privacy: .public)")
-                // No return: the sync loop re-reads fresh state (the
-                // transfer may already have succeeded/failed by now).
+                transferStartRefusedID = transferID
+                return
             }
         }
 
-        if transfer.phase == .succeeded {
+        if transfer.phase == .succeeded, transfer.installURL == nil {
             scheduleSucceededEnd(transferID: transferID)
-        } else {
+        } else if succeededEndTransferID != transferID {
             succeededEndGeneration = nil
+            succeededEndTransferID = nil
         }
     }
 
-    static func transferContent(for transfer: TransferState) -> TransferActivityAttributes.ContentState {
+    nonisolated static func transferContent(for transfer: TransferState) -> TransferActivityAttributes.ContentState {
         let phase: String
         let detail: String
         switch transfer.phase {
         case .progress:
-            phase = "progress"; detail = transfer.statusText
+            phase = TransferActivityPhase.progress
+            detail = transfer.statusText
         case .installing:
-            phase = "installing"; detail = "Installing on Android…"
+            phase = TransferActivityPhase.installing
+            detail = transfer.statusText
         case .awaitingAcceptance:
-            phase = "awaitingAcceptance"; detail = transfer.statusText
+            phase = TransferActivityPhase.awaitingAcceptance
+            detail = transfer.statusText
         case .succeeded:
-            phase = "succeeded"; detail = transfer.successDetail
+            phase = TransferActivityPhase.succeeded
+            detail = transfer.successDetail
         case .failed:
-            phase = "failed"; detail = String(transfer.failureDetail.prefix(140))
+            phase = TransferActivityPhase.failed
+            detail = String(transfer.failureDetail.prefix(140))
         }
         return TransferActivityAttributes.ContentState(
             phase: phase,
@@ -302,26 +366,42 @@ final class LiveActivityManager {
             fraction: transfer.fraction,
             statusText: transfer.statusText,
             detailText: detail,
-            completedBytes: transfer.completedBytes,
             totalBytes: transfer.totalBytes,
             hasInstall: transfer.installURL != nil
         )
     }
 
+    private func resetTransfer() async {
+        dismissedTransferID = nil
+        transferStartRefusedID = nil
+        lastTransferContent = nil
+        succeededEndGeneration = nil
+        succeededEndTransferID = nil
+        await endTransfer()
+    }
+
     private func scheduleSucceededEnd(transferID: String) {
+        guard succeededEndTransferID != transferID else { return }
+        succeededEndTransferID = transferID
         let generation = UUID()
         succeededEndGeneration = generation
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(6))
             guard let self, self.succeededEndGeneration == generation,
                   self.transferActivity?.attributes.transferID == transferID else { return }
+            // Latch dismissed so a later sync does not restart the ended
+            // result card for this same transfer.
+            self.dismissedTransferID = transferID
             await self.endTransfer()
             self.onStateChanged?()
         }
     }
 
     private func endTransfer() async {
-        guard let activity = transferActivity else { isTransferActivityActive = false; return }
+        guard let activity = transferActivity else {
+            isTransferActivityActive = false
+            return
+        }
         transferActivity = nil
         isTransferActivityActive = false
         await activity.end(nil, dismissalPolicy: .immediate)
@@ -329,74 +409,187 @@ final class LiveActivityManager {
 
     // MARK: - Activity state (user hide / system end)
 
-    private func observeStateUpdates(id: String, kind: String) {
+    private func observeStateUpdates(_ activity: Activity<CallActivityAttributes>) {
+        let id = activity.id
         Task { @MainActor [weak self] in
-            guard let self else { return }
             // Manual iterators: `for await ... where` over these sequences
             // trips an Xcode 27 frontend crash in availability diagnostics.
-            switch kind {
-            case "call":
-                guard let activity = self.callActivity, activity.id == id else { return }
-                var iterator = activity.activityStateUpdates.makeAsyncIterator()
-                while let state = await iterator.next() {
-                    guard state == .dismissed || state == .ended else { continue }
-                    guard self.callActivity?.id == id else { return }
-                    self.callActivity = nil
-                    self.isCallActivityActive = false
-                    self.dismissedCall = true
-                    self.onStateChanged?()
-                    return
-                }
-            default:
-                guard let activity = self.transferActivity, activity.id == id else { return }
-                var iterator = activity.activityStateUpdates.makeAsyncIterator()
-                while let state = await iterator.next() {
-                    guard state == .dismissed || state == .ended else { continue }
-                    guard self.transferActivity?.id == id else { return }
-                    self.dismissedTransferID = self.transferActivity?.attributes.transferID
-                    self.transferActivity = nil
-                    self.isTransferActivityActive = false
-                    self.onStateChanged?()
-                    return
-                }
+            var iterator = activity.activityStateUpdates.makeAsyncIterator()
+            while let state = await iterator.next() {
+                guard state == .dismissed || state == .ended else { continue }
+                guard let self, self.callActivity?.id == id else { return }
+                self.callActivity = nil
+                self.isCallActivityActive = false
+                self.dismissedCall = true
+                self.onStateChanged?()
+                return
             }
         }
+    }
+
+    private func observeStateUpdates(_ activity: Activity<TransferActivityAttributes>) {
+        let id = activity.id
+        let transferID = activity.attributes.transferID
+        Task { @MainActor [weak self] in
+            var iterator = activity.activityStateUpdates.makeAsyncIterator()
+            while let state = await iterator.next() {
+                guard state == .dismissed || state == .ended else { continue }
+                guard let self, self.transferActivity?.id == id else { return }
+                self.transferActivity = nil
+                self.isTransferActivityActive = false
+                self.dismissedTransferID = transferID
+                self.onStateChanged?()
+                return
+            }
+        }
+    }
+
+    // MARK: - Starting an activity
+
+    /// Starts an activity; when the per-target maximum is reached (stale
+    /// activities from a crash or a fast transfer swap), ends the existing
+    /// ones of that type and retries once.
+    private func requestActivity<A: ActivityAttributes>(
+        make: () throws -> Activity<A>,
+        endExisting: @escaping () async -> Void
+    ) async throws -> Activity<A> {
+        do {
+            return try await requestInForeground(make)
+        } catch {
+            guard Self.isMaximumActivitiesError(error) else { throw error }
+            liveActivityLog.debug("activity limit hit; ending existing activities and retrying")
+            await endExisting()
+            return try await requestInForeground(make)
+        }
+    }
+
+    /// ActivityKit accepts a new activity only from an app that is in the
+    /// foreground. This accessory app borrows focus for the synchronous
+    /// request, then hands activation back. It first tries to become active
+    /// without changing its accessory policy (no Dock icon); only if the
+    /// system still refuses does it briefly switch to a regular policy.
+    private func requestInForeground<A: ActivityAttributes>(_ make: () throws -> Activity<A>) async throws -> Activity<A> {
+        if NSApp.isActive,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            return try make()
+        }
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        let previousPolicy = NSApp.activationPolicy()
+        defer {
+            if NSApp.activationPolicy() != previousPolicy {
+                NSApp.setActivationPolicy(previousPolicy)
+            }
+            if let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousApp.activate(options: [])
+            }
+        }
+        var lastError: Error = ActivityAuthorizationError.visibility
+        for attempt in 0..<3 {
+            if attempt == 1, previousPolicy != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+            if !NSApp.isActive {
+                NSApp.activate()
+            }
+            await waitUntilFrontmost(milliseconds: attempt == 0 ? 250 : 350)
+            // Activation lands asynchronously; give the system a moment to
+            // register the app as foreground before asking for the activity.
+            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 60 : 120))
+            do {
+                return try make()
+            } catch {
+                guard Self.isForegroundError(error) else { throw error }
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private func waitUntilFrontmost(milliseconds: Int) async {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        for _ in 0..<(milliseconds / 10) {
+            if NSApp.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func isForegroundError(_ error: Error) -> Bool {
+        if let auth = error as? ActivityAuthorizationError, auth == .visibility { return true }
+        let text = error.localizedDescription.lowercased()
+        return text.contains("not foreground") || text.contains("visibility")
+    }
+
+    private static func isMaximumActivitiesError(_ error: Error) -> Bool {
+        if let auth = error as? ActivityAuthorizationError, auth == .targetMaximumExceeded { return true }
+        return error.localizedDescription.lowercased().contains("maximum number of activities")
     }
 
     // MARK: - Artwork
 
-    /// Copies a resized artwork file into the widget extension container so
-    /// the Live Activity views can read it. No-op when not cached yet.
-    private func copyArt(kind: String, hash: String?, source: URL?) {
-        guard let hash, let source,
-              let fileName = LiveActivityArt.fileName(kind: kind, hash: hash),
-              let image = NSImage(contentsOf: source),
-              let png = Self.resizedPNG(image, maxPixel: 128) else { return }
-        let dir = LiveActivityArt.directoryFromMainApp()
-        let destination = dir.appendingPathComponent(fileName)
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let temp = dir.appendingPathComponent(fileName + ".tmp")
-            try png.write(to: temp, options: .atomic)
-            try FileManager.default.replaceItem(at: destination, withItemAt: temp, backupItemName: nil, options: [], resultingItemURL: nil)
-        } catch {
-            liveActivityLog.error("art copy failed: \(error.localizedDescription, privacy: .public)")
+    /// Copies the caller's photo into the widget extension container. The
+    /// photo may arrive later over the network and the container exists only
+    /// after the extension has run once, so a short bounded retry loop runs
+    /// while the call stays live; the re-sync then refreshes the activity.
+    private func prepareCallArt(hash: String?) {
+        guard let hash, !hash.isEmpty else { return }
+        guard hash != artHash else { return }
+        artHash = hash
+        artTask?.cancel()
+        artTask = nil
+        if LiveActivityArt.artExists(kind: "call", hash: hash),
+           !Self.callArtOversized(hash: hash) { return }
+        artTask = Task { @MainActor [weak self] in
+            for _ in 0..<8 {
+                guard let self, !Task.isCancelled, self.model.activeCall?.contactHash == hash else { return }
+                if let source = IconCache.shared.cachedContactPhotoURL(for: hash) {
+                    if LiveActivityManager.writeCallArt(hash: hash, source: source) {
+                        await self.syncAll()
+                        return
+                    }
+                } else {
+                    _ = await self.model.loadCallAvatar(hash: hash)
+                    guard !Task.isCancelled else { return }
+                }
+                try? await Task.sleep(for: .milliseconds(700))
+            }
         }
     }
 
-    private func copyAndFetchArt(kind: String, hash: String?) {
-        guard let hash else { return }
-        copyArt(kind: kind, hash: hash, source: IconCache.shared.cachedContactPhotoURL(for: hash))
-        guard IconCache.shared.cachedContactPhotoURL(for: hash) == nil, !artFetchInFlight.contains(hash) else { return }
-        artFetchInFlight.insert(hash)
-        Task { @MainActor [weak self] in
-            _ = await self?.model.loadCallAvatar(hash: hash)
-            self?.copyArt(kind: kind, hash: hash, source: IconCache.shared.cachedContactPhotoURL(for: hash))
-            // Re-render the activity so the widget picks up the new file.
-            if let activity = self?.callActivity, let content = self?.lastCallContent {
-                await activity.update(ActivityContent(state: content, staleDate: nil))
+    /// True when cached art exceeds the compact presentation spec (96px)
+    /// and must be rewritten smaller; unreadable files count as oversized.
+    static func callArtOversized(hash: String) -> Bool {
+        guard let fileName = LiveActivityArt.fileName(kind: "call", hash: hash),
+              let directory = LiveActivityArt.directoryFromMainApp(),
+              let source = CGImageSourceCreateWithURL(directory.appendingPathComponent(fileName) as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int
+        else { return true }
+        return width > 96
+    }
+
+    /// Writes a 96 px copy of the photo into the widget container in one
+    /// atomic write and drops other callers' art. Returns true when the file
+    /// is in place.
+    static func writeCallArt(hash: String, source: URL) -> Bool {
+        guard let fileName = LiveActivityArt.fileName(kind: "call", hash: hash),
+              let directory = LiveActivityArt.directoryFromMainApp(),
+              let image = NSImage(contentsOf: source),
+              // Docs: image asset ≤ smallest presentation (compact ~37pt@3x);
+              // 160px rendered as grey placeholder in compact, fine expanded.
+              let png = resizedPNG(image, maxPixel: 96) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let destination = directory.appendingPathComponent(fileName)
+            try png.write(to: destination, options: .atomic)
+            if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                for file in files where file.lastPathComponent.hasPrefix("call-") && file.lastPathComponent != fileName {
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
-            self?.artFetchInFlight.remove(hash)
+            return true
+        } catch {
+            liveActivityLog.error("call art write failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 

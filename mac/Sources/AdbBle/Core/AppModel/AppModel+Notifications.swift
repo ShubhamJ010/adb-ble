@@ -379,12 +379,19 @@ extension AppModel {
     }
 
     func handlePhoneNotifRemoved(_ nk: String) {
+        // VoIP call notification gone = call over (no telephony "ended").
+        if activeCall?.notifKey == nk {
+            activeCall = nil
+        }
         removeNotifLocally(notifKey: nk)
     }
 
     func handlePhoneCallState(_ dict: [String: Any]) {
         guard isNotifForwardEnabled, let state = dict["state"] as? String else { return }
         guard state != "ended" else {
+            // VoIP "ended" carries the call's notification key; ignore a
+            // stale end for a call that is no longer the active one.
+            if let nk = dict["nk"] as? String, let activeKey = activeCall?.notifKey, activeKey != nk { return }
             activeCall = nil
             return
         }

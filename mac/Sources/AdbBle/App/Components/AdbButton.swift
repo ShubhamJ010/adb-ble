@@ -118,6 +118,9 @@ struct AdbButton: View {
         if model.isAdbConnected {
             return "Connected over the wireless network."
         }
+        if !model.isGattConnected && model.usableCachedAdbEndpoint != nil {
+            return "Cached endpoint ready — connects over Wi-Fi, no Bluetooth needed."
+        }
         if !model.isGattConnected && model.adbState == .unknown {
             return "Connect phone over Bluetooth first."
         }

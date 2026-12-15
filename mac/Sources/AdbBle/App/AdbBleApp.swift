@@ -77,6 +77,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             takeClipSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
+            if #available(macOS 27.3, *) {
+                takeLiveActivitySnapshot(to: CommandLine.arguments[idx + 1])
+            }
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.instance = delegate
@@ -217,6 +223,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         capture(window, fallback: hostingView, to: path)
     }
 
+    /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
+    @available(macOS 27.3, *)
+    private static func takeLiveActivitySnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        let hostingView = NSHostingView(rootView: LiveActivityShowcase())
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        let targetSize = NSSize(width: 470, height: 690)
+        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .black
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        capture(window, fallback: hostingView, to: path)
+    }
+
     private static func capture(_ window: NSWindow, fallback: NSView, to path: String) {
         if let windowNumber = CGWindowID(exactly: window.windowNumber),
            let cgImage = CGWindowListCreateImage(.null, .optionIncludingWindow, windowNumber, [.boundsIgnoreFraming, .bestResolution]) {
@@ -315,21 +347,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeActiveCall()
         observeTransfer()
         observeMirrorState()
-        LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
-        LiveActivityActionHandler.onTransferAction = { [weak model] action in
-            guard let model else { return }
-            switch action {
-            case "cancel": model.cancelTransfer()
-            case "accept": model.acceptPendingShares()
-            case "reject": model.rejectPendingShares()
-            case "retry": model.retryTransfer()
-            case "install": model.installSharedAPK()
-            case "finder": model.revealTransferInFinder()
-            case "dismiss": model.dismissTransfer()
-            default: break
-            }
-        }
         if #available(macOS 27.3, *) {
+            let model = self.model
+            LiveActivityActionHandler.onCallAction = { [weak model] in model?.respondToCall($0) }
+            LiveActivityActionHandler.onTransferAction = { [weak model] action in
+                guard let model else { return }
+                switch action {
+                case "cancel": model.cancelTransfer()
+                case "accept": model.acceptPendingShares()
+                case "reject": model.rejectPendingShares()
+                case "retry": model.retryTransfer()
+                case "install": model.installSharedAPK()
+                case "finder": model.revealTransferInFinder()
+                case "dismiss": model.dismissTransfer()
+                default: break
+                }
+            }
             let manager = LiveActivityManager(model: model)
             manager.onStateChanged = { [weak self] in
                 self?.refreshCallPill()
@@ -608,14 +641,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             return
         }
+        // The drop landed: the "Release to send" hint has done its job. Clear
+        // it here, before the hand-over below, or the capsule stays on the
+        // hint forever when the Live Activity takes the transfer instead of
+        // the pill (the pill's show() is the only other place that clears it).
+        if transferPill?.isShowingDropHint == true {
+            transferPill?.endDropHint()
+        }
         // macOS 27.3+: the Live Activity owns the transfer UI while it is
         // active. The drop hint still uses the pill (no Live Activity can
         // show before a drop).
         if #available(macOS 27.3, *),
            let manager = liveActivities as? LiveActivityManager, manager.isTransferActivityActive {
-            if transferPill?.isShowingDropHint != true {
-                dismissTransferPill()
-            }
+            dismissTransferPill()
             return
         }
         transferPillPanel().show(

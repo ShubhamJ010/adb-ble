@@ -7,7 +7,94 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/build/mac/AdbBle.app"
 CONFIG="${CONFIG:-release}"
 
+# macOS 27.3 Live Activities (ActivityKit on Mac) live in the 27.3 SDK. The
+# toolchain chosen by xcode-select can be older than the running OS, so keep
+# it when it has that SDK and otherwise use the newest installed Xcode that
+# does.
+# Command-line tools ship no SwiftUI macro plugins, so only a full Xcode can
+# build the app; its SDK must also carry the macOS 27.3 ActivityKit interface
+# for the host architecture.
+xcode_has_mac_activitykit() {
+  local dev="$1" sdk interface
+  [[ -d "$dev/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins" ]] || return 1
+  sdk="$(DEVELOPER_DIR="$dev" xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+  [[ -n "$sdk" ]] || return 1
+  interface="$sdk/System/Library/Frameworks/ActivityKit.framework/Modules/ActivityKit.swiftmodule/arm64e-apple-macos.swiftinterface"
+  [[ "$(uname -m)" == "x86_64" ]] && interface="$sdk/System/Library/Frameworks/ActivityKit.framework/Modules/ActivityKit.swiftmodule/x86_64-apple-macos.swiftinterface"
+  [[ -f "$interface" ]] && grep -q "macOS 27.3" "$interface"
+}
+
+select_toolchain() {
+  local current candidate
+  current="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+  if [[ -n "$current" ]] && xcode_has_mac_activitykit "$current"; then
+    return
+  fi
+  while IFS= read -r candidate; do
+    if xcode_has_mac_activitykit "$candidate/Contents/Developer"; then
+      export DEVELOPER_DIR="$candidate/Contents/Developer"
+      echo "🧰 using $(basename "$candidate") (macOS 27.3 ActivityKit SDK)"
+      return
+    fi
+  done < <(ls -d /Applications/Xcode*.app 2>/dev/null | sort -Vr)
+  echo "warning: no Xcode with the macOS 27.3 ActivityKit SDK found; Live Activities will not compile" >&2
+}
+select_toolchain
+
 MIN_MACOS="14.0"
+
+# App Intents metadata: the system runs widget/Live Activity buttons from the
+# intent index in the bundle (Metadata.appintents). Xcode writes it in a build
+# step; a swiftc build must do the same or every gem button is dead.
+TOOLCHAIN_DIR="$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")"
+APPINTENTS_PROTOCOLS="$TOOLCHAIN_DIR/usr/share/swift/SwiftConstantValues/AppIntents.json"
+
+# The frontend wants a bare JSON array of protocol names, not the toolchain's
+# versioned object, and records constant values per module.
+intents_const_values() {
+  local work="$1" module="$2" triple="$3"; shift 3
+  python3 - "$APPINTENTS_PROTOCOLS" "$work/protocols.json" <<'PY'
+import json, sys
+json.dump(json.load(open(sys.argv[1]))["constValueProtocols"], open(sys.argv[2], "w"))
+PY
+  printf '%s\n' "$@" > "$work/sources.txt"
+  xcrun swiftc -c -O -wmo -parse-as-library -module-name "$module" -target "$triple" \
+    -Xfrontend -const-gather-protocols-file -Xfrontend "$work/protocols.json" \
+    -emit-const-values-path "$work/const.swiftconstvalues" \
+    -o "$work/module.o" "$@"
+  printf '%s\n' "$work/const.swiftconstvalues" > "$work/const-list.txt"
+}
+
+intents_metadata() {
+  local work="$1" output="$2" module="$3" bundle_id="$4" deployment="$5" triple="$6" binary="$7"
+  xcrun appintentsmetadataprocessor \
+    --output "$output" \
+    --toolchain-dir "$TOOLCHAIN_DIR" \
+    --module-name "$module" \
+    --sdk-root "$(xcrun --show-sdk-path)" \
+    --xcode-version "$(defaults read "${DEVELOPER_DIR:-$(xcode-select -p)}/../version.plist" ProductBuildVersion 2>/dev/null || echo unknown)" \
+    --platform-family macos \
+    --deployment-target "$deployment" \
+    --target-triple "$triple" \
+    --source-file-list "$work/sources.txt" \
+    --swift-const-vals-list "$work/const-list.txt" \
+    --bundle-identifier "$bundle_id" \
+    --binary-file "$binary" \
+    --force
+}
+
+emit_intents_metadata() {
+  local output="$1" module="$2" bundle_id="$3" deployment="$4" triple="$5" binary="$6"; shift 6
+  local work
+  work="$(mktemp -d -t adbble-intents)"
+  if intents_const_values "$work" "$module" "$triple" "$@" \
+    && intents_metadata "$work" "$output" "$module" "$bundle_id" "$deployment" "$triple" "$binary" >/dev/null; then
+    :
+  else
+    echo "warning: App Intents metadata not written for $module (Live Activity buttons may not run)" >&2
+  fi
+  rm -rf "$work"
+}
 SDK_VERSION="$(xcrun --show-sdk-version --sdk macosx 2>/dev/null || true)"
 BUILD_FLAGS=(-c "$CONFIG")
 if [[ -n "$SDK_VERSION" ]]; then
@@ -165,8 +252,17 @@ if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
     -o "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
     "$LA_SRC/LiveActivities.swift" \
     "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
-    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift"
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityViews.swift"
   chmod +x "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities"
+  mkdir -p "$LA_APPEX/Contents/Resources"
+  emit_intents_metadata \
+    "$LA_APPEX/Contents/Resources" AdbBleLiveActivities in.sj010.adbble.mac.liveactivities 27.3 \
+    "$(uname -m)-apple-macos27.3" "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
+    "$LA_SRC/LiveActivities.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityViews.swift"
 fi
 
 # The release APK ships inside the bundle, so the app signature covers it.
@@ -257,6 +353,13 @@ resolve_sign_identity() {
   done
   echo "-"
 }
+
+# The app process runs the Live Activity intents, so its own bundle needs the
+# intent index too (the intent types live in Core/LiveActivity).
+emit_intents_metadata \
+  "$APP/Contents/Resources" AdbBle in.sj010.adbble.mac "$MIN_MACOS" \
+  "$(uname -m)-apple-macos$MIN_MACOS" "$APP/Contents/MacOS/AdbBle" \
+  "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityIntents.swift"
 
 IDENTITY="$(resolve_sign_identity)"
 # PlugInKit refuses an appex that is not sandboxed, so it is signed on its own
