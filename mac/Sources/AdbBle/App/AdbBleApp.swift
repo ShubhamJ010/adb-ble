@@ -371,6 +371,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             liveActivities = manager
             manager.start()
         }
+        #if DEBUG
+        // Manual stub trigger (`scripts/simulate-call.sh`, debug builds only):
+        // launch with `--simulate-call ringing|active` to drive the real call UI.
+        if let idx = CommandLine.arguments.firstIndex(of: "--simulate-call"),
+           idx + 1 < CommandLine.arguments.count {
+            let state = CommandLine.arguments[idx + 1]
+            if state == "ringing" || state == "active" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    self?.model.simulateCall(state: state)
+                }
+            }
+        }
+        #endif
         if mirrorSession.hasPendingDeviceRestore {
             if model.isAdbConnected {
                 mirrorSession.restorePendingDeviceState()
