@@ -263,13 +263,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Image default is Xcode 27.1 (SDK 27.0), where macOS ActivityKit
-      # is unavailable; Live Activities need the 27.3 SDK.
-      - name: Select Xcode 27.3
+      # is unavailable; Live Activities need the 27.3 SDK. Until the
+      # hosted image ships 27.3, fall back to a pills-only build.
+      - name: Select Xcode 27.3 if present
         run: |
           app="$(ls -d /Applications/Xcode_27.3*.app 2>/dev/null | sort -V | tail -1)"
-          [ -n "$app" ] || { echo "::error::Xcode 27.3 not found on runner"; ls -d /Applications/Xcode*.app; exit 1; }
-          sudo xcode-select -s "$app"
-          xcodebuild -version
+          if [ -n "$app" ]; then
+            sudo xcode-select -s "$app"
+            xcodebuild -version
+          else
+            echo "::warning::Xcode 27.3 not on runner; building without Live Activities (pills fallback)"
+            echo "LA_FLAGS=-Xswiftc -DNO_LIVE_ACTIVITIES" >> "$GITHUB_ENV"
+          fi
 
       - name: Verify version alignment
         run: ./scripts/check-version.sh
@@ -283,7 +288,7 @@ jobs:
         id: test
         run: |
           START=$(python3 -c 'import time; print(int(time.time()*1000))')
-          swift test --package-path mac
+          swift test --package-path mac $LA_FLAGS
           END=$(python3 -c 'import time; print(int(time.time()*1000))')
           echo "test_ms=$((END - START))" >> "$GITHUB_OUTPUT"
 
@@ -292,7 +297,7 @@ jobs:
         run: |
           swift package --package-path mac clean
           START=$(python3 -c 'import time; print(int(time.time()*1000))')
-          swift build --package-path mac -c release 2>&1 | tee /tmp/swift-build.log
+          swift build --package-path mac -c release $LA_FLAGS 2>&1 | tee /tmp/swift-build.log
           END=$(python3 -c 'import time; print(int(time.time()*1000))')
 
           BIN="$(swift build --package-path mac -c release --show-bin-path)/AdbBle"

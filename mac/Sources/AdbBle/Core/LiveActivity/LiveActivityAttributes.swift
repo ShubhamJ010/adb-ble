@@ -70,6 +70,14 @@ enum TransferActivityPhase: String, Codable, Hashable, Sendable {
     case failed
 }
 
+/// First letters of the first two words, shown when no contact photo exists.
+/// Shared by the call pill and the Live Activity avatar.
+func callInitials(from name: String) -> String {
+    String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased()
+}
+
+// shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
+#if !NO_LIVE_ACTIVITIES
 @available(macOS 27.3, *)
 struct CallActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
@@ -110,3 +118,4 @@ struct TransferActivityAttributes: ActivityAttributes {
     var isIncoming: Bool
     var isFolder: Bool
 }
+#endif

@@ -79,9 +79,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
+            #if !NO_LIVE_ACTIVITIES
             if #available(macOS 27.3, *) {
                 takeLiveActivitySnapshot(to: CommandLine.arguments[idx + 1])
             }
+            #endif
             return
         }
         let app = NSApplication.shared
@@ -190,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
+    #if !NO_LIVE_ACTIVITIES
     @available(macOS 27.3, *)
     private static func takeLiveActivitySnapshot(to path: String) {
         let app = NSApplication.shared
@@ -197,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 470, height: 690), delay: 1.0, to: path)
     }
+    #endif
 
     /// Borderless dark snapshot window shared by the design-review renders.
     private static func renderSnapshot<V: View>(_ view: V, size: NSSize, delay: TimeInterval, to path: String) {
@@ -317,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeActiveCall()
         observeTransfer()
         observeMirrorState()
+        #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *) {
             let manager = LiveActivityManager(model: model)
             manager.onStateChanged = { [weak self] in
@@ -326,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             liveActivities = manager
             manager.start()
         }
+        #endif
         #if DEBUG
         // Manual stub trigger (`scripts/simulate-call.sh`, debug builds only):
         // launch with `--simulate-call ringing|active` to drive the real call UI.
@@ -571,11 +577,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         // macOS 27.3+: the Live Activity owns the call UI while it is active.
+        #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *),
            let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
             dismissCallPill()
             return
         }
+        #endif
         // The pill is the only call UI; the popover never opens during a call.
         if popover?.isShown == true {
             popover?.performClose(nil)
@@ -607,10 +615,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// by a Live Activity), so a transfer pill centers only then.
     private var isCallPillVisible: Bool {
         guard model.activeCall != nil else { return false }
+        #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *),
            let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
             return false
         }
+        #endif
         return true
     }
 
@@ -651,11 +661,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // macOS 27.3+: the Live Activity owns the transfer UI while it is
         // active. The drop hint still uses the pill (no Live Activity can
         // show before a drop).
+        #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *),
            let manager = liveActivities as? LiveActivityManager, manager.suppressesTransferPill {
             dismissTransferPill()
             return
         }
+        #endif
         transferPillPanel().show(
             transfer: transfer,
             centered: isCallPillVisible,

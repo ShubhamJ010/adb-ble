@@ -1,6 +1,8 @@
 import XCTest
 @testable import AdbBle
 
+// shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
+#if !NO_LIVE_ACTIVITIES
 /// Pure mapping/timer/format logic behind the macOS 27.3 Live Activities;
 /// the ActivityKit calls themselves need a live system and are not unit-tested.
 @available(macOS 27.3, *)
@@ -118,3 +120,4 @@ final class LiveActivityTests: XCTestCase {
         }
     }
 }
+#endif

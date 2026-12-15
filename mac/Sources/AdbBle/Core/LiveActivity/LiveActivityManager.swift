@@ -6,6 +6,8 @@ import OSLog
 
 private let liveActivityLog = Logger(subsystem: "in.sj010.adbble.mac", category: "LiveActivity")
 
+// shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
+#if !NO_LIVE_ACTIVITIES
 /// Mac-side owner of the two Live Activities (call, transfer) on macOS 27.3+.
 ///
 /// Mirrors the custom pills: one activity per feature, updated in place, ended
@@ -702,3 +704,4 @@ final class LiveActivityManager {
         return bitmap.representation(using: .png, properties: [:])
     }
 }
+#endif

@@ -1,5 +1,7 @@
 import SwiftUI
 
+// shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
+#if !NO_LIVE_ACTIVITIES
 /// Design-review board for the macOS 27.3 Live Activity cards, rendered by
 /// `AdbBle --snapshot-live-activity <path>`. Each card sits in a rounded
 /// surface so the system glyphs, push buttons and progress bars can be
@@ -138,3 +140,4 @@ struct LiveActivityShowcase: View {
         return nil
     }()
 }
+#endif

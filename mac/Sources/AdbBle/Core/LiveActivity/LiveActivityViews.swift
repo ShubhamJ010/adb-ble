@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 
+// shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
+#if !NO_LIVE_ACTIVITIES
 /// Live Activity surfaces shared by the widget extension and the app's
 /// design-review board (`AdbBle --snapshot-live-activity`).
 ///
@@ -188,12 +190,6 @@ struct LiveCallCard: View {
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-}
-
-/// First letters of the first two words, shown when no contact photo exists.
-/// Shared by the call pill and the Live Activity avatar.
-func callInitials(from name: String) -> String {
-    String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased()
 }
 
 /// Elapsed format matching system timers: `0:07`, `12:34`, `1:02:03`.
@@ -537,3 +533,4 @@ struct LiveTransferMinimal: View {
         LiveTransferGlyph(attributes: attributes, state: state, font: .body.weight(.medium))
     }
 }
+#endif
