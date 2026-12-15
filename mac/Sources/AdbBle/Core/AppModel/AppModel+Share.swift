@@ -697,20 +697,9 @@ extension AppModel {
         }
         transfer = state
         guard phase == .succeeded else { return }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(4))
-            guard let self, self.transfer?.id == state.id,
-                  self.transfer?.phase == .succeeded else { return }
-            if self.transfer?.installURL != nil {
-                // Install offer: give it a minute, then clear (the Live
-                // Activity auto-dismisses on the same schedule).
-                try? await Task.sleep(for: .seconds(56))
-                guard self.transfer?.id == state.id,
-                      self.transfer?.phase == .succeeded else { return }
-            }
-            self.transfer = nil
-            self.syncDeferredShareManifestIfNeeded()
-        }
+        // Install offer lingers a minute (Live Activity same schedule);
+        // plain results clear fast.
+        scheduleTerminalTransferClear(id: state.id, after: state.installURL != nil ? 60 : 4)
     }
 
     @MainActor
@@ -718,7 +707,29 @@ extension AppModel {
         let short = message.contains("GATT service") || message.contains("not connected")
             ? "Android not connected"
             : message
+        guard transfer != nil else { return }
         transfer?.phase = .failed(short)
+        // Same resting schedule as the Live Activity's failed card, so a
+        // failed transfer never stays stuck after the card closes.
+        if let id = transfer?.id { scheduleTerminalTransferClear(id: id, after: 60) }
+    }
+
+    /// Clears a terminal (succeeded/failed) transfer after `seconds`,
+    /// unless a newer transfer or phase replaced it meanwhile.
+    @MainActor
+    private func scheduleTerminalTransferClear(id: UUID, after seconds: TimeInterval) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self, self.transfer?.id == id,
+                  let phase = self.transfer?.phase else { return }
+            let isTerminal: Bool = switch phase {
+            case .succeeded, .failed: true
+            default: false
+            }
+            guard isTerminal else { return }
+            self.transfer = nil
+            self.syncDeferredShareManifestIfNeeded()
+        }
     }
 
     /// Called from URLSession delegate queues, so it throttles and hops to main.

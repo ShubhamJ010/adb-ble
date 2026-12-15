@@ -65,8 +65,8 @@ final class LiveActivityManager {
 
     /// A resting transfer closes itself after a short look at the result
     /// (see `autoDismissDelay`); the pill remains as the fallback UI.
-    private var succeededEndGeneration: UUID?
-    private var succeededEndTransferID: String?
+    private var terminalEndGeneration: UUID?
+    private var terminalEndTransferID: String?
 
     private var activitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
 
@@ -122,13 +122,18 @@ final class LiveActivityManager {
     }
 
     private func observe() {
+        final class Presence { var call = false; var transfer = false }
+        let presence = Presence()
         withObservationTracking {
-            _ = model.activeCall
-            _ = model.transfer
+            presence.call = model.activeCall != nil
+            presence.transfer = model.transfer != nil
             _ = model.iconCacheEpoch
         } onChange: { [weak self] in
-            self?.suppressesCallPill = true
-            self?.suppressesTransferPill = true
+            // Optimistic, scoped to kinds actually present, so an
+            // iconCacheEpoch-only bump never flashes a pill away.
+            // Mutations are @MainActor, so onChange runs on main too.
+            if presence.call { self?.suppressesCallPill = true }
+            if presence.transfer { self?.suppressesTransferPill = true }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observe()
@@ -175,21 +180,25 @@ final class LiveActivityManager {
             callIdentity = identity
             suppressesCallPill = true
         }
-        if dismissedCall || callStartRefused { suppressesCallPill = false; return }
+        // Dismissed by the user: stay hidden (no pill resurrection) until
+        // the call ends (resetCall). Refused/disabled: pill owns the UI.
+        if dismissedCall { suppressesCallPill = true; return }
+        if callStartRefused { suppressesCallPill = false; return }
         guard activitiesEnabled else { suppressesCallPill = false; await endCall(); return }
 
-        if call.state == CallActivityPhase.active {
+        let phase = CallActivityPhase(rawValue: call.state) ?? .ringing
+        if phase == .active {
             if callAnsweredAt == nil { callAnsweredAt = Date() }
         } else if ringingStartedAt == nil {
             ringingStartedAt = Date()
         }
-        let startedAt = call.state == CallActivityPhase.active ? (callAnsweredAt ?? Date()) : (ringingStartedAt ?? Date())
+        let startedAt = callStartedAt(phase: phase)
         prepareCallArt(hash: call.contactHash)
         let content = CallActivityAttributes.ContentState(
-            phase: call.state,
+            phase: phase,
             startedAt: startedAt,
             contactHash: call.contactHash,
-            hasArt: LiveActivityArt.artExists(kind: "call", hash: call.contactHash ?? ""),
+            hasArt: LiveActivityArt.artExists(hash: call.contactHash ?? ""),
             tick: max(0, Int(Date().timeIntervalSince(startedAt)))
         )
 
@@ -208,29 +217,11 @@ final class LiveActivityManager {
         )
         suppressesCallPill = true
         do {
+            let alert = phase == .ringing && !isCallRestart
+                ? AlertConfiguration(title: "Incoming call", body: "\(call.name)", sound: .default)
+                : nil
             let activity = try await requestActivity(
-                make: {
-                    if call.state == CallActivityPhase.ringing && !isCallRestart {
-                        return try Activity.request(
-                            attributes: attributes,
-                            content: ActivityContent(state: content, staleDate: nil),
-                            pushType: nil,
-                            style: .standard,
-                            alertConfiguration: AlertConfiguration(
-                                title: "Incoming call",
-                                body: "\(call.name)",
-                                sound: .default
-                            ),
-                            start: Date()
-                        )
-                    }
-                    return try Activity.request(
-                        attributes: attributes,
-                        content: ActivityContent(state: content, staleDate: nil),
-                        pushType: nil,
-                        style: .standard
-                    )
-                },
+                make: { try Self.request(attributes, content: content, alert: alert) },
                 endExisting: {
                     for existing in Activity<CallActivityAttributes>.activities {
                         await existing.end(nil, dismissalPolicy: .immediate)
@@ -240,7 +231,7 @@ final class LiveActivityManager {
             callActivity = activity
             lastCallContent = content
             suppressesCallPill = true
-            observeStateUpdates(activity)
+            observeCallDismissal(activity)
             startCallTickerIfNeeded()
             liveActivityLog.debug("call activity started")
         } catch {
@@ -263,16 +254,16 @@ final class LiveActivityManager {
                       let call = self.model.activeCall, call.state != "ended",
                       var content = self.lastCallContent
                 else { return }
-                let startedAt = call.state == CallActivityPhase.active
-                    ? (self.callAnsweredAt ?? Date()) : (self.ringingStartedAt ?? Date())
-                content.phase = call.state
+                let phase = CallActivityPhase(rawValue: call.state) ?? .ringing
+                let startedAt = self.callStartedAt(phase: phase)
+                content.phase = phase
                 content.startedAt = startedAt
                 content.tick = max(0, Int(Date().timeIntervalSince(startedAt)))
-                if call.state == CallActivityPhase.ringing, content.tick > 60 {
-                    // Phone never answered or ended: stop mirroring it in
-                    // the Live Activity and let the pill own the call.
+                if phase == .ringing, content.tick > 60 {
+                    // Phone never answered or ended: stop mirroring it.
+                    // Stay suppressed so no pill resurrects for this call.
                     self.dismissedCall = true
-                    self.suppressesCallPill = false
+                    self.suppressesCallPill = true
                     await self.endCall()
                     self.onStateChanged?()
                     return
@@ -283,6 +274,10 @@ final class LiveActivityManager {
                 }
             }
         }
+    }
+
+    private func callStartedAt(phase: CallActivityPhase) -> Date {
+        phase == .active ? (callAnsweredAt ?? Date()) : (ringingStartedAt ?? Date())
     }
 
     private func resetCall() {
@@ -316,10 +311,8 @@ final class LiveActivityManager {
             return
         }
         let transferID = transfer.id.uuidString
-        if dismissedTransferID == transferID || transferStartRefusedID == transferID {
-            suppressesTransferPill = false
-            return
-        }
+        if dismissedTransferID == transferID { suppressesTransferPill = true; return }
+        if transferStartRefusedID == transferID { suppressesTransferPill = false; return }
         guard activitiesEnabled else { suppressesTransferPill = false; await endTransfer(); return }
 
         let content = Self.transferContent(for: transfer)
@@ -356,25 +349,7 @@ final class LiveActivityManager {
             let alert = Self.transferAlert(for: content, displayName: transfer.displayName, isStart: true)
             do {
                 let activity = try await requestActivity(
-                    make: {
-                        let activityContent = ActivityContent(state: content, staleDate: nil)
-                        if let alert {
-                            return try Activity.request(
-                                attributes: attributes,
-                                content: activityContent,
-                                pushType: nil,
-                                style: .standard,
-                                alertConfiguration: alert,
-                                start: Date()
-                            )
-                        }
-                        return try Activity.request(
-                            attributes: attributes,
-                            content: activityContent,
-                            pushType: nil,
-                            style: .standard
-                        )
-                    },
+                    make: { try Self.request(attributes, content: content, alert: alert) },
                     endExisting: {
                         for existing in Activity<TransferActivityAttributes>.activities {
                             await existing.end(nil, dismissalPolicy: .immediate)
@@ -384,7 +359,7 @@ final class LiveActivityManager {
                 transferActivity = activity
                 lastTransferContent = content
                 suppressesTransferPill = true
-                observeStateUpdates(activity)
+                observeTransferDismissal(activity)
                 liveActivityLog.debug("transfer activity started")
             } catch {
                 liveActivityLog.error("transfer activity start failed: \(error.localizedDescription, privacy: .public)")
@@ -396,36 +371,26 @@ final class LiveActivityManager {
 
         if let delay = Self.autoDismissDelay(
             for: transfer.phase, hasInstall: transfer.installURL != nil) {
-            scheduleSucceededEnd(transferID: transferID, after: delay)
-        } else if succeededEndTransferID != transferID {
-            succeededEndGeneration = nil
-            succeededEndTransferID = nil
+            scheduleTerminalEnd(transferID: transferID, after: delay)
+        } else if terminalEndTransferID != transferID {
+            terminalEndGeneration = nil
+            terminalEndTransferID = nil
         }
     }
 
     nonisolated static func transferContent(for transfer: TransferState) -> TransferActivityAttributes.ContentState {
-        let phase: String
+        let phase: TransferActivityPhase
         let detail: String
         switch transfer.phase {
-        case .progress:
-            phase = TransferActivityPhase.progress
-            detail = transfer.statusText
-        case .installing:
-            phase = TransferActivityPhase.installing
-            detail = transfer.statusText
-        case .awaitingAcceptance:
-            phase = TransferActivityPhase.awaitingAcceptance
-            detail = transfer.statusText
-        case .succeeded:
-            phase = TransferActivityPhase.succeeded
-            detail = transfer.successDetail
-        case .failed:
-            phase = TransferActivityPhase.failed
-            detail = String(transfer.failureDetail.prefix(140))
+        case .progress: phase = .progress; detail = transfer.statusText
+        case .installing: phase = .installing; detail = transfer.statusText
+        case .awaitingAcceptance: phase = .awaitingAcceptance; detail = transfer.statusText
+        case .succeeded: phase = .succeeded; detail = transfer.successDetail
+        case .failed: phase = .failed; detail = String(transfer.failureDetail.prefix(140))
         }
         return TransferActivityAttributes.ContentState(
             phase: phase,
-            percent: Int((transfer.fraction * 100).rounded()),
+            percent: transfer.percent,
             fraction: transfer.fraction,
             statusText: transfer.statusText,
             detailText: detail,
@@ -439,8 +404,8 @@ final class LiveActivityManager {
         dismissedTransferID = nil
         transferStartRefusedID = nil
         lastTransferContent = nil
-        succeededEndGeneration = nil
-        succeededEndTransferID = nil
+        terminalEndGeneration = nil
+        terminalEndTransferID = nil
         await endTransfer()
     }
 
@@ -452,19 +417,19 @@ final class LiveActivityManager {
         isStart: Bool = false
     ) -> AlertConfiguration? {
         switch content.phase {
-        case TransferActivityPhase.succeeded where content.hasInstall:
+        case .succeeded where content.hasInstall:
             return AlertConfiguration(
                 title: "Ready to install", body: "\(displayName)", sound: .default)
-        case TransferActivityPhase.failed:
+        case .failed:
             return AlertConfiguration(
                 title: "Transfer failed", body: "\(content.detailText)", sound: .default)
-        case TransferActivityPhase.installing:
+        case .installing:
             return AlertConfiguration(
                 title: "Installing on Android", body: "\(displayName)", sound: .default)
-        case TransferActivityPhase.awaitingAcceptance where isStart:
+        case .awaitingAcceptance where isStart:
             return AlertConfiguration(
                 title: "Incoming share", body: "\(displayName)", sound: .default)
-        case TransferActivityPhase.progress where isStart:
+        case .progress where isStart:
             return AlertConfiguration(
                 title: "\(displayName)", body: "\(content.statusText)", sound: .default)
         default:
@@ -472,18 +437,21 @@ final class LiveActivityManager {
         }
     }
 
-    private func scheduleSucceededEnd(transferID: String, after seconds: TimeInterval) {
-        guard succeededEndTransferID != transferID else { return }
-        succeededEndTransferID = transferID
+    private func scheduleTerminalEnd(transferID: String, after seconds: TimeInterval) {
+        guard terminalEndTransferID != transferID else { return }
+        terminalEndTransferID = transferID
         let generation = UUID()
-        succeededEndGeneration = generation
+        terminalEndGeneration = generation
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            guard let self, self.succeededEndGeneration == generation,
+            guard let self, self.terminalEndGeneration == generation,
                   self.transferActivity?.attributes.transferID == transferID else { return }
-            // Latch dismissed so a later sync does not restart the ended
-            // result card for this same transfer.
+            // Latch dismissed (and stay pill-suppressed) so a later sync
+            // does not restart the ended result card or resurrect the pill
+            // for this same transfer. AppModel clears model.transfer on
+            // the same schedule, which resets the latch.
             self.dismissedTransferID = transferID
+            self.suppressesTransferPill = true
             await self.endTransfer()
             self.onStateChanged?()
         }
@@ -497,42 +465,63 @@ final class LiveActivityManager {
 
     // MARK: - Activity state (user hide / system end)
 
-    private func observeStateUpdates(_ activity: Activity<CallActivityAttributes>) {
-        let id = activity.id
+    /// `onDismiss` returns false when the activity is no longer current.
+    private func observeStateUpdates<A: ActivityAttributes>(
+        _ activity: Activity<A>, onDismiss: @escaping @MainActor () -> Bool
+    ) {
         Task { @MainActor [weak self] in
             // Manual iterators: `for await ... where` over these sequences
             // trips an Xcode 27 frontend crash in availability diagnostics.
             var iterator = activity.activityStateUpdates.makeAsyncIterator()
             while let state = await iterator.next() {
                 guard state == .dismissed || state == .ended else { continue }
-                guard let self, self.callActivity?.id == id else { return }
-                self.callActivity = nil
-                self.suppressesCallPill = false
-                self.dismissedCall = true
+                guard let self, onDismiss() else { return }
                 self.onStateChanged?()
                 return
             }
         }
     }
 
-    private func observeStateUpdates(_ activity: Activity<TransferActivityAttributes>) {
+    private func observeCallDismissal(_ activity: Activity<CallActivityAttributes>) {
+        let id = activity.id
+        observeStateUpdates(activity) { [weak self] in
+            guard let self, self.callActivity?.id == id else { return false }
+            self.callActivity = nil
+            // User hid it: keep the pill suppressed until the call ends.
+            self.suppressesCallPill = true
+            self.dismissedCall = true
+            return true
+        }
+    }
+
+    private func observeTransferDismissal(_ activity: Activity<TransferActivityAttributes>) {
         let id = activity.id
         let transferID = activity.attributes.transferID
-        Task { @MainActor [weak self] in
-            var iterator = activity.activityStateUpdates.makeAsyncIterator()
-            while let state = await iterator.next() {
-                guard state == .dismissed || state == .ended else { continue }
-                guard let self, self.transferActivity?.id == id else { return }
-                self.transferActivity = nil
-                self.suppressesTransferPill = false
-                self.dismissedTransferID = transferID
-                self.onStateChanged?()
-                return
-            }
+        observeStateUpdates(activity) { [weak self] in
+            guard let self, self.transferActivity?.id == id else { return false }
+            self.transferActivity = nil
+            self.suppressesTransferPill = true
+            self.dismissedTransferID = transferID
+            return true
         }
     }
 
     // MARK: - Starting an activity
+
+    private static func request<A: ActivityAttributes>(
+        _ attributes: A,
+        content: A.ContentState,
+        alert: AlertConfiguration?
+    ) throws -> Activity<A> {
+        let activityContent = ActivityContent(state: content, staleDate: nil)
+        if let alert {
+            return try Activity.request(
+                attributes: attributes, content: activityContent, pushType: nil,
+                style: .standard, alertConfiguration: alert, start: Date())
+        }
+        return try Activity.request(
+            attributes: attributes, content: activityContent, pushType: nil, style: .standard)
+    }
 
     /// Starts an activity; when the per-target maximum is reached (stale
     /// activities from a crash or a fast transfer swap), ends the existing
@@ -624,13 +613,21 @@ final class LiveActivityManager {
         artHash = hash
         artTask?.cancel()
         artTask = nil
-        if LiveActivityArt.artExists(kind: "call", hash: hash),
-           !Self.callArtOversized(hash: hash) { return }
         artTask = Task { @MainActor [weak self] in
             for _ in 0..<8 {
                 guard let self, !Task.isCancelled, self.model.activeCall?.contactHash == hash else { return }
+                // Decode/resize/write off-main (AGENTS.md: never block main).
+                if LiveActivityArt.artExists(hash: hash),
+                   await Task.detached(priority: .utility, operation: {
+                       !LiveActivityManager.callArtOversized(hash: hash)
+                   }).value {
+                    return
+                }
                 if let source = IconCache.shared.cachedContactPhotoURL(for: hash) {
-                    if LiveActivityManager.writeCallArt(hash: hash, source: source) {
+                    let written = await Task.detached(priority: .utility, operation: {
+                        LiveActivityManager.writeCallArt(hash: hash, source: source)
+                    }).value
+                    if written {
                         await self.syncAll()
                         return
                     }
@@ -648,8 +645,8 @@ final class LiveActivityManager {
 
     /// True when cached art exceeds the compact presentation spec (96px)
     /// and must be rewritten smaller; unreadable files count as oversized.
-    static func callArtOversized(hash: String) -> Bool {
-        guard let fileName = LiveActivityArt.fileName(kind: "call", hash: hash),
+    nonisolated static func callArtOversized(hash: String) -> Bool {
+        guard let fileName = LiveActivityArt.fileName(hash: hash),
               let directory = LiveActivityArt.directoryFromMainApp(),
               let source = CGImageSourceCreateWithURL(directory.appendingPathComponent(fileName) as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -661,8 +658,8 @@ final class LiveActivityManager {
     /// Writes a 96 px copy of the photo into the widget container in one
     /// atomic write and drops other callers' art. Returns true when the file
     /// is in place.
-    static func writeCallArt(hash: String, source: URL) -> Bool {
-        guard let fileName = LiveActivityArt.fileName(kind: "call", hash: hash),
+    nonisolated static func writeCallArt(hash: String, source: URL) -> Bool {
+        guard let fileName = LiveActivityArt.fileName(hash: hash),
               let directory = LiveActivityArt.directoryFromMainApp(),
               let image = NSImage(contentsOf: source),
               // Docs: image asset ≤ smallest presentation (compact ~37pt@3x);
@@ -684,7 +681,7 @@ final class LiveActivityManager {
         }
     }
 
-    static func resizedPNG(_ image: NSImage, maxPixel: CGFloat) -> Data? {
+    nonisolated static func resizedPNG(_ image: NSImage, maxPixel: CGFloat) -> Data? {
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               cg.width > 0, cg.height > 0 else { return nil }
         let scale = min(1, maxPixel / CGFloat(max(cg.width, cg.height)))

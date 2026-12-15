@@ -26,7 +26,7 @@ final class LiveActivityTests: XCTestCase {
     /// One row per phase: the widget keys its UI (buttons, progress, tint)
     /// off `phase`, and `detailText` is the status line it shows.
     func testTransferContentMapsEveryPhase() {
-        let cases: [(state: TransferState, phase: String, detail: String)] = [
+        let cases: [(state: TransferState, phase: TransferActivityPhase, detail: String)] = [
             (transfer(phase: .progress), TransferActivityPhase.progress, "Sending · 25%"),
             (transfer(phase: .installing), TransferActivityPhase.installing, "Installing…"),
             (transfer(phase: .awaitingAcceptance), TransferActivityPhase.awaitingAcceptance, transfer(phase: .awaitingAcceptance).statusText),
@@ -35,8 +35,8 @@ final class LiveActivityTests: XCTestCase {
         ]
         for row in cases {
             let content = LiveActivityManager.transferContent(for: row.state)
-            XCTAssertEqual(content.phase, row.phase, row.phase)
-            XCTAssertEqual(content.detailText, row.detail, row.phase)
+            XCTAssertEqual(content.phase, row.phase, row.phase.rawValue)
+            XCTAssertEqual(content.detailText, row.detail, row.phase.rawValue)
         }
     }
 
@@ -95,13 +95,26 @@ final class LiveActivityTests: XCTestCase {
         }
     }
 
-    func testArtFileNameRejectsPathTraversalInHashAndKind() {
-        XCTAssertEqual(LiveActivityArt.fileName(kind: "call", hash: "abc-123_x"), "call-abc-123_x.png")
-        XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: ""))
-        XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "../evil"))
-        XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "a/b"))
-        XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: "a.b"))
-        XCTAssertNil(LiveActivityArt.fileName(kind: "../evil", hash: "abc"))
-        XCTAssertNil(LiveActivityArt.fileName(kind: "", hash: "abc"))
+    func testArtFileNameRejectsPathTraversalInHash() {
+        XCTAssertEqual(LiveActivityArt.fileName(hash: "abc-123_x"), "call-abc-123_x.png")
+        XCTAssertNil(LiveActivityArt.fileName(hash: ""))
+        XCTAssertNil(LiveActivityArt.fileName(hash: "../evil"))
+        XCTAssertNil(LiveActivityArt.fileName(hash: "a/b"))
+        XCTAssertNil(LiveActivityArt.fileName(hash: "a.b"))
+    }
+
+    func testCallInitialsShareOneImplementation() {
+        XCTAssertEqual(callInitials(from: "Aarav Mehta"), "AM")
+        XCTAssertEqual(callInitials(from: "Aarav"), "A")
+        XCTAssertEqual(callInitials(from: ""), "")
+        XCTAssertEqual(callInitials(from: "  aarav   mehta "), "AM")
+    }
+
+    func testTransferPercentMatchesStatusText() {
+        for (total, done) in [(200, 0), (3, 2), (200, 200)] as [(Int64, Int64)] {
+            let state = transfer(phase: .progress, total: total, done: done)
+            XCTAssertEqual(state.percent, Int((state.fraction * 100).rounded()))
+            XCTAssertEqual(LiveActivityManager.transferContent(for: state).percent, state.percent)
+        }
     }
 }

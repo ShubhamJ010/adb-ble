@@ -27,9 +27,7 @@ struct LiveCallAvatar: View {
     var name: String = ""
     var size: CGFloat
 
-    private var initials: String {
-        String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased()
-    }
+    private var initials: String { callInitials(from: name) }
 
     var body: some View {
         Group {
@@ -41,10 +39,16 @@ struct LiveCallAvatar: View {
                     .clipShape(Circle())
             } else {
                 ZStack {
-                    Circle().fill(Color.white.opacity(0.28))
-                    Text(initials.isEmpty ? "?" : initials)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                    Circle().fill(Color.primary.opacity(0.12))
+                    if initials.isEmpty {
+                        Image(systemName: "person.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text(initials)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
                 }
                 .frame(width: size, height: size)
             }
@@ -53,7 +57,7 @@ struct LiveCallAvatar: View {
     }
 
     private static func photo(hash: String?) -> NSImage? {
-        guard let hash, let fileName = LiveActivityArt.fileName(kind: "call", hash: hash),
+        guard let hash, let fileName = LiveActivityArt.fileName(hash: hash),
               let directory = LiveActivityArt.directoryInWidgetContainer() else { return nil }
         return NSImage(contentsOf: directory.appendingPathComponent(fileName))
     }
@@ -70,21 +74,21 @@ struct LiveCallStatusText: View {
         if state.phase == CallActivityPhase.ringing {
             Text(attributes.callerNumber.isEmpty ? "Incoming call" : attributes.callerNumber)
                 .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         } else {
             HStack(spacing: 5) {
                 Text(liveCallElapsed(state.tick))
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.secondary)
                     .fixedSize()
                 if !attributes.callerNumber.isEmpty {
                     Text("·")
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(.tertiary)
                     Text(attributes.callerNumber)
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
@@ -102,16 +106,16 @@ enum LiveActivityURL {
     static func transfer(action: String) -> URL { URL(string: "adbble://transfer?action=\(action)")! }
 }
 
-/// Icon-only circular push button wired to a call link.
+/// Icon-only circular push button shared by the call and transfer cards.
 @available(macOS 27.3, *)
-struct LiveCallButton: View {
-    let action: String
+struct LiveCircleLinkButton: View {
+    let url: URL
     let symbol: String
     let label: String
     let tint: Color
 
     var body: some View {
-        Link(destination: LiveActivityURL.call(action: action)) {
+        Link(destination: url) {
             ZStack {
                 Circle().fill(tint)
                 Image(systemName: symbol)
@@ -122,6 +126,19 @@ struct LiveCallButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// Icon-only circular push button wired to a call link.
+@available(macOS 27.3, *)
+struct LiveCallButton: View {
+    let action: String
+    let symbol: String
+    let label: String
+    let tint: Color
+
+    var body: some View {
+        LiveCircleLinkButton(url: LiveActivityURL.call(action: action), symbol: symbol, label: label, tint: tint)
     }
 }
 
@@ -156,7 +173,7 @@ struct LiveCallCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(attributes.callerName)
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 LiveCallStatusText(attributes: attributes, state: state)
@@ -165,10 +182,18 @@ struct LiveCallCard: View {
 
             LiveCallActions(isRinging: isRinging)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(attributes.callerName), \(isRinging ? "incoming call" : "active call")")
         .padding(.horizontal, LiveCardMetrics.padding)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// First letters of the first two words, shown when no contact photo exists.
+/// Shared by the call pill and the Live Activity avatar.
+func callInitials(from name: String) -> String {
+    String(name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased()
 }
 
 /// Elapsed format matching system timers: `0:07`, `12:34`, `1:02:03`.
@@ -232,7 +257,7 @@ struct LiveCallCompactTrailing: View {
                 LiveCallWaveform(tick: state.tick)
                 Text(liveCallElapsed(state.tick))
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(.primary)
                     .fixedSize()
                 LiveCallButton(action: "reject", symbol: "phone.down.fill", label: "End call", tint: LiveCardMetrics.red)
             }
@@ -258,22 +283,22 @@ struct LiveCallMinimal: View {
 /// this view supplies plain content with system controls only.
 @available(macOS 27.3, *)
 enum LiveTransferTint {
-    static func color(for phase: String) -> Color? {
+    static func color(for phase: TransferActivityPhase) -> Color? {
         switch phase {
-        case TransferActivityPhase.succeeded: return Color(nsColor: .systemGreen)
-        case TransferActivityPhase.failed: return Color(nsColor: .systemRed)
-        case TransferActivityPhase.installing, TransferActivityPhase.awaitingAcceptance: return Color.accentColor
-        default: return nil
+        case .succeeded: return LiveCardMetrics.green
+        case .failed: return LiveCardMetrics.red
+        case .installing, .awaitingAcceptance: return Color.accentColor
+        case .progress: return nil
         }
     }
 
-    static func symbol(for phase: String, isFolder: Bool) -> String {
+    static func symbol(for phase: TransferActivityPhase, isFolder: Bool) -> String {
         switch phase {
-        case TransferActivityPhase.succeeded: return "checkmark.circle.fill"
-        case TransferActivityPhase.failed: return "exclamationmark.triangle.fill"
-        case TransferActivityPhase.installing: return "arrow.down.app.fill"
-        case TransferActivityPhase.awaitingAcceptance: return "arrow.down.circle.fill"
-        default: return isFolder ? "folder.fill" : "doc.fill"
+        case .succeeded: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .installing: return "arrow.down.app.fill"
+        case .awaitingAcceptance: return "arrow.down.circle.fill"
+        case .progress: return isFolder ? "folder.fill" : "doc.fill"
         }
     }
 }
@@ -303,9 +328,9 @@ struct LiveTransferStatusText: View {
 
     private var text: String {
         switch state.phase {
-        case TransferActivityPhase.failed:
+        case .failed:
             return state.detailText
-        case TransferActivityPhase.succeeded:
+        case .succeeded:
             return state.detailText.isEmpty ? state.statusText : state.detailText
         default:
             return state.statusText
@@ -315,8 +340,8 @@ struct LiveTransferStatusText: View {
     var body: some View {
         Text(text)
             .font(.subheadline)
-            .foregroundStyle(isFailed ? Color(nsColor: .systemRed) : Color.secondary)
-            .lineLimit(isFailed ? 2 : 1)
+            .foregroundStyle(isFailed ? LiveCardMetrics.red : Color.secondary)
+            .lineLimit(1)
             .truncationMode(.tail)
     }
 }
@@ -329,10 +354,10 @@ struct LiveTransferProgress: View {
 
     var body: some View {
         switch state.phase {
-        case TransferActivityPhase.progress:
+        case .progress:
             ProgressView(value: min(1, max(0, state.fraction)))
                 .progressViewStyle(.linear)
-        case TransferActivityPhase.installing:
+        case .installing:
             ProgressView()
                 .progressViewStyle(.linear)
         default:
@@ -363,16 +388,10 @@ struct LiveTransferButton: View {
             .tint(tint)
             .controlSize(.small)
         } else if let symbol {
-            Link(destination: LiveActivityURL.transfer(action: action)) {
-                ZStack {
-                    Circle().fill(tint ?? Color(nsColor: .systemRed))
-                    Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.plain)
+            LiveCircleLinkButton(
+                url: LiveActivityURL.transfer(action: action), symbol: symbol,
+                label: title, tint: tint ?? LiveCardMetrics.red)
+                .accessibilityLabel(title)
         } else if prominent {
             Link(destination: LiveActivityURL.transfer(action: action)) {
                 Text(title)
@@ -399,29 +418,28 @@ struct LiveTransferActions: View {
     var body: some View {
         HStack(spacing: 8) {
             switch state.phase {
-            case TransferActivityPhase.progress:
-                LiveTransferButton(action: "cancel", title: "Cancel", tint: Color(nsColor: .systemRed), symbol: "xmark")
+            case .progress:
+                LiveTransferButton(action: "cancel", title: "Cancel", tint: LiveCardMetrics.red, symbol: "xmark")
                     .accessibilityLabel("Cancel transfer")
-            case TransferActivityPhase.installing:
+            case .installing:
                 // Dismiss only: pm install keeps running on the phone.
-                LiveTransferButton(action: "dismiss", title: "Dismiss", tint: Color(nsColor: .systemRed), symbol: "xmark")
+                LiveTransferButton(action: "dismiss", title: "Dismiss", tint: LiveCardMetrics.red, symbol: "xmark")
                     .accessibilityLabel("Dismiss install")
-            case TransferActivityPhase.awaitingAcceptance:
+            case .awaitingAcceptance:
                 LiveTransferButton(action: "accept", title: "Accept", prominent: true)
                 LiveTransferButton(action: "reject", title: "Reject")
-            case TransferActivityPhase.succeeded:
+            case .succeeded:
                 if attributes.isIncoming {
                     LiveTransferButton(action: "finder", title: "Show in Finder")
                 } else if state.hasInstall {
                     LiveTransferButton(action: "install", title: "Install", prominent: true,
-                                       tint: Color(nsColor: .systemGreen), symbol: "arrow.down.app")
+                                       tint: LiveCardMetrics.green, symbol: "arrow.down.app")
                         .accessibilityLabel("Install on Android")
                 }
-            case TransferActivityPhase.failed:
-                LiveTransferButton(action: "retry", title: "Retry", prominent: true)
+            case .failed:
+                LiveTransferButton(action: "retry", title: "Retry", prominent: true,
+                                   tint: Color(nsColor: .systemOrange))
                 LiveTransferButton(action: "dismiss", title: "Dismiss")
-            default:
-                EmptyView()
             }
         }
         .fixedSize()
@@ -435,11 +453,11 @@ struct LiveTransferPercentText: View {
 
     var body: some View {
         switch state.phase {
-        case TransferActivityPhase.progress:
+        case .progress:
             Text(state.totalBytes > 0 ? "\(state.percent)%" : "\u{2026}")
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
-        case TransferActivityPhase.installing:
+        case .installing:
             ProgressView()
                 .controlSize(.small)
         default:
@@ -463,6 +481,8 @@ struct LiveTransferCard: View {
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .minimumScaleFactor(0.8)
+                    .allowsTightening(true)
                 LiveTransferStatusText(attributes: attributes, state: state)
                 LiveTransferProgress(state: state)
             }
@@ -470,6 +490,8 @@ struct LiveTransferCard: View {
 
             LiveTransferActions(attributes: attributes, state: state)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(attributes.displayName), \(state.statusText)")
         .padding(.horizontal, LiveCardMetrics.padding)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -492,18 +514,13 @@ struct LiveTransferCompactTrailing: View {
 
     var body: some View {
         switch state.phase {
-        case TransferActivityPhase.progress:
-            Text(state.totalBytes > 0 ? "\(state.percent)%" : "\u{2026}")
-                .font(.subheadline.weight(.medium))
-                .monospacedDigit()
-        case TransferActivityPhase.installing:
-            ProgressView()
-                .controlSize(.small)
-        case TransferActivityPhase.succeeded where state.hasInstall:
+        case .progress, .installing:
+            LiveTransferPercentText(state: state)
+        case .succeeded where state.hasInstall:
             // Compact must advertise the install offer, not just done.
             Image(systemName: "arrow.down.app.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color(nsColor: .systemGreen))
+                .foregroundStyle(LiveCardMetrics.green)
                 .accessibilityHidden(true)
         default:
             EmptyView()

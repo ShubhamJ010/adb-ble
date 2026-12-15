@@ -417,7 +417,7 @@ extension AppModel {
     /// shortcut: pre-27.3 (no Live Activity) skips art; pill shows initials.
     private static func writeStubCallArt() {
         guard #available(macOS 27.3, *),
-              let fileName = LiveActivityArt.fileName(kind: "call", hash: "stub-avatar")
+              let fileName = LiveActivityArt.fileName(hash: "stub-avatar")
         else { return }
         let size = 96 // docs: image asset ≤ smallest presentation (compact ~37pt@3x)
         guard let bitmap = NSBitmapImageRep(
@@ -458,7 +458,7 @@ extension AppModel {
 
         guard let png = bitmap.representation(using: .png, properties: [:]) else { return }
         let directory = LiveActivityArt.widgetContainerData()
-            .appendingPathComponent("Library/Application Support/LiveActivityArt", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/\(LiveActivityArt.directoryName)", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? png.write(to: directory.appendingPathComponent(fileName), options: .atomic)
     }

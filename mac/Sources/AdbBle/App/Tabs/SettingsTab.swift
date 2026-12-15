@@ -131,7 +131,7 @@ extension MenuBarView {
                 SettingRow(
                     title: "Auto-accept Incoming Shares",
                     subtitle: "Download files shared while connected without asking first",
-                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer pill before saving to Downloads."
+                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer indicator before saving to Downloads."
                 ) {
                     Toggle("", isOn: $model.isAutoAcceptSharesEnabled)
                         .labelsHidden()
@@ -155,7 +155,7 @@ extension MenuBarView {
                 SettingRow(
                     title: "Install Shared APKs",
                     subtitle: "Offer a one-tap install after sending an .apk",
-                    tooltip: "A sent .apk ends with an Install button in the transfer pill. The install runs over one temporary ADB session."
+                    tooltip: "A sent .apk ends with an Install button in the transfer indicator. The install runs over one temporary ADB session."
                 ) {
                     Toggle("", isOn: $model.isInstallSharedApksEnabled)
                         .labelsHidden()

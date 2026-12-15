@@ -32,7 +32,7 @@ struct CallLiveActivityWidget: Widget {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(context.attributes.callerName)
                                 .font(.headline)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
                             LiveCallStatusText(attributes: context.attributes, state: context.state)
                         }
@@ -81,6 +81,8 @@ struct TransferLiveActivityWidget: Widget {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.middle)
+                            .minimumScaleFactor(0.8)
+                            .allowsTightening(true)
                         LiveTransferStatusText(attributes: context.attributes, state: context.state)
                     }
                 }

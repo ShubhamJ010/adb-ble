@@ -179,49 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 notifKey: nil
             )
         )
-        let hostingView = NSHostingView(rootView: view)
-        hostingView.appearance = NSAppearance(named: .darkAqua)
-        let targetSize = NSSize(width: 520, height: 300)
-        hostingView.frame = NSRect(origin: .zero, size: targetSize)
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: targetSize),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = .black
-        window.contentView = hostingView
-        window.makeKeyAndOrderFront(nil)
-
-        RunLoop.current.run(until: Date().addingTimeInterval(0.9))
-        capture(window, fallback: hostingView, to: path)
+        renderSnapshot(view, size: NSSize(width: 520, height: 300), delay: 0.9, to: path)
     }
 
     private static func takeTransferPillSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let view = TransferPillShowcase()
-        let hostingView = NSHostingView(rootView: view)
-        hostingView.appearance = NSAppearance(named: .darkAqua)
-        let targetSize = NSSize(width: 520, height: 420)
-        hostingView.frame = NSRect(origin: .zero, size: targetSize)
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: targetSize),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = .black
-        window.contentView = hostingView
-        window.makeKeyAndOrderFront(nil)
-
-        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
-        capture(window, fallback: hostingView, to: path)
+        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 420), delay: 1.0, to: path)
     }
 
     /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
@@ -230,13 +195,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let hostingView = NSHostingView(rootView: LiveActivityShowcase())
+        renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 470, height: 690), delay: 1.0, to: path)
+    }
+
+    /// Borderless dark snapshot window shared by the design-review renders.
+    private static func renderSnapshot<V: View>(_ view: V, size: NSSize, delay: TimeInterval, to path: String) {
+        let hostingView = NSHostingView(rootView: view)
         hostingView.appearance = NSAppearance(named: .darkAqua)
-        let targetSize = NSSize(width: 470, height: 690)
-        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+        hostingView.frame = NSRect(origin: .zero, size: size)
 
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: targetSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -246,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.contentView = hostingView
         window.makeKeyAndOrderFront(nil)
 
-        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        RunLoop.current.run(until: Date().addingTimeInterval(delay))
         capture(window, fallback: hostingView, to: path)
     }
 
@@ -634,6 +603,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refreshTransferPill()
     }
 
+    /// True only when the call pill itself is on screen (not suppressed
+    /// by a Live Activity), so a transfer pill centers only then.
+    private var isCallPillVisible: Bool {
+        guard model.activeCall != nil else { return false }
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
+            return false
+        }
+        return true
+    }
+
     private func dismissCallPill() {
         callPill?.hide { [weak self] in
             self?.callPill = nil
@@ -678,7 +658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         transferPillPanel().show(
             transfer: transfer,
-            centered: model.activeCall != nil,
+            centered: isCallPillVisible,
             onCancel: { [weak self] in
                 Task { @MainActor in self?.model.cancelTransfer() }
             },

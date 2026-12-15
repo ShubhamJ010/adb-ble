@@ -66,6 +66,8 @@ struct TransferState: Equatable, Identifiable {
         return min(1, max(0, Double(completedBytes) / Double(totalBytes)))
     }
 
+    var percent: Int { Int((fraction * 100).rounded()) }
+
     var isActive: Bool {
         phase == .progress || phase == .installing
     }
@@ -79,7 +81,7 @@ struct TransferState: Equatable, Identifiable {
         case .progress:
             let verb = direction == .incoming ? "Receiving" : "Sending"
             guard totalBytes > 0 else { return "\(verb)…" }
-            return "\(verb) · \(Int((fraction * 100).rounded()))%"
+            return "\(verb) · \(percent)%"
         case .installing:
             return "Installing…"
         case .awaitingAcceptance:

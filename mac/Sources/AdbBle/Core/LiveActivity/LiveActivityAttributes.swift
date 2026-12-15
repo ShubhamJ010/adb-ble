@@ -15,14 +15,11 @@ enum LiveActivityArt {
     static let widgetBundleID = "in.sj010.adbble.mac.liveactivities"
     static let directoryName = "LiveActivityArt"
 
-    static func fileName(kind: String, hash: String) -> String? {
-        // Both parts become one path component; neither may escape the
-        // art directory (kind is a literal at every call site today).
-        func isSafe(_ s: String) -> Bool {
-            !s.isEmpty && s.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-        }
-        guard isSafe(kind), isSafe(hash) else { return nil }
-        return "\(kind)-\(hash).png"
+    static func fileName(hash: String) -> String? {
+        // The hash becomes a path component; it may not escape the art directory.
+        let isSafe = !hash.isEmpty && hash.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        guard isSafe else { return nil }
+        return "call-\(hash).png"
     }
 
     /// Directory inside the widget extension's container (widget side).
@@ -48,34 +45,35 @@ enum LiveActivityArt {
     }
 
     /// True when the main app has already written this artwork file.
-    static func artExists(kind: String, hash: String) -> Bool {
-        guard let fileName = fileName(kind: kind, hash: hash),
+    static func artExists(hash: String) -> Bool {
+        guard let fileName = fileName(hash: hash),
               let directory = directoryFromMainApp() else { return false }
         return FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
     }
 }
 
-/// Phase strings shared by the manager and the widget views.
+/// Phases shared by the manager and the widget views. Raw values are the
+/// wire strings the phone/manager already used, so ContentState encoding
+/// is unchanged.
 @available(macOS 27.3, *)
-enum CallActivityPhase {
-    static let ringing = "ringing"
-    static let active = "active"
+enum CallActivityPhase: String, Codable, Hashable, Sendable {
+    case ringing
+    case active
 }
 
 @available(macOS 27.3, *)
-enum TransferActivityPhase {
-    static let progress = "progress"
-    static let installing = "installing"
-    static let awaitingAcceptance = "awaitingAcceptance"
-    static let succeeded = "succeeded"
-    static let failed = "failed"
+enum TransferActivityPhase: String, Codable, Hashable, Sendable {
+    case progress
+    case installing
+    case awaitingAcceptance
+    case succeeded
+    case failed
 }
 
 @available(macOS 27.3, *)
 struct CallActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// `CallActivityPhase.ringing` | `active`
-        var phase: String
+        var phase: CallActivityPhase
         /// Ringing start while ringing; answer time once active.
         var startedAt: Date
         /// Photo hash; changes are rare but stay in state so the activity
@@ -97,8 +95,7 @@ struct CallActivityAttributes: ActivityAttributes {
 @available(macOS 27.3, *)
 struct TransferActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        /// See `TransferActivityPhase`.
-        var phase: String
+        var phase: TransferActivityPhase
         var percent: Int
         var fraction: Double
         var statusText: String
