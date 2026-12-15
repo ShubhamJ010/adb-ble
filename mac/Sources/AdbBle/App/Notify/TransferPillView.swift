@@ -152,11 +152,6 @@ struct TransferPillView: View {
         } row: {
             content(transfer)
         }
-        .onTapGesture {
-            if transfer.phase == .succeeded {
-                model.onDismiss()
-            }
-        }
     }
 
     /// Drop target: the item waiting under the pointer, with the accent saying
@@ -261,8 +256,8 @@ struct TransferPillView: View {
         }
     }
 
-    /// On-demand ADB install: same capsule, a spinner where the cancel gem
-    /// sits (the install itself cannot be cancelled from the pill).
+    /// Installing: spinner while `pm install` runs, plus a dismiss gem
+    /// (the install itself cannot be cancelled, only its UI dismissed).
     private func installingRow(_ transfer: TransferState) -> some View {
         HStack(spacing: 0) {
             TransferPillTile(isFolder: transfer.isFolder)
@@ -282,6 +277,16 @@ struct TransferPillView: View {
                 .frame(width: TransferPillMetrics.button, height: TransferPillMetrics.button)
                 .padding(.leading, TransferPillMetrics.gap - 2)
                 .accessibilityLabel("Installing")
+
+            // Dismiss only: the install keeps running on the phone and
+            // its completion no-ops once the pill is gone.
+            TransferPillGem(
+                symbol: "xmark",
+                tint: Color(nsColor: .systemRed),
+                help: "Dismiss",
+                action: model.onDismiss
+            )
+            .padding(.leading, TransferPillMetrics.buttonGap)
         }
     }
 

@@ -77,6 +77,24 @@ final class LiveActivityTests: XCTestCase {
         }
     }
 
+    func testTransferAutoDismissDelaysByRestingPhase() {
+        // Non-APK results clear fast; install offers and failures linger
+        // a minute; moving/decision states never auto-dismiss.
+        let cases: [(phase: TransferState.Phase, hasInstall: Bool, expected: TimeInterval?)] = [
+            (.succeeded, false, 6),
+            (.succeeded, true, 60),
+            (.failed("boom"), false, 60),
+            (.progress, false, nil),
+            (.installing, true, nil),
+            (.awaitingAcceptance, false, nil),
+        ]
+        for row in cases {
+            XCTAssertEqual(
+                LiveActivityManager.autoDismissDelay(for: row.phase, hasInstall: row.hasInstall),
+                row.expected, "\(row.phase)")
+        }
+    }
+
     func testArtFileNameRejectsPathTraversalInHashAndKind() {
         XCTAssertEqual(LiveActivityArt.fileName(kind: "call", hash: "abc-123_x"), "call-abc-123_x.png")
         XCTAssertNil(LiveActivityArt.fileName(kind: "call", hash: ""))

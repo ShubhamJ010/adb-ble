@@ -1029,8 +1029,9 @@ public class AdbBleService extends Service {
      * CB04 0x0B: install an APK the transfer layer just PUT under /Download,
      * with Shizuku `pm install` — no adb transport involved, so this also
      * works while the phone dozes (the FsServer wake already proved the
-     * radio path). Runs on ioExecutor, never the BLE thread; the temp copy
-     * is deleted either way and the Mac gets one reply frame.
+     * radio path). Runs on ioExecutor, never the BLE thread; a Mac-staged
+     * temp copy is deleted either way, a shared APK stays put, and the
+     * Mac gets one reply frame.
      */
     private void installApkFromTransfer(byte[] payload) {
         ioExecutor.execute(() -> {
@@ -1079,7 +1080,11 @@ public class AdbBleService extends Service {
                 Log.w(TAG, "transfer install failed", t);
                 error = t.getMessage() != null ? t.getMessage() : "install failed";
             } finally {
-                if (apkFile != null) apkFile.delete();
+                // Only Mac-staged temp copies are consumed; an APK the
+                // user shared into Download stays where they put it.
+                if (apkFile != null && apkFile.getName().startsWith("adbble-install-")) {
+                    apkFile.delete();
+                }
             }
             Log.i(TAG, "transfer install · ok=" + ok + (error != null ? " · " + error : ""));
             if (bleClipboardServer != null) bleClipboardServer.notifyInstallResult(ok, error);

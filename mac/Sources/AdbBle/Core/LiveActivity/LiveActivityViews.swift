@@ -220,12 +220,13 @@ struct LiveCallCompactTrailing: View {
 
     var body: some View {
         if state.phase == CallActivityPhase.ringing {
-            // Ringing collapsed: plain green phone glyph, no waveform/timer.
-            Image(systemName: "phone.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(LiveCardMetrics.green)
-                .fixedSize()
-                .accessibilityHidden(true)
+            // Ringing collapsed: answer/decline without expanding, like
+            // the pill's gems (was a passive glyph only).
+            HStack(spacing: 6) {
+                LiveCallButton(action: "accept", symbol: "phone.fill", label: "Answer call", tint: LiveCardMetrics.green)
+                LiveCallButton(action: "reject", symbol: "phone.down.fill", label: "Decline call", tint: LiveCardMetrics.red)
+            }
+            .fixedSize()
         } else {
             HStack(spacing: 5) {
                 LiveCallWaveform(tick: state.tick)
@@ -233,7 +234,9 @@ struct LiveCallCompactTrailing: View {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.85))
                     .fixedSize()
+                LiveCallButton(action: "reject", symbol: "phone.down.fill", label: "End call", tint: LiveCardMetrics.red)
             }
+            .fixedSize()
         }
     }
 }
@@ -349,7 +352,17 @@ struct LiveTransferButton: View {
     var symbol: String? = nil
 
     var body: some View {
-        if let symbol {
+        if prominent, let symbol {
+            Link(destination: LiveActivityURL.transfer(action: action)) {
+                HStack(spacing: 5) {
+                    Image(systemName: symbol)
+                    Text(title)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(tint)
+            .controlSize(.small)
+        } else if let symbol {
             Link(destination: LiveActivityURL.transfer(action: action)) {
                 ZStack {
                     Circle().fill(tint ?? Color(nsColor: .systemRed))
@@ -389,6 +402,10 @@ struct LiveTransferActions: View {
             case TransferActivityPhase.progress:
                 LiveTransferButton(action: "cancel", title: "Cancel", tint: Color(nsColor: .systemRed), symbol: "xmark")
                     .accessibilityLabel("Cancel transfer")
+            case TransferActivityPhase.installing:
+                // Dismiss only: pm install keeps running on the phone.
+                LiveTransferButton(action: "dismiss", title: "Dismiss", tint: Color(nsColor: .systemRed), symbol: "xmark")
+                    .accessibilityLabel("Dismiss install")
             case TransferActivityPhase.awaitingAcceptance:
                 LiveTransferButton(action: "accept", title: "Accept", prominent: true)
                 LiveTransferButton(action: "reject", title: "Reject")
@@ -396,7 +413,8 @@ struct LiveTransferActions: View {
                 if attributes.isIncoming {
                     LiveTransferButton(action: "finder", title: "Show in Finder")
                 } else if state.hasInstall {
-                    LiveTransferButton(action: "install", title: "Install", prominent: true)
+                    LiveTransferButton(action: "install", title: "Install", prominent: true,
+                                       tint: Color(nsColor: .systemGreen), symbol: "arrow.down.app")
                         .accessibilityLabel("Install on Android")
                 }
             case TransferActivityPhase.failed:
@@ -481,6 +499,12 @@ struct LiveTransferCompactTrailing: View {
         case TransferActivityPhase.installing:
             ProgressView()
                 .controlSize(.small)
+        case TransferActivityPhase.succeeded where state.hasInstall:
+            // Compact must advertise the install offer, not just done.
+            Image(systemName: "arrow.down.app.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color(nsColor: .systemGreen))
+                .accessibilityHidden(true)
         default:
             EmptyView()
         }

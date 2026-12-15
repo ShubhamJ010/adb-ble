@@ -27,7 +27,10 @@ extension AppModel {
         }
         shareSlotEmptied = false
         guard transfer?.isActive != true,
-              transfer?.phase != .awaitingAcceptance else { return }
+              transfer?.phase != .awaitingAcceptance else {
+            if transfer?.isActive == true { deferredShareManifest = true }
+            return
+        }
         Task { @MainActor in await self.syncPendingShares() }
     }
 
@@ -116,6 +119,15 @@ extension AppModel {
             self.phoneShareCount = self.phoneShares.count
             self.appendLog("dropped \(items.count) share(s) on the phone")
         }
+    }
+
+    /// Re-sync a manifest that arrived mid-transfer, once the slot is free.
+    @MainActor
+    private func syncDeferredShareManifestIfNeeded() {
+        guard deferredShareManifest else { return }
+        deferredShareManifest = false
+        guard transfer == nil, phoneShareCount > 0 else { return }
+        Task { @MainActor [weak self] in await self?.syncPendingShares() }
     }
 
     /// Holds an incoming batch for the pill: the prompt and the download that
@@ -227,8 +239,11 @@ extension AppModel {
     @MainActor
     func shareToPhone(_ urls: [URL], reusingBatch: String? = nil, destFolder: String = "/Download") {
         let files = urls.filter { $0.isFileURL }
-        guard !files.isEmpty else { return }
-        guard transfer?.isActive != true else { return }
+        guard !files.isEmpty else { appendLog("share ignored · no files"); return }
+        guard transfer?.isActive != true else {
+            appendLog("share ignored · transfer in progress (\(transfer?.displayName ?? "?"))")
+            return
+        }
         if reusingBatch == nil, let root = pendingSendRoot {
             // A fresh share replaces an abandoned batch; drop its half folder.
             clearSendSlot()
@@ -305,6 +320,10 @@ extension AppModel {
             if self.isInstallSharedApksEnabled, urls.count == 1,
                urls[0].pathExtension.lowercased() == "apk" {
                 self.transfer?.installURL = urls[0]
+                // The send already landed it at root/<name>: Install can
+                // point CB04 0x0B straight at it, no second upload.
+                self.transfer?.installRemotePath =
+                    "\(root.hasPrefix("/") ? String(root.dropFirst()) : root)/\(Self.safeShareName(urls[0]))"
             }
             let seconds = max(0.001, Date().timeIntervalSince(self.shareStartedAt))
             self.appendLog(String(
@@ -377,13 +396,57 @@ extension AppModel {
 
     // MARK: - Install
 
-    /// The pill's Install action: the same transfer-layer install as a Finder
-    /// double-click (re-uploads to /Download, then CB04 0x0B installs it).
+    /// The pill's Install action. A just-sent APK is already on the phone,
+    /// so install it in place (CB04 0x0B only); anything else takes the
+    /// Finder double-click path below, which uploads first.
+    /// Mirrors the Android CB04 0x0B path check (`Download/…apk`,
+    /// `[A-Za-z0-9._/-]+`): filenames with spaces etc. cannot be
+    /// installed in place and keep the re-upload path.
+    static func isInstallableRemotePath(_ path: String) -> Bool {
+        !path.contains("..")
+            && path.range(of: #"^Download/[A-Za-z0-9._/-]+\.apk$"#, options: .regularExpression) != nil
+    }
+
     @MainActor
     func installSharedAPK() {
         guard let url = transfer?.installURL else { return }
-        transfer?.installURL = nil
-        installAPK(url)
+        if let remotePath = transfer?.installRemotePath,
+           Self.isInstallableRemotePath(remotePath) {
+            installSentAPK(remotePath: remotePath, localURL: url)
+        } else {
+            transfer?.installURL = nil
+            installAPK(url)
+        }
+    }
+
+    /// Installs an APK the send already landed on the phone: no second
+    /// upload, the pill goes straight to Installing….
+    @MainActor
+    private func installSentAPK(remotePath: String, localURL: URL) {
+        guard transfer?.isActive != true else {
+            appendLog("install blocked · transfer in progress")
+            return
+        }
+        let name = localURL.lastPathComponent
+        // Mutate the arrived state in place (same transfer ID): the Live
+        // Activity updates to Installing… in place instead of ending and
+        // re-requesting, which left a gap (or a pill) on macOS 27.3.
+        // installURL/installRemotePath stay on the state for Retry.
+        transfer?.phase = .installing
+        appendLog("installing \(name) on the Android…")
+        startRun(
+            direction: .outgoing,
+            cancelledLog: "install cancelled",
+            failedLog: "APK install failed",
+            failureText: { "Install failed · \($0)" }
+        ) { run in
+            _ = try await self.ble.installApkAtPath(remotePath)
+            try self.checkActive(run)
+            self.appendLog("installed \(name) on the Android")
+            self.transfer?.installURL = nil
+            self.transfer?.installRemotePath = nil
+            self.completeTransfer(.succeeded, reveal: localURL)
+        }
     }
 
     /// Installs an APK file (Finder double-click, or the share pill above)
@@ -546,6 +609,7 @@ extension AppModel {
                 Task { try? await fs.delete(root) }
             }
         }
+        syncDeferredShareManifestIfNeeded()
     }
 
     /// Retry the last failed push or pull without asking the user for anything.
@@ -556,10 +620,18 @@ extension AppModel {
         case .outgoing:
             let urls = pendingSendURLs
             guard !urls.isEmpty else {
-                // A failed install keeps its URL on the pill: Retry re-installs.
-                transfer = nil
-                if let url = current.installURL {
-                    installAPK(url)
+                // A failed install keeps its URL on the pill: Retry
+                // re-installs in place when the sent file is usable,
+                // else falls back to the re-upload install.
+                if let url = current.installURL,
+                   let remotePath = current.installRemotePath,
+                   Self.isInstallableRemotePath(remotePath) {
+                    installSentAPK(remotePath: remotePath, localURL: url)
+                } else {
+                    transfer = nil
+                    if let url = current.installURL {
+                        installAPK(url)
+                    }
                 }
                 return
             }
@@ -600,6 +672,7 @@ extension AppModel {
             // The install session keeps running detached; its completion
             // no-ops once the pill is gone.
             transfer = nil
+            syncDeferredShareManifestIfNeeded()
         case .failed:
             switch current.direction {
             case .incoming:
@@ -627,15 +700,25 @@ extension AppModel {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard let self, self.transfer?.id == state.id,
-                  self.transfer?.phase == .succeeded,
-                  self.transfer?.installURL == nil else { return }
+                  self.transfer?.phase == .succeeded else { return }
+            if self.transfer?.installURL != nil {
+                // Install offer: give it a minute, then clear (the Live
+                // Activity auto-dismisses on the same schedule).
+                try? await Task.sleep(for: .seconds(56))
+                guard self.transfer?.id == state.id,
+                      self.transfer?.phase == .succeeded else { return }
+            }
             self.transfer = nil
+            self.syncDeferredShareManifestIfNeeded()
         }
     }
 
     @MainActor
     private func failTransfer(_ message: String) {
-        transfer?.phase = .failed(message)
+        let short = message.contains("GATT service") || message.contains("not connected")
+            ? "Android not connected"
+            : message
+        transfer?.phase = .failed(short)
     }
 
     /// Called from URLSession delegate queues, so it throttles and hops to main.

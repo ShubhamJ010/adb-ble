@@ -723,7 +723,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// A Finder drag is over the status item: preview the share so the drop has
     /// a visible destination. Letting go turns this capsule into the transfer.
     private func showDropHint(_ urls: [URL]) {
-        guard model.transfer?.isActive != true else { return }
+        // Busy: no hint pill (the drop would be ignored), but re-show the
+        // active transfer so the drop visibly lands somewhere.
+        guard model.transfer?.isActive != true else { refreshTransferPill(); return }
         let name = urls.count == 1
             ? (urls.first?.lastPathComponent ?? "Share")
             : "\(urls.count) items"

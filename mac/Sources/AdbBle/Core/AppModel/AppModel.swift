@@ -362,6 +362,9 @@ final class AppModel {
     @ObservationIgnored var shareStartedAt = Date()
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
+    /// A share manifest arrived while a transfer was active; consumed
+    /// when the transfer ends so the incoming batch is not lost.
+    @ObservationIgnored var deferredShareManifest = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
     /// Pending periodic `control.sock` health check while agent control is on.

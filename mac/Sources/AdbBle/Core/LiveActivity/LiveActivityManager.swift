@@ -51,8 +51,20 @@ final class LiveActivityManager {
     private var callStartRefused = false
     private var transferStartRefusedID: String?
 
-    /// A succeeded transfer closes itself after a short look at the result,
-    /// unless the Install action is still on offer.
+    /// How long a resting transfer card stays before it closes itself.
+    /// Nil while the transfer is still moving or awaiting a decision.
+    nonisolated static func autoDismissDelay(
+        for phase: TransferState.Phase, hasInstall: Bool
+    ) -> TimeInterval? {
+        switch phase {
+        case .succeeded: return hasInstall ? 60 : 6
+        case .failed: return 60
+        default: return nil
+        }
+    }
+
+    /// A resting transfer closes itself after a short look at the result
+    /// (see `autoDismissDelay`); the pill remains as the fallback UI.
     private var succeededEndGeneration: UUID?
     private var succeededEndTransferID: String?
 
@@ -155,7 +167,9 @@ final class LiveActivityManager {
             return
         }
         let identity = [call.name, call.number ?? "", call.notifKey ?? ""].joined(separator: "\u{1F}")
+        var isCallRestart = false
         if callIdentity != identity {
+            isCallRestart = callActivity != nil
             await endCall()
             resetCall()
             callIdentity = identity
@@ -196,7 +210,7 @@ final class LiveActivityManager {
         do {
             let activity = try await requestActivity(
                 make: {
-                    if call.state == CallActivityPhase.ringing {
+                    if call.state == CallActivityPhase.ringing && !isCallRestart {
                         return try Activity.request(
                             attributes: attributes,
                             content: ActivityContent(state: content, staleDate: nil),
@@ -254,6 +268,15 @@ final class LiveActivityManager {
                 content.phase = call.state
                 content.startedAt = startedAt
                 content.tick = max(0, Int(Date().timeIntervalSince(startedAt)))
+                if call.state == CallActivityPhase.ringing, content.tick > 60 {
+                    // Phone never answered or ended: stop mirroring it in
+                    // the Live Activity and let the pill own the call.
+                    self.dismissedCall = true
+                    self.suppressesCallPill = false
+                    await self.endCall()
+                    self.onStateChanged?()
+                    return
+                }
                 if content != self.lastCallContent {
                     await activity.update(ActivityContent(state: content, staleDate: nil))
                     self.lastCallContent = content
@@ -301,8 +324,24 @@ final class LiveActivityManager {
 
         let content = Self.transferContent(for: transfer)
         if let activity = transferActivity, activity.attributes.transferID == transferID {
-            if lastTransferContent != content {
-                await activity.update(ActivityContent(state: content, staleDate: nil))
+            // Skip sub-percent progress churn: only phase/percent/text
+            // changes are worth an ActivityKit update.
+            let isProgressOnlyChange = lastTransferContent?.phase == content.phase
+                && lastTransferContent?.percent == content.percent
+                && lastTransferContent?.statusText == content.statusText
+                && lastTransferContent?.hasInstall == content.hasInstall
+            if lastTransferContent != content && !isProgressOnlyChange {
+                // Alert once when the phase lands on APK-ready/failed so
+                // the card auto-opens expanded; plain updates stay quiet.
+                let alert = lastTransferContent?.phase != content.phase
+                    ? Self.transferAlert(for: content, displayName: activity.attributes.displayName)
+                    : nil
+                let activityContent = ActivityContent(state: content, staleDate: nil)
+                if let alert {
+                    await activity.update(activityContent, alertConfiguration: alert)
+                } else {
+                    await activity.update(activityContent)
+                }
                 lastTransferContent = content
             }
         } else {
@@ -314,12 +353,24 @@ final class LiveActivityManager {
                 isIncoming: transfer.isIncoming,
                 isFolder: transfer.isFolder
             )
+            let alert = Self.transferAlert(for: content, displayName: transfer.displayName, isStart: true)
             do {
                 let activity = try await requestActivity(
                     make: {
-                        try Activity.request(
+                        let activityContent = ActivityContent(state: content, staleDate: nil)
+                        if let alert {
+                            return try Activity.request(
+                                attributes: attributes,
+                                content: activityContent,
+                                pushType: nil,
+                                style: .standard,
+                                alertConfiguration: alert,
+                                start: Date()
+                            )
+                        }
+                        return try Activity.request(
                             attributes: attributes,
-                            content: ActivityContent(state: content, staleDate: nil),
+                            content: activityContent,
                             pushType: nil,
                             style: .standard
                         )
@@ -343,8 +394,9 @@ final class LiveActivityManager {
             }
         }
 
-        if transfer.phase == .succeeded, transfer.installURL == nil {
-            scheduleSucceededEnd(transferID: transferID)
+        if let delay = Self.autoDismissDelay(
+            for: transfer.phase, hasInstall: transfer.installURL != nil) {
+            scheduleSucceededEnd(transferID: transferID, after: delay)
         } else if succeededEndTransferID != transferID {
             succeededEndGeneration = nil
             succeededEndTransferID = nil
@@ -392,13 +444,41 @@ final class LiveActivityManager {
         await endTransfer()
     }
 
-    private func scheduleSucceededEnd(transferID: String) {
+    /// Moments that should pop the card open unsolicited: an APK landed
+    /// and is ready to install, or a transfer failed.
+    private static func transferAlert(
+        for content: TransferActivityAttributes.ContentState,
+        displayName: String,
+        isStart: Bool = false
+    ) -> AlertConfiguration? {
+        switch content.phase {
+        case TransferActivityPhase.succeeded where content.hasInstall:
+            return AlertConfiguration(
+                title: "Ready to install", body: "\(displayName)", sound: .default)
+        case TransferActivityPhase.failed:
+            return AlertConfiguration(
+                title: "Transfer failed", body: "\(content.detailText)", sound: .default)
+        case TransferActivityPhase.installing:
+            return AlertConfiguration(
+                title: "Installing on Android", body: "\(displayName)", sound: .default)
+        case TransferActivityPhase.awaitingAcceptance where isStart:
+            return AlertConfiguration(
+                title: "Incoming share", body: "\(displayName)", sound: .default)
+        case TransferActivityPhase.progress where isStart:
+            return AlertConfiguration(
+                title: "\(displayName)", body: "\(content.statusText)", sound: .default)
+        default:
+            return nil
+        }
+    }
+
+    private func scheduleSucceededEnd(transferID: String, after seconds: TimeInterval) {
         guard succeededEndTransferID != transferID else { return }
         succeededEndTransferID = transferID
         let generation = UUID()
         succeededEndGeneration = generation
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, self.succeededEndGeneration == generation,
                   self.transferActivity?.attributes.transferID == transferID else { return }
             // Latch dismissed so a later sync does not restart the ended
@@ -560,6 +640,9 @@ final class LiveActivityManager {
                 }
                 try? await Task.sleep(for: .milliseconds(700))
             }
+            // Photo may land later (slow contact fetch): un-latch so the
+            // next sync re-enters instead of showing initials forever.
+            if let self, self.artHash == hash { self.artHash = nil }
         }
     }
 
