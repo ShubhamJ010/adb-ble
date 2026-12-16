@@ -46,6 +46,7 @@ final class AppModel {
         static let mirrorHoverFocus = "mirrorHoverFocus"
         static let mirrorScreenOff = "mirrorScreenOff"
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
+        static let mirrorMicForwarding = "mirrorMicForwarding"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
         static let mirrorUsageSeen = "mirrorUsageSeen"
@@ -284,6 +285,13 @@ final class AppModel {
     var isMirrorAlwaysOnTop: Bool {
         didSet {
             defaults.set(isMirrorAlwaysOnTop, forKey: Keys.mirrorAlwaysOnTop)
+        }
+    }
+    /// Send the Mac microphone to the phone's microphone input while mirroring.
+    /// Applies when a mirror session starts.
+    var isMirrorMicForwardingEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorMicForwardingEnabled, forKey: Keys.mirrorMicForwarding)
         }
     }
     /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
@@ -870,6 +878,7 @@ final class AppModel {
             Keys.mirrorHoverFocus: true,
             Keys.mirrorScreenOff: true,
             Keys.mirrorAlwaysOnTop: true,
+            Keys.mirrorMicForwarding: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
             Keys.macShareEnabled: false,
@@ -884,6 +893,7 @@ final class AppModel {
         isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
         isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
+        isMirrorMicForwardingEnabled = defaults.bool(forKey: Keys.mirrorMicForwarding)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)

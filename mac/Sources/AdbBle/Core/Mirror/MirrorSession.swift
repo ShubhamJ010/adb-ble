@@ -61,6 +61,8 @@ final class MirrorSession {
     @ObservationIgnored private let lowPower: () -> Bool
     /// True when physical phone display should turn off while mirroring.
     @ObservationIgnored private let screenOff: () -> Bool
+    /// True when the Mac microphone should feed the phone mic while mirroring.
+    @ObservationIgnored private let micForwarding: () -> Bool
     /// True when Android Keyguard is currently locked.
     @ObservationIgnored private let isLocked: () -> Bool
     /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
@@ -128,6 +130,7 @@ final class MirrorSession {
         serial: @escaping () -> String?,
         lowPower: @escaping () -> Bool = { false },
         screenOff: @escaping () -> Bool = { true },
+        micForwarding: @escaping () -> Bool = { false },
         isLocked: @escaping () -> Bool = { false },
         phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
@@ -136,6 +139,7 @@ final class MirrorSession {
         self.serial = serial
         self.lowPower = lowPower
         self.screenOff = screenOff
+        self.micForwarding = micForwarding
         self.isLocked = isLocked
         self.phoneClipboard = phoneClipboard
     }
@@ -250,6 +254,7 @@ final class MirrorSession {
         do {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
+                micForwarding: micForwarding(),
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
                 onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard)
         } catch {

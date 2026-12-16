@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.65 (16 Dec 2026)
+
+- **Mirror Mic Forwarding**: Settings → Mirror gains `Forward Mac microphone` (off by default). When on, the Mac captures its microphone with AVAudioEngine, converts it to s16le stereo 48 kHz PCM, and sends it over a separate `adb reverse` tunnel to a shell-run Android injector (`MicInjector`, launched from the installed APK via `app_process`). The injector registers an AudioPolicy injector mix for the common microphone capture presets (Android 13+), so calls and voice notes receive the Mac microphone while the phone's own audio still streams to the Mac only (`audio=true`, device playback off). Microphone failure or denial never stops the mirror, and the injector exits and unregisters when the mirror stops. Requires the Android 13+ phone app and Mac microphone permission.
+
 ## 0.0.64 (14 Dec 2026)
 
 - **Native Mirror Window (scrcpy, ADR-012/013)**: The Device tab gains a mirror tile that opens a frameless, always-on-top glass panel showing the phone live — ADB-gated (dimmed without a live transport, tap starts wireless ADB and the window auto-opens on connect). The app runs the scrcpy server itself over a reverse tunnel and decodes H.264 in-window via VideoToolbox, with the phone's audio played on the Mac; no external scrcpy window or leftover process. Input rides the scrcpy control socket: click/tap, drag, trackpad swipe and scroll, plus a UHID HID keyboard (⌘C/V/X/A/Z → Ctrl, ⌘arrows → Home/End, plain/⌘Enter sends, Shift+Enter newline in chat apps), system keys (Esc = Back, ⌥W = Home, ⌥Tab = Recents, ⌥E toggles the notification shade and ⌥E then E opens the quick settings tiles, ⌘Esc quits the session, ⌘R restarts; no backward-compatible bindings remain), and IME suppression so the soft keyboard stays hidden. A first-run usage panel explains the shortcuts and trackpad gestures. The panel is tinted by the phone's theme colour (reported over the existing `CB07` telemetry), sized to the device aspect, spawns right-middle, and focuses on hover by default (restoring the previous app on exit). Closing the window or quitting stops the session cleanly.

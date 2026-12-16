@@ -99,6 +99,7 @@ android/src/main/java/in/sj010/adbble/
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
 ├── service/      AdbBleService, AdbTileService, DeviceTelemetryMonitor
+├── mirror/       MicInjector (shell-run Mac-mic AudioPolicy injector)
 ├── transfer/     AssetStore, ClipImageServer, HttpAuth, L2capAssetServer,
 │                 LanAddress, MiniHttpServer, NotifAssets, TransferRoutes
 └── usage/        UsageTracker

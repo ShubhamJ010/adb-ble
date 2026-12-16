@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         screenOff: { [weak model] in
             model?.isMirrorScreenOffEnabled ?? true
         },
+        micForwarding: { [weak model] in
+            model?.isMirrorMicForwardingEnabled ?? false
+        },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
         },

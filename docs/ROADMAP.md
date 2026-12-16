@@ -13,7 +13,7 @@ Want one sooner? Open an issue.
 
 ## Mirror (scrcpy)
 
-- [ ] **[High] Mic forwarding**: Mac mic → phone (calls/voice notes); `audio=true` phone -> Mac only.
+- [x] **[High] Mic forwarding**: Mac mic → phone (calls/voice notes); `audio=true` phone -> Mac only.
 - [ ] **Pinch-to-zoom**: `.magnify` monitor/session events never reached handler ([ADR-0013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md#L66)); restore two-finger pinch.
 - [ ] **Mute vibration/haptics while mirroring**: ADB (`settings`/`cmd`) off in mirror, restore on stop/cleanup (pattern: `show_ime_with_hard_keyboard`).
 

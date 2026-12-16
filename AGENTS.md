@@ -24,7 +24,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 ## Subsystems — read linked doc before touching
 
 - BLE link (Mac owns): CB04 ping `0x06` only (never CB01), no payload; 1-slot replay; backoff + slow probe. Android ping = log+return, no thread hop. -> [ARCHITECTURE](docs/ARCHITECTURE.md#reliability-and-power), [FLOWS](docs/FLOWS.md), [PROTOCOL](docs/PROTOCOL.md)
-- Mirror (`Core/Mirror/`, `App/Mirror/`): Mac-only scrcpy, no Android code. Native clipboard = sole auto-sync owner while live (`AppModel.setMirrorLive` pauses BLE). -> [spec/scrcpy-integration.md](spec/scrcpy-integration.md), ADR-012/013/014 in `docs/decisions/`
+- Mirror (`Core/Mirror/`, `App/Mirror/`): Mac-only scrcpy; `android/src/main/java/in/sj010/adbble/mirror/MicInjector.java` is only the shell-run Mac-mic injector (no service/BLE code). Native clipboard = sole auto-sync owner while live (`AppModel.setMirrorLive` pauses BLE). -> [spec/scrcpy-integration.md](spec/scrcpy-integration.md), ADR-012/013/014 in `docs/decisions/`
 - Storage mount: Mac owns WebDAV/LOCK/mount; phone `FsServer` verbs only. `write(2)` only, never `FileHandle.write(contentsOf:)`. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#storage-mount-traps), ADR-007
 - Share: 1 phone slot, CB04 `0x0A` = count only, bytes via `FsServer`. No offline queue. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-008/010
 - Agent CLI/control: bounded BFS over `PhoneFs.list()`, no new verb/mount. `control.sock` self-heals (inode rebind). -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-009, `skills/adbble/SKILL.md`

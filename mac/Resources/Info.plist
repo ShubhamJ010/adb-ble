@@ -21,9 +21,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.0.64</string>
+	<string>0.0.65</string>
 	<key>CFBundleVersion</key>
-	<string>64</string>
+	<string>65</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
@@ -32,6 +32,8 @@
 	<string>ADB BLE uses Bluetooth to find your Android's wireless ADB endpoint.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>ADB BLE reads the active browser tab so it can offer the Mac's current video to your phone.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ADB BLE sends your Mac microphone to the phone during mirror sessions when microphone forwarding is on.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>UTExportedTypeDeclarations</key>
