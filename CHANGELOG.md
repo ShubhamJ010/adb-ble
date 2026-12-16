@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.68 (16 Dec 2026)
+
+- **Top Apps Reset Stats (replaces Hidden Apps)**: Removed the Hidden Apps tray and per-app hide/disable toggles (`KEY_DISABLED_PKGS`, `hiddenTopApps`). Each Top App row now has a **Reset** button (`CB06` `0x04`) that zeroes that app's tracked interaction stats and unpins it on Android, reranking immediately so the next highest-scoring app fills the 5th slot.
+
 ## 0.0.67 (16 Dec 2026)
 
 - **Redesigned Live Activity transfer card**: shorter expanded card (tighter padding, no bar row). The leading glyph is now a circular disc whose radius matches the circular action buttons, wrapped in a thick progress ring while bytes move — accent with an up-arrow badge for sending, green with a down-arrow badge for receiving. The name shrinks to 60% before middle-ellipsis (extension preserved) and the expanded card carries no separate percent — the ring shows progress; status text drops its duplicated percent. Install/Retry/Finder became circular icon buttons to match; collapsed shows only the file/folder icon and percent, without the ring or direction badge. Collapsed ringing calls show the avatar and a green phone glyph; answer/decline remain in the expanded card.

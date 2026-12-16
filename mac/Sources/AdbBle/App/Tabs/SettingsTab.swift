@@ -474,15 +474,6 @@ extension MenuBarView {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 12)
                 }
-
-                if model.isGattConnected, !model.disabledTopApps.isEmpty {
-                    SettingDivider()
-                    HiddenAppsSection(
-                        apps: model.disabledTopApps,
-                        epoch: model.iconCacheEpoch,
-                        onToggle: { model.toggleTopApp($0) }
-                    )
-                }
             }
         }
     }

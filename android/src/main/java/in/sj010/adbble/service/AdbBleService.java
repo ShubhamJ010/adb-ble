@@ -1863,11 +1863,10 @@ public class AdbBleService extends Service {
             }
             broadcastNotifConfig();
             return;
-        } else if (opcode == 0x04 && map != null) { // Toggle app on/off
+        } else if (opcode == 0x04 && map != null) { // Reset stats for one app
             Object hObj = map.get("h");
-            Object onObj = map.get("on");
-            if (hObj instanceof Number && onObj instanceof Boolean && usageTracker != null) {
-                usageTracker.setAppEnabled(((Number) hObj).intValue(), (Boolean) onObj);
+            if (hObj instanceof Number && usageTracker != null) {
+                usageTracker.resetAppStats(((Number) hObj).intValue());
                 broadcastNotifConfig();
             }
             return;
