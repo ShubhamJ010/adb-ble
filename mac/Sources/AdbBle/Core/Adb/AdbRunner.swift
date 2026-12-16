@@ -456,6 +456,9 @@ extension AdbRunning {
         commands.append(
             "appops set \(SetupConfig.package) MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || echo \"FAIL:All files access\""
         )
+        commands.append(
+            "cmd notification allow_listener \(SetupConfig.notifListener) >/dev/null 2>&1 || echo \"FAIL:Notification access\""
+        )
         let shizukuManagerChecks = SetupConfig.shizukuManagerPackages
             .map { "pm list packages \($0) 2>/dev/null | grep -q \($0)" }
             .joined(separator: " || ")
