@@ -35,6 +35,9 @@ struct DeviceTelemetry: Equatable, Sendable {
     let permissions: [String: Bool]
     /// Material You wallpaper palette reported by the phone, nil when omitted.
     let theme: PhoneTheme?
+    /// Phone tilt from flat (face-up), degrees 0...180; 90 = upright.
+    /// Nil when the phone has sent no gravity reading yet.
+    let tiltDeg: Int?
 
     init(
         batteryPct: Int?,
@@ -51,7 +54,8 @@ struct DeviceTelemetry: Equatable, Sendable {
         appVersionName: String? = nil,
         appBuild: String? = nil,
         permissions: [String: Bool] = [:],
-        theme: PhoneTheme? = nil
+        theme: PhoneTheme? = nil,
+        tiltDeg: Int? = nil
     ) {
         self.batteryPct = batteryPct.map { min(100, max(0, $0)) }
         self.isCharging = isCharging
@@ -68,6 +72,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.appBuild = appBuild
         self.permissions = permissions
         self.theme = theme
+        self.tiltDeg = tiltDeg.map { min(180, max(0, $0)) }
     }
 
     init?(cborData: Data) {
@@ -92,6 +97,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         let appBuild = (rawBuild?.isEmpty == false) ? rawBuild : nil
         let perms = (dict["perm"] as? [String: Any])?.compactMapValues { $0 as? Bool } ?? [:]
         let theme = (dict["thm"] as? [String: Any]).flatMap { PhoneTheme(cborDict: $0) }
+        let tilt = (dict["tilt"] as? Int64).map(Int.init)
 
         let ringer: RingerMode?
         switch rngVal {
@@ -116,7 +122,8 @@ struct DeviceTelemetry: Equatable, Sendable {
             appVersionName: versionName,
             appBuild: appBuild,
             permissions: perms,
-            theme: theme
+            theme: theme,
+            tiltDeg: tilt
         )
     }
 }
