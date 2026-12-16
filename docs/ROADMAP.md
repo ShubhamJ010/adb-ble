@@ -16,10 +16,24 @@ Want one sooner? Open an issue.
 - [ ] **[High] Mic forwarding**: Mac mic → phone (calls/voice notes); `audio=true` phone -> Mac only.
 - [ ] **Pinch-to-zoom**: `.magnify` monitor/session events never reached handler ([ADR-0013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md#L66)); restore two-finger pinch.
 - [ ] **Mute vibration/haptics while mirroring**: ADB (`settings`/`cmd`) off in mirror, restore on stop/cleanup (pattern: `show_ime_with_hard_keyboard`).
+- [ ] **PiP mode**: Picture-in-Picture floating mirror window.
+- [ ] **Display calibration**: Touch/pointer coordinate & aspect calibration for mirror.
+- [ ] **Single-app launch**: Launch individual Android app directly into mirror virtual display.
+
+## UI
+
+- [ ] **Material You colors**: Dynamic Material You color tokens in Android UI.
+- [ ] **Single-page UI**: Drop tabs; merge into one-page layout.
+
+## Camera
+
+- [ ] **Mac FaceTime -> Android front cam**: Route Mac FaceTime camera feed as Android front camera.
+- [ ] **Android cam -> Mac webcam**: Expose Android camera as Mac virtual camera.
 
 ## BLE / Multi-Device
 
 - [ ] **Multi-Android picker**: `Setup` pairs via `CB04` `0x07`; [BleLink.swift:1178](../mac/Sources/AdbBle/Core/Ble/BleLink.swift#L1178) takes first `ADB0`. Add `SetupCoordinator.registry` picker first.
+- [ ] **Multi-device quick switch**: Switch paired Androids via BLE popover, new UI, and menu bar right-click.
 
 ## Storage / Share
 
