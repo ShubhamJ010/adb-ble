@@ -59,7 +59,6 @@ final class AppModel {
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
-        static let hiddenTopApps = "hiddenTopApps"
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let installSharedApks = "installSharedApks"
@@ -593,9 +592,6 @@ final class AppModel {
 
     var topAppLimit: Int = 5
     var topApps: [TopAppInfo] = []
-    /// Apps switched off for forwarding. Kept locally because the Android's
-    /// config drops disabled packages, which would otherwise lose the entry.
-    var hiddenTopApps: [TopAppInfo] = []
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
@@ -937,14 +933,6 @@ final class AppModel {
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
             notifHistory = decoded
-        }
-        if let hiddenData = defaults.data(forKey: Keys.hiddenTopApps),
-           let decoded = try? JSONDecoder().decode([TopAppInfo].self, from: hiddenData) {
-            hiddenTopApps = decoded.map { app in
-                var copy = app
-                copy.enabled = false
-                return copy
-            }
         }
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []

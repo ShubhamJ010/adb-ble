@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.68 (16 Dec 2026)
+
+- **Top Apps Reset Stats (replaces Hidden Apps)**: Removed the Hidden Apps tray and per-app hide/disable toggles (`KEY_DISABLED_PKGS`, `hiddenTopApps`). Each Top App row now has a **Reset** button (`CB06` `0x04`) that zeroes that app's tracked interaction stats and unpins it on Android, reranking immediately so the next highest-scoring app fills the 5th slot.
+
 ## 0.0.64 (14 Dec 2026)
 
 - **Native Mirror Window (scrcpy, ADR-012/013)**: The Device tab gains a mirror tile that opens a frameless, always-on-top glass panel showing the phone live — ADB-gated (dimmed without a live transport, tap starts wireless ADB and the window auto-opens on connect). The app runs the scrcpy server itself over a reverse tunnel and decodes H.264 in-window via VideoToolbox, with the phone's audio played on the Mac; no external scrcpy window or leftover process. Input rides the scrcpy control socket: click/tap, drag, trackpad swipe and scroll, plus a UHID HID keyboard (⌘C/V/X/A/Z → Ctrl, ⌘arrows → Home/End, plain/⌘Enter sends, Shift+Enter newline in chat apps), system keys (Esc = Back, ⌥W = Home, ⌥Tab = Recents, ⌥E toggles the notification shade and ⌥E then E opens the quick settings tiles, ⌘Esc quits the session, ⌘R restarts; no backward-compatible bindings remain), and IME suppression so the soft keyboard stays hidden. A first-run usage panel explains the shortcuts and trackpad gestures. The panel is tinted by the phone's theme colour (reported over the existing `CB07` telemetry), sized to the device aspect, spawns right-middle, and focuses on hover by default (restoring the previous app on exit). Closing the window or quitting stops the session cleanly.

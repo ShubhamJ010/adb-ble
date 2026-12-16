@@ -1,27 +1,24 @@
 import SwiftUI
 
-/// Enabled forwarded apps with per-app sound pickers (Settings → Notification Forwarding).
-/// Disabled apps leave this list and collapse into `HiddenAppsSection` below it.
+/// Top forwarded apps with per-app sound pickers and stat reset (Settings → Notification Forwarding).
 struct ForwardedAppsList: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        let enabledApps = model.topApps.filter(\.enabled)
-
         GlassGroup(spacing: 12) {
             VStack(spacing: 0) {
-                ForEach(enabledApps) { app in
+                ForEach(model.topApps) { app in
                     ForwardedAppRow(
                         app: app,
                         sound: model.sound(forPkg: app.pkg),
                         epoch: model.iconCacheEpoch,
                         onSoundChange: { model.setSound($0, forPkg: app.pkg) },
-                        onToggle: { model.toggleTopApp(app) }
+                        onReset: { model.resetTopAppStats(app) }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                if enabledApps.isEmpty {
+                if model.topApps.isEmpty {
                     Text("No apps enabled")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -30,17 +27,17 @@ struct ForwardedAppsList: View {
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: enabledApps.map(\.hash))
+        .animation(.easeInOut(duration: 0.18), value: model.topApps.map(\.hash))
     }
 }
 
-/// One forwarded app: icon, label + usage, sound picker, and forwarding switch.
+/// One forwarded app: icon, label + usage, sound picker, and reset-stats button.
 struct ForwardedAppRow: View {
     let app: TopAppInfo
     let sound: NotifSound
     let epoch: Int
     let onSoundChange: (NotifSound) -> Void
-    let onToggle: () -> Void
+    let onReset: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -68,91 +65,12 @@ struct ForwardedAppRow: View {
             .controlSize(.small)
             .frame(width: 86)
 
-            ForwardedAppToggle(isOn: true, appLabel: app.label, onToggle: onToggle)
+            Button("Reset", action: onReset)
+                .controlSize(.small)
+                .accessibilityLabel("Reset stats for \(app.label)")
+                .help("Reset stats for \(app.label)")
         }
         .padding(.vertical, 6)
-    }
-}
-
-/// Tray for apps that were switched off. Collapsed to a single header by
-/// default; click it to reveal the toggles that switch an app back on.
-struct HiddenAppsSection: View {
-    let apps: [TopAppInfo]
-    let epoch: Int
-    let onToggle: (TopAppInfo) -> Void
-
-    @State private var isExpanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { isExpanded.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "eye.slash")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text("Hidden Apps")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text("\(apps.count)")
-                        .font(.system(size: 9, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.secondary.opacity(0.16)))
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                }
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-                .padding(.leading, 2)
-                .padding(.vertical, 3)
-            }
-            .buttonStyle(.plain)
-            .help(isExpanded ? "Hide disabled apps" : "Show disabled apps")
-
-            if isExpanded {
-                GlassGroup(spacing: 8) {
-                    ForEach(apps) { app in
-                        HStack(spacing: 8) {
-                            AppIconBadge(appHash: app.hash, epoch: epoch, size: 18)
-                            Text(app.label)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            ForwardedAppToggle(
-                                isOn: false,
-                                appLabel: app.label,
-                                onToggle: { onToggle(app) }
-                            )
-                        }
-                        .padding(.vertical, 4)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                    }
-                }
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: apps.map(\.hash))
-    }
-}
-
-private struct ForwardedAppToggle: View {
-    let isOn: Bool
-    let appLabel: String
-    let onToggle: () -> Void
-
-    var body: some View {
-        Toggle("", isOn: Binding(get: { isOn }, set: { _ in onToggle() }))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .accessibilityLabel("Forward notifications from \(appLabel)")
-            .help(isOn
-                  ? "Stop forwarding notifications from \(appLabel)"
-                  : "Forward notifications from \(appLabel)")
     }
 }
 

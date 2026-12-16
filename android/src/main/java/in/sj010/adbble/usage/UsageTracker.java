@@ -51,7 +51,6 @@ public class UsageTracker {
     private static final String KEY_TOP_PKGS_ORDERED = "top_pkgs_ordered";
     private static final String KEY_INTERACTION_STATS = "interaction_stats_json";
     private static final String KEY_PINNED_PKGS = "pinned_pkgs";
-    private static final String KEY_DISABLED_PKGS = "disabled_pkgs";
     private static final String KEY_LAST_REFRESH_MS = "last_refresh_ms";
     private static final String KEY_LAST_DECAY_MS = "last_decay_ms";
     private static final String KEY_LAST_EVENTS_SCAN_MS = "last_events_scan_ms";
@@ -377,7 +376,11 @@ public class UsageTracker {
      * so a tap never pays for a full PackageManager + UsageStats + UsageEvents scan.
      */
     private synchronized List<AppEntry> rerank() {
-        List<String> ranked = rankPackages();
+        return rerank(null);
+    }
+
+    private synchronized List<AppEntry> rerank(String skipPkg) {
+        List<String> ranked = rankPackages(skipPkg);
         persistRanking(ranked);
         rebuildEntries(ranked);
         return getTopApps();
@@ -385,14 +388,17 @@ public class UsageTracker {
 
     /** Orders eligible packages by CTR-weighted score, then fills any empty slots. */
     private List<String> rankPackages() {
+        return rankPackages(null);
+    }
+
+    private List<String> rankPackages(String skipPkg) {
         List<String> eligible = new ArrayList<>();
         int interactedCount = 0;
         PackageManager pm = context.getPackageManager();
-        Set<String> disabled = prefs.getStringSet(KEY_DISABLED_PKGS, Collections.emptySet());
         for (Map.Entry<String, PkgStat> entry : statsMap.entrySet()) {
             String pkg = entry.getKey();
+            if (pkg.equals(skipPkg)) continue;
             if (!isEligiblePackage(pkg)) continue;
-            if (disabled.contains(pkg)) continue;
             try {
                 pm.getPackageInfo(pkg, 0);
                 eligible.add(pkg);
@@ -432,7 +438,7 @@ public class UsageTracker {
         if (ranked.size() < limit) {
             for (String pkg : eligible) {
                 if (ranked.size() >= limit) break;
-                if (ranked.contains(pkg) || disabled.contains(pkg)) continue;
+                if (ranked.contains(pkg)) continue;
                 ranked.add(pkg);
             }
         }
@@ -440,7 +446,7 @@ public class UsageTracker {
         if (ranked.size() < limit) {
             for (String pkg : commonMessagingPackages()) {
                 if (ranked.size() >= limit) break;
-                if (ranked.contains(pkg)) continue;
+                if (pkg.equals(skipPkg) || ranked.contains(pkg)) continue;
                 try {
                     ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
                     if (!isGameApp(ai)) {
@@ -453,7 +459,7 @@ public class UsageTracker {
         // Ensure pinned apps are included
         Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
         for (String p : pinned) {
-            if (disabled.contains(p)) continue;
+            if (p.equals(skipPkg)) continue;
             if (!ranked.contains(p)) {
                 if (ranked.size() >= limit) {
                     for (int i = ranked.size() - 1; i >= 0; i--) {
@@ -665,7 +671,6 @@ public class UsageTracker {
     private void rebuildEntries(List<String> pkgs) {
         currentApps.clear();
         hashToPkg.clear();
-        Set<String> disabled = prefs.getStringSet(KEY_DISABLED_PKGS, Collections.emptySet());
         Set<String> pinned = prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet());
         PackageManager pm = context.getPackageManager();
 
@@ -692,9 +697,8 @@ public class UsageTracker {
             long mins = st != null ? st.foregroundMinutes : 0L;
             int ix = st != null ? st.interactions : 0;
             int sc = st != null ? st.effectiveScore() : 0;
-            boolean enabled = !disabled.contains(pkg);
             boolean isPinned = pinned.contains(pkg);
-            currentApps.add(new AppEntry(hash, pkg, label, ver, mins, ix, sc, enabled, isPinned));
+            currentApps.add(new AppEntry(hash, pkg, label, ver, mins, ix, sc, true, isPinned));
             hashToPkg.put(hash, pkg);
         }
     }
@@ -708,22 +712,17 @@ public class UsageTracker {
         return false;
     }
 
-    public synchronized void setAppEnabled(int appHash, boolean enabled) {
+    /** Zeroes all tracked stats for an app and reranks so the next app fills its slot. */
+    public synchronized void resetAppStats(int appHash) {
         String pkg = hashToPkg.get(appHash);
         if (pkg == null) return;
-        Set<String> disabled = new HashSet<>(prefs.getStringSet(KEY_DISABLED_PKGS, Collections.emptySet()));
+        statsMap.remove(pkg);
         Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
-        if (enabled) {
-            disabled.remove(pkg);
-        } else {
-            disabled.add(pkg);
-            pinned.remove(pkg);
+        if (pinned.remove(pkg)) {
+            prefs.edit().putStringSet(KEY_PINNED_PKGS, pinned).apply();
         }
-        prefs.edit()
-                .putStringSet(KEY_DISABLED_PKGS, disabled)
-                .putStringSet(KEY_PINNED_PKGS, pinned)
-                .apply();
-        rerank();
+        persistStats();
+        rerank(pkg);
     }
 
     public synchronized void setAppPinned(int appHash, boolean pin) {

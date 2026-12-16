@@ -99,7 +99,7 @@ Mac to phone:
 | Opcode | Action |
 |--------|--------|
 | `0x03` | Refresh-top-apps; broadcast-config |
-| `0x04` | Toggle one app |
+| `0x04` | Reset stats for one app |
 | `0x05` | Pin/unpin one app |
 | `0x06` | Update-config flags incl. `forwarding`/`clipLimit` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
