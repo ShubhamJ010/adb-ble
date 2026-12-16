@@ -16,10 +16,6 @@ import android.content.IntentFilter;
 import android.app.NotificationManager;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.media.AudioManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -61,17 +57,6 @@ public final class DeviceTelemetryMonitor {
     private BroadcastReceiver receiver;
     private WallpaperManager.OnColorsChangedListener colorsChangedListener;
     private volatile boolean active = false;
-
-    /**
-     * Phone tilt from flat, degrees: 0 = lying face-up, 90 = upright,
-     * 180 = face-down. From the gravity vector's z angle. -1 = unknown.
-     * Emitted only when the rounded value moves ≥2° (still phone = silent).
-     */
-    private volatile int tiltDeg = -1;
-    private int lastEmittedTilt = -2;
-    private SensorManager sensorManager;
-    private Sensor gravitySensor;
-    private SensorEventListener gravityListener;
 
     private int batteryPct = -1;
     private boolean isCharging = false;
@@ -206,41 +191,11 @@ public final class DeviceTelemetryMonitor {
         if (sticky != null) {
             applyBatteryIntent(sticky, false);
         }
-        startGravityListener();
         emitIfChanged();
-    }
-
-    private void startGravityListener() {
-        sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
-        if (sensorManager == null) return;
-        gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
-        if (gravitySensor == null) return;
-        gravityListener = new SensorEventListener() {
-            @Override
-            public void onSensorChanged(SensorEvent event) {
-                float x = event.values[0], y = event.values[1], z = event.values[2];
-                double norm = Math.sqrt(x * x + y * y + z * z);
-                if (norm < 0.1) return;
-                int tilt = (int) Math.round(Math.toDegrees(Math.acos(z / norm)));
-                synchronized (DeviceTelemetryMonitor.this) {
-                    tiltDeg = tilt;
-                    if (Math.abs(tilt - lastEmittedTilt) < 2) return;
-                }
-                emitIfChanged();
-            }
-
-            @Override
-            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-        };
-        sensorManager.registerListener(gravityListener, gravitySensor, SensorManager.SENSOR_DELAY_NORMAL);
     }
 
     public synchronized void stop() {
         active = false;
-        if (sensorManager != null && gravityListener != null) {
-            sensorManager.unregisterListener(gravityListener);
-            gravityListener = null;
-        }
         handler.removeCallbacks(notifDebounceRunnable);
         if (receiver != null) {
             try {
@@ -297,9 +252,6 @@ public final class DeviceTelemetryMonitor {
         }
         if (!themeColors.isEmpty()) {
             m.put("thm", new LinkedHashMap<>(themeColors));
-        }
-        if (tiltDeg >= 0) {
-            m.put("tilt", tiltDeg);
         }
         return CborCodec.encode(m);
     }
@@ -672,8 +624,7 @@ public final class DeviceTelemetryMonitor {
                     && appVersionCode == lastEmittedVersion
                     && Objects.equals(appBuild, lastEmittedBuild)
                     && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)
-                    && Objects.equals(themeSignature(), lastEmittedThemeSignature)
-                    && tiltDeg == lastEmittedTilt) {
+                    && Objects.equals(themeSignature(), lastEmittedThemeSignature)) {
                 return;
             }
             lastEmittedBattery = batteryPct;
@@ -690,7 +641,6 @@ public final class DeviceTelemetryMonitor {
             lastEmittedBuild = appBuild;
             lastEmittedPermissionSignature = permissionSignature();
             lastEmittedThemeSignature = themeSignature();
-            lastEmittedTilt = tiltDeg;
             target = listener;
             payload = target != null ? toCborBytes() : null;
         }
