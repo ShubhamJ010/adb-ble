@@ -14,6 +14,9 @@ extension MenuBarView {
                 connectionCategory
                 transfersCategory
                 alertsCategory
+                #if DEBUG
+                callPreviewCategory
+                #endif
                 notificationAppsCategory
                 clipboardCategory
                 mirrorCategory
@@ -128,7 +131,7 @@ extension MenuBarView {
                 SettingRow(
                     title: "Auto-accept Incoming Shares",
                     subtitle: "Download files shared while connected without asking first",
-                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer pill before saving to Downloads."
+                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer indicator before saving to Downloads."
                 ) {
                     Toggle("", isOn: $model.isAutoAcceptSharesEnabled)
                         .labelsHidden()
@@ -152,7 +155,7 @@ extension MenuBarView {
                 SettingRow(
                     title: "Install Shared APKs",
                     subtitle: "Offer a one-tap install after sending an .apk",
-                    tooltip: "A sent .apk ends with an Install button in the transfer pill. The install runs over one temporary ADB session."
+                    tooltip: "A sent .apk ends with an Install button in the transfer indicator. The install runs over one temporary ADB session."
                 ) {
                     Toggle("", isOn: $model.isInstallSharedApksEnabled)
                         .labelsHidden()
@@ -368,6 +371,55 @@ extension MenuBarView {
         }
     }
 
+    #if DEBUG
+    /// Fake call through the real `activeCall` path (pill + Live Activity).
+    /// Accept morphs ringing → ongoing and the red button ends both, locally.
+    /// Debug builds only; compiled out of release.
+    var callPreviewCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Call UI Preview", icon: "phone.fill")
+            SettingCard {
+                SettingRow(
+                    title: "Incoming call",
+                    subtitle: "Ringing pill — answer to morph to the ongoing call",
+                    tooltip: "Shows the real call pill (or Live Activity on macOS 27.3+) exactly as a phone call does. Green answers, red declines. Nothing is sent to your phone."
+                ) {
+                    Button("Simulate") { model.simulateCall(state: "ringing") }
+                        .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                        .frame(width: 84)
+                        .disabled(model.isStubCall)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Ongoing call",
+                    subtitle: "Collapsed pill with the red hang-up button",
+                    tooltip: "Shows the in-call pill directly, as after answering. Red ends the preview."
+                ) {
+                    Button("Simulate") { model.simulateCall(state: "active") }
+                        .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                        .frame(width: 84)
+                        .disabled(model.isStubCall)
+                }
+
+                if model.isStubCall {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Previewing a call",
+                        subtitle: model.activeCall?.state == "ringing" ? "Ringing now" : "Ongoing now"
+                    ) {
+                        Button("End preview") { model.endStubCall() }
+                            .buttonStyle(FlowActionButtonStyle(tint: .red))
+                            .frame(width: 96)
+                    }
+                }
+            }
+        }
+    }
+    #endif
+
     var notificationAppsCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Notification Apps & Sounds", icon: "app.badge")
@@ -421,15 +473,6 @@ extension MenuBarView {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 12)
-                }
-
-                if model.isGattConnected, !model.disabledTopApps.isEmpty {
-                    SettingDivider()
-                    HiddenAppsSection(
-                        apps: model.disabledTopApps,
-                        epoch: model.iconCacheEpoch,
-                        onToggle: { model.toggleTopApp($0) }
-                    )
                 }
             }
         }

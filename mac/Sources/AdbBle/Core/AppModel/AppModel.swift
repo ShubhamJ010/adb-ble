@@ -60,7 +60,6 @@ final class AppModel {
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
-        static let hiddenTopApps = "hiddenTopApps"
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let installSharedApks = "installSharedApks"
@@ -370,6 +369,9 @@ final class AppModel {
     @ObservationIgnored var shareStartedAt = Date()
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
+    /// A share manifest arrived while a transfer was active; consumed
+    /// when the transfer ends so the incoming batch is not lost.
+    @ObservationIgnored var deferredShareManifest = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
     /// Pending periodic `control.sock` health check while agent control is on.
@@ -601,9 +603,6 @@ final class AppModel {
 
     var topAppLimit: Int = 5
     var topApps: [TopAppInfo] = []
-    /// Apps switched off for forwarding. Kept locally because the Android's
-    /// config drops disabled packages, which would otherwise lose the entry.
-    var hiddenTopApps: [TopAppInfo] = []
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
@@ -627,6 +626,11 @@ final class AppModel {
         phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
     }
     var activeCall: PhoneCallState?
+    #if DEBUG
+    /// True while `activeCall` is the Settings preview stub, so Accept/Decline
+    /// stay local instead of writing the BLE call command to the phone.
+    var isStubCall = false
+    #endif
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0
@@ -947,14 +951,6 @@ final class AppModel {
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
             notifHistory = decoded
-        }
-        if let hiddenData = defaults.data(forKey: Keys.hiddenTopApps),
-           let decoded = try? JSONDecoder().decode([TopAppInfo].self, from: hiddenData) {
-            hiddenTopApps = decoded.map { app in
-                var copy = app
-                copy.enabled = false
-                return copy
-            }
         }
 
         pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []

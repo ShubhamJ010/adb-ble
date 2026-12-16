@@ -21,7 +21,7 @@ CI also runs `javac -Xlint:all -Werror`, the Android unit test, SpotBugs, PMD an
 
 ## Verify (must hold)
 
-- Kill phone app mid-sync -> redetect ~24 s + replay. Reinstall -> same. Screen-off+saver -> holds. Out-of-range 5 min -> reconnect <1 min. Sleep 1 h -> wake returns, no click.
+- Kill phone app mid-sync -> redetect ~35 s + replay. Reinstall -> same. Screen-off+saver -> holds. Out-of-range 5 min -> reconnect <1 min. Sleep 1 h -> wake returns, no click.
 - Auto ADB off, launch -> 0 `adb`. Fetch -> Connect -> Disconnect -> `device`, then 0 `adb` + wireless off. APK update temp/reuse rule holds ([spec/adb-integration.md](spec/adb-integration.md)). Quit connected -> no orphan `adb`/`track-devices`.
 - Mount -> real `/sdcard`; 128 MiB `dd` ~10 MB/s md5-same; quit -> no mount/port closed. Drag -> pill -> `/sdcard/Download` md5-same, Cancel stops. Share live -> auto-accept -> tick -> `~/Downloads` md5-same, slot empty. Share off -> accept/reject, Reject empties. Multi -> 1 batch folder. Finder Share -> `Send to Android` works. Done -> tick + Finder reveal.
 - Spacebar on APK in Finder -> card (icon, package, versions, SDKs, ABIs, size), icon preview = APK's own icon. No Android SDK needed.

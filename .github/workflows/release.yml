@@ -19,7 +19,7 @@ permissions:
 jobs:
   release:
     name: Build, Sign, Release & Update Homebrew Tap
-    runs-on: macos-latest
+    runs-on: xcode-27
     environment: release
     steps:
       - name: Resolve release tag
@@ -36,6 +36,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Select Xcode 27.3
+        run: |
+          app="$(ls -d /Applications/Xcode_27.3*.app 2>/dev/null | sort -V | tail -1)"
+          [ -n "$app" ] || { echo "::error::Xcode 27.3 not found on runner"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$app"
+          xcodebuild -version
 
       - name: Verify version sync against tag
         run: ./scripts/check-version.sh "${{ steps.meta.outputs.tag }}"

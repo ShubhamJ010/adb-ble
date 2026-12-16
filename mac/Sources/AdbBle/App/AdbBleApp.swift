@@ -6,6 +6,9 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static var instance: AppDelegate?
 
+    /// macOS 27.3+ Live Activities owner; nil below 27.3 (custom pills only).
+    private var liveActivities: AnyObject?
+
     private var statusItem: NSStatusItem?
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
@@ -47,6 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
 
+
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
     private var animationTimer: Timer?
@@ -75,6 +79,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
             takeClipSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
+            #if !NO_LIVE_ACTIVITIES
+            if #available(macOS 27.3, *) {
+                takeLiveActivitySnapshot(to: CommandLine.arguments[idx + 1])
+            }
+            #endif
             return
         }
         let app = NSApplication.shared
@@ -172,38 +184,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 notifKey: nil
             )
         )
-        let hostingView = NSHostingView(rootView: view)
-        hostingView.appearance = NSAppearance(named: .darkAqua)
-        let targetSize = NSSize(width: 520, height: 300)
-        hostingView.frame = NSRect(origin: .zero, size: targetSize)
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: targetSize),
-            styleMask: [.borderless],
-            backing: .buffered,
-            defer: false
-        )
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = .black
-        window.contentView = hostingView
-        window.makeKeyAndOrderFront(nil)
-
-        RunLoop.current.run(until: Date().addingTimeInterval(0.9))
-        capture(window, fallback: hostingView, to: path)
+        renderSnapshot(view, size: NSSize(width: 520, height: 300), delay: 0.9, to: path)
     }
 
     private static func takeTransferPillSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        let view = TransferPillShowcase()
+        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 740), delay: 1.0, to: path)
+    }
+
+    /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
+    #if !NO_LIVE_ACTIVITIES
+    @available(macOS 27.3, *)
+    private static func takeLiveActivitySnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 760, height: 1010), delay: 1.0, to: path)
+    }
+    #endif
+
+    /// Borderless dark snapshot window shared by the design-review renders.
+    private static func renderSnapshot<V: View>(_ view: V, size: NSSize, delay: TimeInterval, to path: String) {
         let hostingView = NSHostingView(rootView: view)
         hostingView.appearance = NSAppearance(named: .darkAqua)
-        let targetSize = NSSize(width: 520, height: 420)
-        hostingView.frame = NSRect(origin: .zero, size: targetSize)
+        hostingView.frame = NSRect(origin: .zero, size: size)
 
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: targetSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -213,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.contentView = hostingView
         window.makeKeyAndOrderFront(nil)
 
-        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        RunLoop.current.run(until: Date().addingTimeInterval(delay))
         capture(window, fallback: hostingView, to: path)
     }
 
@@ -315,6 +324,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeActiveCall()
         observeTransfer()
         observeMirrorState()
+        #if !NO_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *) {
+            let manager = LiveActivityManager(model: model)
+            manager.onStateChanged = { [weak self] in
+                self?.refreshCallPill()
+                self?.refreshTransferPill()
+            }
+            liveActivities = manager
+            manager.start()
+        }
+        #endif
+        #if DEBUG
+        // Manual stub trigger (`scripts/simulate-call.sh`, debug builds only):
+        // launch with `--simulate-call ringing|active` to drive the real call UI.
+        if let idx = CommandLine.arguments.firstIndex(of: "--simulate-call"),
+           idx + 1 < CommandLine.arguments.count {
+            let state = CommandLine.arguments[idx + 1]
+            if state == "ringing" || state == "active" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                    self?.model.simulateCall(state: state)
+                }
+            }
+        }
+        #endif
         if mirrorSession.hasPendingDeviceRestore {
             if model.isAdbConnected {
                 mirrorSession.restorePendingDeviceState()
@@ -394,6 +427,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model.ingestShareURL(url)
             case "download-shares":
                 model.downloadAllShares()
+            case "call":
+                // Live Activity card buttons (adbble:// links; see
+                // LiveActivityURL for why these are not App Intents).
+                if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "action" })?.value {
+                    model.respondToCall(action)
+                }
+            case "transfer":
+                if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "action" })?.value {
+                    switch action {
+                    case "cancel": model.cancelTransfer()
+                    case "accept": model.acceptPendingShares()
+                    case "reject": model.rejectPendingShares()
+                    case "retry": model.retryTransfer()
+                    case "install": model.installSharedAPK()
+                    case "finder": model.revealTransferInFinder()
+                    case "dismiss": model.dismissTransfer()
+                    default: break
+                    }
+                }
             default:
                 break
             }
@@ -525,6 +579,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             dismissCallPill()
             return
         }
+        // macOS 27.3+: the Live Activity owns the call UI while it is active.
+        #if !NO_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
+            dismissCallPill()
+            return
+        }
+        #endif
         // The pill is the only call UI; the popover never opens during a call.
         if popover?.isShown == true {
             popover?.performClose(nil)
@@ -550,6 +612,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         // Move any active transfer pill to top-center while the call pill owns the status item.
         refreshTransferPill()
+    }
+
+    /// True only when the call pill itself is on screen (not suppressed
+    /// by a Live Activity), so a transfer pill centers only then.
+    private var isCallPillVisible: Bool {
+        guard model.activeCall != nil else { return false }
+        #if !NO_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
+            return false
+        }
+        #endif
+        return true
     }
 
     private func dismissCallPill() {
@@ -579,9 +654,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             return
         }
+        // The drop landed: the "Release to send" hint has done its job. Clear
+        // it here, before the hand-over below, or the capsule stays on the
+        // hint forever when the Live Activity takes the transfer instead of
+        // the pill (the pill's show() is the only other place that clears it).
+        if transferPill?.isShowingDropHint == true {
+            transferPill?.endDropHint()
+        }
+        // macOS 27.3+: the Live Activity owns the transfer UI. Suppression is
+        // decided up front (enabled + start not refused), not after the
+        // activity starts, so the pill never flashes between drop and card.
+        // The drop hint still uses the pill (no Live Activity can show
+        // before a drop).
+        #if !NO_LIVE_ACTIVITIES
+        if #available(macOS 27.3, *),
+           let manager = liveActivities as? LiveActivityManager, manager.shouldSuppressTransferPill {
+            dismissTransferPill()
+            return
+        }
+        #endif
         transferPillPanel().show(
             transfer: transfer,
-            centered: model.activeCall != nil,
+            centered: isCallPillVisible,
             onCancel: { [weak self] in
                 Task { @MainActor in self?.model.cancelTransfer() }
             },
@@ -626,7 +720,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// A Finder drag is over the status item: preview the share so the drop has
     /// a visible destination. Letting go turns this capsule into the transfer.
     private func showDropHint(_ urls: [URL]) {
-        guard model.transfer?.isActive != true else { return }
+        // Busy: no hint pill (the drop would be ignored), but re-show the
+        // active transfer so the drop visibly lands somewhere.
+        guard model.transfer?.isActive != true else { refreshTransferPill(); return }
         let name = urls.count == 1
             ? (urls.first?.lastPathComponent ?? "Share")
             : "\(urls.count) items"
@@ -636,7 +732,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 isFolder: AppModel.isFolderSend(urls),
                 itemCount: urls.count
             ),
-            centered: model.activeCall != nil
+            centered: model.activeCall != nil,
+            tint: model.phoneTheme?.adaptivePrimary(for: .dark) ?? .accentColor
         )
     }
 

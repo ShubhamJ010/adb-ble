@@ -69,7 +69,7 @@ Connect: telemetry on, clipboard monitor Mac-connected, image servers evaluated,
 
 | Component | Behavior | Why |
 |-----------|----------|-----|
-| Keepalive | CB04 `0x06` every `12s`, `4s` deadline, `2` misses | Detected ~`24s`; write resets count |
+| Keepalive | CB04 `0x06` every `12s`, `10s` deadline, `3` misses | Detected ~`35s`; write resets count |
 | App Nap guard | `ProcessInfo.beginActivity(.userInitiatedAllowingIdleSystemSleep)` while link wanted | Timers run; idle sleep allowed |
 | Single-slot retry | `pendingReconnectRetry`, 1 per drop | 1 parked clipboard/image op; `0.8s` replay post-GATT-ready; 2nd failure: drop+error |
 | Reconnect backoff | `[1, 2, 5, 10, 30, 60]s`, then `.sleeping`, `60s` slow probe | Fast/reachable later; no wake-only dead end |
@@ -116,7 +116,7 @@ mac/Sources/AdbBle/
 │   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
-│   │                PhoneUpdateTaskBanner, SettingsControls, shared glass,
+│   │                AppNoticeBanner, SettingsControls, shared glass,
 │   │                scroll, tooltip and symbol helpers
 │   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
 │                    NotifHistoryControls, NotifHistoryRow
@@ -125,6 +125,8 @@ mac/Sources/AdbBle/
     ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
     │                Notifications, OnDemand, SmartLink, Storage, Stream
     ├── Ble/         BleLink, BleProtocol, L2capSession
+    ├── LiveActivity/ LiveActivityAttributes,
+    │                LiveActivityManager, LiveActivityViews (macOS 27.3+)
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
     ├── Notify/      MacNotificationHub, MacNowPlayingBridge, MediaRemoteSource,
     │                PhoneNotificationBanners
@@ -147,6 +149,17 @@ mac/Sources/AdbBle/
 | Offline tile/share item | `pendingOfflineClip`, `pendingOfflineImage` (newest wins; image `cache/clip_images`) | Reconnect/service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Cache-pruned |
 | Log | `LogStore.swift`; logcat `AdbBleService` | Per session |
+
+## Live Activities (macOS 27.3+)
+
+Files: `mac/LiveActivityExtension/`, `Core/LiveActivity/`, `App/Notify/LiveActivityShowcase.swift`.
+
+- Call and transfer only. One activity per feature; the manager mirrors `AppModel.activeCall` / `AppModel.transfer` into content updates and ends the activity when the feature ends. While an activity is live the matching pill is suppressed; below 27.3, with Live Activities off, when a start is refused, or when the user hides the activity, the pill is the UI.
+- Views: `ActivityConfiguration` content = menu bar expanded card; `dynamicIsland` = compact/minimal/expanded for Dynamic Island Macs. Shared views in `Core/LiveActivity/LiveActivityViews.swift` (same file in the app and the extension). Both cards use native macOS controls only: SF Symbols without containers, `ProgressView`, circular icon buttons (Answer/Decline, End, Cancel) and small bordered transfer buttons (Accept/Reject, Show in Finder, Install, Retry/Dismiss) and semantic text styles, so they sit in the system-drawn menu bar surface like a built-in app. The call card shows the contact photo when one is cached, else caller initials on a disc. `AdbBle --snapshot-live-activity <png>` renders the design board.
+- Buttons are `adbble://call|transfer?action=…` links dispatched by `AppDelegate`'s open-url handler. They cannot be App Intents: releases are ad-hoc/self-signed with no teamId, and linkd rejects AppIntents registration from unvalidated bundles (`requiresValidatedBundle`), so intent buttons never reach the app process.
+- Starting needs the app in the foreground: `LiveActivityManager.requestInForeground` borrows focus for the synchronous `Activity.request`, restores the previous app and activation policy, tries accessory policy first and regular only if the system still refuses. A refused start is not retried for that call/transfer (the pill takes over). `.targetMaximumExceeded` ends stale activities of that type and retries once.
+- Caller photo: extension has no network; app writes a 96 px PNG atomically into `~/Library/Containers/in.sj010.adbble.mac.liveactivities/Data/Library/Application Support/LiveActivityArt/call-<hash>.png`. Content state carries the hash + `hasArt`; container exists only after the extension ran once, so the write retries while the call is live.
+- Build: `scripts/mac-build.sh` picks an installed Xcode whose SDK has macOS 27.3 ActivityKit when the default toolchain is older; extension is a swiftc-built appex (`com.apple.widgetkit-extension`), sandboxed and signed before the app.
 
 ## APK Quick Look, Finder icon, install
 

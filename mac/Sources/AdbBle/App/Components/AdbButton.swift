@@ -68,25 +68,6 @@ struct AdbButton: View {
                 }
             }
 
-            if let presentation = model.errorPresentation {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 11, weight: .semibold))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(presentation.title)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(presentation.detail)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-            }
-
             VStack(alignment: .leading, spacing: 7) {
                 infoRow(label: "Address", value: addressText)
                 infoRow(label: "Transport", value: transportText)
@@ -117,6 +98,9 @@ struct AdbButton: View {
     private var subtitleText: String {
         if model.isAdbConnected {
             return "Connected over the wireless network."
+        }
+        if !model.isGattConnected && model.usableCachedAdbEndpoint != nil {
+            return "Cached endpoint ready — connects over Wi-Fi, no Bluetooth needed."
         }
         if !model.isGattConnected && model.adbState == .unknown {
             return "Connect phone over Bluetooth first."

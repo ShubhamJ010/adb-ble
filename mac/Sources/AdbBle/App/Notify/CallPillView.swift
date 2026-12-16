@@ -247,14 +247,7 @@ struct CallPillView: View {
         )
     }
 
-    /// First letters of the first two words, shown when no contact photo exists.
-    private var initials: String {
-        let letters = call.name
-            .split(separator: " ")
-            .prefix(2)
-            .compactMap(\.first)
-        return String(letters).uppercased()
-    }
+    private var initials: String { callInitials(from: call.name) }
 
     // MARK: - Avatar loading
 

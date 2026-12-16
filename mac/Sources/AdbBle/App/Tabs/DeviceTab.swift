@@ -337,7 +337,6 @@ extension MenuBarView {
 
     private var linkTitle: String {
         if !model.bluetoothOK { return "Bluetooth is off" }
-        if let presentation = model.errorPresentation { return presentation.title }
         if model.isProbing { return "Scanning for phone" }
         if isRetrying { return "Reconnecting" }
         if model.smartLinkPhase == .sleeping {
@@ -352,7 +351,6 @@ extension MenuBarView {
         if !model.bluetoothOK {
             return "Turn on Bluetooth in System Settings, then scan again."
         }
-        if let presentation = model.errorPresentation { return presentation.detail }
         if model.isProbing {
             return "Keep the phone nearby and unlocked."
         }
