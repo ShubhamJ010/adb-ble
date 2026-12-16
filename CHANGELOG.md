@@ -2,6 +2,10 @@
 
 All notable changes to ADB BLE are documented in this file.
 
+## 0.0.67 (16 Dec 2026)
+
+- **Tractor-beam drop hint**: Holding a Finder drag over the menu bar icon no longer shows the hint capsule. A short beam now falls from the status item in the phone's Material You primary tint (dark variant, accent fallback), the held file/folder levitates and sways inside it amid drifting dust, ripples expand where it would land, and the caption reads "<name> — release to send" in a glass chip. On macOS 27.3+ the drop goes beam -> Live Activity with no pill flash in between: pill suppression is decided up front (activities enabled, start not refused) instead of after the activity starts. The panel canvas grows tall only for the beam and shrinks back to capsule height when the drop lands and the transfer pill takes over (fallback only). The old hint row and pulsing drop gem are removed.
+
 ## 0.0.66 (16 Dec 2026)
 
 - **Unified in-app notices**: The phone-update banner section is now the app-wide notice area, pinned under the tab content on every tab. Global errors (`errorText`, shown through `errorPresentation`) render there instead of only as an overlay on the Clip tab feed — a Settings error such as a failed login-item registration no longer appears unexplained on Clip — and each notice (error, phone-app updated, phone-app update failed) carries an `xmark` dismiss that clears its own state; phone-app update failures keep their Retry capsule, and the in-flight update shows a spinner with no dismiss. Notice detail text wraps instead of truncating to one line.

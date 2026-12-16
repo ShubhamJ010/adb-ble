@@ -23,11 +23,23 @@ final class LiveActivityManager {
 
     /// Read from `AppDelegate`'s pill sync, which runs on the main thread.
     /// Set optimistically in `observe()`'s onChange (synchronous, before
-    /// either observer's async hop runs) so the pill never flashes while
-    /// the activity start is in flight; cleared by sync when the start is
-    /// refused, the user dismisses, or activities are disabled.
+    /// either observer's async hop runs) so the call pill never flashes
+    /// while the activity start is in flight.
     nonisolated(unsafe) private(set) var suppressesCallPill = false
-    nonisolated(unsafe) private(set) var suppressesTransferPill = false
+
+    /// Up-front pill decision for UI gates: on 27.3+ the transfer pill shows
+    /// only when Live Activities are disabled or this transfer's start was
+    /// refused. Deliberately not the optimistic flag above — that one is set
+    /// from a separate observation callback, and gating `show()` on it let
+    /// the pill flash for a frame before suppression landed on drop.
+    nonisolated var shouldSuppressTransferPill: Bool {
+        guard activitiesEnabled else { return false }
+        if let transferID = model.transfer?.id.uuidString {
+            if dismissedTransferID == transferID { return true }
+            if transferStartRefusedID == transferID { return false }
+        }
+        return true
+    }
 
     private var callActivity: Activity<CallActivityAttributes>?
     private var transferActivity: Activity<TransferActivityAttributes>?
@@ -39,7 +51,9 @@ final class LiveActivityManager {
     /// restarted against their choice. Cleared when the feature ends or a new
     /// call/transfer arrives.
     private var dismissedCall = false
-    private var dismissedTransferID: String?
+    // nonisolated(unsafe): read by the pill gate's nonisolated predicate;
+    // written only on the main actor (sync/dismissal paths).
+    nonisolated(unsafe) private var dismissedTransferID: String?
 
     /// Identity of the call the current activity belongs to. A new call resets
     /// timers and latches.
@@ -51,7 +65,7 @@ final class LiveActivityManager {
     /// for that same instance: repeated foreground activation would steal focus
     /// from whatever the person is doing. The pill owns the UI instead.
     private var callStartRefused = false
-    private var transferStartRefusedID: String?
+    nonisolated(unsafe) private var transferStartRefusedID: String?
 
     /// How long a resting transfer card stays before it closes itself.
     /// Nil while the transfer is still moving or awaiting a decision.
@@ -70,7 +84,7 @@ final class LiveActivityManager {
     private var terminalEndGeneration: UUID?
     private var terminalEndTransferID: String?
 
-    private var activitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+    nonisolated(unsafe) private var activitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
 
     private var artHash: String?
     private var artTask: Task<Void, Never>?
@@ -131,11 +145,11 @@ final class LiveActivityManager {
             presence.transfer = model.transfer != nil
             _ = model.iconCacheEpoch
         } onChange: { [weak self] in
-            // Optimistic, scoped to kinds actually present, so an
-            // iconCacheEpoch-only bump never flashes a pill away.
-            // Mutations are @MainActor, so onChange runs on main too.
+            // Optimistic for the call pill, scoped to kinds actually
+            // present, so an iconCacheEpoch-only bump never flashes a pill
+            // away. Mutations are @MainActor, so onChange runs on main too.
+            // (Transfer suppression is decided by shouldSuppressTransferPill.)
             if presence.call { self?.suppressesCallPill = true }
-            if presence.transfer { self?.suppressesTransferPill = true }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observe()
@@ -313,9 +327,9 @@ final class LiveActivityManager {
             return
         }
         let transferID = transfer.id.uuidString
-        if dismissedTransferID == transferID { suppressesTransferPill = true; return }
-        if transferStartRefusedID == transferID { suppressesTransferPill = false; return }
-        guard activitiesEnabled else { suppressesTransferPill = false; await endTransfer(); return }
+        if dismissedTransferID == transferID { return }
+        if transferStartRefusedID == transferID { return }
+        guard activitiesEnabled else { await endTransfer(); return }
 
         let content = Self.transferContent(for: transfer)
         if let activity = transferActivity, activity.attributes.transferID == transferID {
@@ -341,7 +355,7 @@ final class LiveActivityManager {
             }
         } else {
             await endTransfer()
-            suppressesTransferPill = true
+
             let attributes = TransferActivityAttributes(
                 transferID: transferID,
                 displayName: transfer.displayName,
@@ -360,13 +374,13 @@ final class LiveActivityManager {
                 )
                 transferActivity = activity
                 lastTransferContent = content
-                suppressesTransferPill = true
+
                 observeTransferDismissal(activity)
                 liveActivityLog.debug("transfer activity started")
             } catch {
                 liveActivityLog.error("transfer activity start failed: \(error.localizedDescription, privacy: .public)")
                 transferStartRefusedID = transferID
-                suppressesTransferPill = false
+
                 return
             }
         }
@@ -402,7 +416,7 @@ final class LiveActivityManager {
     }
 
     private func resetTransfer() async {
-        suppressesTransferPill = false
+
         dismissedTransferID = nil
         transferStartRefusedID = nil
         lastTransferContent = nil
@@ -453,7 +467,6 @@ final class LiveActivityManager {
             // for this same transfer. AppModel clears model.transfer on
             // the same schedule, which resets the latch.
             self.dismissedTransferID = transferID
-            self.suppressesTransferPill = true
             await self.endTransfer()
             self.onStateChanged?()
         }
@@ -502,7 +515,6 @@ final class LiveActivityManager {
         observeStateUpdates(activity) { [weak self] in
             guard let self, self.transferActivity?.id == id else { return false }
             self.transferActivity = nil
-            self.suppressesTransferPill = true
             self.dismissedTransferID = transferID
             return true
         }

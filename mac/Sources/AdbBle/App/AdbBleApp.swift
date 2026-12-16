@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 420), delay: 1.0, to: path)
+        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 740), delay: 1.0, to: path)
     }
 
     /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
@@ -658,12 +658,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if transferPill?.isShowingDropHint == true {
             transferPill?.endDropHint()
         }
-        // macOS 27.3+: the Live Activity owns the transfer UI while it is
-        // active. The drop hint still uses the pill (no Live Activity can
-        // show before a drop).
+        // macOS 27.3+: the Live Activity owns the transfer UI. Suppression is
+        // decided up front (enabled + start not refused), not after the
+        // activity starts, so the pill never flashes between drop and card.
+        // The drop hint still uses the pill (no Live Activity can show
+        // before a drop).
         #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.suppressesTransferPill {
+           let manager = liveActivities as? LiveActivityManager, manager.shouldSuppressTransferPill {
             dismissTransferPill()
             return
         }
@@ -727,7 +729,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 isFolder: AppModel.isFolderSend(urls),
                 itemCount: urls.count
             ),
-            centered: model.activeCall != nil
+            centered: model.activeCall != nil,
+            tint: model.phoneTheme?.adaptivePrimary(for: .dark) ?? .accentColor
         )
     }
 
