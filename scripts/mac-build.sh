@@ -7,7 +7,42 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/build/mac/AdbBle.app"
 CONFIG="${CONFIG:-release}"
 
+# macOS 27.3 Live Activities (ActivityKit on Mac) live in the 27.3 SDK. The
+# toolchain chosen by xcode-select can be older than the running OS, so keep
+# it when it has that SDK and otherwise use the newest installed Xcode that
+# does.
+# Command-line tools ship no SwiftUI macro plugins, so only a full Xcode can
+# build the app; its SDK must also carry the macOS 27.3 ActivityKit interface
+# for the host architecture.
+xcode_has_mac_activitykit() {
+  local dev="$1" sdk interface
+  [[ -d "$dev/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins" ]] || return 1
+  sdk="$(DEVELOPER_DIR="$dev" xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+  [[ -n "$sdk" ]] || return 1
+  interface="$sdk/System/Library/Frameworks/ActivityKit.framework/Modules/ActivityKit.swiftmodule/arm64e-apple-macos.swiftinterface"
+  [[ "$(uname -m)" == "x86_64" ]] && interface="$sdk/System/Library/Frameworks/ActivityKit.framework/Modules/ActivityKit.swiftmodule/x86_64-apple-macos.swiftinterface"
+  [[ -f "$interface" ]] && grep -q "macOS 27.3" "$interface"
+}
+
+select_toolchain() {
+  local current candidate
+  current="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+  if [[ -n "$current" ]] && xcode_has_mac_activitykit "$current"; then
+    return
+  fi
+  while IFS= read -r candidate; do
+    if xcode_has_mac_activitykit "$candidate/Contents/Developer"; then
+      export DEVELOPER_DIR="$candidate/Contents/Developer"
+      echo "🧰 using $(basename "$candidate") (macOS 27.3 ActivityKit SDK)"
+      return
+    fi
+  done < <(ls -d /Applications/Xcode*.app 2>/dev/null | sort -Vr)
+  echo "warning: no Xcode with the macOS 27.3 ActivityKit SDK found; Live Activities will not compile" >&2
+}
+select_toolchain
+
 MIN_MACOS="14.0"
+
 SDK_VERSION="$(xcrun --show-sdk-version --sdk macosx 2>/dev/null || true)"
 BUILD_FLAGS=(-c "$CONFIG")
 if [[ -n "$SDK_VERSION" ]]; then
@@ -148,6 +183,28 @@ if [[ -f "$APK_QL_SRC/APKPreview.swift" || -f "$APK_QL_SRC/APKThumbnail.swift" ]
   fi
 fi
 
+# Live Activities (macOS 27.3+): widget extension with media/call/transfer
+# activities. Built with swiftc like the other appex; minimum OS 27.3 so it
+# simply never loads on older systems (the main app gates ActivityKit too).
+LA_SRC="$ROOT/mac/LiveActivityExtension"
+if [[ -f "$LA_SRC/LiveActivities.swift" ]]; then
+  echo "🟢 [2/3] live activities widget extension"
+  LA_APPEX="$APP/Contents/PlugIns/AdbBleLiveActivities.appex"
+  rm -rf "$LA_APPEX"
+  mkdir -p "$LA_APPEX/Contents/MacOS"
+  cp "$LA_SRC/Info.plist" "$LA_APPEX/Contents/Info.plist"
+  xcrun swiftc -O -parse-as-library -application-extension \
+    -target "$(uname -m)-apple-macos27.3" \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework AppKit -framework SwiftUI -framework WidgetKit -framework ActivityKit \
+    -o "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities" \
+    "$LA_SRC/LiveActivities.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityAttributes.swift" \
+    "$ROOT/mac/Sources/AdbBle/Core/LiveActivity/LiveActivityViews.swift"
+  chmod +x "$LA_APPEX/Contents/MacOS/AdbBleLiveActivities"
+  mkdir -p "$LA_APPEX/Contents/Resources"
+fi
+
 # The release APK ships inside the bundle, so the app signature covers it.
 # Refuse any APK whose signer is not the pinned release key.
 APK_SRC="$ROOT/build/android/adb-ble.apk"
@@ -253,6 +310,11 @@ for name in AdbBleAPKPreview AdbBleAPKThumbnail; do
       "$APP/Contents/PlugIns/$name.appex"
   fi
 done
+if [[ -d "$APP/Contents/PlugIns/AdbBleLiveActivities.appex" ]]; then
+  codesign --force --sign "$IDENTITY" \
+    --entitlements "$LA_SRC/AdbBleLiveActivities.entitlements" \
+    "$APP/Contents/PlugIns/AdbBleLiveActivities.appex"
+fi
 codesign --force --sign "$IDENTITY" "$APP/Contents/Helpers/adbble"
 if [[ "$IDENTITY" == "-" ]]; then
   echo "✍️  [3/3] sign (ad-hoc — run 'make cert' to keep Bluetooth permission across installs)"

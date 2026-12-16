@@ -50,10 +50,11 @@ extension AppModel {
         if isAdbConnecting { return .waiting("Connecting…") }
         if isAdbConnected { return .disconnect }
         if isProbing { return .cancelScan }
+        // Cached Wi-Fi endpoint connects without Bluetooth (ADB is
+        // independent of BLE); only scan when there is nothing to try.
+        if endpoint?.hasAdb == true || usableCachedAdbEndpoint != nil { return .connect }
         guard isGattConnected else { return .scan }
         if isAdbRefreshing { return .waiting("Refreshing…") }
-        if endpoint?.hasAdb == true { return .connect }
-        if usableCachedAdbEndpoint != nil { return .connect }
         if adbState.isSupported { return .fetchEndpoint }
         return .refresh
     }
@@ -455,6 +456,7 @@ extension AppModel {
         // (no Usage Access), so clear rather than keep a stale app.
         phoneForegroundApp = telemetry.foregroundApp
         phonePreviousApp = telemetry.previousApp
+        phoneTiltDeg = telemetry.tiltDeg
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false
             appendLog("phone notifications cleared")

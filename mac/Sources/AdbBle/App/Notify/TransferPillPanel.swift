@@ -16,7 +16,7 @@ final class TransferPillPanelController {
     init(anchor: @escaping () -> NSRect?) {
         self.anchor = anchor
         self.pillModel = TransferPillModel(isPresented: false)
-        let canvas = Self.canvasSize
+        let canvas = Self.canvasSize(height: TransferPillMetrics.height)
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: canvas.width, height: canvas.height),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -40,10 +40,17 @@ final class TransferPillPanelController {
         panel.contentView = hosting
     }
 
-    private static var canvasSize: CGSize {
+    private static func canvasSize(height: CGFloat) -> CGSize {
         CGSize(
             width: TransferPillMetrics.maxWidth + MenuBarPillPlacement.bleed * 2,
-            height: TransferPillMetrics.height + MenuBarPillPlacement.bleed * 2
+            height: height + MenuBarPillPlacement.bleed * 2
+        )
+    }
+
+    /// Tall while the beam shows, capsule-height for every transfer phase.
+    private var canvasSize: CGSize {
+        Self.canvasSize(
+            height: pillModel.dropHint != nil ? TransferPillMetrics.hintHeight : TransferPillMetrics.height
         )
     }
 
@@ -52,8 +59,9 @@ final class TransferPillPanelController {
     var isShowingDropHint: Bool { pillModel.dropHint != nil }
 
     /// Drag entered the icon: preview the share before the user lets go.
-    func showDropHint(_ hint: TransferDropHint, centered: Bool) {
+    func showDropHint(_ hint: TransferDropHint, centered: Bool, tint: Color) {
         pillModel.dropHint = hint
+        pillModel.beamTint = tint
         present(visibleWidth: TransferPillMetrics.hintWidth, centered: centered)
     }
 
@@ -169,11 +177,11 @@ final class TransferPillPanelController {
 
     private func targetFrame(visibleWidth: CGFloat, centered: Bool) -> NSRect {
         if centered {
-            return MenuBarPillPlacement.topCenter(anchor: anchor(), canvas: Self.canvasSize)
+            return MenuBarPillPlacement.topCenter(anchor: anchor(), canvas: canvasSize)
         }
         return MenuBarPillPlacement.frame(
             anchor: anchor(),
-            canvas: Self.canvasSize,
+            canvas: canvasSize,
             visibleWidth: visibleWidth
         )
     }

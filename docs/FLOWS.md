@@ -19,12 +19,12 @@ sequenceDiagram
     M->>G: CB06 0x17 {name: MacName}
     G-->>M: CB04 [status, port, ip] + CB07 telemetry
 
-    Note over M,G: 2. Liveness. 12s interval, 4s deadline
+    Note over M,G: 2. Liveness. 12s interval, 10s deadline
     loop Every 12s while GATT ready
         M->>G: Write CB04 [0x06] withResponse
         alt Link alive
             G-->>M: ATT write response. Misses reset to 0
-        else 2 silent misses, about 24s
+        else 3 silent misses, about 35s
             M->>M: invalidateDeadLink("keepalive timeout")
         end
     end
@@ -46,7 +46,7 @@ stateDiagram-v2
     Probing --> Connected : didDiscover, CB01..CB07 ready
     Probing --> Backoff : probe timeout
     Connected --> Connected : CB04 0x06 ack or GATT write ok
-    Connected --> Reconnecting : 2 keepalive misses, disconnect, or write timeout
+    Connected --> Reconnecting : 3 keepalive misses, disconnect, or write timeout
     Reconnecting --> Backoff : Park failed op, max 1 slot
     Backoff --> Probing : Wait 1s, 2s, 5s, 10s, 30s, 60s
     Backoff --> Sleeping : Chain exhausted

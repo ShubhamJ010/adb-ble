@@ -48,6 +48,7 @@ final class AppModel {
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
+        static let proximityMirror = "proximityMirror"
         static let mirrorUsageSeen = "mirrorUsageSeen"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
@@ -291,6 +292,16 @@ final class AppModel {
             defaults.set(mirrorQualityRaw, forKey: Keys.mirrorQuality)
         }
     }
+    /// Auto-open Mirror when the phone is right next to the Mac and tilted
+    /// up. Off by default; enabling starts controller-level RSSI polling.
+    var isProximityMirrorEnabled: Bool {
+        didSet {
+            defaults.set(isProximityMirrorEnabled, forKey: Keys.proximityMirror)
+            syncProximityPolling()
+        }
+    }
+    @ObservationIgnored var proximityGate = ProximityGateEngine()
+
     /// Window height preset: `"s"` (440), `"m"` (540), or `"l"` (660).
     var mirrorSizeRaw: String {
         didSet {
@@ -361,6 +372,9 @@ final class AppModel {
     @ObservationIgnored var shareStartedAt = Date()
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
+    /// A share manifest arrived while a transfer was active; consumed
+    /// when the transfer ends so the incoming batch is not lost.
+    @ObservationIgnored var deferredShareManifest = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
     /// Pending periodic `control.sock` health check while agent control is on.
@@ -615,6 +629,11 @@ final class AppModel {
         phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
     }
     var activeCall: PhoneCallState?
+    #if DEBUG
+    /// True while `activeCall` is the Settings preview stub, so Accept/Decline
+    /// stay local instead of writing the BLE call command to the phone.
+    var isStubCall = false
+    #endif
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0
@@ -629,6 +648,8 @@ final class AppModel {
     var batteryPct: Int?
     /// Whether the Android is charging / plugged in.
     var isCharging = false
+    /// Phone tilt from flat (face-up) in degrees, from CB07 gravity telemetry.
+    var phoneTiltDeg: Int?
     /// Recent battery readings for the Device card charge ETA and drain
     /// rate. Mac-side only, fed from CB07 telemetry in `applyTelemetry`.
     var batteryTrend = BatteryTrendTracker()
@@ -882,6 +903,7 @@ final class AppModel {
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
+        isProximityMirrorEnabled = defaults.bool(forKey: Keys.proximityMirror)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
@@ -953,6 +975,10 @@ final class AppModel {
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)
         }
+        ble.onRSSI = { [weak self] rssi in
+            self?.handleProximitySample(rssi)
+        }
+        syncProximityPolling()
         ble.onTimeout = { [weak self] in
             self?.handleTimeout()
         }

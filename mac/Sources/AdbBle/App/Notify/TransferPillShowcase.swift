@@ -20,7 +20,7 @@ struct TransferPillShowcase: View {
             }
             .padding(.horizontal, 36)
         }
-        .frame(width: 520, height: 570)
+        .frame(width: 520, height: 740)
         .clipped()
         .preferredColorScheme(.dark)
     }

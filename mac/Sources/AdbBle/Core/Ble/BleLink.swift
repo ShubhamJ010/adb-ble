@@ -58,6 +58,8 @@ final class BleLink: NSObject {
     var onClipHeld: ((String) -> Void)?
     var onAutoWriteFailed: ((String, Error) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
+    /// Live RSSI (dBm) while proximity polling is on (auto-Mirror gate).
+    var onRSSI: ((Int) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
     var onLinkLost: (() -> Void)?
@@ -230,9 +232,11 @@ final class BleLink: NSObject {
     private var keepaliveInFlight = false
     private var keepaliveMisses = 0
     private static let keepaliveInterval: TimeInterval = 12
-    private static let keepaliveTimeout: TimeInterval = 4
+    // Screen-off Android can take >4s to service a GATT write; 10s x 3
+    // misses still bounds dead-link detection to ~35s.
+    private static let keepaliveTimeout: TimeInterval = 10
     private static let keepaliveOpcode: UInt8 = 0x06
-    private static let keepaliveMaxMisses = 2
+    private static let keepaliveMaxMisses = 3
 
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
@@ -576,7 +580,7 @@ final class BleLink: NSObject {
     // MARK: - GATT Keepalive
 
     /// Pings CB04 with the no-op opcode the Android already ignores. Any ack
-    /// proves the ATT link is alive; two silent pings mean it is half-open.
+    /// proves the ATT link is alive; three silent pings mean it is half-open.
     private func startKeepalive() {
         stopKeepalive()
         let timer = Timer(timeInterval: Self.keepaliveInterval, repeats: true) { [weak self] _ in
@@ -634,6 +638,48 @@ final class BleLink: NSObject {
         keepaliveMisses += 1
         guard keepaliveMisses >= Self.keepaliveMaxMisses else { return }
         invalidateDeadLink(reason: "keepalive timeout")
+    }
+
+    // MARK: - Proximity RSSI polling (auto-Mirror gate, Mac-side)
+
+    private var proximityTimer: Timer?
+    private var proximityReadInFlight = false
+    private var proximityTimeoutWork: DispatchWorkItem?
+
+    /// Polls `readRSSI()` while on. Controller-layer read: zero Android work.
+    /// No-op ticks while disconnected, so a reconnect resumes automatically.
+    func setProximityPolling(_ enabled: Bool) {
+        if !enabled {
+            proximityTimer?.invalidate()
+            proximityTimer = nil
+            proximityTimeoutWork?.cancel()
+            proximityTimeoutWork = nil
+            proximityReadInFlight = false
+            return
+        }
+        guard proximityTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            self?.pollRSSIOnce()
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        proximityTimer = timer
+        pollRSSIOnce()
+    }
+
+    private func pollRSSIOnce() {
+        guard !proximityReadInFlight,
+              let p = activePeripheral,
+              p.state == .connected
+        else { return }
+        proximityReadInFlight = true
+        let work = DispatchWorkItem { [weak self] in
+            self?.proximityReadInFlight = false
+        }
+        proximityTimeoutWork?.cancel()
+        proximityTimeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        p.readRSSI()
     }
 
     // MARK: - Link ops
@@ -699,8 +745,10 @@ final class BleLink: NSObject {
     // MARK: - Clipboard Operations
 
     func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
+        // Background sync read: a slow reply (screen off) must not tear
+        // down an otherwise healthy link right after connect.
         linkOp(\.charLatest, park: \.pendingReadLatest, .read, deadline: 4,
-               timeout: "reading clipboard", invalidatesLink: true, completion: completion)
+               timeout: "reading clipboard", invalidatesLink: false, completion: completion)
     }
 
     func readHistory(completion: @escaping (Result<[String], Error>) -> Void) {
@@ -724,7 +772,7 @@ final class BleLink: NSObject {
 
     private func readHistoryViaGatt(completion: @escaping (Result<[String], Error>) -> Void) {
         linkOp(\.charHistory, park: \.pendingReadHistory, .read, deadline: 4,
-               timeout: "reading history", invalidatesLink: true, completion: completion)
+               timeout: "reading history", invalidatesLink: false, completion: completion)
     }
 
     static func parseHistoryLines(_ raw: String) -> [String] {
@@ -1665,6 +1713,14 @@ extension BleLink: CBPeripheralDelegate {
         } else {
             ops.forEach { $0.completion(.success(())) }
         }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        proximityReadInFlight = false
+        proximityTimeoutWork?.cancel()
+        proximityTimeoutWork = nil
+        guard error == nil, proximityTimer != nil else { return }
+        onRSSI?(RSSI.intValue)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {

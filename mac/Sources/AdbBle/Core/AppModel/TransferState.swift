@@ -33,6 +33,9 @@ struct TransferState: Equatable, Identifiable {
     var savedURL: URL?
     /// A sent `.apk` waiting for the pill's one-tap Install action.
     var installURL: URL?
+    /// `/sdcard`-relative path of that APK on the phone, when the send
+    /// already landed it there: Install then needs no re-upload.
+    var installRemotePath: String?
 
     init(
         direction: Direction,
@@ -43,7 +46,8 @@ struct TransferState: Equatable, Identifiable {
         completedBytes: Int64 = 0,
         phase: Phase,
         savedURL: URL? = nil,
-        installURL: URL? = nil
+        installURL: URL? = nil,
+        installRemotePath: String? = nil
     ) {
         self.direction = direction
         self.displayName = displayName
@@ -54,12 +58,15 @@ struct TransferState: Equatable, Identifiable {
         self.phase = phase
         self.savedURL = savedURL
         self.installURL = installURL
+        self.installRemotePath = installRemotePath
     }
 
     var fraction: Double {
         guard totalBytes > 0 else { return 0 }
         return min(1, max(0, Double(completedBytes) / Double(totalBytes)))
     }
+
+    var percent: Int { Int((fraction * 100).rounded()) }
 
     var isActive: Bool {
         phase == .progress || phase == .installing
@@ -74,7 +81,7 @@ struct TransferState: Equatable, Identifiable {
         case .progress:
             let verb = direction == .incoming ? "Receiving" : "Sending"
             guard totalBytes > 0 else { return "\(verb)…" }
-            return "\(verb) · \(Int((fraction * 100).rounded()))%"
+            return "\(verb) · \(percent)%"
         case .installing:
             return "Installing…"
         case .awaitingAcceptance:

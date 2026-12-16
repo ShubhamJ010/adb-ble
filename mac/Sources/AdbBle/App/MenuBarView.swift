@@ -121,10 +121,7 @@ struct MenuBarView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            if model.phoneUpdateState != .idle {
-                PhoneUpdateTaskBanner(model: model)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            AppNoticeBanner(model: model)
         }
         .onChange(of: model.selectedTab) { _, newTab in
             if newTab != .device, isShadeExpanded {
