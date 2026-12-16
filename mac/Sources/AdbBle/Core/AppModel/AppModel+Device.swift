@@ -456,7 +456,6 @@ extension AppModel {
         // (no Usage Access), so clear rather than keep a stale app.
         phoneForegroundApp = telemetry.foregroundApp
         phonePreviousApp = telemetry.previousApp
-        phoneTiltDeg = telemetry.tiltDeg
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false
             appendLog("phone notifications cleared")
