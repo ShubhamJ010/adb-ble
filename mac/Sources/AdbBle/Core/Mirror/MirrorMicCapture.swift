@@ -19,7 +19,10 @@ final class MirrorMicCapture {
     private var restartWork: DispatchWorkItem?
     private var run = 0
     private var onPCM: ((Data) -> Void)?
+    private var onLevel: ((Double) -> Void)?
+    private var onReady: (() -> Void)?
     private var onError: ((String) -> Void)?
+    private var lastLevelReportTime: CFAbsoluteTime = 0
 
     /// Target: interleaved signed 16-bit stereo at 48 kHz.
     static var targetFormat: AVAudioFormat {
@@ -104,15 +107,43 @@ final class MirrorMicCapture {
         return Data(bytes: base, count: byteCount)
     }
 
+    /// Computes a perceptual 0...1 audio level from interleaved s16le PCM.
+    static func normalizedLevel(fromS16Le pcm: Data) -> Double {
+        let sampleCount = pcm.count / 2
+        guard sampleCount > 0 else { return 0 }
+        var sumSquares = 0.0
+        pcm.withUnsafeBytes { raw in
+            for index in 0..<sampleCount {
+                let sample = Int16(littleEndian: raw.loadUnaligned(
+                    fromByteOffset: index * 2, as: Int16.self))
+                let normalized = Double(sample) / 32768.0
+                sumSquares += normalized * normalized
+            }
+        }
+        let rms = sqrt(sumSquares / Double(sampleCount))
+        // Perceptual curve: ~-48 dBFS noise floor -> 0, ~-6 dBFS speech peak -> 1.
+        let db = 20.0 * log10(max(rms, 1e-5))
+        return min(1.0, max(0.0, (db + 48.0) / 42.0))
+    }
+
     /// Starts capturing into `onPCM`. Permission is requested on macOS first;
-    /// any failure goes to `onError` and never affects the mirror itself.
-    func start(onPCM: @escaping (Data) -> Void, onError: @escaping (String) -> Void) {
+    /// `onReady` fires once `AVAudioEngine` is running; any failure goes to
+    /// `onError` and never affects the mirror itself.
+    func start(
+        onPCM: @escaping (Data) -> Void,
+        onLevel: ((Double) -> Void)? = nil,
+        onReady: (() -> Void)? = nil,
+        onError: @escaping (String) -> Void
+    ) {
         queue.async { [weak self] in
             guard let self else { return }
             self.run &+= 1
             let token = self.run
             self.onPCM = onPCM
+            self.onLevel = onLevel
+            self.onReady = onReady
             self.onError = onError
+            self.lastLevelReportTime = 0
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized:
                 self.begin(token: token)
@@ -149,6 +180,7 @@ final class MirrorMicCapture {
             return
         }
         let sink = onPCM
+        let levelSink = onLevel
         input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             // Copy out of CoreAudio's real-time callback so conversion, locks,
             // and network sends never block the audio IO thread.
@@ -157,6 +189,13 @@ final class MirrorMicCapture {
                 guard let self, self.run == token else { return }
                 if let pcm = Self.convert(copied, converter: converter), !pcm.isEmpty {
                     sink?(pcm)
+                    if let levelSink {
+                        let now = CFAbsoluteTimeGetCurrent()
+                        if now - self.lastLevelReportTime >= 0.033 {
+                            self.lastLevelReportTime = now
+                            levelSink(Self.normalizedLevel(fromS16Le: pcm))
+                        }
+                    }
                 }
             }
         }
@@ -164,6 +203,9 @@ final class MirrorMicCapture {
         do {
             try engine.start()
             self.engine = engine
+            let ready = onReady
+            onReady = nil
+            ready?()
             configObserver = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange,
                 object: engine,
@@ -208,6 +250,8 @@ final class MirrorMicCapture {
         }
         let handler = onError
         onError = nil
+        onReady = nil
+        onLevel = nil
         onPCM = nil
         handler?(message)
     }
@@ -228,6 +272,8 @@ final class MirrorMicCapture {
                 self.engine = nil
             }
             self.onPCM = nil
+            self.onLevel = nil
+            self.onReady = nil
             self.onError = nil
         }
     }

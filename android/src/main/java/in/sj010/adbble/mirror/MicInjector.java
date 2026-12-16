@@ -8,11 +8,14 @@ import android.content.ContextWrapper;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
@@ -20,9 +23,11 @@ import android.util.Log;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -88,6 +93,7 @@ public final class MicInjector {
         LocalSocket socket = null;
         BoundedAudioBuffer queue = null;
         Thread writer = null;
+        MicDemandMonitor demandMonitor = null;
         try {
             Context systemContext = createSystemContext();
             if (systemContext == null) {
@@ -157,6 +163,7 @@ public final class MicInjector {
             socket = new LocalSocket();
             socket.connect(new LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT));
             Log.i(TAG, "microphone channel connected");
+            demandMonitor = MicDemandMonitor.start(injection.audioManager, socket);
             DataInputStream in = new DataInputStream(socket.getInputStream());
             byte[] frame = new byte[4096];
             while (!writerDead.get()) {
@@ -183,6 +190,9 @@ public final class MicInjector {
             t.printStackTrace(System.err);
             return 1;
         } finally {
+            if (demandMonitor != null) {
+                demandMonitor.close();
+            }
             if (queue != null) {
                 queue.close();
             }
@@ -470,7 +480,7 @@ public final class MicInjector {
 
     private static final class AudioInjection {
         final AudioTrack track;
-        private final AudioManager audioManager;
+        final AudioManager audioManager;
         private final Object audioPolicy;
 
         AudioInjection(AudioTrack track, AudioManager audioManager, Object audioPolicy) {
@@ -491,6 +501,109 @@ public final class MicInjector {
                 // process is exiting
             }
             unregisterPolicy(audioManager, audioPolicy);
+        }
+    }
+
+    /**
+     * Watches Android active recording sessions so the Mac microphone is only
+     * opened while an Android app is actually capturing from a mic preset.
+     */
+    private static final class MicDemandMonitor {
+        private final AudioManager audioManager;
+        private final HandlerThread thread;
+        private final AudioManager.AudioRecordingCallback callback;
+        private final OutputStream out;
+        private final Object sendLock = new Object();
+        private Boolean lastActive;
+        private boolean closed;
+
+        private MicDemandMonitor(
+                AudioManager audioManager,
+                HandlerThread thread,
+                OutputStream out) {
+            this.audioManager = audioManager;
+            this.thread = thread;
+            this.out = out;
+            this.callback = new AudioManager.AudioRecordingCallback() {
+                @Override
+                public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
+                    update(isMicPresetActive(configs));
+                }
+            };
+        }
+
+        static MicDemandMonitor start(AudioManager audioManager, LocalSocket socket) {
+            try {
+                OutputStream out = socket.getOutputStream();
+                HandlerThread thread = new HandlerThread("adbble-mic-monitor");
+                thread.start();
+                MicDemandMonitor monitor = new MicDemandMonitor(audioManager, thread, out);
+                audioManager.registerAudioRecordingCallback(
+                        monitor.callback, new Handler(thread.getLooper()));
+                monitor.update(isMicPresetActive(audioManager.getActiveRecordingConfigurations()));
+                return monitor;
+            } catch (Throwable t) {
+                Log.w(TAG, "recording monitor unavailable; enabling mic continuously", t);
+                try {
+                    socket.getOutputStream().write(1);
+                    socket.getOutputStream().flush();
+                } catch (IOException ignored) {
+                    // socket closing
+                }
+                return null;
+            }
+        }
+
+        private void update(boolean active) {
+            synchronized (sendLock) {
+                if (closed || (lastActive != null && lastActive == active)) {
+                    return;
+                }
+                lastActive = active;
+                try {
+                    out.write(active ? 1 : 0);
+                    out.flush();
+                    Log.i(TAG, "mic demand -> " + (active ? "active" : "idle"));
+                } catch (IOException ignored) {
+                    // socket closing
+                }
+            }
+        }
+
+        private static boolean isMicPresetActive(List<AudioRecordingConfiguration> configs) {
+            if (configs == null) {
+                return false;
+            }
+            for (AudioRecordingConfiguration config : configs) {
+                if (config == null || config.isClientSilenced()) {
+                    continue;
+                }
+                switch (config.getClientAudioSource()) {
+                    case MediaRecorder.AudioSource.DEFAULT:
+                    case MediaRecorder.AudioSource.MIC:
+                    case MediaRecorder.AudioSource.CAMCORDER:
+                    case MediaRecorder.AudioSource.VOICE_RECOGNITION:
+                    case MediaRecorder.AudioSource.VOICE_COMMUNICATION:
+                    case MediaRecorder.AudioSource.UNPROCESSED:
+                    case MediaRecorder.AudioSource.VOICE_PERFORMANCE:
+                        return true;
+                    default:
+                        break;
+                }
+            }
+            return false;
+        }
+
+        void close() {
+            synchronized (sendLock) {
+                closed = true;
+            }
+            try {
+                audioManager.unregisterAudioRecordingCallback(callback);
+            } catch (Throwable ignored) {
+                // already unregistered
+            }
+            thread.quitSafely();
         }
     }
 

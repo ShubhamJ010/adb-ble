@@ -49,6 +49,8 @@ final class ScrcpyStreamEngine {
     private var onAudio: ((Data) -> Void)?
     private var onAudioConfig: ((Data) -> Void)?
     private var onClipboard: ((String) -> Void)?
+    private var onMicStateChange: ((Bool) -> Void)?
+    private var onMicLevel: ((Double) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
 
@@ -190,7 +192,9 @@ final class ScrcpyStreamEngine {
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
         onAudio: @escaping (Data) -> Void = { _ in },
         onAudioConfig: @escaping (Data) -> Void = { _ in },
-        onClipboard: @escaping (String) -> Void = { _ in }
+        onClipboard: @escaping (String) -> Void = { _ in },
+        onMicStateChange: @escaping (Bool) -> Void = { _ in },
+        onMicLevel: @escaping (Double) -> Void = { _ in }
     ) throws {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
@@ -203,6 +207,8 @@ final class ScrcpyStreamEngine {
         self.onAudio = onAudio
         self.onAudioConfig = onAudioConfig
         self.onClipboard = onClipboard
+        self.onMicStateChange = onMicStateChange
+        self.onMicLevel = onMicLevel
         self.serial = serial
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
@@ -324,6 +330,7 @@ final class ScrcpyStreamEngine {
         let micListener = self.micListener
         let micConnection = self.micConnection
         let micCapture = self.micCapture
+        let micStateHandler = self.onMicStateChange
         let needsWakeFallback = self.didTurnDisplayOff && control == nil && message != nil
         self.didTurnDisplayOff = false
         self.listener = nil
@@ -333,8 +340,13 @@ final class ScrcpyStreamEngine {
         self.micConnection = nil
         self.micCapture = nil
         self.micPendingSends = 0
+        self.onMicStateChange = nil
+        self.onMicLevel = nil
         self.videoSize = nil
         stateLock.unlock()
+        if micCapture != nil {
+            micStateHandler?(false)
+        }
         let nonControl = connections.filter { $0.connection !== control }
         queue.async { [weak self] in
             listener?.cancel()
@@ -576,31 +588,67 @@ final class ScrcpyStreamEngine {
             }
         }
         connection.start(queue: queue)
-        receiveMicClose(connection, run: run)
-        let capture = MirrorMicCapture()
-        stateLock.lock()
-        micCapture = capture
-        stateLock.unlock()
-        capture.start(
-            onPCM: { [weak self] pcm in self?.sendMicPCM(pcm, run: run) },
-            onError: { [weak self] message in
-                PersistentLogStore.shared.log("mirror · mic: \(message)")
-                self?.queue.async { [weak self] in self?.stopMicChannel(run: run) }
-            })
-        PersistentLogStore.shared.log("mirror · mic channel ready")
+        receiveMicControl(connection, run: run)
+        PersistentLogStore.shared.log("mirror · mic channel ready (awaiting Android mic demand)")
     }
 
-    /// Detects the phone closing the mic channel (injector exit/failure).
-    private func receiveMicClose(_ connection: NWConnection, run: Int) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, isComplete, error in
+    /// Reads 1-byte demand signals from `MicInjector` (`1` = Android app is
+    /// recording, `0` = idle) and gates `MirrorMicCapture` accordingly.
+    private func receiveMicControl(_ connection: NWConnection, run: Int) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { [weak self] data, _, isComplete, error in
             guard let self, self.isCurrent(run) else { return }
+            if let data, !data.isEmpty, let latest = data.last {
+                self.setMicDemand(active: latest != 0, run: run)
+            }
             if error != nil || isComplete {
                 if data == nil || isComplete {
                     PersistentLogStore.shared.log("mirror · mic channel closed")
                 }
                 self.stopMicChannel(run: run)
             } else {
-                self.receiveMicClose(connection, run: run)
+                self.receiveMicControl(connection, run: run)
+            }
+        }
+    }
+
+    private func setMicDemand(active: Bool, run: Int) {
+        guard isCurrent(run) else { return }
+        if active {
+            stateLock.lock()
+            let alreadyActive = micCapture != nil
+            guard !alreadyActive, micConnection != nil else {
+                stateLock.unlock()
+                return
+            }
+            let capture = MirrorMicCapture()
+            micCapture = capture
+            let stateHandler = onMicStateChange
+            let levelHandler = onMicLevel
+            stateLock.unlock()
+            capture.start(
+                onPCM: { [weak self] pcm in self?.sendMicPCM(pcm, run: run) },
+                onLevel: { [weak self] level in
+                    guard let self, self.isCurrent(run) else { return }
+                    levelHandler?(level)
+                },
+                onReady: { [weak self] in
+                    guard let self, self.isCurrent(run) else { return }
+                    stateHandler?(true)
+                },
+                onError: { [weak self] message in
+                    PersistentLogStore.shared.log("mirror · mic: \(message)")
+                    self?.queue.async { [weak self] in self?.stopMicChannel(run: run) }
+                })
+        } else {
+            stateLock.lock()
+            let capture = micCapture
+            micCapture = nil
+            micPendingSends = 0
+            let stateHandler = onMicStateChange
+            stateLock.unlock()
+            capture?.stop()
+            if capture != nil {
+                stateHandler?(false)
             }
         }
     }
@@ -636,6 +684,7 @@ final class ScrcpyStreamEngine {
             let connection = self.micConnection
             let listener = self.micListener
             let capture = self.micCapture
+            let stateHandler = self.onMicStateChange
             self.micConnection = nil
             self.micListener = nil
             self.micCapture = nil
@@ -644,6 +693,9 @@ final class ScrcpyStreamEngine {
             connection?.cancel()
             listener?.cancel()
             capture?.stop()
+            if capture != nil {
+                stateHandler?(false)
+            }
         }
     }
 

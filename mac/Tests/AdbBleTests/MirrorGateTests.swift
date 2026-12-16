@@ -552,6 +552,29 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertLessThan(maxDelta, 1500)
     }
 
+    func testMicLevelComputationFromS16LePcm() {
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: Data()), 0)
+        let silence = Data(repeating: 0, count: 64)
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: silence), 0)
+
+        var speech = Data()
+        for i in 0..<64 {
+            let val: Int16 = i.isMultiple(of: 2) ? 4096 : -4096
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { speech.append(contentsOf: $0) }
+        }
+        let speechLevel = MirrorMicCapture.normalizedLevel(fromS16Le: speech)
+        XCTAssertGreaterThan(speechLevel, 0.4)
+        XCTAssertLessThan(speechLevel, 0.9)
+
+        var peak = Data()
+        for _ in 0..<32 {
+            var le = Int16.max.littleEndian
+            withUnsafeBytes(of: &le) { peak.append(contentsOf: $0) }
+        }
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: peak), 1.0, accuracy: 0.001)
+    }
+
     @MainActor
     func testMirrorMicForwardingDefaultsOffAndPersists() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
