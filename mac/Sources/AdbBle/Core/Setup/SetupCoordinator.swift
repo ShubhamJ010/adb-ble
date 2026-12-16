@@ -454,9 +454,24 @@ final class SetupCoordinator {
         isCheckingInstall = true
         isInstalled = await adb.isPackageInstalled(SetupConfig.package, serial: device.serial)
         var managerFound = false
-        for package in SetupConfig.shizukuManagerPackages where await adb.isPackageInstalled(package, serial: device.serial) {
-            managerFound = true
-            break
+        for package in SetupConfig.shizukuManagerPackages {
+            if await adb.isPackageInstalled(package, serial: device.serial) {
+                managerFound = true
+                break
+            }
+            if let listed = try? await adb.shell(
+                ["pm list packages \(package) 2>/dev/null"], serial: device.serial
+            ) {
+                let exact = "package:\(package)"
+                let prefix = "package:\(package)."
+                if listed.split(whereSeparator: \.isNewline).contains(where: { line in
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed == exact || trimmed.hasPrefix(prefix)
+                }) {
+                    managerFound = true
+                    break
+                }
+            }
         }
         hasShizukuManagerInstalled = managerFound
         isCheckingInstall = false
