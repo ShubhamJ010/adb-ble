@@ -461,7 +461,8 @@ extension AdbRunning {
             .joined(separator: " || ")
         commands.append(
             "if \(shizukuManagerChecks); "
-            + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
+            + "then input keyevent 224 >/dev/null 2>&1; "
+            + "am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
             + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
         )
         let script = commands.joined(separator: "; ")

@@ -125,6 +125,7 @@ struct SetupFlowView: View {
                 record: setup.lastSetup,
                 intent: setup.intent,
                 link: link,
+                hasShizukuManager: setup.hasShizukuManagerInstalled == true,
                 activity: setup.activity,
                 onReconnectLink: onReconnectLink,
                 onFinish: { setup.finish() },

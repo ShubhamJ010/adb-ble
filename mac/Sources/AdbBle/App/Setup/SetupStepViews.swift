@@ -699,6 +699,7 @@ struct SetupDoneStep: View {
     let record: SetupDeviceRecord?
     let intent: SetupIntent
     let link: SetupLinkStatus
+    var hasShizukuManager = false
     let activity: SetupCoordinator.Activity
     let onReconnectLink: () -> Void
     let onFinish: () -> Void
@@ -734,9 +735,9 @@ struct SetupDoneStep: View {
                     HelpTooltip(
                         tooltip: ShizukuHelpContent.setup,
                         title: "Shizuku setup",
-                        tint: .red
+                        tint: hasShizukuManager ? .orange : .red
                     )
-                    Text("Shizuku unavailable")
+                    Text(hasShizukuManager ? "Allow Shizuku on your phone" : "Shizuku unavailable")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
