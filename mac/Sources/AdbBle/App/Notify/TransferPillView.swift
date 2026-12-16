@@ -22,6 +22,9 @@ enum TransferPillMetrics {
     static let chipInstallWidth: CGFloat = chipWidth + buttonGap + button
     /// Finder drag hovering the menu bar icon, before the drop.
     static let hintWidth: CGFloat = 240
+    /// Beam scene height while a drag hovers: cone + levitating file +
+    /// ground ripples + caption. The panel canvas grows to fit it.
+    static let hintHeight: CGFloat = 152
 
     /// Widest phase, so one panel canvas fits every morph.
     static var maxWidth: CGFloat { max(longWidth, promptWidth, successWidth, failureWidth) }
@@ -58,6 +61,8 @@ final class TransferPillModel {
     var transfer: TransferState?
     /// Set while a drag hovers the icon; it takes over the capsule.
     var dropHint: TransferDropHint?
+    /// Beam tint: the phone's Material You primary (dark), accent fallback.
+    var beamTint: Color = .accentColor
     var isPresented: Bool
     var onCancel: () -> Void
     var onAccept: () -> Void
@@ -107,17 +112,21 @@ struct TransferPillView: View {
             : TransferPillMetrics.hintWidth
     }
 
+    private var pillHeight: CGFloat {
+        model.dropHint == nil ? TransferPillMetrics.height : TransferPillMetrics.hintHeight
+    }
+
     var body: some View {
         Group {
             if let hint = model.dropHint {
-                hintCapsule(hint)
+                beamHint(hint)
             } else if let transfer {
                 pill(transfer)
             } else {
                 Color.clear
             }
         }
-        .frame(width: TransferPillMetrics.maxWidth, height: TransferPillMetrics.height, alignment: .center)
+        .frame(width: TransferPillMetrics.maxWidth, height: pillHeight, alignment: .top)
         .scaleEffect(model.isPresented ? 1.0 : 0.86, anchor: .top)
         .offset(y: model.isPresented ? 0 : -10)
         .opacity(model.isPresented ? 1.0 : 0.0)
@@ -152,26 +161,16 @@ struct TransferPillView: View {
         } row: {
             content(transfer)
         }
-        .onTapGesture {
-            if transfer.phase == .succeeded {
-                model.onDismiss()
-            }
-        }
     }
 
-    /// Drop target: the item waiting under the pointer, with the accent saying
-    /// the drop is live. Same shell as every other phase.
-    private func hintCapsule(_ hint: TransferDropHint) -> some View {
-        shell {
-            RadialGradient(
-                colors: [Color.accentColor.opacity(0.30), .clear],
-                center: .leading,
-                startRadius: 0,
-                endRadius: 150
-            )
-        } row: {
-            hintRow(hint)
-        }
+    /// Drop target: a tractor beam from the status item levitating the held
+    /// item. No capsule — the beam is the affordance, ripples mark the landing.
+    private func beamHint(_ hint: TransferDropHint) -> some View {
+        // +16pt: measured beam-vs-item offset (hosting centers the 268pt
+        // body frame in the 296pt canvas shifted left of anchor midX).
+        DropBeamView(hint: hint, tint: model.beamTint)
+            .frame(width: width)
+            .offset(x: 16)
     }
 
     /// One capsule treatment for every phase, so the morph never re-draws the
@@ -261,8 +260,8 @@ struct TransferPillView: View {
         }
     }
 
-    /// On-demand ADB install: same capsule, a spinner where the cancel gem
-    /// sits (the install itself cannot be cancelled from the pill).
+    /// Installing: spinner while `pm install` runs, plus a dismiss gem
+    /// (the install itself cannot be cancelled, only its UI dismissed).
     private func installingRow(_ transfer: TransferState) -> some View {
         HStack(spacing: 0) {
             TransferPillTile(isFolder: transfer.isFolder)
@@ -282,6 +281,16 @@ struct TransferPillView: View {
                 .frame(width: TransferPillMetrics.button, height: TransferPillMetrics.button)
                 .padding(.leading, TransferPillMetrics.gap - 2)
                 .accessibilityLabel("Installing")
+
+            // Dismiss only: the install keeps running on the phone and
+            // its completion no-ops once the pill is gone.
+            TransferPillGem(
+                symbol: "xmark",
+                tint: Color(nsColor: .systemRed),
+                help: "Dismiss",
+                action: model.onDismiss
+            )
+            .padding(.leading, TransferPillMetrics.buttonGap)
         }
     }
 
@@ -359,25 +368,6 @@ struct TransferPillView: View {
         }
         .frame(maxWidth: .infinity)
         .help(transfer.installURL == nil ? transfer.successDetail : "Sent · tap to install")
-    }
-
-    private func hintRow(_ hint: TransferDropHint) -> some View {
-        HStack(spacing: 0) {
-            TransferPillTile(isFolder: hint.isFolder)
-                .padding(.trailing, TransferPillMetrics.gap)
-
-            VStack(alignment: .leading, spacing: 1.5) {
-                TransferPillName(hint.name)
-                Text(hint.detail)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            TransferPillDropGem()
-                .padding(.leading, TransferPillMetrics.gap - 2)
-        }
     }
 
     private func failureRow(_ transfer: TransferState) -> some View {
@@ -660,24 +650,120 @@ private struct TransferPillGem: View {
     }
 }
 
-/// The drop affordance: the arrow says the item goes up to the phone, and the
-/// halo keeps pulsing so the capsule reads as "let go now".
-private struct TransferPillDropGem: View {
-    @State private var isPulsing = false
+/// Hold-to-release beam: short cone from the status item in the phone's
+/// Material You tint, the held file levitating inside it, ripples where
+/// it would land, caption in a glass chip.
+private struct DropBeamView: View {
+    let hint: TransferDropHint
+    let tint: Color
+
+    @State private var isFloating = false
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.accentColor.opacity(0.55), lineWidth: 1.5)
-                .scaleEffect(isPulsing ? 1.2 : 0.86)
-                .opacity(isPulsing ? 0 : 0.85)
+        VStack(spacing: 0) {
+            ZStack {
+                cone(width: 184, opacityTop: 0.50, opacityBottom: 0.05)
+                    .blur(radius: 4)
+                cone(width: 184, opacityTop: 0.50, opacityBottom: 0.05)
+                cone(width: 80, opacityTop: 0.85, opacityBottom: 0.14)
+                particles
+            }
+            .frame(width: 184, height: 104)
 
-            TransferPillGemBody(symbol: "arrow.up", tint: Color.accentColor)
+            Image(systemName: hint.isFolder ? "folder.fill" : "doc.fill")
+                .font(.system(size: 27, weight: .semibold))
+                .foregroundStyle(.white)
+                .shadow(color: tint.opacity(0.9), radius: 12, y: 2)
+                .rotationEffect(.degrees(isFloating ? 10 : -12))
+                .offset(y: isFloating ? -34 : -26)
+                .accessibilityHidden(true)
+
+            ripples
+                .offset(y: -18)
+
+            Text("\(hint.name) — \(captionDetail)")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6))
+                .offset(y: -8)
         }
-        .frame(width: TransferPillMetrics.button, height: TransferPillMetrics.button)
-        .onAppear { isPulsing = true }
-        .animation(.easeOut(duration: 1.2).repeatForever(autoreverses: false), value: isPulsing)
+        .onAppear { isFloating = true }
+        .animation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: isFloating)
         .accessibilityHidden(true)
+    }
+
+    private func cone(width: CGFloat, opacityTop: Double, opacityBottom: Double) -> some View {
+        LinearGradient(
+            colors: [tint.opacity(opacityTop), tint.opacity(opacityBottom)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .clipShape(BeamConeShape())
+        .frame(width: width, height: 104)
+    }
+
+    private var captionDetail: String {
+        hint.itemCount > 1 ? "release to send \(hint.itemCount) items" : "release to send"
+    }
+
+    /// Dust drifting inside the cone (static points; the glyph/ripple
+    /// animation carries the motion).
+    private var particles: some View {
+        ZStack {
+            particle(size: 3.5, x: -28, y: -14, opacity: 0.9)
+            particle(size: 2.5, x: -8, y: -34, opacity: 0.7)
+            particle(size: 4, x: 18, y: -22, opacity: 0.85)
+            particle(size: 2.5, x: 34, y: -44, opacity: 0.6)
+            particle(size: 2, x: -38, y: -48, opacity: 0.55)
+            particle(size: 3, x: 4, y: 6, opacity: 0.8)
+        }
+    }
+
+    private func particle(size: CGFloat, x: CGFloat, y: CGFloat, opacity: Double) -> some View {
+        Circle()
+            .fill(Color.white.opacity(opacity))
+            .frame(width: size, height: size)
+            .shadow(color: tint.opacity(0.9), radius: 4)
+            .offset(x: x, y: y)
+    }
+
+    private var ripples: some View {
+        ZStack {
+            Ellipse()
+                .fill(tint.opacity(0.18))
+                .frame(width: 120, height: 24)
+            ripple(delay: 0)
+            ripple(delay: 0.9)
+        }
+    }
+
+    private func ripple(delay: Double) -> some View {
+        Ellipse()
+            .strokeBorder(tint.opacity(isFloating ? 0.05 : 0.65), lineWidth: 1.5)
+            .frame(width: 150, height: 28)
+            .scaleEffect(isFloating ? 1.18 : 0.72)
+            .animation(
+                .easeOut(duration: 1.8).repeatForever(autoreverses: false).delay(delay),
+                value: isFloating
+            )
+    }
+}
+
+/// Normalized cone: narrow at the status item, wide at the landing ripples.
+private struct BeamConeShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + rect.width * 0.38, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.62, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.97, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.03, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 

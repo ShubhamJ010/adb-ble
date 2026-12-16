@@ -23,6 +23,7 @@ ext_plists = {
     "APKPreview": root / "mac/APKQuickLook/Preview-Info.plist",
     "APKThumbnail": root / "mac/APKQuickLook/Thumbnail-Info.plist",
     "ShareExtension": root / "mac/ShareExtension/Info.plist",
+    "LiveActivityExtension": root / "mac/LiveActivityExtension/Info.plist",
 }
 
 def grab(pattern, text, label):

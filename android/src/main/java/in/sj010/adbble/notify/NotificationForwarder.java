@@ -493,6 +493,20 @@ public class NotificationForwarder extends NotificationListenerService {
             }
         }
 
+        // VoIP calls (WhatsApp etc.) never fire telephony broadcasts, so
+        // their call notification disappearing IS the call ending. The
+        // default dialer's notification is excluded: telephony owns PSTN
+        // lifecycle and its removal at answer would kill a live call UI.
+        Notification removedNotif = sbn.getNotification();
+        if (forwardingEnabled && removedNotif != null
+                && Notification.CATEGORY_CALL.equals(removedNotif.category)
+                && !isDefaultDialerPackage(sbn.getPackageName())) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("state", "ended");
+            m.put("nk", key);
+            emitFrame(MSG_CALL, m);
+        }
+
         if (had && forwardingEnabled) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("nk", key);
@@ -601,6 +615,16 @@ public class NotificationForwarder extends NotificationListenerService {
         if (tracker == null) return;
         if (tracker.recordInteraction(pkg, weight)) {
             svc.broadcastNotifConfigIfSubscribed();
+        }
+    }
+
+    private boolean isDefaultDialerPackage(String pkg) {
+        if (pkg == null) return false;
+        try {
+            TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+            return tm != null && pkg.equals(tm.getDefaultDialerPackage());
+        } catch (Throwable t) {
+            return false;
         }
     }
 

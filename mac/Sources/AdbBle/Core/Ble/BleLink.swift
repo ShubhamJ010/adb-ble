@@ -232,9 +232,11 @@ final class BleLink: NSObject {
     private var keepaliveInFlight = false
     private var keepaliveMisses = 0
     private static let keepaliveInterval: TimeInterval = 12
-    private static let keepaliveTimeout: TimeInterval = 4
+    // Screen-off Android can take >4s to service a GATT write; 10s x 3
+    // misses still bounds dead-link detection to ~35s.
+    private static let keepaliveTimeout: TimeInterval = 10
     private static let keepaliveOpcode: UInt8 = 0x06
-    private static let keepaliveMaxMisses = 2
+    private static let keepaliveMaxMisses = 3
 
     var isGattConnected: Bool {
         activePeripheral?.state == .connected && charLatest != nil && charWrite != nil
@@ -578,7 +580,7 @@ final class BleLink: NSObject {
     // MARK: - GATT Keepalive
 
     /// Pings CB04 with the no-op opcode the Android already ignores. Any ack
-    /// proves the ATT link is alive; two silent pings mean it is half-open.
+    /// proves the ATT link is alive; three silent pings mean it is half-open.
     private func startKeepalive() {
         stopKeepalive()
         let timer = Timer(timeInterval: Self.keepaliveInterval, repeats: true) { [weak self] _ in
@@ -743,8 +745,10 @@ final class BleLink: NSObject {
     // MARK: - Clipboard Operations
 
     func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
+        // Background sync read: a slow reply (screen off) must not tear
+        // down an otherwise healthy link right after connect.
         linkOp(\.charLatest, park: \.pendingReadLatest, .read, deadline: 4,
-               timeout: "reading clipboard", invalidatesLink: true, completion: completion)
+               timeout: "reading clipboard", invalidatesLink: false, completion: completion)
     }
 
     func readHistory(completion: @escaping (Result<[String], Error>) -> Void) {
@@ -768,7 +772,7 @@ final class BleLink: NSObject {
 
     private func readHistoryViaGatt(completion: @escaping (Result<[String], Error>) -> Void) {
         linkOp(\.charHistory, park: \.pendingReadHistory, .read, deadline: 4,
-               timeout: "reading history", invalidatesLink: true, completion: completion)
+               timeout: "reading history", invalidatesLink: false, completion: completion)
     }
 
     static func parseHistoryLines(_ raw: String) -> [String] {

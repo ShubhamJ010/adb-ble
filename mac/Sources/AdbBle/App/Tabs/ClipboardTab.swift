@@ -49,7 +49,6 @@ extension MenuBarView {
         }
         .onHover { isOverHistory = $0 }
         .overlay(alignment: .top) { refreshBanner }
-        .overlay(alignment: .bottom) { clipErrorBanner }
     }
 
     private var feedMaxHeight: CGFloat {
@@ -86,41 +85,10 @@ extension MenuBarView {
         )
     }
 
-    @ViewBuilder
-    var clipErrorBanner: some View {
-        if let error = model.errorText {
-            let presentation = model.errorPresentation
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(presentation?.title ?? "Something went wrong")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(presentation?.detail ?? error)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.35))
-            )
-            .padding(.bottom, 2)
-        }
-    }
-
-
     /// Same pull pill as the Alerts tab: one shared indicator, no bespoke stages.
     var refreshBanner: some View {
         PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: model.isRefreshing)
     }
-
 
     // MARK: - Two-finger pull down → release to refresh
 

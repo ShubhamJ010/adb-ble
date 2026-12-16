@@ -373,6 +373,9 @@ final class AppModel {
     @ObservationIgnored var shareStartedAt = Date()
     /// Set when the phone's slot empties mid-pull, so a socket error is a cancel.
     @ObservationIgnored var shareSlotEmptied = false
+    /// A share manifest arrived while a transfer was active; consumed
+    /// when the transfer ends so the incoming batch is not lost.
+    @ObservationIgnored var deferredShareManifest = false
     @ObservationIgnored let transferProgressGate = TransferProgressGate()
     @ObservationIgnored var controlServer: ControlServer?
     /// Pending periodic `control.sock` health check while agent control is on.
@@ -630,6 +633,11 @@ final class AppModel {
         phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
     }
     var activeCall: PhoneCallState?
+    #if DEBUG
+    /// True while `activeCall` is the Settings preview stub, so Accept/Decline
+    /// stay local instead of writing the BLE call command to the phone.
+    var isStubCall = false
+    #endif
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0

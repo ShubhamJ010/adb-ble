@@ -14,7 +14,7 @@ Log first: Mac link/ADB/transfer events; phone logcat `AdbPortService`/`BleClipb
 
 Expected, not fault:
 
-- Half-open: caught after 2 missed pings (~24 s).
+- Half-open: caught after 3 missed pings (~35 s).
 - Backoff 1/2/5/10/30/60 s, then 60 s slow-probe. Never stops.
 - Failed clip/image op: parked once, replayed post-reconnect; second failure reported.
 

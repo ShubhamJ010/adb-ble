@@ -119,7 +119,7 @@ Phone to Mac:
 | `0x06` | Notification batch |
 | `0x07` | Notification delta |
 | `0x08` | Notification removed |
-| `0x09` | Call state |
+| `0x09` | Call state (`ended` also sent, with `nk`, when a non-default-dialer `category=call` notification is removed — VoIP end-detection) |
 | `0x0A` | Media state |
 | `0x0B` | Screen state |
 | `0x0C` | Low battery |
