@@ -115,7 +115,7 @@ mac/Sources/AdbBle/
 │   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
-│   │                PhoneUpdateTaskBanner, SettingsControls, shared glass,
+│   │                AppNoticeBanner, SettingsControls, shared glass,
 │   │                scroll, tooltip and symbol helpers
 │   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
 │                    NotifHistoryControls, NotifHistoryRow
