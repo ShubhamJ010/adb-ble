@@ -7,7 +7,7 @@
 #   make android-cert  create local Android release signing key
 #   make clean     remove all build output
 
-.PHONY: all android android-release android-cert mac fast install cert clean
+.PHONY: all android android-release android-cert mac install cert clean
 
 all: mac
 
@@ -19,11 +19,6 @@ android-release:
 
 mac: android-release
 	@./scripts/mac-build.sh
-
-# Dev loop only: debug build into existing bundle, no Android/APK/appex.
-# Run `make mac` once first.
-fast:
-	@./scripts/mac-fast.sh
 
 install: mac
 	@./scripts/mac-install.sh
