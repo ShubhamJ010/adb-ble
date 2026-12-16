@@ -17,14 +17,14 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 
 - No backward-compat/shims/legacy-paths. No new characteristic/UUID/service/timer/opcode if one exists. CB04 layout + UUIDs fixed.
 - Android cheap: no polling/wake-locks/extra threads/BLE-callback work. Mac owns retry+liveness; phone answers.
-- Version must match everywhere: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift`, `schemaVersion` in `mac/Sources/AdbBleControl/ControlProtocol.swift`, and the extension plists (`mac/APKQuickLook/*.plist`, `mac/ShareExtension/Info.plist`). One PR = one version bump + one `CHANGELOG.md` section. Enforced: `scripts/check-version.sh`.
+- Version must match everywhere: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift`, `schemaVersion` in `mac/Sources/AdbBleControl/ControlProtocol.swift`, and the extension plists (`mac/APKQuickLook/*.plist`, `mac/ShareExtension/Info.plist`). Normal PRs add entries under `## [Unreleased]` in `CHANGELOG.md` without bumping the version; version bumps + promoting `[Unreleased]` happen once at release time (`release.yml` + `scripts/check-version.sh <tag>`).
 - ADB independent of BLE: GATT connect/drop never opens/closes ADB. Launch starts no `adb` daemon.
 - Never block main thread: `NetFSMountURLSync`, unbounded `umount`, `waitUntilExit`. Never scratch-mount WebDAV without `trap` cleanup, or dead mount freezes Finder. Fix: `scripts/mount-doctor.sh --fix`.
 
 ## Subsystems — read linked doc before touching
 
 - BLE link (Mac owns): CB04 ping `0x06` only (never CB01), no payload; 1-slot replay; backoff + slow probe. Android ping = log+return, no thread hop. -> [ARCHITECTURE](docs/ARCHITECTURE.md#reliability-and-power), [FLOWS](docs/FLOWS.md), [PROTOCOL](docs/PROTOCOL.md)
-- Mirror (`Core/Mirror/`, `App/Mirror/`): Mac-only scrcpy; `android/src/main/java/in/sj010/adbble/mirror/MicInjector.java` is only the shell-run Mac-mic injector (no service/BLE code). Native clipboard = sole auto-sync owner while live (`AppModel.setMirrorLive` pauses BLE). -> [spec/scrcpy-integration.md](spec/scrcpy-integration.md), ADR-012/013/014 in `docs/decisions/`
+- Mirror (`Core/Mirror/`, `App/Mirror/`): Mac-only scrcpy; `android/src/main/java/in/sj010/adbble/mirror/MicInjector.java` is only the shell-run Mac-mic injector (no service/BLE code). Native clipboard = sole auto-sync owner while live (`AppModel.setMirrorLive` pauses BLE). -> [spec/scrcpy-integration.md](spec/scrcpy-integration.md), ADR-012/013/014/015 in `docs/decisions/`
 - Storage mount: Mac owns WebDAV/LOCK/mount; phone `FsServer` verbs only. `write(2)` only, never `FileHandle.write(contentsOf:)`. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#storage-mount-traps), ADR-007
 - Share: 1 phone slot, CB04 `0x0A` = count only, bytes via `FsServer`. No offline queue. -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-008/010
 - Agent CLI/control: bounded BFS over `PhoneFs.list()`, no new verb/mount. `control.sock` self-heals (inode rebind). -> [ARCHITECTURE traps](docs/ARCHITECTURE.md#agent-searchcontrol--share-traps), ADR-009, `skills/adbble/SKILL.md`

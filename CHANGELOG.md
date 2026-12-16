@@ -2,9 +2,12 @@
 
 All notable changes to ADB BLE are documented in this file.
 
-## 0.0.65 (16 Dec 2026)
+## [Unreleased]
 
-- **Mirror Mic Forwarding**: Settings → Mirror gains `Forward Mac microphone` (off by default). When on, the Mac captures its microphone with AVAudioEngine, converts it to s16le stereo 48 kHz PCM, and sends it over a separate `adb reverse` tunnel to a shell-run Android injector (`MicInjector`, launched from the installed APK via `app_process`). The injector registers an AudioPolicy injector mix for the common microphone capture presets (Android 13+), so calls and voice notes receive the Mac microphone while the phone's own audio still streams to the Mac only (`audio=true`, device playback off). Microphone failure or denial never stops the mirror, and the injector exits and unregisters when the mirror stops. Requires the Android 13+ phone app and Mac microphone permission.
+## 0.0.66 (17 Dec 2026)
+
+- **Mirror Mic Forwarding & Demand Gating (ADR-015)**: Settings → Mirror gains `Forward Mac microphone` (off by default). When on, the Mac captures its microphone with `AVAudioEngine` (offloading tap buffers onto a serial queue and resampling continuously to s16le stereo 48 kHz PCM) and streams it over a separate `adb reverse` tunnel to a shell-run Android injector (`MicInjector`, launched from the installed APK via `app_process`). `MicInjector` registers an `AudioPolicy` injector mix for common microphone capture presets (Android 13+, supporting recorders, voice notes, and VoIP calls; carrier `TELEPHONY_TX` calls stay on the hardware mic), watches active recordings via `AudioManager.AudioRecordingCallback` so the Mac mic only opens while an Android app is actively recording (`0x01`/`0x00`), and smooths Wi-Fi ADB jitter with a 60 ms pre-roll, 240 ms frame-aligned buffer, and 4 ms underrun fades. While the Mac mic is linked, the mirror bezel shows a dark-orange upper-rim glow (`MirrorMicGlowOverlay`) that widens sideways with incoming mic beats.
+- **Release-Time Versioning & Unreleased Changelog Workflow**: PRs now document changes under `## [Unreleased]` in `CHANGELOG.md` without bumping app versions on every merge; version bumps and tagged changelog verification happen once at release time.
 
 ## 0.0.64 (14 Dec 2026)
 

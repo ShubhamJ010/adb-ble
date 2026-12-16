@@ -20,13 +20,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Require CHANGELOG.md update
-        run: |
-          if ! git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qx 'CHANGELOG.md'; then
-            echo "::error::PR must update CHANGELOG.md (or apply the 'skip-changelog' label)."
-            exit 1
-          fi
-          echo "CHANGELOG.md updated."
+      - name: Require CHANGELOG.md [Unreleased] update
+        run: ./scripts/check-changelog-unreleased.sh "origin/${{ github.base_ref }}"
 
   scripts:
     name: Secrets, Scripts & Version Sync
