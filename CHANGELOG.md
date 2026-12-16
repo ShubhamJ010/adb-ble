@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## 0.0.67 (16 Dec 2026)
 
+- **Redesigned Live Activity transfer card**: shorter expanded card (tighter padding, no bar row). The leading glyph is now a circular disc whose radius matches the circular action buttons, wrapped in a thick progress ring while bytes move — accent with an up-arrow badge for sending, green with a down-arrow badge for receiving. The name shrinks to 60% before middle-ellipsis (extension preserved) and the expanded card carries no separate percent — the ring shows progress; status text drops its duplicated percent. Install/Retry/Finder became circular icon buttons to match; collapsed shows only the file/folder icon and percent, without the ring or direction badge. Collapsed ringing calls show the avatar and a green phone glyph; answer/decline remain in the expanded card.
+
 - **Tractor-beam drop hint**: Holding a Finder drag over the menu bar icon no longer shows the hint capsule. A short beam now falls from the status item in the phone's Material You primary tint (dark variant, accent fallback), the held file/folder levitates and sways inside it amid drifting dust, ripples expand where it would land, and the caption reads "<name> — release to send" in a glass chip. On macOS 27.3+ the drop goes beam -> Live Activity with no pill flash in between: pill suppression is decided up front (activities enabled, start not refused) instead of after the activity starts. The panel canvas grows tall only for the beam and shrinks back to capsule height when the drop lands and the transfer pill takes over (fallback only). The old hint row and pulsing drop gem are removed.
 
 ## 0.0.66 (16 Dec 2026)

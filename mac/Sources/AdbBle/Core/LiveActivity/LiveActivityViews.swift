@@ -241,21 +241,19 @@ struct LiveCallCompactTrailing: View {
 
     var body: some View {
         if state.phase == CallActivityPhase.ringing {
-            // Ringing collapsed: answer/decline without expanding, like
-            // the pill's gems (was a passive glyph only).
-            HStack(spacing: 6) {
-                LiveCallButton(action: "accept", symbol: "phone.fill", label: "Answer call", tint: LiveCardMetrics.green)
-                LiveCallButton(action: "reject", symbol: "phone.down.fill", label: "Decline call", tint: LiveCardMetrics.red)
-            }
-            .fixedSize()
+            Image(systemName: "phone.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(LiveCardMetrics.green)
+                .accessibilityLabel("Incoming call")
         } else {
+            // Collapsed active call: waveform + timer only, no end-call
+            // button (it lives in the expanded card).
             HStack(spacing: 5) {
                 LiveCallWaveform(tick: state.tick)
                 Text(liveCallElapsed(state.tick))
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.primary)
                     .fixedSize()
-                LiveCallButton(action: "reject", symbol: "phone.down.fill", label: "End call", tint: LiveCardMetrics.red)
             }
             .fixedSize()
         }
@@ -299,19 +297,78 @@ enum LiveTransferTint {
     }
 }
 
-/// Leading SF Symbol for a transfer: plain glyph, no container.
+/// Leading disc for a transfer: circular glyph tile whose radius matches
+/// the 32pt circular action buttons, wrapped in a thick progress ring
+/// while bytes move. Ring tint + corner badge carry direction: accent
+/// up-arrow sending, green down-arrow receiving.
 @available(macOS 27.3, *)
-struct LiveTransferGlyph: View {
+struct LiveTransferDisc: View {
     let attributes: TransferActivityAttributes
     let state: TransferActivityAttributes.ContentState
-    var font: Font = .title2
+    var discSize: CGFloat = 32
+    var ringSize: CGFloat = 40
+    var lineWidth: CGFloat = 5
+    /// Compact/minimal: plain disc only — icon + trailing percent, no ring/badge.
+    var showsProgressRing = true
+
+    private var ringColor: Color {
+        attributes.isIncoming ? LiveCardMetrics.green : Color.accentColor
+    }
+
+    /// Disc fill/glyph tint per phase (progress uses the direction color).
+    private var discTint: Color {
+        switch state.phase {
+        case .progress, .installing, .awaitingAcceptance: return ringColor
+        case .succeeded: return LiveCardMetrics.green
+        case .failed: return LiveCardMetrics.red
+        }
+    }
+
+    private var glyphTint: Color {
+        LiveTransferTint.color(for: state.phase) ?? Color.primary
+    }
+
+    private var ringFraction: Double? {
+        switch state.phase {
+        case .progress: return min(1, max(0, state.fraction))
+        case .installing: return 0.25
+        default: return nil
+        }
+    }
 
     var body: some View {
-        Image(systemName: LiveTransferTint.symbol(for: state.phase, isFolder: attributes.isFolder))
-            .symbolRenderingMode(.hierarchical)
-            .font(font)
-            .foregroundStyle(LiveTransferTint.color(for: state.phase) ?? Color.secondary)
-            .accessibilityHidden(true)
+        ZStack {
+            // Tinted fill + white glyph: grey-on-grey vanished on dark glass.
+            Circle()
+                .fill(showsProgressRing ? discTint.opacity(0.22) : Color.primary.opacity(0.10))
+                .frame(width: discSize, height: discSize)
+            Image(systemName: LiveTransferTint.symbol(for: state.phase, isFolder: attributes.isFolder))
+                .font(.system(size: discSize * 0.5, weight: .semibold))
+                .foregroundStyle(showsProgressRing ? Color.white : glyphTint)
+            if showsProgressRing, let fraction = ringFraction {
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.30), lineWidth: lineWidth)
+                    .frame(width: ringSize, height: ringSize)
+                Circle()
+                    .trim(from: 0, to: fraction)
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .frame(width: ringSize, height: ringSize)
+                    .rotationEffect(.degrees(-90))
+            }
+            if showsProgressRing, state.phase == .progress {
+                // Badge outside the ring with a dark keyline, so it reads as
+                // its own piece instead of a second arc fragment.
+                Image(systemName: attributes.isIncoming ? "arrow.down" : "arrow.up")
+                    .font(.system(size: ringSize * 0.21, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: ringSize * 0.40, height: ringSize * 0.40)
+                    .background(ringColor, in: Circle())
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.55), lineWidth: 1.5))
+                    .offset(x: ringSize * 0.40, y: ringSize * 0.40)
+            }
+        }
+        .frame(width: ringSize + ringSize * 0.2, height: ringSize + ringSize * 0.2)
+        .accessibilityHidden(true)
     }
 }
 
@@ -328,6 +385,13 @@ struct LiveTransferStatusText: View {
             return state.detailText
         case .succeeded:
             return state.detailText.isEmpty ? state.statusText : state.detailText
+        case .progress, .installing:
+            // Percent lives in the ring/trailing slot; the status line
+            // stays a verb ("Sending"), not "Sending · 62%".
+            let parts = state.statusText.components(separatedBy: "·")
+            guard parts.count > 1 else { return state.statusText }
+            let head = parts.dropLast().joined(separator: "·").trimmingCharacters(in: .whitespaces)
+            return head.isEmpty ? state.statusText : head
         default:
             return state.statusText
         }
@@ -342,25 +406,7 @@ struct LiveTransferStatusText: View {
     }
 }
 
-/// System progress bar while bytes move; system bar while the phone
-/// installs; nothing for the result states.
-@available(macOS 27.3, *)
-struct LiveTransferProgress: View {
-    let state: TransferActivityAttributes.ContentState
 
-    var body: some View {
-        switch state.phase {
-        case .progress:
-            ProgressView(value: min(1, max(0, state.fraction)))
-                .progressViewStyle(.linear)
-        case .installing:
-            ProgressView()
-                .progressViewStyle(.linear)
-        default:
-            EmptyView()
-        }
-    }
-}
 
 /// Standard push button wired to a transfer link.
 @available(macOS 27.3, *)
@@ -426,16 +472,17 @@ struct LiveTransferActions: View {
                 LiveTransferButton(action: "reject", title: "Reject")
             case .succeeded:
                 if attributes.isIncoming {
-                    LiveTransferButton(action: "finder", title: "Show in Finder")
+                    LiveTransferButton(action: "finder", title: "Show in Finder",
+                                       tint: Color.secondary, symbol: "folder")
                 } else if state.hasInstall {
-                    LiveTransferButton(action: "install", title: "Install", prominent: true,
+                    LiveTransferButton(action: "install", title: "Install on Android",
                                        tint: LiveCardMetrics.green, symbol: "arrow.down.app")
-                        .accessibilityLabel("Install on Android")
                 }
             case .failed:
-                LiveTransferButton(action: "retry", title: "Retry", prominent: true,
-                                   tint: Color(nsColor: .systemOrange))
-                LiveTransferButton(action: "dismiss", title: "Dismiss")
+                LiveTransferButton(action: "retry", title: "Retry transfer",
+                                   tint: Color(nsColor: .systemOrange), symbol: "arrow.clockwise")
+                LiveTransferButton(action: "dismiss", title: "Dismiss transfer",
+                                   tint: LiveCardMetrics.red, symbol: "xmark")
             }
         }
         .fixedSize()
@@ -468,19 +515,17 @@ struct LiveTransferCard: View {
     let state: TransferActivityAttributes.ContentState
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            LiveTransferGlyph(attributes: attributes, state: state)
-                .frame(width: 32)
+        HStack(alignment: .center, spacing: 10) {
+            LiveTransferDisc(attributes: attributes, state: state)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(attributes.displayName)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.6)
                     .allowsTightening(true)
                 LiveTransferStatusText(attributes: attributes, state: state)
-                LiveTransferProgress(state: state)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -488,8 +533,8 @@ struct LiveTransferCard: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(attributes.displayName), \(state.statusText)")
-        .padding(.horizontal, LiveCardMetrics.padding)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -500,7 +545,10 @@ struct LiveTransferCompactLeading: View {
     let state: TransferActivityAttributes.ContentState
 
     var body: some View {
-        LiveTransferGlyph(attributes: attributes, state: state, font: .body.weight(.medium))
+        LiveTransferDisc(
+            attributes: attributes, state: state,
+            discSize: 20, ringSize: 26, lineWidth: 3, showsProgressRing: false
+        )
     }
 }
 
@@ -530,7 +578,10 @@ struct LiveTransferMinimal: View {
     let state: TransferActivityAttributes.ContentState
 
     var body: some View {
-        LiveTransferGlyph(attributes: attributes, state: state, font: .body.weight(.medium))
+        LiveTransferDisc(
+            attributes: attributes, state: state,
+            discSize: 20, ringSize: 26, lineWidth: 3, showsProgressRing: false
+        )
     }
 }
 #endif

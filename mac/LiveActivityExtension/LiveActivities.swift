@@ -73,7 +73,7 @@ struct TransferLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    LiveTransferGlyph(attributes: context.attributes, state: context.state, font: .title)
+                    LiveTransferDisc(attributes: context.attributes, state: context.state, discSize: 34, ringSize: 44, lineWidth: 5)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -81,7 +81,7 @@ struct TransferLiveActivityWidget: Widget {
                             .font(.headline)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                            .minimumScaleFactor(0.8)
+                            .minimumScaleFactor(0.6)
                             .allowsTightening(true)
                         LiveTransferStatusText(attributes: context.attributes, state: context.state)
                     }
@@ -90,12 +90,9 @@ struct TransferLiveActivityWidget: Widget {
                     LiveTransferPercentText(state: context.state)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(spacing: 10) {
-                        LiveTransferProgress(state: context.state)
-                        HStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            LiveTransferActions(attributes: context.attributes, state: context.state)
-                        }
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        LiveTransferActions(attributes: context.attributes, state: context.state)
                     }
                 }
             } compactLeading: {

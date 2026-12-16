@@ -580,7 +580,7 @@ final class LiveActivityManager {
                 NSApp.setActivationPolicy(.regular)
             }
             if !NSApp.isActive {
-                NSApp.activate()
+                NSApp.activate(ignoringOtherApps: true)
             }
             await waitUntilFrontmost(milliseconds: attempt == 0 ? 250 : 350)
             // Activation lands asynchronously; give the system a moment to
@@ -590,6 +590,8 @@ final class LiveActivityManager {
                 return try make()
             } catch {
                 guard Self.isForegroundError(error) else { throw error }
+                let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                liveActivityLog.debug("attempt \(attempt, privacy: .public) foreground failed: active=\(NSApp.isActive, privacy: .public) frontPid=\(frontPid, privacy: .public) selfPid=\(ProcessInfo.processInfo.processIdentifier, privacy: .public)")
                 lastError = error
             }
         }

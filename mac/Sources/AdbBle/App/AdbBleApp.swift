@@ -198,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
 
-        renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 470, height: 690), delay: 1.0, to: path)
+        renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 760, height: 1010), delay: 1.0, to: path)
     }
     #endif
 
