@@ -100,7 +100,7 @@ public final class VoipAudioSink {
                 throw new IllegalStateException("AudioRecord did not start recording");
             }
             if (selftest) {
-                tone = new Thread(() -> playTone(systemContext), "adbble-voip-tone");
+                tone = new Thread(VoipAudioSink::playTone, "adbble-voip-tone");
                 tone.setDaemon(true);
                 tone.start();
             }
@@ -252,7 +252,7 @@ public final class VoipAudioSink {
     }
 
     /** Selftest only: 1 kHz tone on a VOICE_COMMUNICATION track for ~2 s. */
-    private static void playTone(Context context) {
+    private static void playTone() {
         AudioAttributes attributes = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
