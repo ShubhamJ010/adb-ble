@@ -164,24 +164,25 @@ public final class MicInjector {
             socket.connect(new LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT));
             Log.i(TAG, "microphone channel connected");
             demandMonitor = MicDemandMonitor.start(injection.audioManager, socket);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            byte[] frame = new byte[4096];
-            while (!writerDead.get()) {
-                int size;
-                try {
-                    size = in.readInt();
-                } catch (EOFException eof) {
-                    break;
+            try (DataInputStream in = new DataInputStream(socket.getInputStream())) {
+                byte[] frame = new byte[4096];
+                while (!writerDead.get()) {
+                    int size;
+                    try {
+                        size = in.readInt();
+                    } catch (EOFException eof) {
+                        break;
+                    }
+                    if (size <= 0 || size > MAX_FRAME_BYTES) {
+                        Log.e(TAG, "bad microphone frame size " + size);
+                        break;
+                    }
+                    if (size > frame.length) {
+                        frame = new byte[size];
+                    }
+                    in.readFully(frame, 0, size);
+                    audioQueue.write(frame, size);
                 }
-                if (size <= 0 || size > MAX_FRAME_BYTES) {
-                    Log.e(TAG, "bad microphone frame size " + size);
-                    break;
-                }
-                if (size > frame.length) {
-                    frame = new byte[size];
-                }
-                in.readFully(frame, 0, size);
-                audioQueue.write(frame, size);
             }
             Log.i(TAG, "microphone channel closed");
             return 0;
@@ -512,7 +513,7 @@ public final class MicInjector {
         private final AudioManager audioManager;
         private final HandlerThread thread;
         private final AudioManager.AudioRecordingCallback callback;
-        private final OutputStream out;
+        private final LocalSocket socket;
         private final Object sendLock = new Object();
         private Boolean lastActive;
         private boolean closed;
@@ -520,10 +521,10 @@ public final class MicInjector {
         private MicDemandMonitor(
                 AudioManager audioManager,
                 HandlerThread thread,
-                OutputStream out) {
+                LocalSocket socket) {
             this.audioManager = audioManager;
             this.thread = thread;
-            this.out = out;
+            this.socket = socket;
             this.callback = new AudioManager.AudioRecordingCallback() {
                 @Override
                 public void onRecordingConfigChanged(List<AudioRecordingConfiguration> configs) {
@@ -534,10 +535,9 @@ public final class MicInjector {
 
         static MicDemandMonitor start(AudioManager audioManager, LocalSocket socket) {
             try {
-                OutputStream out = socket.getOutputStream();
                 HandlerThread thread = new HandlerThread("adbble-mic-monitor");
                 thread.start();
-                MicDemandMonitor monitor = new MicDemandMonitor(audioManager, thread, out);
+                MicDemandMonitor monitor = new MicDemandMonitor(audioManager, thread, socket);
                 audioManager.registerAudioRecordingCallback(
                         monitor.callback, new Handler(thread.getLooper()));
                 monitor.update(isMicPresetActive(audioManager.getActiveRecordingConfigurations()));
@@ -561,8 +561,8 @@ public final class MicInjector {
                 }
                 lastActive = active;
                 try {
-                    out.write(active ? 1 : 0);
-                    out.flush();
+                    socket.getOutputStream().write(active ? 1 : 0);
+                    socket.getOutputStream().flush();
                     Log.i(TAG, "mic demand -> " + (active ? "active" : "idle"));
                 } catch (IOException ignored) {
                     // socket closing
