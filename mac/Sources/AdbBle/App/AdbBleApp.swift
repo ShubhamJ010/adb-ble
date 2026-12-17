@@ -32,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         micForwarding: { [weak model] in
             model?.isMirrorMicForwardingEnabled ?? false
         },
+        closeAppOnExit: { [weak model] in
+            model?.isMirrorCloseAppOnExitEnabled ?? true
+        },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
         },
@@ -303,11 +306,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         self.statusItem = item
 
-        // CLI `adbble mirror` opens/closes the window; the window lives here.
-        model.mirrorWindowRequest = { [weak self] open in
+        // CLI `adbble mirror` and the dock tile open/close the window; the window lives here.
+        model.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
-            if open {
-                self.showMirrorWindow()
+            if request.open {
+                self.showMirrorWindow(targetPackage: request.targetPackage)
             } else {
                 self.mirrorPanel?.hide()
             }
@@ -462,12 +465,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var mirrorAfterAdb = false {
         didSet { syncMirrorLaunchState() }
     }
+    private var mirrorPendingTarget: String?
     private var mirrorAdbObservationArmed = false
 
-    private func showMirrorWindow() {
+    private func showMirrorWindow(targetPackage: String? = nil) {
         guard model.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
             model.mirrorErrorText = nil
+            mirrorPendingTarget = targetPackage
             mirrorAfterAdb = true
             model.enableAdb()
             observeMirrorAdb()
@@ -475,13 +480,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 try? await Task.sleep(for: .seconds(30))
                 guard let self, self.mirrorAfterAdb else { return }
                 self.mirrorAfterAdb = false
+                self.mirrorPendingTarget = nil
                 if !self.model.isAdbConnected {
                     self.model.mirrorErrorText = "ADB did not connect in 30s"
                 }
             }
             return
         }
-        openMirrorWindow()
+        openMirrorWindow(targetPackage: targetPackage)
     }
 
     private func syncMirrorLaunchState() {
@@ -528,7 +534,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     self.mirrorSession.restorePendingDeviceState()
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false
-                        self.openMirrorWindow()
+                        let target = self.mirrorPendingTarget
+                        self.mirrorPendingTarget = nil
+                        self.openMirrorWindow(targetPackage: target)
                     }
                 } else {
                     if self.mirrorSession.isMirroring {
@@ -542,13 +550,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openMirrorWindow() {
+    private func openMirrorWindow(targetPackage: String? = nil) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
             self?.popover?.performClose(nil)
         }
         mirrorPanel = controller
-        controller.show()
+        controller.show(targetPackage: targetPackage)
         observeMirrorAdb()
     }
 
@@ -926,7 +934,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             rootView: MenuBarView(
                 model: model,
                 screenHeight: screen?.visibleFrame.height,
-                onMirror: { [weak self] in self?.showMirrorWindow() }
+                onMirror: { [weak self] target in self?.showMirrorWindow(targetPackage: target) }
             )
         )
         hosting.sizingOptions = .preferredContentSize

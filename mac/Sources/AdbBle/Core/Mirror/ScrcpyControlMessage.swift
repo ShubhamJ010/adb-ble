@@ -17,6 +17,7 @@ enum ScrcpyControlMessage {
     static let setDisplayPowerType: UInt8 = 10
     static let uhidCreateType: UInt8 = 12
     static let uhidDestroyType: UInt8 = 14
+    static let startAppType: UInt8 = 16
     /// SET_CLIPBOARD (9): BE i64 sequence, u8 paste flag,
     /// BE u32 byte length + UTF-8 text (ControlMessageReader.parseSetClipboard).
     static let setClipboardType: UInt8 = 9
@@ -147,6 +148,18 @@ enum ScrcpyControlMessage {
         var data = Data(capacity: 3)
         data.append(uhidDestroyType)
         appendBE(id, to: &data)
+        return data
+    }
+
+    /// START_APP (16): u8 1-byte length + UTF-8 package name
+    /// (ControlMessageReader.parseStartApp -> parseString(1)). The server
+    /// starts the app on the virtual display created by `new_display`.
+    static func startApp(package: String) -> Data {
+        let bytes = Array(package.utf8.prefix(255))
+        var data = Data(capacity: 2 + bytes.count)
+        data.append(startAppType)
+        data.append(UInt8(bytes.count))
+        data.append(contentsOf: bytes)
         return data
     }
 

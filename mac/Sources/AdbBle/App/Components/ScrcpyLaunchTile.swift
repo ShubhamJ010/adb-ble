@@ -43,6 +43,7 @@ struct ScrcpyLaunchTile: View {
                     .font(.system(size: 8.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .frame(maxWidth: 96)
             }
             .contentShape(Rectangle())
         }
@@ -57,7 +58,7 @@ struct ScrcpyLaunchTile: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Mirror")
         .accessibilityValue(isLoading ? "Starting" : (isEnabled ? "Ready" : "ADB disconnected"))
-        .accessibilityHint(isEnabled ? "Opens the phone mirror window" : "Connects ADB, then opens the mirror")
+        .accessibilityHint(accessibilityHint)
     }
 
     private func tileBody(phase: CGFloat, bob: CGFloat, amplitude: CGFloat, pulse: Double) -> some View {
@@ -116,6 +117,10 @@ struct ScrcpyLaunchTile: View {
         .shadow(color: base.opacity(isHovered || isLoading ? 0.24 : 0), radius: 5, y: 1)
     }
 
+    private var accessibilityHint: String {
+        return isEnabled ? "Opens the phone mirror window" : "Connects ADB, then opens the mirror"
+    }
+
     private var helpText: String {
         if let errorText, !errorText.isEmpty {
             return errorText
@@ -123,7 +128,8 @@ struct ScrcpyLaunchTile: View {
         if isLoading {
             return "Starting phone mirror…"
         }
-        return isEnabled ? "Mirror the phone in its own window" : "Connect ADB, then mirror"
+        guard isEnabled else { return "Connect ADB, then mirror" }
+        return "Mirror the phone in its own window"
     }
 }
 

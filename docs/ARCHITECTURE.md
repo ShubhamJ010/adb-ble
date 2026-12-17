@@ -213,3 +213,4 @@ Files: `Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `AppModel+Storage.sw
 - [ADR-013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md) UHID input/Enter
 - [ADR-014](decisions/0014-native-scrcpy-clipboard-while-mirroring.md) scrcpy clipboard
 - [ADR-015](decisions/0015-mirror-mic-forwarding-and-demand-gating.md) mirror mic forwarding + demand gating
+- [ADR-016](decisions/0016-single-app-mirror-on-virtual-display.md) single-app mirror on virtual display

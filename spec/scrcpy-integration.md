@@ -44,6 +44,19 @@ Locate `$SCRCPY`→`/opt/homebrew/bin/scrcpy`→`/usr/local/bin/scrcpy`→`~/.lo
 - No binary: `needsScrcpy` phase. No jar: `missingServerJar` throw.
 - Jar: realpath(client) → `../../share/scrcpy/scrcpy-server`. Must exist.
 
+## Single-app mode
+
+The Device tab mirror tile opens the current or last app alone on an Android virtual display, while the physical phone stays unlocked and usable for other apps.
+
+- **Target resolution:** `MirrorTarget.resolve(foreground:previous:isScreenOn:)` picks `phoneForegroundApp`, else `phonePreviousApp` from CB07 telemetry, else nil. Launcher/SystemUI packages, invalid package names, and screen-off state fall back to classic full-display mirror. The tile and `batteryStatusLine` share this resolved package and label (`topApps` label, else short package name).
+- **Dock UI:** `ScrcpyLaunchTile` is the classic mirror button (`Mirror`): clicking it always opens full-display mirror. To its left, the pill-shaped `MirrorAppPickerButton` (`Apps`) opens a popup list: an `Opened` section at the top shows the current/last app (`mirrorTargetPackage`/`mirrorTargetLabel`), followed by the phone's 10 most-used apps ranked by actual Android foreground usage over 7 days (`CB07` `used`, from `UsageStatsManager.queryUsageStats`), not notification interaction ranking. Picking a row opens single-app mode for that package; icons are fetched through `IconCache` from the phone icon endpoint. While the mirror window is open the app becomes a regular Dock app; in single-app mode the Dock icon copies the mirrored app's icon (e.g. WhatsApp), and returns to the AdbBle icon when the mirror closes.
+- **Launch command:** the stock server gets `new_display= vd_system_decorations=false vd_destroy_content=true` by default (virtual display at main-display size/density, no system decorations, app task destroyed when the display closes), plus `clipboard_autosync=true` and the normal video/audio/control arguments. Settings → Mirror → `Close app when mirror closes` (default on) controls this; turning it off sends `vd_destroy_content=false`, which moves the app task back to the main display instead. Full-display command is unchanged.
+- **Start app:** when the third (control) socket connects, the Mac sends control message `TYPE_START_APP` (`0x10`): `u8 0x10`, `u8 UTF-8 length`, `package` bytes (`ControlMessageReader.parseStartApp` -> `parseString(1)`). Stock server `Controller.startApp` waits up to 1 s for the new virtual display id and starts the package with `ActivityOptions.setLaunchDisplayId` (`Android 10+`, `ActivityManager.startActivity`), moving the existing task to the virtual display. Package name is validated against a strict dot-separated Android package shape before use.
+- **Virtual-display behavior (OnePlus 8T / KB2001, Android 14, scrcpy-server 5.0.1):** app task moves from Display #0 to a new virtual display (seen as `type VIRTUAL` in `dumpsys display`), physical display continues on launcher/other apps, decoded video contains only the target app (fullscreen, no status/nav bars), UHID keyboard and touch/scroll/clipboard ride the control socket and work on the virtual display (soft IME stays hidden by the global `show_ime_with_hard_keyboard=0` + latched-IME dismiss).
+- **Power/rotation:** single-app mode never sends `setDisplayPower(on: false)` or wake keycodes and ignores the rotate toggle (physical display power and rotation belong to the user). Power fallback restore on finish is skipped too.
+- **Teardown:** same scoped `pkill -f 'scid=<hex>'` kills the server; Android destroys the virtual display and, with the default `vd_destroy_content=true`, closes the app task instead of returning it to the phone screen. With `Close app when mirror closes` off (`vd_destroy_content=false`), the app moves back to the main display. No orphan server process or virtual display remains. IME setting restore is unchanged.
+- **Failure modes:** invalid package -> `invalidPackage` error before launch; new display not created (Android < 10 or server error) -> stream ends via watchdog/failed state, never silently mirrors the main display as single-app. If the app cannot start on the virtual display (blank/secure frame), black-frame detection overlays behave as today.
+
 ## Launch sequence
 
 1. Jar: phone `stat -c %s /data/local/tmp/scrcpy-server.jar`, push on size mismatch only.
@@ -53,8 +66,10 @@ Locate `$SCRCPY`→`/opt/homebrew/bin/scrcpy`→`/usr/local/bin/scrcpy`→`~/.lo
 4. Shell launch, log `/data/local/tmp/scrcpy.log`:
 
 ```
-CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_bit_rate=8000000 audio=true audio_codec=raw control=true max_size=1080 max_fps=60 clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started
+CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_codec=h265 video_bit_rate=<n> audio=true audio_codec=aac control=true max_size=1080 max_fps=<n> stay_awake=true clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started
 ```
+
+   Single-app mode appends `new_display= vd_system_decorations=false vd_destroy_content=true` (or `false` when `Close app when mirror closes` is off) before the redirect and sends the start-app control message (§Single-app mode).
 
 5. Mic forwarding on: launch `MicInjector` over `adb shell` from the installed APK (`CLASSPATH=<pm path base.apk> app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_<hex> > /data/local/tmp/adbble-mic.log 2>&1 &`). The process connects back on the mic reverse and starts capture only after it connects.
 6. IME save/set 0 (§IME suppression).
@@ -263,6 +278,6 @@ Gap: signal-kill may skip cleanup, orphan server/UHID/setting=0 persist. Next st
 
 ## Verify
 
-- Unit: `MirrorKeyboardTests` (usages, B/bracket regressions, modifiers, Enter byte, report, UHID wire), `MirrorGateTests` (gate, watchdog live-silence, socket classification, SET_CLIPBOARD, parser fragmentation/ack/UHID, mic PCM conversion/framing, mic setting default/persistence).
-- Live gated: `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.
-- Manual: IME hidden start (even pre-latched), type incl. `b`, ⌘C/V/X/A/Z field (phone ⌘C→Mac pasteboard, Mac copy→⌘V phone), Enter WhatsApp send, Shift+Enter newline, ⌘←/→ line ends, 2-finger scroll, quit→no orphan (`adb shell pgrep -f scrcpy.Server` empty), IME restored, BLE clipboard resumes.
+- Unit: `MirrorKeyboardTests` (usages, B/bracket regressions, modifiers, Enter byte, report, UHID wire), `MirrorGateTests` (gate, watchdog live-silence, socket classification, SET_CLIPBOARD, parser fragmentation/ack/UHID, mic PCM conversion/framing, mic setting default/persistence, single-app target resolution/package validation/server command/START_APP encoding).
+- Live gated: `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests` (classic and single-app WhatsApp virtual display; cleanup checks no `app_process` server and no `type VIRTUAL` display).
+- Manual: IME hidden start (even pre-latched), type incl. `b`, ⌘C/V/X/A/Z field (phone ⌘C→Mac pasteboard, Mac copy→⌘V phone), Enter WhatsApp send, Shift+Enter newline, ⌘←/→ line ends, 2-finger scroll, quit→no orphan (`adb shell ps -A | grep -w app_process` empty; `pgrep -f scrcpy.Server` matches its own shell command line), IME restored, BLE clipboard resumes. Single-app: tap the picker button left of the mirror tile → pinned WhatsApp row → click → only WhatsApp in window, phone usable for other apps; classic mirror tile still opens full display.

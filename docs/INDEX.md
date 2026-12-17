@@ -12,7 +12,7 @@
 | [ROADMAP.md](ROADMAP.md) | Planned/parked TODOs |
 | [spec/adb-integration.md](../spec/adb-integration.md) | ADB lifecycle/statuses/validation |
 | [spec/scrcpy-integration.md](../spec/scrcpy-integration.md) | Mirror contract/verification |
-| [decisions/](decisions/) | ADR-001 to ADR-014 |
+| [decisions/](decisions/) | ADR-001 to ADR-016 |
 | [rfcs/](rfcs/) | RFC-0001, ghost files |
 | [skills/adbble/SKILL.md](../skills/adbble/SKILL.md) | `adbble` CLI reference |
 | [AGENTS.md](../AGENTS.md) | Rules/verification |

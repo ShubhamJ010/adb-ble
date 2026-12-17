@@ -530,13 +530,14 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "mirror",
-            cli: "adbble mirror [--close]",
-            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --close stops the mirror",
+            cli: "adbble mirror [--app <pkg>] [--close]",
+            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --app <pkg> opens only that app on a virtual display while the physical phone stays usable; omit for full-display mirror. --close stops the mirror",
             mutating: true,
             params: [
-                ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true))
+                ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true)),
+                ControlCommandParam(name: "app", type: "string", required: false, summary: "Android package name to show alone on a virtual display (e.g. com.whatsapp); omit for full-display mirror")
             ],
-            result: "{open, adbConnected}",
+            result: "{open, adbConnected, targetPackage?}",
             since: "0.0.64"
         ),
         ControlCommandDescriptor(

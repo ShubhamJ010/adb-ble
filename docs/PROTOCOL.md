@@ -41,6 +41,7 @@ Mac: GATT client. Phone: GATT server.
 | `lck` | bool | Keyguard-locked (`KeyguardManager.isKeyguardLocked`); screen/unlock-updated |
 | `fg` | string | Frontmost (latest-resumed) package; Usage-Access needed; screen-off: last-resumed |
 | `prev` | string | Distinct package resumed before `fg` |
+| `used` | array | Top 10 launchable apps by 7-day foreground usage: `[{pkg, label, min}]`, descending; omitted without Usage Access. Refreshed on start/SCREEN_ON/refreshAccess only (no polling). CB07 payloads larger than the ATT payload are split into `[0x80][seq][idx][total][chunk]` notifications and reassembled by the Mac; the phone emits the current snapshot when the Mac subscribes |
 | `vc`, `ver`, `bld` | int, string, string | Version code/name, APK build tag |
 | `perm` | map | `bt`/`notif`/`media`/`shizuku`/`overlay`/`listener`/`usage`/`battery` |
 | `thm` | map | Material-You wallpaper RGB ints (`p`/`pd`/`pc`/`s`/`t`/`sf`); cached-both-sides until wallpaper-change |

@@ -130,6 +130,8 @@ final class BleLink: NSObject {
     private(set) var isNotifForwardSubscribed = false
     /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
     private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
+    /// Chunk reassembly buffer for CB07 telemetry larger than ATT MTU.
+    private var telemetryChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data], updatedAt: Date)] = [:]
     /// Name handshake is per connection, not per characteristic discovery.
     private var didSendMacName = false
     /// Last time a stale system pairing was removed, to avoid thrashing.
@@ -360,6 +362,7 @@ final class BleLink: NSObject {
         didSendMacName = false
         phoneL2capPsm = 0
         notifChunkBuffers.removeAll()
+        telemetryChunkBuffers.removeAll()
     }
 
     /// Tear down any dead, stale, or timed-out GATT connection cleanly so future
@@ -1501,10 +1504,41 @@ extension BleLink: CBPeripheralDelegate {
     }
 
     private func handleTelemetryValue(_ characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil,
-              let data = characteristic.value,
-              let telemetry = DeviceTelemetry(cborData: data)
-        else { return }
+        guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        let bytes = [UInt8](data)
+        // Chunked telemetry envelope: [0x80][seq:1B][idx:1B][total:1B][chunkBytes...]
+        if bytes[0] == 0x80, bytes.count >= 4 {
+            let seq = bytes[1]
+            let idx = Int(bytes[2])
+            let total = Int(bytes[3])
+            guard total > 0, idx < total else { return }
+            let now = Date()
+            telemetryChunkBuffers = telemetryChunkBuffers.filter {
+                now.timeIntervalSince($0.value.updatedAt) < 5
+            }
+            var entry = telemetryChunkBuffers[seq] ?? (total: total, chunks: [:], updatedAt: now)
+            if entry.total != total {
+                // Seq reused for a new payload before the old one finished.
+                entry = (total: total, chunks: [:], updatedAt: now)
+            }
+            entry.updatedAt = now
+            entry.chunks[idx] = Data(bytes.dropFirst(4))
+            if entry.chunks.count == total {
+                telemetryChunkBuffers.removeValue(forKey: seq)
+                var reassembled = Data()
+                for i in 0..<total {
+                    guard let part = entry.chunks[i] else { return }
+                    reassembled.append(part)
+                }
+                if let telemetry = DeviceTelemetry(cborData: reassembled) {
+                    onTelemetryReceived?(telemetry)
+                }
+            } else {
+                telemetryChunkBuffers[seq] = entry
+            }
+            return
+        }
+        guard let telemetry = DeviceTelemetry(cborData: data) else { return }
         onTelemetryReceived?(telemetry)
     }
 

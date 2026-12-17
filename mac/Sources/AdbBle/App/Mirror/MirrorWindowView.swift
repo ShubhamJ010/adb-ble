@@ -34,10 +34,21 @@ struct MirrorWindowView: View {
             : frameTint
         let innerBezel = theme?.primaryDarkColor ?? theme?.primaryContainerColor ?? frameTint
 
+        let activePackage = session.singleAppPackage ?? session.requestedSingleAppPackage
+
         return ZStack {
-            MirrorVideoCanvas(session: session)
-                .clipShape(videoShape)
-                .scaleEffect(isFlipBlurred ? 1.03 : 1.0)
+            VStack(spacing: 0) {
+                if let activePackage {
+                    SingleAppStatusBar(
+                        title: model.appLabel(forPackage: activePackage),
+                        topEdgeColor: session.topEdgeColor
+                    )
+                    .frame(height: MirrorPanelController.singleAppStatusBarHeight)
+                }
+                MirrorVideoCanvas(session: session, roundCorners: activePackage == nil)
+            }
+            .clipShape(videoShape)
+            .scaleEffect(isFlipBlurred ? 1.03 : 1.0)
                 .blur(radius: isFlipBlurred ? 20 : 0)
                 .overlay {
                     if isFlipBlurred {
@@ -429,14 +440,39 @@ private struct MirrorPinDotsPill: View {
     }
 }
 
+/// Synthetic status-bar strip shown above single-app mirrors (virtual displays
+/// have no Android status bar). Bleeds the sampled top-edge color of the app.
+private struct SingleAppStatusBar: View {
+    let title: String
+    let topEdgeColor: MirrorTopEdgeColor?
+
+    var body: some View {
+        let bg = topEdgeColor.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? Color.black
+        let isLight = (topEdgeColor?.luminance ?? 0) > 0.55
+        ZStack {
+            bg
+            Text(title.uppercased())
+                .font(.system(size: 9.5, weight: .semibold))
+                .tracking(1.1)
+                .foregroundStyle(isLight ? Color.black.opacity(0.72) : Color.white.opacity(0.78))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.easeOut(duration: 0.25), value: topEdgeColor)
+    }
+}
+
 /// Isolates 60fps `latestFrame` updates so `MirrorWindowView` (glass frame,
 /// overlays, blur state) never re-evaluates on every decoded video frame.
 private struct MirrorVideoCanvas: View {
     let session: MirrorSession
+    let roundCorners: Bool
 
     var body: some View {
         if let frame = session.latestFrame {
-            MirrorVideoView(buffer: frame)
+            MirrorVideoView(buffer: frame, roundCorners: roundCorners)
         } else {
             Color.black.opacity(0.01)
         }
@@ -450,6 +486,7 @@ private struct MirrorVideoCanvas: View {
 /// events reach the hosting view instantly.
 private struct MirrorVideoView: NSViewRepresentable {
     let buffer: CVPixelBuffer
+    let roundCorners: Bool
 
     private static let context = CIContext()
 
@@ -458,12 +495,16 @@ private struct MirrorVideoView: NSViewRepresentable {
         view.wantsLayer = true
         view.layer?.contentsGravity = .resizeAspectFill
         view.layer?.backgroundColor = NSColor.black.cgColor
-        view.layer?.cornerRadius = 14
+        view.layer?.cornerRadius = roundCorners ? 14 : 0
         view.layer?.masksToBounds = true
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let targetRadius: CGFloat = roundCorners ? 14 : 0
+        if nsView.layer?.cornerRadius != targetRadius {
+            nsView.layer?.cornerRadius = targetRadius
+        }
         let image = CIImage(cvPixelBuffer: buffer)
         if let cgImage = Self.context.createCGImage(image, from: image.extent) {
             CATransaction.begin()

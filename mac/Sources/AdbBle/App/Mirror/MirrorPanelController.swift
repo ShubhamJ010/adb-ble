@@ -85,6 +85,10 @@ final class MirrorPanelController: NSObject {
     /// watching a video means the mouse (and focus) is usually elsewhere.
     private var quitHotKey: EventHotKeyRef?
     private var quitHotKeyHandler: EventHandlerRef?
+    /// Bundle icon restored when the mirror closes.
+    private let defaultAppIcon = NSImage(named: NSImage.applicationIconName)
+    /// Fetches the mirrored app's icon for the Dock while single-app mode runs.
+    private var appIconTask: Task<Void, Never>?
 
     init(session: MirrorSession, model: AppModel) {
         self.session = session
@@ -156,7 +160,26 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    func show() {
+    func show(targetPackage: String? = nil) {
+        session.requestedSingleAppPackage = targetPackage
+        // Mirror window open -> show the app in the Dock as a regular app.
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        appIconTask?.cancel()
+        if let defaultAppIcon {
+            NSApp.applicationIconImage = defaultAppIcon
+        }
+        if let targetPackage {
+            // Dock icon copies the mirrored app's icon (e.g. WhatsApp).
+            appIconTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let icon = await self.model.loadMirrorAppIcon(package: targetPackage) else { return }
+                guard !Task.isCancelled,
+                      self.session.requestedSingleAppPackage == targetPackage else { return }
+                NSApp.applicationIconImage = icon
+            }
+        }
         session.startWhenReady = true
         session.prepareIfNeeded()
         if session.phase == .idle || {
@@ -602,10 +625,25 @@ final class MirrorPanelController: NSObject {
         )
     }
 
-    /// The aspect-fitted video inside the 8pt glass padding. Uses the
-    /// device aspect (same as the stream's), so no layout plumbing is needed.
+    static let singleAppStatusBarHeight: CGFloat = 22
+
+    private var activeTopInset: CGFloat {
+        (session.singleAppPackage ?? session.requestedSingleAppPackage) != nil
+            ? Self.singleAppStatusBarHeight
+            : 0
+    }
+
+    /// The aspect-fitted video inside the 8pt glass padding (plus the
+    /// synthetic status bar strip in single-app mode). Uses the device
+    /// aspect (same as the stream's), so no layout plumbing is needed.
     private func videoRect(in view: NSView) -> NSRect {
-        let inner = view.bounds.insetBy(dx: 8, dy: 8)
+        let topInset = activeTopInset
+        let inner = NSRect(
+            x: view.bounds.minX + 8,
+            y: view.bounds.minY + 8 + (view.isFlipped ? topInset : 0),
+            width: view.bounds.width - 16,
+            height: view.bounds.height - 16 - topInset
+        )
         guard inner.width > 0, inner.height > 0 else { return inner }
         guard let device = session.displaySize, device.width > 0, device.height > 0 else { return inner }
         let aspect = device.width / device.height
@@ -655,11 +693,16 @@ final class MirrorPanelController: NSObject {
         flags.isOnlyCommand && keyCode == 12
     }
 
-    static func fittedSize(aspect: CGFloat, preferredLongSide: CGFloat, available: NSSize) -> NSSize {
+    static func fittedSize(
+        aspect: CGFloat,
+        preferredLongSide: CGFloat,
+        available: NSSize,
+        topInset: CGFloat = 0
+    ) -> NSSize {
         let padding: CGFloat = 8
-        guard aspect > 0 else { return NSSize(width: 300, height: 540) }
+        guard aspect > 0 else { return NSSize(width: 300, height: 540 + topInset) }
         let maxWidth = max(100, available.width - 2 * padding)
-        let maxHeight = max(100, available.height - 2 * padding)
+        let maxHeight = max(100, available.height - 2 * padding - topInset)
         var innerWidth: CGFloat
         var innerHeight: CGFloat
         if aspect >= 1 {
@@ -679,7 +722,7 @@ final class MirrorPanelController: NSObject {
         }
         return NSSize(
             width: (innerWidth + 2 * padding).rounded(),
-            height: (innerHeight + 2 * padding).rounded())
+            height: (innerHeight + 2 * padding + topInset).rounded())
     }
 
     /// Size the panel so the video area inside the 8pt glass padding
@@ -698,7 +741,8 @@ final class MirrorPanelController: NSObject {
         let newSize = Self.fittedSize(
             aspect: video.width / video.height,
             preferredLongSide: model.mirrorWindowHeight,
-            available: available)
+            available: available,
+            topInset: activeTopInset)
         guard panel.frame.size != newSize else {
             session.setRotating(false)
             return
@@ -819,6 +863,15 @@ final class MirrorPanelController: NSObject {
         quickSettingsOpen = false
         shadeOpenedAt = nil
         panel.orderOut(nil)
+        appIconTask?.cancel()
+        appIconTask = nil
+        if let defaultAppIcon {
+            NSApp.applicationIconImage = defaultAppIcon
+        }
+        // Mirror closed -> return to menu-bar-only (no Dock icon).
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     /// App quit: stop the mirror first, then hide (no second stop).
@@ -845,7 +898,8 @@ final class MirrorPanelController: NSObject {
                 app.activate()
             }
             previousApp = nil
-            if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
+            if session.phase == .live && session.singleAppPackage == nil
+                && model.isGattConnected && model.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false)
             }
             return
@@ -876,6 +930,7 @@ final class MirrorPanelController: NSObject {
     }
 
     private func wakePhoneIfAsleep() {
+        guard session.singleAppPackage == nil else { return }
         if model.phoneScreenStateKnown && !model.isPhoneScreenOn {
             session.wakeDevice()
             if model.isGattConnected && model.isMirrorScreenOffEnabled {
@@ -909,7 +964,7 @@ extension MirrorPanelController: NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         // Usage sheet taking key must not power the phone screen off.
-        guard !usagePanel.isVisible else { return }
+        guard !usagePanel.isVisible, session.singleAppPackage == nil else { return }
         if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false)
         }

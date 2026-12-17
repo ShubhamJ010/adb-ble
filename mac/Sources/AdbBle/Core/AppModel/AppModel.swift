@@ -21,6 +21,13 @@ extension String {
     }
 }
 
+/// Window request from the dock tile or CLI: open/close, with an optional
+/// single-app package target (nil = classic full-display mirror).
+struct MirrorWindowRequest: Equatable {
+    let open: Bool
+    let targetPackage: String?
+}
+
 /// Menu bar state and commands. All access happens on the main thread:
 /// CoreBluetooth callbacks arrive on the main queue, and SwiftUI invokes
 /// the views on it.
@@ -47,6 +54,7 @@ final class AppModel {
         static let mirrorScreenOff = "mirrorScreenOff"
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
         static let mirrorMicForwarding = "mirrorMicForwarding"
+        static let mirrorCloseAppOnExit = "mirrorCloseAppOnExit"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
         static let mirrorUsageSeen = "mirrorUsageSeen"
@@ -118,9 +126,9 @@ final class AppModel {
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
     /// The mirror window is owned by the app delegate, not by this model.
-    /// Set once at launch: the CLI `mirror` command calls it (true = open,
-    /// false = close).
-    @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
+    /// Set once at launch: the CLI `mirror` command and the dock tile call
+    /// it (open/close, with an optional single-app target package).
+    @ObservationIgnored var mirrorWindowRequest: ((MirrorWindowRequest) -> Void)?
     @ObservationIgnored var onMirrorDisplayPower: ((Bool, TimeInterval) -> Void)?
     /// Mirror session sink for Mac copies detected while mirror-live
     /// routes them native instead of over BLE (set by the app delegate).
@@ -291,6 +299,13 @@ final class AppModel {
     var isMirrorMicForwardingEnabled: Bool {
         didSet {
             defaults.set(isMirrorMicForwardingEnabled, forKey: Keys.mirrorMicForwarding)
+        }
+    }
+    /// Single-app mirror: close the app when the mirror closes instead of
+    /// moving its task back to the phone's main display. Default on.
+    var isMirrorCloseAppOnExitEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorCloseAppOnExitEnabled, forKey: Keys.mirrorCloseAppOnExit)
         }
     }
     /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
@@ -616,6 +631,27 @@ final class AppModel {
     /// without phone Usage Access). Exposed via CLI `status`.
     var phoneForegroundApp: String?
     var phonePreviousApp: String?
+    /// Top 10 most-used launchable apps from CB07 usage telemetry.
+    var phoneTopUsedApps: [PhoneUsedApp] = []
+    /// Package the dock tile opens in single-app mirror mode (foreground,
+    /// else previous, filtered); nil falls back to full-display mirror.
+    var mirrorTargetPackage: String? {
+        MirrorTarget.resolve(
+            foreground: phoneForegroundApp,
+            previous: phonePreviousApp,
+            isScreenOn: phoneScreenStateKnown ? isPhoneScreenOn : nil)
+    }
+    /// Display label for the single-app mirror target (topApps, else short name).
+    var mirrorTargetLabel: String? {
+        mirrorTargetPackage.map(appLabel(forPackage:))
+    }
+
+    /// Human-readable label for a package, checking usage stats and notification apps first.
+    func appLabel(forPackage package: String) -> String {
+        phoneTopUsedApps.first(where: { $0.package == package })?.label
+            ?? topApps.first(where: { $0.pkg == package })?.label
+            ?? BatteryStatusText.shortAppName(forPackage: package)
+    }
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
@@ -883,6 +919,7 @@ final class AppModel {
             Keys.mirrorScreenOff: true,
             Keys.mirrorAlwaysOnTop: true,
             Keys.mirrorMicForwarding: false,
+            Keys.mirrorCloseAppOnExit: true,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
             Keys.macShareEnabled: false,
@@ -898,6 +935,7 @@ final class AppModel {
         isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
         isMirrorMicForwardingEnabled = defaults.bool(forKey: Keys.mirrorMicForwarding)
+        isMirrorCloseAppOnExitEnabled = defaults.object(forKey: Keys.mirrorCloseAppOnExit) as? Bool ?? true
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)

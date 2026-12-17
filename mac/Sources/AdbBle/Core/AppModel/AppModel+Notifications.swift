@@ -448,6 +448,59 @@ extension AppModel {
         }
     }
 
+    /// App icon for the single-app mirror target, fetched from the phone
+    /// icon endpoint (cached on disk by IconCache). Used as the Dock icon
+    /// while the mirror window shows that app.
+    func loadMirrorAppIcon(package: String) async -> NSImage? {
+        let hash = CborCodec.appHash16(package)
+        if let cached = IconCache.shared.cachedAppIconImage(for: hash) { return cached }
+        let label = mirrorTargetLabel ?? package
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        guard let url = await IconCache.shared.ensureAppIcon(
+            pkg: package, hash: hash, label: label, versionCode: 0,
+            endpoint: ep, httpPort: port, l2capFetcher: fetcher
+        ) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    /// Fetches icons for the usage-ranked mirror app picker in parallel and
+    /// bumps `iconCacheEpoch` when any icon lands.
+    func prefetchMirrorAppIcons() {
+        var apps = phoneTopUsedApps
+        // The picker's Opened row is not necessarily in the top 10.
+        if let pinned = mirrorTargetPackage, !apps.contains(where: { $0.package == pinned }) {
+            apps.append(PhoneUsedApp(
+                package: pinned, label: mirrorTargetLabel ?? pinned, foregroundMinutes: 0))
+        }
+        guard !apps.isEmpty else { return }
+        let missing = apps.filter {
+            IconCache.shared.cachedAppIconImage(for: CborCodec.appHash16($0.package)) == nil
+        }
+        guard !missing.isEmpty else { return }
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        Task { @MainActor [weak self] in
+            let fetched = await withTaskGroup(of: Bool.self) { group -> Bool in
+                for app in missing {
+                    let hash = CborCodec.appHash16(app.package)
+                    group.addTask {
+                        let url = await IconCache.shared.ensureAppIcon(
+                            pkg: app.package, hash: hash, label: app.label, versionCode: 0,
+                            endpoint: ep, httpPort: port, l2capFetcher: fetcher)
+                        return url != nil
+                    }
+                }
+                var any = false
+                for await ok in group where ok { any = true }
+                return any
+            }
+            if fetched { self?.iconCacheEpoch += 1 }
+        }
+    }
+
     /// Contact photo for the call pill, fetched on demand when the cache misses.
     func loadCallAvatar(hash: String) async -> NSImage? {
         if let cached = IconCache.shared.cachedContactImage(for: hash) { return cached }

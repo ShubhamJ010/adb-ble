@@ -24,7 +24,7 @@ extension MenuBarView {
         if model.isGattConnected {
             GlassGroup(spacing: 10) {
                 VStack(spacing: 10) {
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(alignment: .firstTextBaseline, spacing: 1) {
                                 Text(model.batteryPct.map(String.init) ?? "—")
@@ -80,14 +80,27 @@ extension MenuBarView {
 
                         Spacer(minLength: 0)
 
-                        ScrcpyLaunchTile(
-                            isEnabled: model.isAdbConnected,
-                            isLoading: model.isMirrorLaunching,
-                            theme: model.phoneTheme,
-                            errorText: model.mirrorErrorText
-                        ) {
-                            onMirror?()
+                        HStack(alignment: .center, spacing: 8) {
+                            MirrorAppPickerButton(
+                                pinnedPackage: model.mirrorTargetPackage,
+                                pinnedLabel: model.mirrorTargetLabel,
+                                usedApps: model.phoneTopUsedApps,
+                                iconEpoch: model.iconCacheEpoch,
+                                isEnabled: model.isAdbConnected,
+                                onPick: { package in
+                                    onMirror?(package)
+                                }
+                            )
+                            ScrcpyLaunchTile(
+                                isEnabled: model.isAdbConnected,
+                                isLoading: model.isMirrorLaunching,
+                                theme: model.phoneTheme,
+                                errorText: model.mirrorErrorText
+                            ) {
+                                onMirror?(nil)
+                            }
                         }
+                        .fixedSize()
                     }
 
                     notificationRow
@@ -476,9 +489,8 @@ extension MenuBarView {
         let minutesToFull = model.batteryPct.map {
             model.batteryTrend.minutesToFull(pct: $0)
         } ?? nil
-        let knownLabel = model.phoneForegroundApp.flatMap { pkg in
-            model.topApps.first(where: { $0.pkg == pkg })?.label
-        }
+        let targetPackage = model.mirrorTargetPackage
+        let knownLabel = model.mirrorTargetLabel
         return PhoneStatusLine.resolve(
             isCharging: model.isCharging,
             chargeText: model.isCharging
@@ -491,7 +503,7 @@ extension MenuBarView {
             isScreenOn: model.isPhoneScreenOn,
             lockStateKnown: model.phoneLockStateKnown,
             isLocked: model.isPhoneLocked,
-            foregroundApp: model.phoneForegroundApp,
+            foregroundApp: targetPackage,
             appDisplayName: knownLabel
         )
     }
@@ -504,6 +516,9 @@ extension MenuBarView {
             parts.append(name)
         }
         parts.append(batteryStatusLine.text)
+        if let label = model.mirrorTargetLabel {
+            parts.append("Use the app picker to open \(label) only — the phone stays usable")
+        }
         if !model.isCharging,
            let drain = BatteryStatusText.drainText(
                pctPerHour: model.batteryTrend.drainPctPerHour

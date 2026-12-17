@@ -84,6 +84,7 @@ for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] 
 | `adbble files upload <path...> [--dest /sdcard/path]` | →phone (def `/sdcard/Download`; `--wait`, `--force`) |
 | `adbble logs [--tail N]` | Logs (def 40, max 200) |
 | `adbble stream <path\|url> [--pos SEC]` / `stream stop` | Offer Mac video (mkv/mp4/mov/webm/avi/m4v)/web URL: tap banner, zero-copy LAN; `--pos` resume s (def: current Mac position if mirror title matches; phone must honor `position` extra); `stop` ends |
+| `adbble mirror [--app <pkg>]` / `mirror --close` | Open native mirror window; `--app com.whatsapp` shows only that app on a virtual display while the phone stays usable; omit `--app` for full-display mirror; `--close` stops it |
 
 **Tiers:** read=status/doctor/schema/logs/files.list|find|stat · write=fetch-port/connect/caffeinate/mount/download/upload/stream/stop · destructive=unmount/disconnect (gated `--yes`), rclone `sync`/`bisync`. mount/unmount idempotent, no key.
 

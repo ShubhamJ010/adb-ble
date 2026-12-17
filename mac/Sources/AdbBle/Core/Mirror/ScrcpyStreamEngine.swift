@@ -17,6 +17,7 @@ final class ScrcpyStreamEngine {
     enum StreamError: LocalizedError, Equatable {
         case missingServerJar
         case unsupportedVersion(String)
+        case invalidPackage
         case micUnavailable
         case voipUnavailable
 
@@ -26,6 +27,8 @@ final class ScrcpyStreamEngine {
                 "scrcpy-server not found next to the scrcpy install"
             case .unsupportedVersion(let version):
                 "scrcpy \(version.isEmpty ? "unknown" : version) is not supported — mirror needs scrcpy 5.x"
+            case .invalidPackage:
+                "The foreground app package is not valid for single-app mirror"
             case .micUnavailable:
                 "microphone channel could not open"
             case .voipUnavailable:
@@ -36,6 +39,33 @@ final class ScrcpyStreamEngine {
 
     private static let remoteJar = "/data/local/tmp/scrcpy-server.jar"
     private static let remoteLog = "/data/local/tmp/scrcpy.log"
+
+    /// Server launch command. One place so full-display and single-app
+    /// variants stay pure and testable. Single-app adds a new virtual
+    /// display with no system decorations. `destroyContentOnClose` (default
+    /// true) closes the app when the virtual display is destroyed; false
+    /// moves its task back to the main display.
+    static func serverCommand(
+        version: String,
+        scidHex: String,
+        bitRate: Int,
+        maxFps: Int,
+        singleApp: Bool,
+        destroyContentOnClose: Bool = true
+    ) -> String {
+        let base = """
+        CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
+        scid=\(scidHex) log_level=info \
+        video_codec=h265 video_bit_rate=\(bitRate) \
+        audio=true audio_codec=aac control=true \
+        max_size=1080 max_fps=\(maxFps) stay_awake=true \
+        clipboard_autosync=true
+        """
+        let displayArgs = singleApp
+            ? " new_display= vd_system_decorations=false vd_destroy_content=\(destroyContentOnClose ? "true" : "false")"
+            : ""
+        return "\(base)\(displayArgs) > \(remoteLog) 2>&1 & echo started"
+    }
     static let imeRestoreKey = "mirror.pendingImeRestore"
 
     private let adb: AdbRunning
@@ -57,6 +87,11 @@ final class ScrcpyStreamEngine {
     private var onVoipAudio: ((Data) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
+    /// Package to launch on a new virtual display; nil = full-display mirror.
+    private var singleAppPackage: String?
+    /// Single-app close behavior: true destroys the app task, false returns it
+    /// to the phone's main display.
+    private var destroyContentOnClose = true
 
     private var listener: NWListener?
     /// One parser per socket: video/audio/control connections must never
@@ -199,6 +234,8 @@ final class ScrcpyStreamEngine {
         lowPower: Bool = false,
         screenOff: Bool = true,
         micForwarding: Bool = false,
+        singleAppPackage: String? = nil,
+        destroyContentOnClose: Bool = true,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
@@ -212,6 +249,9 @@ final class ScrcpyStreamEngine {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
         }
+        if let singleAppPackage, !MirrorTarget.isValidPackageName(singleAppPackage) {
+            throw StreamError.invalidPackage
+        }
         guard let jar = install.serverJarPath else { throw StreamError.missingServerJar }
         stop()
         self.onExit = onExit
@@ -224,6 +264,8 @@ final class ScrcpyStreamEngine {
         self.onMicLevel = onMicLevel
         self.onVoipAudio = onVoipAudio
         self.serial = serial
+        self.singleAppPackage = singleAppPackage
+        self.destroyContentOnClose = destroyContentOnClose
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
         let micAbstract = String(format: "adbble_mic_%08x", scid)
@@ -232,7 +274,7 @@ final class ScrcpyStreamEngine {
         generation &+= 1
         exitReported = false
         didTurnDisplayOff = false
-        startScreenOff = screenOff
+        startScreenOff = screenOff && singleAppPackage == nil
         micForwardingEnabled = micForwarding
         voipForwardingEnabled = false
         let run = generation
@@ -288,14 +330,13 @@ final class ScrcpyStreamEngine {
                 }
                 let bitRate = lowPower ? 3_000_000 : 5_000_000
                 let maxFps = lowPower ? 30 : 60
-                let command = """
-                CLASSPATH=\(Self.remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
-                scid=\(String(format: "%08x", self.scid)) log_level=info \
-                video_codec=h265 video_bit_rate=\(bitRate) \
-                audio=true audio_codec=aac control=true \
-                max_size=1080 max_fps=\(maxFps) stay_awake=true \
-                clipboard_autosync=true > \(Self.remoteLog) 2>&1 & echo started
-                """
+                let command = Self.serverCommand(
+                    version: version,
+                    scidHex: String(format: "%08x", self.scid),
+                    bitRate: bitRate,
+                    maxFps: maxFps,
+                    singleApp: singleAppPackage != nil,
+                    destroyContentOnClose: self.destroyContentOnClose)
                 _ = try await adb.shell([command], serial: serial)
                 if micForwarding, micReady {
                     let micCommand = """
@@ -388,6 +429,9 @@ final class ScrcpyStreamEngine {
         self.onMicStateChange = nil
         self.onMicLevel = nil
         self.videoSize = nil
+        let wasSingleApp = self.singleAppPackage != nil
+        self.singleAppPackage = nil
+        self.destroyContentOnClose = true
         stateLock.unlock()
         if micCapture != nil {
             micStateHandler?(false)
@@ -408,9 +452,11 @@ final class ScrcpyStreamEngine {
         if let control {
             let cancelTimeout = DispatchWorkItem { control.cancel() }
             queue.asyncAfter(deadline: .now() + 0.15, execute: cancelTimeout)
-            control.send(
-                content: ScrcpyControlMessage.setDisplayPower(on: true),
-                completion: .contentProcessed { _ in })
+            if !wasSingleApp {
+                control.send(
+                    content: ScrcpyControlMessage.setDisplayPower(on: true),
+                    completion: .contentProcessed { _ in })
+            }
             control.send(
                 content: ScrcpyControlMessage.uhidDestroy(),
                 completion: .contentProcessed { _ in
@@ -420,7 +466,7 @@ final class ScrcpyStreamEngine {
         }
         teardownDecoder()
         reportExit(message)
-        cleanUpRemote(wakeFallback: needsWakeFallback)
+        cleanUpRemote(wakeFallback: needsWakeFallback && !wasSingleApp)
     }
 
     private func reportExit(_ message: String?) {
@@ -922,6 +968,15 @@ final class ScrcpyStreamEngine {
                     content: ScrcpyControlMessage.setDisplayPower(on: false),
                     completion: .contentProcessed { _ in })
             }
+            stateLock.lock()
+            let targetPackage = singleAppPackage
+            stateLock.unlock()
+            if let targetPackage {
+                connection.send(
+                    content: ScrcpyControlMessage.startApp(package: targetPackage),
+                    completion: .contentProcessed { _ in })
+                PersistentLogStore.shared.log("mirror · single-app launch \(targetPackage)")
+            }
             PersistentLogStore.shared.log("mirror · input channel ready")
         }
         connection.stateUpdateHandler = { [weak self] state in
@@ -1080,7 +1135,12 @@ final class ScrcpyStreamEngine {
     }
 
     /// Re-asserts or restores the phone's physical display power mode.
+    /// Single-app mode never touches the physical display the user holds.
     func setDisplayPower(on: Bool) {
+        stateLock.lock()
+        let singleApp = singleAppPackage != nil
+        stateLock.unlock()
+        guard !singleApp else { return }
         sendControl(ScrcpyControlMessage.setDisplayPower(on: on))
     }
 

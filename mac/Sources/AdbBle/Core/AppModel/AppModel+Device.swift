@@ -445,6 +445,7 @@ extension AppModel {
         }
         // CB07 is always subscribed, so the gate's hold state is known even
         // when notification forwarding (the other screen-state source) is off.
+        let previousTarget = mirrorTargetPackage
         if let screenOn = telemetry.isScreenOn {
             updatePhoneScreenState(screenOn)
         }
@@ -456,6 +457,13 @@ extension AppModel {
         // (no Usage Access), so clear rather than keep a stale app.
         phoneForegroundApp = telemetry.foregroundApp
         phonePreviousApp = telemetry.previousApp
+        let usedChanged = phoneTopUsedApps != telemetry.topUsedApps
+        if usedChanged {
+            phoneTopUsedApps = telemetry.topUsedApps
+        }
+        if usedChanged || mirrorTargetPackage != previousTarget {
+            prefetchMirrorAppIcons()
+        }
         if isClearingNotifications && telemetry.notificationCount == 0 {
             isClearingNotifications = false
             appendLog("phone notifications cleared")
@@ -498,6 +506,7 @@ extension AppModel {
         isPhoneLocked = false
         phoneForegroundApp = nil
         phonePreviousApp = nil
+        phoneTopUsedApps = []
     }
 
     /// Single point of dispatch for clipboard and rich link notifications.

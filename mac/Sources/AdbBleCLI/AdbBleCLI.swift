@@ -278,10 +278,18 @@ struct AdbBleCLI {
                 printSubcommandHelp("mirror", format: parsed.format)
                 exit(0)
             }
-            let mirrorRest = Array(parsed.args.dropFirst())
+            let mirrorUsage = "adbble mirror [--app <pkg>] [--close]"
+            var mirrorRest = Array(parsed.args.dropFirst())
+            let appExtract = valueFlag(mirrorRest, name: "--app", usage: mirrorUsage, format: parsed.format)
+            mirrorRest = appExtract.rest
             let close = mirrorRest.contains("--close")
-            rejectUnexpectedArgs(mirrorRest.filter { $0 != "--close" }, usage: "adbble mirror [--close]", format: parsed.format)
-            runRequest(ControlRequest(method: "mirror", params: ["open": .bool(!close)]), parsed: parsed)
+            rejectUnexpectedArgs(mirrorRest.filter { $0 != "--close" }, usage: mirrorUsage, format: parsed.format)
+            if close && appExtract.value != nil {
+                failLocal(code: "invalid_params", message: "Use either --app or --close. Usage: \(mirrorUsage)", format: parsed.format, exitCode: 1)
+            }
+            var params: [String: JSONValue] = ["open": .bool(!close)]
+            if let app = appExtract.value { params["app"] = .string(app) }
+            runRequest(ControlRequest(method: "mirror", params: params), parsed: parsed)
 
         case "caffeinate":
             let rest = Array(parsed.args.dropFirst())
@@ -881,7 +889,7 @@ struct AdbBleCLI {
           logs            Read recent AdbBle logs (--tail N [default: 40, max: 200])
           caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
           stream          Stream a local Mac video to the phone (--pos SEC; `stream stop` ends it)
-          mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`mirror --close` stops it)
+          mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`--app <pkg>` shows only that app on a virtual display; `mirror --close` stops it)
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
           version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
@@ -1038,9 +1046,10 @@ struct AdbBleCLI {
         case "mirror":
             print("""
             USAGE:
-              adbble mirror [--close]   Open the native phone mirror window (ADB connects first if needed).
+              adbble mirror [--app <pkg>] [--close]   Open the native phone mirror window (ADB connects first if needed).
                                         Two-finger scroll over the window scrolls the phone like a thumb swipe;
-                                        --close stops the mirror.
+                                        --app <pkg> shows only that app on a virtual display while the phone stays usable;
+                                        omit --app for full-display mirror; --close stops the mirror.
             """)
         case "prompt":
             print(ControlSocketConfig.cavemanPrompt)

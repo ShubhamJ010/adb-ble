@@ -703,13 +703,24 @@ extension AppModel {
                 message: "Mirror window is not available in this build", exitCode: 1, retryable: false)
         }
         let open = request.params["open"]?.boolValue ?? true
-        handler(open)
+        var targetPackage: String?
+        if open, let app = request.params["app"]?.stringValue {
+            guard MirrorTarget.isValidPackageName(app) else {
+                return .failure(
+                    id: request.id, method: request.method, code: "invalid_params",
+                    message: "Invalid package name '\(app)'", exitCode: 1, retryable: false)
+            }
+            targetPackage = app
+        }
+        handler(MirrorWindowRequest(open: open, targetPackage: targetPackage))
+        var result: [String: JSONValue] = [
+            "open": .bool(open),
+            "adbConnected": .bool(isAdbConnected)
+        ]
+        if let targetPackage { result["targetPackage"] = .string(targetPackage) }
         return .success(
             id: request.id, method: request.method,
-            result: [
-                "open": .bool(open),
-                "adbConnected": .bool(isAdbConnected)
-            ],
+            result: result,
             next: open
                 ? ["Two-finger scroll over the mirror window scrolls the phone"]
                 : ["adbble mirror"]

@@ -604,4 +604,93 @@ final class MirrorGateTests: XCTestCase {
         let relaunched = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
         XCTAssertTrue(relaunched.isMirrorMicForwardingEnabled)
     }
+
+    // MARK: - Single-app mirror mode
+
+    func testMirrorTargetResolutionOrderAndFallback() {
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.whatsapp", previous: "com.instagram"),
+            "com.whatsapp")
+        // Launcher/SystemUI never becomes the single-app target; previous app does.
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.android.launcher3", previous: "com.whatsapp"),
+            "com.whatsapp")
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.android.systemui", previous: "com.whatsapp"),
+            "com.whatsapp")
+        // Screen off or no telemetry -> classic full mirror.
+        XCTAssertNil(MirrorTarget.resolve(
+            foreground: "com.whatsapp", previous: nil, isScreenOn: false))
+        XCTAssertNil(MirrorTarget.resolve(
+            foreground: nil, previous: "com.android.launcher3"))
+        XCTAssertNil(MirrorTarget.resolve(foreground: nil, previous: nil))
+    }
+
+    func testMirrorTargetRejectsUnsafePackageNames() {
+        let bad = [
+            "com.whatsapp; rm -rf /", "com.whatsapp && id", "com.whatsapp\n",
+            "$(whoami)", "whatsapp", "com..whatsapp", "1com.app", "com.whatsapp'",
+            "com.whatsapp `id`", "com.whatsapp|x"
+        ]
+        for name in bad {
+            XCTAssertFalse(MirrorTarget.isValidPackageName(name), name)
+        }
+        XCTAssertTrue(MirrorTarget.isValidPackageName("com.whatsapp"))
+        XCTAssertTrue(MirrorTarget.isValidPackageName("com.google.android.apps.messaging"))
+    }
+
+    func testServerCommandFullAndSingleAppModes() {
+        let full = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: false)
+        XCTAssertFalse(full.contains("new_display"))
+        XCTAssertTrue(full.contains("scid=0a1b2c3d"))
+        XCTAssertTrue(full.hasSuffix(
+            "clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started"))
+
+        let single = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: true)
+        XCTAssertTrue(single.contains(
+            "clipboard_autosync=true new_display= vd_system_decorations=false vd_destroy_content=true"))
+        XCTAssertTrue(single.hasSuffix("> /data/local/tmp/scrcpy.log 2>&1 & echo started"))
+
+        let keep = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: true, destroyContentOnClose: false)
+        XCTAssertTrue(keep.contains("vd_destroy_content=false"))
+    }
+
+    func testStartAppControlMessageEncoding() {
+        let payload = Array("com.whatsapp".utf8)
+        var expected = Data([16, UInt8(payload.count)])
+        expected.append(contentsOf: payload)
+        XCTAssertEqual(ScrcpyControlMessage.startApp(package: "com.whatsapp"), expected)
+    }
+
+    func testEngineRejectsInvalidSingleAppPackage() throws {
+        let engine = ScrcpyStreamEngine(adb: MockAdbRunner())
+        XCTAssertThrowsError(try engine.start(
+            install: ScrcpyInstall(path: "/nonexistent/scrcpy", version: "5.0.1"),
+            serial: "192.168.1.2:37123",
+            singleAppPackage: "com.whatsapp;id",
+            onExit: { _ in },
+            onFrame: { _ in })) { error in
+            XCTAssertEqual((error as? ScrcpyStreamEngine.StreamError), .invalidPackage)
+        }
+    }
+
+    func testTelemetryDecodesUsageRankedApps() throws {
+        let data = CborCodec.encode([
+            "used": [
+                ["pkg": "com.whatsapp", "label": "WhatsApp", "min": Int64(120)],
+                ["pkg": "com.instagram.android", "label": "Instagram", "min": Int64(30)]
+            ]
+        ])
+        let telemetry = try XCTUnwrap(DeviceTelemetry(cborData: data))
+        XCTAssertEqual(telemetry.topUsedApps.map(\.package), ["com.whatsapp", "com.instagram.android"])
+        XCTAssertEqual(telemetry.topUsedApps.first?.label, "WhatsApp")
+        XCTAssertEqual(telemetry.topUsedApps.first?.foregroundMinutes, 120)
+        XCTAssertEqual(telemetry.topUsedApps.last?.foregroundMinutes, 30)
+    }
 }

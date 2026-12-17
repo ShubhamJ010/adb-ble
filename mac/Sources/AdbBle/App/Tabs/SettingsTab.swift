@@ -684,6 +684,17 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Close app when mirror closes",
+                    subtitle: "Single-app mirror closes the app instead of moving it back to the phone screen."
+                ) {
+                    Toggle("", isOn: $model.isMirrorCloseAppOnExitEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Stream quality",
                     subtitle: "Auto drops to 30 fps on low phone battery."
                 ) {

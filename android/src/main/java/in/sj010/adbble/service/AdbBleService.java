@@ -637,6 +637,11 @@ public class AdbBleService extends Service {
         });
 
         bleClipboardServer.setTelemetryProvider(() -> telemetryMonitor.toCborBytes());
+        bleClipboardServer.setTelemetrySubscriptionListener(device -> runOnIo(() -> {
+            if (telemetryMonitor != null) {
+                telemetryMonitor.emitForSubscriber();
+            }
+        }));
         bleClipboardServer.setNotifConfigProvider(this::buildNotifConfigCbor);
         bleClipboardServer.setNotifSubscriptionListener(hasSubs -> {
             if (!hasSubs) {
