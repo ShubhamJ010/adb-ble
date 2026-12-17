@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import AdbBle
 
@@ -207,6 +208,7 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(model.mirrorSizeRaw, "m")
         XCTAssertEqual(model.mirrorWindowHeight, 540)
         XCTAssertFalse(model.isMirrorLowPower)
+        XCTAssertFalse(model.isMirrorMicForwardingEnabled)
 
         model.mirrorSizeRaw = "s"
         XCTAssertEqual(model.mirrorWindowHeight, 440)
@@ -483,5 +485,123 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertTrue(adb.shellCommands.contains([
             "settings delete secure show_ime_with_hard_keyboard"
         ]))
+    }
+
+    /// Mic capture: mono float input becomes s16le stereo 48 kHz PCM and the
+    /// tunnel frame prefixes the payload with a BE u32 byte count.
+    func testMicCaptureConvertsToPcm16StereoAndFrames() throws {
+        let mono = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+            channels: 1, interleaved: false))
+        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: 480))
+        input.frameLength = 480
+        let channel = try XCTUnwrap(input.floatChannelData?[0])
+        for index in 0..<480 {
+            channel[index] = index.isMultiple(of: 2) ? 0.5 : -0.5
+        }
+        let converter = try XCTUnwrap(MirrorMicCapture.makeConverter(from: mono))
+        let pcm = try XCTUnwrap(MirrorMicCapture.convert(input, converter: converter))
+        XCTAssertGreaterThan(pcm.count, 0)
+        XCTAssertEqual(pcm.count % 4, 0)
+        let samples: [Int16] = pcm.withUnsafeBytes { raw in
+            (0..<(pcm.count / 2)).map {
+                Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))
+            }
+        }
+        let first = try XCTUnwrap(samples.firstIndex(where: { $0 != 0 }))
+        XCTAssertEqual(Int(samples[first]), 16384, accuracy: 10)
+        XCTAssertEqual(samples[first], samples[first + 1])
+
+        XCTAssertEqual(MirrorMicCapture.frame(Data([1, 2, 3])), Data([0, 0, 0, 3, 1, 2, 3]))
+        XCTAssertTrue(MirrorMicCapture.frame(Data()).isEmpty)
+    }
+
+    func testMicCaptureResamples44kContinuously() throws {
+        let inputFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32, sampleRate: 44100,
+            channels: 1, interleaved: false))
+        let converter = try XCTUnwrap(MirrorMicCapture.makeConverter(from: inputFormat))
+        var allSamples: [Int16] = []
+        let freq = 440.0
+        for block in 0..<2 {
+            let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 1024))
+            input.frameLength = 1024
+            let channel = try XCTUnwrap(input.floatChannelData?[0])
+            for i in 0..<1024 {
+                let sampleIndex = block * 1024 + i
+                channel[i] = Float(sin(2.0 * .pi * freq * Double(sampleIndex) / 44100.0) * 0.5)
+            }
+            let pcm = try XCTUnwrap(MirrorMicCapture.convert(input, converter: converter))
+            XCTAssertEqual(pcm.count % 4, 0)
+            pcm.withUnsafeBytes { raw in
+                for byteOffset in stride(from: 0, to: pcm.count, by: 4) {
+                    allSamples.append(Int16(littleEndian: raw.loadUnaligned(
+                        fromByteOffset: byteOffset, as: Int16.self)))
+                }
+            }
+        }
+        // ~2048 frames @ 44.1kHz -> ~2229 frames @ 48kHz.
+        XCTAssertGreaterThan(allSamples.count, 2100)
+        // Check adjacent-sample delta after initial filter warm-up: smooth 440 Hz
+        // sine at 48 kHz changes by at most ~950 per sample (no boundary step).
+        let steady = Array(allSamples.dropFirst(32))
+        var maxDelta = 0
+        for i in 1..<steady.count {
+            maxDelta = max(maxDelta, abs(Int(steady[i]) - Int(steady[i - 1])))
+        }
+        XCTAssertLessThan(maxDelta, 1500)
+    }
+
+    func testMicLevelComputationFromS16LePcm() {
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: Data()), 0)
+        let silence = Data(repeating: 0, count: 64)
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: silence), 0)
+
+        var speech = Data()
+        for i in 0..<64 {
+            let val: Int16 = i.isMultiple(of: 2) ? 4096 : -4096
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { speech.append(contentsOf: $0) }
+        }
+        let speechLevel = MirrorMicCapture.normalizedLevel(fromS16Le: speech)
+        XCTAssertGreaterThan(speechLevel, 0.4)
+        XCTAssertLessThan(speechLevel, 0.9)
+
+        var peak = Data()
+        for _ in 0..<32 {
+            var le = Int16.max.littleEndian
+            withUnsafeBytes(of: &le) { peak.append(contentsOf: $0) }
+        }
+        XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: peak), 1.0, accuracy: 0.001)
+    }
+
+    func testVoipFramesDrainCompleteAndKeepPartialTail() {
+        var buffer = MirrorMicCapture.frame(Data([1, 2, 3, 4]))
+            + MirrorMicCapture.frame(Data([5, 6]))
+        XCTAssertEqual(
+            ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer),
+            [Data([1, 2, 3, 4]), Data([5, 6])])
+        XCTAssertTrue(buffer.isEmpty)
+
+        // Split delivery: nothing drains until the frame completes.
+        buffer = MirrorMicCapture.frame(Data([7, 8, 9])).prefix(5)
+        XCTAssertTrue(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer).isEmpty)
+        buffer.append(Data([8, 9]))
+        XCTAssertEqual(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer), [Data([7, 8, 9])])
+
+        // Bad length clears the buffer instead of wedging the lane.
+        buffer = Data(repeating: 0xFF, count: 8)
+        XCTAssertTrue(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer).isEmpty)
+        XCTAssertTrue(buffer.isEmpty)
+    }
+
+    @MainActor
+    func testMirrorMicForwardingDefaultsOffAndPersists() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        XCTAssertFalse(model.isMirrorMicForwardingEnabled)
+        model.isMirrorMicForwardingEnabled = true
+        let relaunched = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        XCTAssertTrue(relaunched.isMirrorMicForwardingEnabled)
     }
 }

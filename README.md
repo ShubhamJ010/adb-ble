@@ -29,7 +29,7 @@ No account/cloud/analytics. Data stays on devices.
 ## Features
 
 - Clipboard both ways: 16 KiB/item, ring 5-50 (default 10).
-- **Phone screen mirror**: mirror/control from Device tab (click/drag/scroll/keyboard back to phone; three-finger tap switches panel side, two-finger tap-or-hold long-presses at pointer); phone audio on Mac. No separate scrcpy window.
+- **Phone screen mirror**: mirror/control from Device tab (click/drag/scroll/keyboard back to phone; three-finger tap switches panel side, two-finger tap-or-hold long-presses at pointer); phone audio on Mac, optional Mac microphone forwarding to the phone. No separate scrcpy window.
 - Images/screenshot-to-clipboard: token-guarded LAN HTTP or BLE L2CAP (12 MB cap).
 - **Phone storage in Finder & two-way share**: `/sdcard` over local WebDAV (or `--headless` rclone URL); drag to menu icon/Finder Share (`Send to Android`); Share Sheet batches → `~/Downloads`.
 - **Mac Drive for Phone**: opt-in BLE-gated WebDAV (curated, home, or custom scope; read-only default; screen-lock gate); one-tap `Send to Phone` creds (Android file managers).

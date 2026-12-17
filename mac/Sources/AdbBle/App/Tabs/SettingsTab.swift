@@ -672,6 +672,18 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Forward Mac microphone",
+                    subtitle: "Send Mac mic to phone for calls and voice notes, and hear VoIP call audio (e.g. WhatsApp) from the phone on the Mac too. Android 13+, applies when a mirror starts.",
+                    tooltip: "Runs a shell-run microphone injector on the phone over a separate ADB reverse tunnel while the mirror is live. The phone's microphone input receives your Mac microphone."
+                ) {
+                    Toggle("", isOn: $model.isMirrorMicForwardingEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Stream quality",
                     subtitle: "Auto drops to 30 fps on low phone battery."
                 ) {

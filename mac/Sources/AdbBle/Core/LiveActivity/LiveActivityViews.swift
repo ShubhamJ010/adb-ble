@@ -349,10 +349,12 @@ struct LiveTransferDisc: View {
                 Circle()
                     .strokeBorder(Color.white.opacity(0.30), lineWidth: lineWidth)
                     .frame(width: ringSize, height: ringSize)
+                // Inset by lineWidth so the centered stroke stays inside the
+                // ring box (outer diameter unchanged: path + lineWidth).
                 Circle()
                     .trim(from: 0, to: fraction)
                     .stroke(ringColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                    .frame(width: ringSize, height: ringSize)
+                    .frame(width: ringSize - lineWidth, height: ringSize - lineWidth)
                     .rotationEffect(.degrees(-90))
             }
             if showsProgressRing, state.phase == .progress {
@@ -364,7 +366,9 @@ struct LiveTransferDisc: View {
                     .frame(width: ringSize * 0.40, height: ringSize * 0.40)
                     .background(ringColor, in: Circle())
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.55), lineWidth: 1.5))
-                    .offset(x: ringSize * 0.40, y: ringSize * 0.40)
+                    // 0.36 keeps badge + keyline inside the container frame
+                    // (was exactly on the edge at 0.40, keyline clipped).
+                    .offset(x: ringSize * 0.36, y: ringSize * 0.36)
             }
         }
         .frame(width: ringSize + ringSize * 0.2, height: ringSize + ringSize * 0.2)
@@ -534,7 +538,9 @@ struct LiveTransferCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(attributes.displayName), \(state.statusText)")
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        // 10pt clears ring + badge from the card edges (was 6pt: ring top
+        // clipped where the system container insets the expanded card).
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

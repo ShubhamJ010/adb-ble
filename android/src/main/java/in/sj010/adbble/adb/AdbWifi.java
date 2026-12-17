@@ -46,9 +46,10 @@ public final class AdbWifi {
     }
 
     public boolean hasRecognizedShizukuManager() {
+        PackageManager pm = context.getPackageManager();
         for (String packageName : ShizukuPackageIndex.PACKAGES) {
             try {
-                context.getPackageManager().getPackageInfo(packageName, 0);
+                pm.getPackageInfo(packageName, 0);
                 return true;
             } catch (PackageManager.NameNotFoundException ignored) {
                 // Try the next supported manager package.
@@ -56,6 +57,21 @@ public final class AdbWifi {
                 Log.w(TAG, "Shizuku package check failed for " + packageName, t);
                 return false;
             }
+        }
+        try {
+            for (android.content.pm.PackageInfo pkg : pm.getInstalledPackages(0)) {
+                String name = pkg.packageName;
+                if (name == null) {
+                    continue;
+                }
+                for (String prefix : ShizukuPackageIndex.PACKAGES) {
+                    if (name.equals(prefix) || name.startsWith(prefix + ".")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Shizuku prefix package scan failed", t);
         }
         return false;
     }

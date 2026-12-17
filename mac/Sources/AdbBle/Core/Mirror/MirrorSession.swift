@@ -45,6 +45,10 @@ final class MirrorSession {
     private(set) var isBlackFrame = false
     /// Masked character count typed while locked on a black PIN/password screen.
     private(set) var lockedTypedCount = 0
+    /// True only while Mac `AVAudioEngine` is running and linked to Android's active mic demand.
+    private(set) var isMicActive = false
+    /// Normalized 0...1 Mac mic audio level for upper-edge glow beat reactivity.
+    private(set) var micLevel: Double = 0
 
     /// Set by the window controller on open: start as soon as scrcpy is
     /// located, so opening the window is the only user gesture needed.
@@ -61,6 +65,8 @@ final class MirrorSession {
     @ObservationIgnored private let lowPower: () -> Bool
     /// True when physical phone display should turn off while mirroring.
     @ObservationIgnored private let screenOff: () -> Bool
+    /// True when the Mac microphone should feed the phone mic while mirroring.
+    @ObservationIgnored private let micForwarding: () -> Bool
     /// True when Android Keyguard is currently locked.
     @ObservationIgnored private let isLocked: () -> Bool
     /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
@@ -128,6 +134,7 @@ final class MirrorSession {
         serial: @escaping () -> String?,
         lowPower: @escaping () -> Bool = { false },
         screenOff: @escaping () -> Bool = { true },
+        micForwarding: @escaping () -> Bool = { false },
         isLocked: @escaping () -> Bool = { false },
         phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
@@ -136,6 +143,7 @@ final class MirrorSession {
         self.serial = serial
         self.lowPower = lowPower
         self.screenOff = screenOff
+        self.micForwarding = micForwarding
         self.isLocked = isLocked
         self.phoneClipboard = phoneClipboard
     }
@@ -205,6 +213,10 @@ final class MirrorSession {
         let onAudioConfig: (Data) -> Void = { [weak self] data in
             self?.audioPlayer.configureAac(data)
         }
+        // VoIP downlink arrives as raw PCM: bypass the scrcpy AAC decoder.
+        let onVoipAudio: (Data) -> Void = { [weak self] data in
+            self?.audioPlayer.enqueue(data)
+        }
         let onClipboard: (String) -> Void = { [weak self] text in
             guard let self, self.runID == run else { return }
             self.applyPhoneClipboard(text)
@@ -218,6 +230,8 @@ final class MirrorSession {
             self.blackFrameWork = nil
             self.resetBlackDetection()
             self.lockedTypedCount = 0
+            self.isMicActive = false
+            self.micLevel = 0
             self.isRotating = false
             self.engine = nil
             self.audioPlayer.stop()
@@ -245,13 +259,29 @@ final class MirrorSession {
             self.updateBlackFrameState(for: buffer, run: run)
             if self.phase == .starting { self.phase = .live }
         }
+        let onMicStateChange: (Bool) -> Void = { [weak self] active in
+            DispatchQueue.main.async {
+                guard let self, self.runID == run else { return }
+                self.isMicActive = active
+                if !active { self.micLevel = 0 }
+            }
+        }
+        let onMicLevel: (Double) -> Void = { [weak self] level in
+            DispatchQueue.main.async {
+                guard let self, self.runID == run, self.isMicActive else { return }
+                self.micLevel = level
+            }
+        }
         let engine = ScrcpyStreamEngine(adb: adb, defaults: defaults)
         self.engine = engine
         do {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
+                micForwarding: micForwarding(),
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
-                onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard)
+                onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard,
+                onMicStateChange: onMicStateChange, onMicLevel: onMicLevel,
+                onVoipAudio: onVoipAudio)
         } catch {
             self.engine = nil
             phase = .failed(error.localizedDescription)
@@ -273,6 +303,8 @@ final class MirrorSession {
         blackFrameWork = nil
         resetBlackDetection()
         lockedTypedCount = 0
+        isMicActive = false
+        micLevel = 0
         isRotating = false
         swipe = nil
         pressedKeys.removeAll()
@@ -384,6 +416,8 @@ final class MirrorSession {
         blackFrameWork = nil
         resetBlackDetection()
         lockedTypedCount = 0
+        isMicActive = false
+        micLevel = 0
         isRotating = false
         swipe = nil
         pressedKeys.removeAll()

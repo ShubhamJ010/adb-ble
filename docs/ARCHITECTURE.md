@@ -99,6 +99,7 @@ android/src/main/java/in/sj010/adbble/
 ├── provider/     ClipFileProvider
 ├── receiver/     BootReceiver, RestartReceiver, SaveImageReceiver
 ├── service/      AdbBleService, AdbTileService, DeviceTelemetryMonitor
+├── mirror/       MicInjector (shell-run Mac-mic AudioPolicy injector)
 ├── transfer/     AssetStore, ClipImageServer, HttpAuth, L2capAssetServer,
 │                 LanAddress, MiniHttpServer, NotifAssets, TransferRoutes
 └── usage/        UsageTracker
@@ -211,3 +212,4 @@ Files: `Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `AppModel+Storage.sw
 - [ADR-012](decisions/0012-native-scrcpy-mirror-window.md) scrcpy mirror
 - [ADR-013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md) UHID input/Enter
 - [ADR-014](decisions/0014-native-scrcpy-clipboard-while-mirroring.md) scrcpy clipboard
+- [ADR-015](decisions/0015-mirror-mic-forwarding-and-demand-gating.md) mirror mic forwarding + demand gating

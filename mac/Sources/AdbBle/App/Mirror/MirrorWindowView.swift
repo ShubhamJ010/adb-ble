@@ -105,6 +105,14 @@ struct MirrorWindowView: View {
                     lineWidth: appearsActive ? 1.75 : 1.0
                 )
         )
+        .overlay(
+            MirrorMicGlowOverlay(
+                isActive: session.isMicActive,
+                level: session.micLevel,
+                appearsActive: appearsActive,
+                shape: shape
+            )
+        )
         // Clip everything (glass backdrop included) to the rounded frame:
         // the window alpha becomes the rounded shape, so the panel shadow
         // follows the curve instead of outlining a square.
@@ -131,6 +139,75 @@ private enum MirrorOverlayState: Equatable {
     case asleep
     case lockedPin
     case privateScreen
+}
+
+/// Dark-orange privacy-indicator glow along the upper rim of the glass
+/// bezel while the Mac microphone is actively linked to Android. Stays slim
+/// vertically and widens sideways along the rim with incoming mic beats.
+private struct MirrorMicGlowOverlay: View {
+    let isActive: Bool
+    let level: Double
+    let appearsActive: Bool
+    let shape: RoundedRectangle
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var micOrange: Color {
+        Color(red: 1.0, green: 0.45, blue: 0.05)
+    }
+
+    var body: some View {
+        let clamped = min(1.0, max(0.0, level))
+        let spread = 0.28 + 0.70 * clamped
+        let leftEdge = max(0.0, 0.5 - spread * 0.5)
+        let rightEdge = min(1.0, 0.5 + spread * 0.5)
+        let washOpacity = (0.26 + 0.22 * clamped) * (appearsActive ? 1.0 : 0.55)
+        let rimOpacity = min(1.0, (0.80 + 0.20 * clamped) * (appearsActive ? 1.0 : 0.55))
+        let bloomOpacity = (0.40 + 0.45 * clamped) * (appearsActive ? 1.0 : 0.50)
+
+        let horizontalMask = LinearGradient(
+            stops: [
+                .init(color: .clear, location: leftEdge),
+                .init(color: .white, location: 0.5),
+                .init(color: .clear, location: rightEdge)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+
+        return ZStack {
+            LinearGradient(
+                colors: [
+                    micOrange.opacity(washOpacity),
+                    micOrange.opacity(washOpacity * 0.30),
+                    .clear
+                ],
+                startPoint: .top,
+                endPoint: UnitPoint(x: 0.5, y: 0.09)
+            )
+            shape
+                .inset(by: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            micOrange.opacity(rimOpacity),
+                            micOrange.opacity(rimOpacity * 0.28),
+                            .clear
+                        ],
+                        startPoint: .top,
+                        endPoint: UnitPoint(x: 0.5, y: 0.11)
+                    ),
+                    lineWidth: 2.75
+                )
+                .shadow(color: micOrange.opacity(bloomOpacity), radius: 7 + 4 * clamped, y: 1)
+        }
+        .mask(horizontalMask)
+        .opacity(isActive ? 1 : 0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: clamped)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isActive)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 private struct MirrorStateOverlay: View {

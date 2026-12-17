@@ -453,12 +453,19 @@ extension AdbRunning {
         commands.append(
             "appops set \(SetupConfig.package) SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || echo \"FAIL:Display over other apps\""
         )
+        commands.append(
+            "appops set \(SetupConfig.package) MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || echo \"FAIL:All files access\""
+        )
+        commands.append(
+            "cmd notification allow_listener \(SetupConfig.notifListener) >/dev/null 2>&1 || echo \"FAIL:Notification access\""
+        )
         let shizukuManagerChecks = SetupConfig.shizukuManagerPackages
             .map { "pm list packages \($0) 2>/dev/null | grep -q \($0)" }
             .joined(separator: " || ")
         commands.append(
             "if \(shizukuManagerChecks); "
-            + "then am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
+            + "then input keyevent 224 >/dev/null 2>&1; "
+            + "am start-foreground-service -n \(SetupConfig.serviceComponent) --ez request_shizuku true --ez fast_advertise true >/dev/null 2>&1; "
             + "else am start-foreground-service -n \(SetupConfig.serviceComponent) --ez fast_advertise true >/dev/null 2>&1; fi"
         )
         let script = commands.joined(separator: "; ")

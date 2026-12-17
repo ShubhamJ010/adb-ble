@@ -14,8 +14,8 @@ enum SetupConfig {
     /// versionCode of the APK bundled in this build. `scripts/mac-build.sh`
     /// refuses to bundle an APK whose versionCode differs, so the Mac can never
     /// offer an update to a build it does not actually ship.
-    static let bundledAppVersionCode = 68
-    static let bundledAppVersionName = "0.0.68"
+    static let bundledAppVersionCode = 66
+    static let bundledAppVersionName = "0.0.66"
     /// Build fingerprint stamped into Info.plist by `scripts/mac-build.sh`.
     static var bundledAppBuild: String? {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "AdbBleBundledApkBuild") as? String)?
@@ -34,8 +34,13 @@ enum SetupConfig {
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.BLUETOOTH_SCAN",
         "android.permission.BLUETOOTH_ADVERTISE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.ANSWER_PHONE_CALLS",
         // Shizuku's custom permission can be granted by shell; without it the
         // phone cannot open its wireless ADB port after a reinstall.
         "moe.shizuku.manager.permission.API_V23",

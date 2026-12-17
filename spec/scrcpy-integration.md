@@ -1,18 +1,19 @@
 # scrcpy integration spec
 
-Status: current for `0.0.64` build `64`
-Owners: Mac app (`mac/`) only. Phone: stock scrcpy-server, zero app code.
+Status: current for `0.0.65` build `65`
+Owners: Mac app (`mac/`) only, plus the shell-run `MicInjector` class in the Android app APK. Phone: stock scrcpy-server, zero scrcpy server code.
 Related: [ADR-012](../docs/decisions/0012-native-scrcpy-mirror-window.md), [ADR-013](../docs/decisions/0013-scrcpy-control-input-and-uhid-keyboard.md), [ADR-014](../docs/decisions/0014-native-scrcpy-clipboard-while-mirroring.md), [ADR-004](../docs/decisions/0004-mac-owned-adb-lifecycle.md)
 
 ## Scope
 
-Mirror window: server run, video/audio, input, cleanup.
+Mirror window: server run, video/audio, Mac-mic forwarding, input, cleanup.
 
 In scope:
 
 - Install locate, version gate, server-jar sourcing.
 - Launch (reverse tunnel, args), sockets, watchdog.
 - Video/audio wire format, decode, playback.
+- Mac microphone forwarding to the phone microphone input (Android 13+).
 - Control wire: touch, scroll, UHID keyboard, clipboard.
 - Input translation: mouse, trackpad, keyboard, Enter.
 - Soft-IME suppression, CLI `adbble mirror`, teardown.
@@ -29,8 +30,8 @@ Out of scope:
 
 | Side | Owns |
 |------|------|
-| Mac | Window, server lifecycle, tunnel, decode, playback, input translation, IME setting, cleanup |
-| Phone | Stock `com.genymobile.scrcpy.Server` only. No app code/service, no permission beyond ADB shell |
+| Mac | Window, server lifecycle, tunnels, decode, playback, mic capture, input translation, IME setting, cleanup |
+| Phone | Stock `com.genymobile.scrcpy.Server` for mirror; `in.sj010.adbble.mirror.MicInjector` run by the Mac over `adb shell` for optional mic injection. No service/BLE code, no permission beyond ADB shell |
 | scrcpy install (Mac) | Version string, `scrcpy-server` jar. Nothing else |
 
 ## Version gate
@@ -48,14 +49,16 @@ Locate `$SCRCPY`→`/opt/homebrew/bin/scrcpy`→`/usr/local/bin/scrcpy`→`~/.lo
 1. Jar: phone `stat -c %s /data/local/tmp/scrcpy-server.jar`, push on size mismatch only.
 2. `scid = random(1...0x7FFF_FFFF)` (signed Java int), abstract `scrcpy_%08x`.
 3. Ephemeral `NWListener` first → `adb reverse localabstract:scrcpy_<hex> tcp:<port>` pre-launch, no race.
+   Mic forwarding on: second ephemeral `NWListener` → `adb reverse localabstract:adbble_mic_<hex> tcp:<micPort>`.
 4. Shell launch, log `/data/local/tmp/scrcpy.log`:
 
 ```
 CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_bit_rate=8000000 audio=true audio_codec=raw control=true max_size=1080 max_fps=60 clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started
 ```
 
-5. IME save/set 0 (§IME suppression).
-6. Watchdog: 10s to first packet, then off forever (§Failure modes).
+5. Mic forwarding on: launch `MicInjector` over `adb shell` from the installed APK (`CLASSPATH=<pm path base.apk> app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_<hex> > /data/local/tmp/adbble-mic.log 2>&1 &`). The process connects back on the mic reverse and starts capture only after it connects.
+6. IME save/set 0 (§IME suppression).
+7. Watchdog: 10s to first packet, then off forever (§Failure modes).
 
 Restart awaits prior cleanup pre-listen/reverse/launch (old `pkill` cannot kill new run).
 
@@ -81,7 +84,30 @@ Per-callback generation token. Stale events ignored, cannot kill newer run.
 
 ## Audio wire + playback
 
-Raw s16le stereo 48kHz PCM only, `MirrorAudioPlayer` (AVAudioEngine). Silent sans packets. Non-raw discarded, no playback.
+Raw s16le stereo 48kHz PCM only, `MirrorAudioPlayer` (AVAudioEngine). Silent sans packets. Non-raw discarded, no playback. `audio=true` (default `output` source) keeps phone audio flowing to the Mac only; device playback stays disabled.
+
+## Microphone forwarding (Mac mic → phone)
+
+Setting: Settings → Mirror → `Forward Mac microphone` (default off, applies when a mirror starts). Scope: phone calls, voice notes, recorders. Phone audio continues to the Mac only as above.
+
+Stock scrcpy 5.0.1 has no client-mic injection (`audio_source=mic` is phone→Mac only; upstream PRs #6439/#7004 are unmerged), so the Mac drives a small shell-run class from the existing Android APK:
+
+- Launch: installed APK path from `pm path in.sj010.adbble`, `app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_<hex>`. Runs as shell UID; no Android service, BLE work, timers or new UUID/opcode.
+- Tunnel: separate `adb reverse localabstract:adbble_mic_<hex> tcp:<micPort>` and second Mac `NWListener`; independent of the 3 scrcpy sockets, so accept order and classification never change.
+- Wire: `[BE u32 byte count][payload]` Mac → phone (interleaved s16le stereo 48 kHz PCM, ~21 ms frames from `MirrorMicCapture`, ~192 KB/s, no Opus dependency; Mac send queue capped at 16 frames), and 1-byte demand signals phone → Mac (`0x01` = Android app recording on a mic preset, `0x00` = idle).
+- Mac capture (`MirrorMicCapture`): gated on `0x01`/`0x00` demand from `MicInjector` so the Mac mic is only open while an Android app is recording. `AVAudioEngine` input tap copies buffers off CoreAudio's real-time thread onto a serial queue, `AVAudioConverter` resamples continuously to s16le stereo 48 kHz (mono mapped to both channels, multichannel uses 0/1), and computes a ~30 Hz perceptual RMS level (`0...1`) driving the dark-orange upper-rim `MirrorMicGlowOverlay` (widening sideways with mic beats). Requires `NSMicrophoneUsageDescription`; denial or failure logs and closes only the mic lane.
+- Phone injection (`MicInjector`, Android 13+): registers an AudioPolicy injector mix (`MIX_ROLE_INJECTOR`, `ROUTE_FLAG_LOOP_BACK`, PCM16/48k/stereo) matching capture presets `DEFAULT`, `MIC`, `VOICE_COMMUNICATION`, `UNPROCESSED`, plus optional `CAMCORDER`, `VOICE_RECOGNITION`, `VOICE_PERFORMANCE`; watches active non-silenced recordings via `AudioManager.AudioRecordingCallback` to send `0x01`/`0x00` demand; pre-rolls ~60 ms before `track.play()`, buffers up to ~240 ms (4-byte frame-aligned), and applies a ~4 ms linear fade-out/in across underruns. Shell system-context setup mirrors scrcpy's `Workarounds`; uses reflection only.
+- Scope note: works for recorders, voice notes, and VoIP app calls (`VOICE_COMMUNICATION`/`MIC`); carrier/cellular calls (`TELEPHONY_TX`) bypass `AudioRecord` in the vendor HAL and are not intercepted on unrooted devices.
+- Failure isolation: mic listener/reverse/injector/capture errors are logged and never end the video/audio/control stream. Injector exits on socket EOF or `pkill`; AudioService drops the policy on process death.
+
+## VoIP call audio forwarding (phone → Mac)
+
+Same setting/gate as mic forwarding above (off by default; applies when a mirror starts). Stock scrcpy cannot capture `USAGE_VOICE_COMMUNICATION` (its `output` source excludes that usage and `playback` capture is policy-blocked for non-privileged callers), so a second shell-run class from the same APK does it:
+
+- Launch: `app_process / in.sj010.adbble.mirror.VoipAudioSink adbble_voip_<hex>` over its own `adb reverse localabstract:adbble_voip_<hex> tcp:<port>` + Mac `NWListener` (scid-scoped `pkill`/reverse-remove on cleanup, like the mic lane).
+- Phone (`VoipAudioSink`, Android 13+): registers an AudioPolicy players mix (`MIX_ROLE_PLAYERS`, `RULE_MATCH_ATTRIBUTE_USAGE` = `USAGE_VOICE_COMMUNICATION` + `..._SIGNALLING`, PCM16/48k/stereo) with `ROUTE_FLAG_RENDER|ROUTE_FLAG_LOOP_BACK`, falling back to loop-back only — render+loop-back keeps the call audible on the phone while the Mac gets a copy. Reads the policy `AudioRecord` sink and streams `[BE u32 byte count][payload]` s16le stereo 48 kHz frames (~20 ms), suppressing all-zero frames. Carrier `TELEPHONY_TX` calls bypass this path as with the mic injector.
+- Mac: `ScrcpyStreamEngine.drainVoipFrames` extracts frames into `MirrorSession`'s VoIP callback → `MirrorAudioPlayer.enqueue` (raw PCM path, bypassing the scrcpy AAC decoder that `enqueuePacket` would wrongly apply). Bad frame length clears the buffer; buffered bytes are capped.
+- Verified on OnePlus 8T (KB2001, Android 14): `VoipAudioSink <socket> selftest` plays a 1 kHz `VOICE_COMMUNICATION` tone for 2 s and the captured stream measured peak 12000 / RMS 8451 over exactly 2.00 s. OEM HALs that route communication audio through a DSP-only path may still deliver silence — that fails soft (lane silent, call unaffected on the phone).
 
 ## Control wire formats
 
@@ -200,8 +226,8 @@ Teardown:
 
 1. Generation++ (stale callbacks dead).
 2. UHID destroy (fire-and-forget, pre-cancel).
-3. Cancel listener/connections, invalidate decoder on queue.
-4. Cleanup: IME restore→`adb reverse --remove localabstract:scrcpy_<hex>`→`pkill -f 'scid=<hex>'`. Scoped only, never bare `scrcpy`.
+3. Cancel listeners/connections, stop mic capture, invalidate decoder on queue.
+4. Cleanup: IME restore→`adb reverse --remove localabstract:scrcpy_<hex>`→(mic on: `adb reverse --remove localabstract:adbble_mic_<hex>` + `pkill -f 'adbble_mic_<hex>'`)→`pkill -f 'scid=<hex>'`. Scoped only, never bare `scrcpy`.
 
 Gap: signal-kill may skip cleanup, orphan server/UHID/setting=0 persist. Next start overwrites (new scid, re-read). Manual: `pkill -f com.genymobile.scrcpy.Server`.
 
@@ -216,9 +242,14 @@ Gap: signal-kill may skip cleanup, orphan server/UHID/setting=0 persist. Next st
 | Static screen, zero packets post-live | Never fails. Watchdog off after first packet |
 | Video/audio socket fail | Run ends, message (generation-checked) |
 | Control dead alone | Input dropped silently. Stream untouched |
+| Mic forwarding setup/capture/injector fails | Logged; mic lane torn down; video/audio/control untouched |
+| Android < 13 | Injector exits before connecting; mirror runs without mic forwarding |
+| Mac mic permission denied/unavailable | Logged; mic lane closed; mirror unaffected |
 
 ## Known limitations
 
+- Mic forwarding requires Android 13+ and shell `AudioPolicy` behavior that can vary by vendor ROM; voice-call-source capture restrictions apply. It sends the Mac mic into microphone capture paths, not as a virtual USB mic.
+- Mic forwarding setting changes apply on the next mirror start; turning it off mid-run does not hot-switch the injector.
 - Pinch zoom dropped: device failure (events dispatched, session never entered, cause unresolved). Code removed, `.magnify` unconsumed.
 - US layout assumed (HID position-based, Android hardware map). Non-US punctuation mislabels.
 - Termux-class apps flip under Enter contract.
@@ -232,6 +263,6 @@ Gap: signal-kill may skip cleanup, orphan server/UHID/setting=0 persist. Next st
 
 ## Verify
 
-- Unit: `MirrorKeyboardTests` (usages, B/bracket regressions, modifiers, Enter byte, report, UHID wire), `MirrorGateTests` (gate, watchdog live-silence, socket classification, SET_CLIPBOARD, parser fragmentation/ack/UHID).
+- Unit: `MirrorKeyboardTests` (usages, B/bracket regressions, modifiers, Enter byte, report, UHID wire), `MirrorGateTests` (gate, watchdog live-silence, socket classification, SET_CLIPBOARD, parser fragmentation/ack/UHID, mic PCM conversion/framing, mic setting default/persistence).
 - Live gated: `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.
 - Manual: IME hidden start (even pre-latched), type incl. `b`, ⌘C/V/X/A/Z field (phone ⌘C→Mac pasteboard, Mac copy→⌘V phone), Enter WhatsApp send, Shift+Enter newline, ⌘←/→ line ends, 2-finger scroll, quit→no orphan (`adb shell pgrep -f scrcpy.Server` empty), IME restored, BLE clipboard resumes.

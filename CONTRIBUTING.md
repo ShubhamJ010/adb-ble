@@ -32,8 +32,8 @@ CI also runs `javac -Xlint:all -Werror`, the Android unit test, SpotBugs, PMD an
 
 ## Pull requests
 
-- Update `CHANGELOG.md`, or ask a maintainer for the `skip-changelog` label.
-- Bump the version in all three files when a change ships. Both apps carry one version.
+- Add your change under `## [Unreleased]` in `CHANGELOG.md` (enforced by `scripts/check-changelog-unreleased.sh`), or ask a maintainer for the `skip-changelog` label.
+- Do not bump app versions on feature/fix PRs; versions are bumped across all carriers and `[Unreleased]` is promoted once at release time (`scripts/check-version.sh <tag>`).
 - No backward compatibility. No new characteristic, UUID, service or timer when one exists.
 - Android stays cheap: no polling, wake locks, extra threads or work in a BLE callback.
 - The Mac owns retry and liveness. The phone answers.

@@ -17,6 +17,8 @@ final class ScrcpyStreamEngine {
     enum StreamError: LocalizedError, Equatable {
         case missingServerJar
         case unsupportedVersion(String)
+        case micUnavailable
+        case voipUnavailable
 
         var errorDescription: String? {
             switch self {
@@ -24,6 +26,10 @@ final class ScrcpyStreamEngine {
                 "scrcpy-server not found next to the scrcpy install"
             case .unsupportedVersion(let version):
                 "scrcpy \(version.isEmpty ? "unknown" : version) is not supported — mirror needs scrcpy 5.x"
+            case .micUnavailable:
+                "microphone channel could not open"
+            case .voipUnavailable:
+                "VoIP audio channel could not open"
             }
         }
     }
@@ -46,6 +52,9 @@ final class ScrcpyStreamEngine {
     private var onAudio: ((Data) -> Void)?
     private var onAudioConfig: ((Data) -> Void)?
     private var onClipboard: ((String) -> Void)?
+    private var onMicStateChange: ((Bool) -> Void)?
+    private var onMicLevel: ((Double) -> Void)?
+    private var onVoipAudio: ((Data) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
 
@@ -57,6 +66,22 @@ final class ScrcpyStreamEngine {
     /// back. The server accepts video, audio, control in that order, so
     /// it is the third connection (marked control by accept order).
     private var controlConnection: NWConnection?
+    /// Optional Mac-mic -> phone tunnel: a second listener and reverse pair,
+    /// separate from the 3 scrcpy sockets so accept order stays intact.
+    private var micListener: NWListener?
+    private var micConnection: NWConnection?
+    private var micCapture: MirrorMicCapture?
+    private var micPendingSends = 0
+    private var micForwardingEnabled = false
+    private static let maxPendingMicFrames = 16
+    /// Optional VoIP downlink tunnel (phone call audio -> Mac), same gate as
+    /// mic forwarding: a third listener/reverse pair, framed PCM in.
+    private var voipListener: NWListener?
+    private var voipConnection: NWConnection?
+    private var voipBuffer = Data()
+    private var voipForwardingEnabled = false
+    private static let maxVoipFrameBytes = 1 << 20
+    private static let maxVoipBufferedBytes = 1 << 19
     /// Android's `show_ime_with_hard_keyboard` before this run, set back on
     /// stop. Nil = never changed it.
     /// True when this run changed `show_ime_with_hard_keyboard` and should
@@ -173,12 +198,16 @@ final class ScrcpyStreamEngine {
         serial: String,
         lowPower: Bool = false,
         screenOff: Bool = true,
+        micForwarding: Bool = false,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
         onAudio: @escaping (Data) -> Void = { _ in },
         onAudioConfig: @escaping (Data) -> Void = { _ in },
-        onClipboard: @escaping (String) -> Void = { _ in }
+        onClipboard: @escaping (String) -> Void = { _ in },
+        onMicStateChange: @escaping (Bool) -> Void = { _ in },
+        onMicLevel: @escaping (Double) -> Void = { _ in },
+        onVoipAudio: @escaping (Data) -> Void = { _ in }
     ) throws {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
@@ -191,14 +220,21 @@ final class ScrcpyStreamEngine {
         self.onAudio = onAudio
         self.onAudioConfig = onAudioConfig
         self.onClipboard = onClipboard
+        self.onMicStateChange = onMicStateChange
+        self.onMicLevel = onMicLevel
+        self.onVoipAudio = onVoipAudio
         self.serial = serial
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
+        let micAbstract = String(format: "adbble_mic_%08x", scid)
+        let voipAbstract = String(format: "adbble_voip_%08x", scid)
         stateLock.lock()
         generation &+= 1
         exitReported = false
         didTurnDisplayOff = false
         startScreenOff = screenOff
+        micForwardingEnabled = micForwarding
+        voipForwardingEnabled = false
         let run = generation
         let priorCleanup = cleanupTask
         stateLock.unlock()
@@ -221,6 +257,35 @@ final class ScrcpyStreamEngine {
                 _ = try await adb.reverse(
                     remote: abstractName, localPort: Int(port), serial: serial)
                 guard self.isCurrent(run) else { return }
+                var micReady = false
+                var voipReady = false
+                if micForwarding {
+                    do {
+                        let micPort = try await self.listenMic(run: run)
+                        guard self.isCurrent(run) else { return }
+                        _ = try await adb.reverse(
+                            remote: micAbstract, localPort: Int(micPort), serial: serial)
+                        guard self.isCurrent(run) else { return }
+                        micReady = true
+                    } catch {
+                        PersistentLogStore.shared.log(
+                            "mirror · mic setup failed: \(error.localizedDescription)")
+                    }
+                    do {
+                        let voipPort = try await self.listenVoip(run: run)
+                        guard self.isCurrent(run) else { return }
+                        _ = try await adb.reverse(
+                            remote: voipAbstract, localPort: Int(voipPort), serial: serial)
+                        guard self.isCurrent(run) else { return }
+                        voipReady = true
+                        self.stateLock.lock()
+                        self.voipForwardingEnabled = true
+                        self.stateLock.unlock()
+                    } catch {
+                        PersistentLogStore.shared.log(
+                            "mirror · VoIP audio setup failed: \(error.localizedDescription)")
+                    }
+                }
                 let bitRate = lowPower ? 3_000_000 : 5_000_000
                 let maxFps = lowPower ? 30 : 60
                 let command = """
@@ -232,6 +297,24 @@ final class ScrcpyStreamEngine {
                 clipboard_autosync=true > \(Self.remoteLog) 2>&1 & echo started
                 """
                 _ = try await adb.shell([command], serial: serial)
+                if micForwarding, micReady {
+                    let micCommand = """
+                    APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
+                    if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-mic.log; \
+                    else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.MicInjector \(micAbstract) \
+                    > /data/local/tmp/adbble-mic.log 2>&1) & fi; echo started
+                    """
+                    _ = try? await adb.shell([micCommand], serial: serial)
+                }
+                if micForwarding, voipReady {
+                    let voipCommand = """
+                    APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
+                    if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-voip.log; \
+                    else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.VoipAudioSink \(voipAbstract) \
+                    > /data/local/tmp/adbble-voip.log 2>&1) & fi; echo started
+                    """
+                    _ = try? await adb.shell([voipCommand], serial: serial)
+                }
                 // A UHID keyboard is attached while the mirror runs, so hide
                 // the soft keyboard: Mac keys are the keyboard. Persist the
                 // prior value before changing it so a crash or ADB drop
@@ -284,17 +367,41 @@ final class ScrcpyStreamEngine {
         let listener = self.listener
         let connections = self.connections
         let control = self.controlConnection
+        let micListener = self.micListener
+        let micConnection = self.micConnection
+        let voipListener = self.voipListener
+        let voipConnection = self.voipConnection
+        let micCapture = self.micCapture
+        let micStateHandler = self.onMicStateChange
         let needsWakeFallback = self.didTurnDisplayOff && control == nil && message != nil
         self.didTurnDisplayOff = false
         self.listener = nil
         self.connections = []
         self.controlConnection = nil
+        self.micListener = nil
+        self.micConnection = nil
+        self.voipListener = nil
+        self.voipConnection = nil
+        self.onVoipAudio = nil
+        self.micCapture = nil
+        self.micPendingSends = 0
+        self.onMicStateChange = nil
+        self.onMicLevel = nil
         self.videoSize = nil
         stateLock.unlock()
+        if micCapture != nil {
+            micStateHandler?(false)
+        }
         let nonControl = connections.filter { $0.connection !== control }
         queue.async { [weak self] in
             listener?.cancel()
             nonControl.forEach { $0.connection.cancel() }
+            micListener?.cancel()
+            micConnection?.cancel()
+            voipListener?.cancel()
+            voipConnection?.cancel()
+            self?.voipBuffer = Data()
+            micCapture?.stop()
             self?.watchdogItem?.cancel()
             self?.watchdogItem = nil
         }
@@ -393,12 +500,18 @@ final class ScrcpyStreamEngine {
         let adb = self.adb
         let serial = self.serial
         let abstractName = String(format: "scrcpy_%08x", scid)
+        let micAbstract = String(format: "adbble_mic_%08x", scid)
+        let voipAbstract = String(format: "adbble_voip_%08x", scid)
         // Scope the kill to this run's scid: a bare pattern would kill an
         // unrelated scrcpy the user runs themselves.
         let scidHex = String(format: "%08x", scid)
         stateLock.lock()
         let shouldRestoreIme = changedImeSetting
         changedImeSetting = false
+        let shouldCleanupMic = micForwardingEnabled
+        micForwardingEnabled = false
+        let shouldCleanupVoip = voipForwardingEnabled
+        voipForwardingEnabled = false
         stateLock.unlock()
         let defaults = self.defaults
         let task = Task {
@@ -409,6 +522,16 @@ final class ScrcpyStreamEngine {
                 await Self.restorePendingIme(adb: adb, serial: serial, defaults: defaults)
             }
             _ = try? await adb.removeReverse(remote: abstractName, serial: serial)
+            if shouldCleanupMic {
+                _ = try? await adb.removeReverse(remote: micAbstract, serial: serial)
+                _ = try? await adb.shell(
+                    ["pkill -f 'adbble_mic_\(scidHex)' || true"], serial: serial)
+            }
+            if shouldCleanupVoip {
+                _ = try? await adb.removeReverse(remote: voipAbstract, serial: serial)
+                _ = try? await adb.shell(
+                    ["pkill -f 'adbble_voip_\(scidHex)' || true"], serial: serial)
+            }
             _ = try? await adb.shell(
                 ["pkill -f 'scid=\(scidHex)' || true"], serial: serial)
         }
@@ -459,6 +582,305 @@ final class ScrcpyStreamEngine {
         }
         guard let port = listener.port else { throw StreamError.missingServerJar }
         return port.rawValue
+    }
+
+    /// Second listener for the Mac-mic tunnel (separate from the scrcpy
+    /// listener). The phone injector connects through its own adb reverse.
+    private func listenMic(run: Int) async throws -> UInt16 {
+        let listener = try NWListener(using: .tcp, on: .any)
+        stateLock.lock()
+        micListener = listener
+        stateLock.unlock()
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.acceptMic(connection, run: run)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            var resumed = false
+            listener.stateUpdateHandler = { state in
+                guard !resumed else { return }
+                switch state {
+                case .ready:
+                    resumed = true
+                    continuation.resume()
+                case .failed(let error):
+                    resumed = true
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        guard let port = listener.port else { throw StreamError.micUnavailable }
+        return port.rawValue
+    }
+
+    private func acceptMic(_ connection: NWConnection, run: Int) {
+        guard isCurrent(run) else {
+            connection.cancel()
+            return
+        }
+        stateLock.lock()
+        let alreadyConnected = micConnection != nil
+        if !alreadyConnected {
+            micConnection = connection
+            micPendingSends = 0
+        }
+        stateLock.unlock()
+        guard !alreadyConnected else {
+            connection.cancel()
+            return
+        }
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let error):
+                PersistentLogStore.shared.log(
+                    "mirror · mic channel failed: \(error.localizedDescription)")
+                self?.stopMicChannel(run: run)
+            case .cancelled:
+                self?.stopMicChannel(run: run)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receiveMicControl(connection, run: run)
+        PersistentLogStore.shared.log("mirror · mic channel ready (awaiting Android mic demand)")
+    }
+
+    /// Reads 1-byte demand signals from `MicInjector` (`1` = Android app is
+    /// recording, `0` = idle) and gates `MirrorMicCapture` accordingly.
+    private func receiveMicControl(_ connection: NWConnection, run: Int) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { [weak self] data, _, isComplete, error in
+            guard let self, self.isCurrent(run) else { return }
+            if let data, !data.isEmpty, let latest = data.last {
+                self.setMicDemand(active: latest != 0, run: run)
+            }
+            if error != nil || isComplete {
+                if data == nil || isComplete {
+                    PersistentLogStore.shared.log("mirror · mic channel closed")
+                }
+                self.stopMicChannel(run: run)
+            } else {
+                self.receiveMicControl(connection, run: run)
+            }
+        }
+    }
+
+    private func setMicDemand(active: Bool, run: Int) {
+        guard isCurrent(run) else { return }
+        if active {
+            stateLock.lock()
+            let alreadyActive = micCapture != nil
+            guard !alreadyActive, micConnection != nil else {
+                stateLock.unlock()
+                return
+            }
+            let capture = MirrorMicCapture()
+            micCapture = capture
+            let stateHandler = onMicStateChange
+            let levelHandler = onMicLevel
+            stateLock.unlock()
+            capture.start(
+                onPCM: { [weak self] pcm in self?.sendMicPCM(pcm, run: run) },
+                onLevel: { [weak self] level in
+                    guard let self, self.isCurrent(run) else { return }
+                    levelHandler?(level)
+                },
+                onReady: { [weak self] in
+                    guard let self, self.isCurrent(run) else { return }
+                    stateHandler?(true)
+                },
+                onError: { [weak self] message in
+                    PersistentLogStore.shared.log("mirror · mic: \(message)")
+                    self?.queue.async { [weak self] in self?.stopMicChannel(run: run) }
+                })
+        } else {
+            stateLock.lock()
+            let capture = micCapture
+            micCapture = nil
+            micPendingSends = 0
+            let stateHandler = onMicStateChange
+            stateLock.unlock()
+            capture?.stop()
+            if capture != nil {
+                stateHandler?(false)
+            }
+        }
+    }
+
+    /// Sends one realtime PCM frame, dropping frames when the bounded send
+    /// queue is full so latency never accumulates on a stalled link.
+    private func sendMicPCM(_ pcm: Data, run: Int) {
+        guard !pcm.isEmpty, isCurrent(run) else { return }
+        let framed = MirrorMicCapture.frame(pcm)
+        stateLock.lock()
+        guard let connection = micConnection, micPendingSends < Self.maxPendingMicFrames else {
+            stateLock.unlock()
+            return
+        }
+        micPendingSends += 1
+        stateLock.unlock()
+        connection.send(content: framed, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.micPendingSends = max(0, self.micPendingSends - 1)
+            self.stateLock.unlock()
+            if error != nil {
+                self.stopMicChannel(run: run)
+            }
+        })
+    }
+
+    /// Tears down the optional mic lane only; the scrcpy stream continues.
+    private func stopMicChannel(run: Int) {
+        queue.async { [weak self] in
+            guard let self, self.isCurrent(run) else { return }
+            self.stateLock.lock()
+            let connection = self.micConnection
+            let listener = self.micListener
+            let capture = self.micCapture
+            let stateHandler = self.onMicStateChange
+            self.micConnection = nil
+            self.micListener = nil
+            self.micCapture = nil
+            self.micPendingSends = 0
+            self.stateLock.unlock()
+            connection?.cancel()
+            listener?.cancel()
+            capture?.stop()
+            if capture != nil {
+                stateHandler?(false)
+            }
+        }
+    }
+
+    /// Third listener for the VoIP downlink tunnel (separate from the scrcpy
+    /// and mic listeners). The phone sink connects through its own reverse.
+    private func listenVoip(run: Int) async throws -> UInt16 {
+        let listener = try NWListener(using: .tcp, on: .any)
+        stateLock.lock()
+        voipListener = listener
+        stateLock.unlock()
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.acceptVoip(connection, run: run)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            var resumed = false
+            listener.stateUpdateHandler = { state in
+                guard !resumed else { return }
+                switch state {
+                case .ready:
+                    resumed = true
+                    continuation.resume()
+                case .failed(let error):
+                    resumed = true
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        guard let port = listener.port else { throw StreamError.voipUnavailable }
+        return port.rawValue
+    }
+
+    private func acceptVoip(_ connection: NWConnection, run: Int) {
+        guard isCurrent(run) else {
+            connection.cancel()
+            return
+        }
+        stateLock.lock()
+        let alreadyConnected = voipConnection != nil
+        if !alreadyConnected {
+            voipConnection = connection
+        }
+        stateLock.unlock()
+        guard !alreadyConnected else {
+            connection.cancel()
+            return
+        }
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let error):
+                PersistentLogStore.shared.log(
+                    "mirror · VoIP audio channel failed: \(error.localizedDescription)")
+                self?.stopVoipChannel(run: run)
+            case .cancelled:
+                self?.stopVoipChannel(run: run)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receiveVoip(connection, run: run)
+        PersistentLogStore.shared.log("mirror · VoIP audio channel ready")
+    }
+
+    /// Drains complete `[BE u32 byte count][payload]` frames from `buffer`,
+    /// leaving any partial tail. A bad length clears the buffer: framing is
+    /// unrecoverable past that point and the sink is trusted local code.
+    static func drainVoipFrames(buffer: inout Data) -> [Data] {
+        var frames: [Data] = []
+        while buffer.count >= 4 {
+            let length = UInt32(buffer[buffer.startIndex]) << 24
+                | UInt32(buffer[buffer.startIndex + 1]) << 16
+                | UInt32(buffer[buffer.startIndex + 2]) << 8
+                | UInt32(buffer[buffer.startIndex + 3])
+            guard length > 0, length <= maxVoipFrameBytes else {
+                buffer.removeAll()
+                return frames
+            }
+            guard buffer.count >= 4 + Int(length) else { break }
+            let base = buffer.startIndex
+            frames.append(buffer.subdata(in: (base + 4)..<(base + 4 + Int(length))))
+            buffer.removeFirst(4 + Int(length))
+        }
+        return frames
+    }
+
+    /// Reads framed VoIP PCM (queue-confined) and hands each frame to the
+    /// raw-PCM playback path; scrcpy's own audio keeps its AAC path.
+    private func receiveVoip(_ connection: NWConnection, run: Int) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self, self.isCurrent(run) else { return }
+            if let data, !data.isEmpty {
+                self.voipBuffer.append(data)
+                if self.voipBuffer.count > Self.maxVoipBufferedBytes {
+                    self.voipBuffer.removeAll()
+                } else {
+                    let handler = self.onVoipAudio
+                    for frame in Self.drainVoipFrames(buffer: &self.voipBuffer) {
+                        handler?(frame)
+                    }
+                }
+            }
+            if error != nil || isComplete {
+                if data == nil || isComplete {
+                    PersistentLogStore.shared.log("mirror · VoIP audio channel closed")
+                }
+                self.stopVoipChannel(run: run)
+            } else {
+                self.receiveVoip(connection, run: run)
+            }
+        }
+    }
+
+    /// Tears down the optional VoIP lane only; the stream continues.
+    private func stopVoipChannel(run: Int) {
+        queue.async { [weak self] in
+            guard let self, self.isCurrent(run) else { return }
+            self.stateLock.lock()
+            let connection = self.voipConnection
+            let listener = self.voipListener
+            self.voipConnection = nil
+            self.voipListener = nil
+            self.stateLock.unlock()
+            self.voipBuffer = Data()
+            connection?.cancel()
+            listener?.cancel()
+        }
     }
 
     private func currentGeneration() -> Int {
