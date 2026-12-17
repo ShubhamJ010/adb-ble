@@ -352,7 +352,7 @@ public final class MicInjector {
         }
     }
 
-    private static void unregisterPolicy(AudioManager audioManager, Object audioPolicy) {
+    static void unregisterPolicy(AudioManager audioManager, Object audioPolicy) {
         try {
             Method unregister = AudioManager.class.getDeclaredMethod(
                     "unregisterAudioPolicy", audioPolicy.getClass());
@@ -366,7 +366,7 @@ public final class MicInjector {
      * Builds a shell process context so AudioPolicy/AudioManager attribute the
      * registration to the shell UID/package, same workaround as scrcpy server.
      */
-    private static Context createSystemContext() {
+    static Context createSystemContext() {
         try {
             Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
             Constructor<?> ctor = activityThreadClass.getDeclaredConstructor();

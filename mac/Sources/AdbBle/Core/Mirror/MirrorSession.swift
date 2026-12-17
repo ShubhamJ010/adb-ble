@@ -213,6 +213,10 @@ final class MirrorSession {
         let onAudioConfig: (Data) -> Void = { [weak self] data in
             self?.audioPlayer.configureAac(data)
         }
+        // VoIP downlink arrives as raw PCM: bypass the scrcpy AAC decoder.
+        let onVoipAudio: (Data) -> Void = { [weak self] data in
+            self?.audioPlayer.enqueue(data)
+        }
         let onClipboard: (String) -> Void = { [weak self] text in
             guard let self, self.runID == run else { return }
             self.applyPhoneClipboard(text)
@@ -276,7 +280,8 @@ final class MirrorSession {
                 micForwarding: micForwarding(),
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
                 onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard,
-                onMicStateChange: onMicStateChange, onMicLevel: onMicLevel)
+                onMicStateChange: onMicStateChange, onMicLevel: onMicLevel,
+                onVoipAudio: onVoipAudio)
         } catch {
             self.engine = nil
             phase = .failed(error.localizedDescription)

@@ -100,6 +100,15 @@ Stock scrcpy 5.0.1 has no client-mic injection (`audio_source=mic` is phone→Ma
 - Scope note: works for recorders, voice notes, and VoIP app calls (`VOICE_COMMUNICATION`/`MIC`); carrier/cellular calls (`TELEPHONY_TX`) bypass `AudioRecord` in the vendor HAL and are not intercepted on unrooted devices.
 - Failure isolation: mic listener/reverse/injector/capture errors are logged and never end the video/audio/control stream. Injector exits on socket EOF or `pkill`; AudioService drops the policy on process death.
 
+## VoIP call audio forwarding (phone → Mac)
+
+Same setting/gate as mic forwarding above (off by default; applies when a mirror starts). Stock scrcpy cannot capture `USAGE_VOICE_COMMUNICATION` (its `output` source excludes that usage and `playback` capture is policy-blocked for non-privileged callers), so a second shell-run class from the same APK does it:
+
+- Launch: `app_process / in.sj010.adbble.mirror.VoipAudioSink adbble_voip_<hex>` over its own `adb reverse localabstract:adbble_voip_<hex> tcp:<port>` + Mac `NWListener` (scid-scoped `pkill`/reverse-remove on cleanup, like the mic lane).
+- Phone (`VoipAudioSink`, Android 13+): registers an AudioPolicy players mix (`MIX_ROLE_PLAYERS`, `RULE_MATCH_ATTRIBUTE_USAGE` = `USAGE_VOICE_COMMUNICATION` + `..._SIGNALLING`, PCM16/48k/stereo) with `ROUTE_FLAG_RENDER|ROUTE_FLAG_LOOP_BACK`, falling back to loop-back only — render+loop-back keeps the call audible on the phone while the Mac gets a copy. Reads the policy `AudioRecord` sink and streams `[BE u32 byte count][payload]` s16le stereo 48 kHz frames (~20 ms), suppressing all-zero frames. Carrier `TELEPHONY_TX` calls bypass this path as with the mic injector.
+- Mac: `ScrcpyStreamEngine.drainVoipFrames` extracts frames into `MirrorSession`'s VoIP callback → `MirrorAudioPlayer.enqueue` (raw PCM path, bypassing the scrcpy AAC decoder that `enqueuePacket` would wrongly apply). Bad frame length clears the buffer; buffered bytes are capped.
+- Verified on OnePlus 8T (KB2001, Android 14): `VoipAudioSink <socket> selftest` plays a 1 kHz `VOICE_COMMUNICATION` tone for 2 s and the captured stream measured peak 12000 / RMS 8451 over exactly 2.00 s. OEM HALs that route communication audio through a DSP-only path may still deliver silence — that fails soft (lane silent, call unaffected on the phone).
+
 ## Control wire formats
 
 Big-endian, verified 5.0.1 `ControlMessageReader`. Encoders `ScrcpyControlMessage`, fire-and-forget.

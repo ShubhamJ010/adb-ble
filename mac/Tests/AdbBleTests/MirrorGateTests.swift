@@ -575,6 +575,26 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(MirrorMicCapture.normalizedLevel(fromS16Le: peak), 1.0, accuracy: 0.001)
     }
 
+    func testVoipFramesDrainCompleteAndKeepPartialTail() {
+        var buffer = MirrorMicCapture.frame(Data([1, 2, 3, 4]))
+            + MirrorMicCapture.frame(Data([5, 6]))
+        XCTAssertEqual(
+            ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer),
+            [Data([1, 2, 3, 4]), Data([5, 6])])
+        XCTAssertTrue(buffer.isEmpty)
+
+        // Split delivery: nothing drains until the frame completes.
+        buffer = MirrorMicCapture.frame(Data([7, 8, 9])).prefix(5)
+        XCTAssertTrue(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer).isEmpty)
+        buffer.append(Data([8, 9]))
+        XCTAssertEqual(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer), [Data([7, 8, 9])])
+
+        // Bad length clears the buffer instead of wedging the lane.
+        buffer = Data(repeating: 0xFF, count: 8)
+        XCTAssertTrue(ScrcpyStreamEngine.drainVoipFrames(buffer: &buffer).isEmpty)
+        XCTAssertTrue(buffer.isEmpty)
+    }
+
     @MainActor
     func testMirrorMicForwardingDefaultsOffAndPersists() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
