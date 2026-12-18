@@ -149,6 +149,9 @@ final class BleLink: NSObject {
     private static let clipOverflowMarker = Data([0x00])
     /// Automatically connects to Android GATT server when discovered
     var autoGattConnect = false
+    /// Optional phone filter while switching paired devices. Nil accepts any
+    /// advertising phone (normal reconnect).
+    var advertisementFilter: ((Endpoint, String?) -> Bool)?
     /// Pair token written over ADB at setup. Sent on CB04 before any control
     /// write so a Android set up by this Mac ignores other machines.
     var pairToken: Data?
@@ -419,7 +422,7 @@ final class BleLink: NSObject {
         }
 
         // 1. If peripheral is already connected at system level, discover services
-        if central.state == .poweredOn {
+        if central.state == .poweredOn, advertisementFilter == nil {
             let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
             if let p = connected.first, p.state == .connected {
                 bindAndConnectPeripheral(p)
@@ -427,7 +430,7 @@ final class BleLink: NSObject {
             }
         }
 
-        if let p = activePeripheral, p.state == .connected {
+        if advertisementFilter == nil, let p = activePeripheral, p.state == .connected {
             bindAndConnectPeripheral(p)
             return
         }
@@ -1196,6 +1199,8 @@ extension BleLink: CBCentralManagerDelegate {
         let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
         guard matchedEndpoint != nil || hasResponseUuid else { return }
         let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
+        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
+        if let filter = advertisementFilter, !filter(endpoint, devName) { return }
 
         if let old = self.activePeripheral, old.identifier != peripheral.identifier {
             if old.state == .connecting || old.state == .connected {
@@ -1207,8 +1212,6 @@ extension BleLink: CBCentralManagerDelegate {
         // Retain peripheral for GATT connection
         self.activePeripheral = peripheral
         peripheral.delegate = self
-
-        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
 
         if isProbing {
             stop()

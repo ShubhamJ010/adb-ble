@@ -700,8 +700,10 @@ struct SetupDoneStep: View {
     let intent: SetupIntent
     let link: SetupLinkStatus
     var hasShizukuManager = false
+    var shizukuActivity: SetupCoordinator.Activity = .idle
     let activity: SetupCoordinator.Activity
     let onReconnectLink: () -> Void
+    let onInstallShizuku: () -> Void
     let onFinish: () -> Void
     let onAddAnother: () -> Void
 
@@ -731,15 +733,28 @@ struct SetupDoneStep: View {
             SetupLinkCard(link: link, showAdb: false)
 
             if link.shizukuReady == false {
-                HStack(spacing: 5) {
-                    HelpTooltip(
-                        tooltip: ShizukuHelpContent.setup,
-                        title: "Shizuku setup",
-                        tint: hasShizukuManager ? .orange : .red
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 5) {
+                        HelpTooltip(
+                            tooltip: ShizukuHelpContent.setup,
+                            title: "Shizuku setup",
+                            tint: hasShizukuManager ? .orange : .red
+                        )
+                        Text(hasShizukuManager
+                            ? "Shizuku is installed. Start it and allow AdbBle for wireless ADB."
+                            : "Shizuku is not installed. It is needed for wireless ADB wake.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    SetupSecondaryButton(
+                        title: hasShizukuManager ? "Start Shizuku" : "Install Shizuku (thedjchi fork)",
+                        isEnabled: !shizukuActivity.isWorking,
+                        action: onInstallShizuku
                     )
-                    Text(hasShizukuManager ? "Allow Shizuku on your phone" : "Shizuku unavailable")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    if shizukuActivity != .idle {
+                        SetupActivityLine(activity: shizukuActivity)
+                    }
                 }
             }
 

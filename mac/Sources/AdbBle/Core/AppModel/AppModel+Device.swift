@@ -163,14 +163,22 @@ extension AppModel {
         }
         let attached = await adb.listDevices()
         let candidates = attached.filter { $0.isReady && Endpoint(address: $0.serial)?.ip == ip }
+        let targetRecord = activeBlePairedDevice
         for device in candidates {
             guard let identity = await adb.hardwareIdentifier(serial: device.serial) else {
                 errorText = "Could not verify the connected ADB device identity"
                 continue
             }
-            guard setup.hasHardwareIdentity(identity) else {
-                errorText = "Connected ADB device doesn't match a phone saved in setup"
-                continue
+            if let targetRecord {
+                guard identity == targetRecord.identity else {
+                    errorText = "Connected ADB device doesn't match \(targetRecord.name)"
+                    continue
+                }
+            } else {
+                guard setup.hasHardwareIdentity(identity) else {
+                    errorText = "Connected ADB device doesn't match a phone saved in setup"
+                    continue
+                }
             }
             guard let active = Endpoint(address: device.serial) else { continue }
             adoptExternalAdbConnection(active)
@@ -345,8 +353,17 @@ extension AppModel {
         if let target, target.hasAdb {
             _ = try? await adb.disconnect(target)
         }
-        await adb.killServer()
-        hasStartedAdb = false
+        // Only kill the adb daemon when no other devices remain attached, so
+        // disconnecting the BLE-paired phone preserves other ADB sessions.
+        let remaining = await adb.listDevices()
+        let hasOtherDevices = remaining.contains { device in
+            guard let target, target.hasAdb else { return true }
+            return Endpoint(address: device.serial) != target
+        }
+        if !hasOtherDevices {
+            await adb.killServer()
+            hasStartedAdb = false
+        }
         isAdbConnected = false
         isAdbConnecting = false
         if let target {
@@ -361,12 +378,13 @@ extension AppModel {
         // Start the cooldown after any GATT wait. The phone app may publish one
         // more snapshot with the old port while this close lands.
         blockAdbAutoConnect()
+        let serverNote = hasOtherDevices ? "other adb devices kept" : "adb server stopped"
         if ble.isGattConnected {
             ble.reportAdbConnectionState(false)
             ble.disableAdb()
-            appendLog("\(logPrefix) · disconnected · phone wireless debugging off · adb server stopped")
+            appendLog("\(logPrefix) · disconnected · phone wireless debugging off · \(serverNote)")
         } else {
-            appendLog("\(logPrefix) · disconnected · adb server stopped · Bluetooth down so phone wireless debugging stays on")
+            appendLog("\(logPrefix) · disconnected · \(serverNote) · Bluetooth down so phone wireless debugging stays on")
         }
     }
 

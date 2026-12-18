@@ -110,6 +110,12 @@ final class AppModel {
         }
     }
     var deviceName: String?
+    /// Paired phone being looked up by the device switcher, if any.
+    var switchingDeviceIdentity: String?
+    /// Short status line after a switch attempt (not found, fallback).
+    var deviceSwitchNotice: String?
+    @ObservationIgnored var switchFallbackWork: DispatchWorkItem?
+    @ObservationIgnored var switchNoticeWork: DispatchWorkItem?
     var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
@@ -1243,6 +1249,9 @@ final class AppModel {
         }
         if let name, !name.isEmpty {
             self.deviceName = name
+        }
+        if switchingDeviceIdentity != nil {
+            finishDeviceSwitch(matched: true)
         }
         lastSync = Date()
         errorText = nil

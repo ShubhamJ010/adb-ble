@@ -16,6 +16,11 @@ extension AppModel {
         self.isCharging = true
         self.ringerMode = .normal
         self.notificationCount = 3
+        self.lastSync = Date()
+        self.phoneAppVersionCode = SetupConfig.bundledAppVersionCode
+        self.phoneAppVersionName = SetupConfig.bundledAppVersionName
+        self.phoneAppBuild = "b578a7d"
+        self.phonePermissions = ["bt": true, "notif": true, "usage": true, "shizuku": true]
         self.topApps = [
             TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
             TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
@@ -25,6 +30,34 @@ extension AppModel {
             NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
             NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
         ]
+    }
+
+    /// Snapshot-only paired phones for the device switcher screenshots.
+    func seedMockPairedDevices() {
+        let now = Date()
+        setup.seedSnapshotDevices([
+            SetupDeviceRecord(
+                identity: "OP8T-KB2001-8F2C",
+                serial: "192.168.1.80:38003",
+                name: "SJ's OnePlus 8T",
+                model: "OnePlus 8T",
+                pairedAt: now.addingTimeInterval(-86400 * 12)
+            ),
+            SetupDeviceRecord(
+                identity: "P9P-GZC4K-2A91",
+                serial: "192.168.1.84:42117",
+                name: "Pixel 9 Pro",
+                model: "GEC77",
+                pairedAt: now.addingTimeInterval(-86400 * 5)
+            ),
+            SetupDeviceRecord(
+                identity: "S24-R5CX-7D40",
+                serial: "192.168.1.91:39827",
+                name: "Galaxy S24",
+                model: "SM-S921B",
+                pairedAt: now.addingTimeInterval(-86400 * 2)
+            )
+        ])
     }
 
     /// Snapshot-only feed data so the Clip tab can be rendered without a Android.

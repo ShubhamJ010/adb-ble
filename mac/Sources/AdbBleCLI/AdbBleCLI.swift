@@ -311,9 +311,118 @@ struct AdbBleCLI {
             }
             runRequest(ControlRequest(method: "caffeinate.on", params: params), parsed: parsed)
 
+        case "--setup", "setup":
+            runSetup(Array(parsed.args.dropFirst()), parsed: parsed)
+
+        case "shizuku":
+            if wantsHelp(parsed.args) {
+                printSubcommandHelp("shizuku", format: parsed.format)
+                exit(0)
+            }
+            let shizukuUsage = "adbble shizuku [--serial S]"
+            var shizukuRest = Array(parsed.args.dropFirst())
+            let serialExtract = valueFlag(shizukuRest, name: "--serial", usage: shizukuUsage, format: parsed.format)
+            shizukuRest = serialExtract.rest
+            rejectUnexpectedArgs(shizukuRest, usage: shizukuUsage, format: parsed.format)
+            var shizukuParams: [String: JSONValue] = [:]
+            if let serial = serialExtract.value, !serial.isEmpty { shizukuParams["serial"] = .string(serial) }
+            runRequest(ControlRequest(method: "shizuku.setup", params: shizukuParams), parsed: parsed)
+
         default:
             failLocal(code: "unknown_command", message: "Unknown command '\(first)'. Run 'adbble --help'.", format: parsed.format, exitCode: 1)
         }
+    }
+
+    /// `adbble --setup` / `adbble setup`: headless Setup wizard for agents.
+    private static func runSetup(_ args: [String], parsed: ParsedCLI) {
+        if wantsHelp(args) {
+            printSubcommandHelp("setup", format: parsed.format)
+            exit(0)
+        }
+        let usage = "adbble --setup [--intent add|update|reinstall] [--serial S] [--pair ADDR --code CODE] [--connect ADDR] [--shizuku]"
+        var intent = "add"
+        var serial: String?
+        var pair: String?
+        var code: String?
+        var connect: String?
+        var suppressCopiedPopup = false
+        var notificationAccess = true
+        var batteryWhitelist = true
+        var pinQuickTile = true
+        var withShizuku = false
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            func value(_ flag: String) -> String {
+                if arg.hasPrefix(flag + "=") {
+                    return String(arg.dropFirst(flag.count + 1))
+                }
+                guard index + 1 < args.count else {
+                    failLocal(code: "invalid_params", message: "\(flag) requires a value. Usage: \(usage)", format: parsed.format, exitCode: 1)
+                }
+                index += 1
+                return args[index]
+            }
+            if arg == "--intent" || arg.hasPrefix("--intent=") {
+                let raw = value("--intent")
+                guard ["add", "update", "reinstall"].contains(raw) else {
+                    failLocal(code: "invalid_params", message: "--intent must be add, update, or reinstall. Usage: \(usage)", format: parsed.format, exitCode: 1)
+                }
+                intent = raw
+            } else if arg == "--update" {
+                intent = "update"
+            } else if arg == "--reinstall" {
+                intent = "reinstall"
+            } else if arg == "--add" {
+                intent = "add"
+            } else if arg == "--serial" || arg.hasPrefix("--serial=") {
+                serial = value("--serial")
+            } else if arg == "--pair" || arg.hasPrefix("--pair=") {
+                pair = value("--pair")
+            } else if arg == "--code" || arg.hasPrefix("--code=") {
+                code = value("--code")
+            } else if arg == "--connect" || arg.hasPrefix("--connect=") {
+                connect = value("--connect")
+            } else if arg == "--suppress-copied-popup" {
+                suppressCopiedPopup = true
+            } else if arg == "--no-notifications" {
+                notificationAccess = false
+            } else if arg == "--no-battery-whitelist" {
+                batteryWhitelist = false
+            } else if arg == "--no-quick-tile" {
+                pinQuickTile = false
+            } else if arg == "--shizuku" {
+                withShizuku = true
+            } else {
+                failLocal(code: "invalid_params", message: "Unexpected argument '\(arg)'. Usage: \(usage)", format: parsed.format, exitCode: 1)
+            }
+            index += 1
+        }
+        if (pair == nil) != (code == nil) {
+            failLocal(code: "invalid_params", message: "--pair and --code must be given together. Usage: \(usage)", format: parsed.format, exitCode: 1)
+        }
+        if intent == "reinstall" && !parsed.yes && !parsed.dryRun {
+            failLocal(
+                code: "confirmation_required",
+                message: "'setup --intent reinstall' removes the phone app before reinstalling — retry with --yes to confirm",
+                format: parsed.format,
+                exitCode: 1,
+                retryable: false
+            )
+        }
+        var params: [String: JSONValue] = [
+            "intent": .string(intent),
+            "suppressCopiedPopup": .bool(suppressCopiedPopup),
+            "notificationAccess": .bool(notificationAccess),
+            "batteryWhitelist": .bool(batteryWhitelist),
+            "pinQuickTile": .bool(pinQuickTile),
+            "shizuku": .bool(withShizuku)
+        ]
+        if let serial, !serial.isEmpty { params["serial"] = .string(serial) }
+        if let pair { params["pair"] = .string(pair) }
+        if let code { params["code"] = .string(code) }
+        if let connect, !connect.isEmpty { params["connect"] = .string(connect) }
+        runRequest(ControlRequest(method: "setup", params: params), parsed: parsed)
     }
 
     private static func wantsHelp(_ args: [String]) -> Bool {
@@ -638,10 +747,19 @@ struct AdbBleCLI {
             for key in result.keys.sorted() {
                 print("\(key): \(renderValue(result[key]!))")
             }
+            printNext(response.next)
         } else if let err = response.error {
             let hint = err.retryable ? " (retryable)" : ""
             let recovery = err.hint.map { "\nhint: \($0)" } ?? ""
             FileHandle.standardError.write(Data("error [\(err.code)]: \(err.message)\(hint)\(recovery)\n".utf8))
+            printNext(response.next)
+        }
+    }
+
+    private static func printNext(_ next: [String]?) {
+        guard let next, !next.isEmpty else { return }
+        for line in next {
+            print("next: \(line)")
         }
     }
 
@@ -890,6 +1008,8 @@ struct AdbBleCLI {
           caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
           stream          Stream a local Mac video to the phone (--pos SEC; `stream stop` ends it)
           mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`--app <pkg>` shows only that app on a virtual display; `mirror --close` stops it)
+          --setup         Set up, update, or reinstall the Android app over ADB (alias: `setup`); guides with next[] when the phone needs connection or approval (`--shizuku` also installs and starts Shizuku)
+          shizuku         Install and start Shizuku on the phone over ADB (recommended thedjchi fork); needed for wireless ADB wake
           doctor          Check socket/app/BLE/ADB readiness (works with the app down)
           version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
@@ -900,6 +1020,9 @@ struct AdbBleCLI {
           adbble files find pan --ext jpg,pdf               # search phone photos by name/extension
           adbble files download /Download/report.pdf        # -> ~/Downloads/report.pdf
           adbble mount --headless                           # loopback WebDAV URL for rclone, no Finder mount
+          adbble --setup                                    # install + link the attached phone (default intent add)
+          adbble --setup --intent reinstall --yes           # fresh phone app install (erases phone app settings)
+          adbble shizuku                                    # install/start Shizuku for wireless ADB wake
           SERIAL=$(adbble adb connect | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['serial'])"); adb -s "$SERIAL" shell ...
 
         GLOBAL FLAGS:
@@ -909,7 +1032,7 @@ struct AdbBleCLI {
           --no-color              Accepted no-op: this CLI never emits ANSI color
           --no-input              Accepted no-op: this CLI never prompts (destructive commands need --yes)
           --dry-run               Validate on the server without executing (mutating commands)
-          --yes                   Confirm destructive commands (adb disconnect, unmount)
+          --yes                   Confirm destructive commands (adb disconnect, unmount, setup reinstall)
           --wait                  files upload / download --waiting: wait server-side until the transfer settles
           --force                 files download/upload: overwrite an existing dest
           --idempotency-key KEY   Replay-safe retries: same key+params returns the first result
@@ -944,8 +1067,9 @@ struct AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("files.") }
-            case "mount", "unmount", "status", "logs", "schema", "stream", "mirror":
-                filtered = ControlCommandSchema.all.filter { $0.method == group }
+            case "mount", "unmount", "status", "logs", "schema", "stream", "mirror", "setup", "--setup", "shizuku":
+                let method = group == "--setup" ? "setup" : (group == "shizuku" ? "shizuku.setup" : group)
+                filtered = ControlCommandSchema.all.filter { $0.method == method }
             default:
                 filtered = []
             }
@@ -1050,6 +1174,47 @@ struct AdbBleCLI {
                                         Two-finger scroll over the window scrolls the phone like a thumb swipe;
                                         --app <pkg> shows only that app on a virtual display while the phone stays usable;
                                         omit --app for full-display mirror; --close stops the mirror.
+            """)
+        case "setup", "--setup":
+            print("""
+            USAGE:
+              adbble --setup [--intent add|update|reinstall] [--serial S] [--pair ADDR --code CODE] [--connect ADDR] [--shizuku]
+
+              CLI version of the app's Setup wizard. Works over USB ADB (no BLE needed).
+              Default intent add: installs the bundled signed Android app on the attached phone, grants
+              permissions and starts the service, writes the Mac pair token, applies phone settings,
+              and registers the phone.
+
+              --intent update      Replace the app in place (keeps phone app data).
+              --intent reinstall   Remove then install the app (needs --yes; erases phone app data).
+              --serial S           Target phone when more than one is attached.
+              --pair ADDR --code C Wireless debugging pairing (first time), then --connect ADDR.
+              --connect ADDR       Wireless debugging IP:port to connect before setup.
+              --shizuku            Also install and start Shizuku (recommended thedjchi fork) for wireless ADB wake.
+
+              Phone settings (defaults on): notifications, battery whitelist, quick tile.
+              Flags: --suppress-copied-popup, --no-notifications, --no-battery-whitelist, --no-quick-tile.
+
+              If the phone is missing or waits for debugging approval, the error's next[] lists the
+              user steps to relay; rerun after the user acts.
+            """)
+        case "shizuku":
+            print("""
+            USAGE:
+              adbble shizuku [--serial S]
+
+              Install and start Shizuku on the attached phone over ADB. Needed for wireless ADB wake
+              (the phone asks Shizuku to turn Wireless debugging on and report the ADB port).
+
+              When Shizuku is missing, downloads the recommended thedjchi fork
+              (https://github.com/thedjchi/Shizuku/releases/latest: Watchdog, start on boot, TCP mode)
+              and installs it. Then runs Shizuku's ADB start command and grants AdbBle access.
+
+              --serial S   Target phone when more than one is attached.
+
+              If the service does not start, the result has started:false and next[] lists the
+              phone steps to relay (open Shizuku, start via Wireless/USB debugging, allow AdbBle).
+              BLE works without Shizuku; only wireless ADB wake needs it.
             """)
         case "prompt":
             print(ControlSocketConfig.cavemanPrompt)

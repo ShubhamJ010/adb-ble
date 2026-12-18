@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
     private var popover: NSPopover?
+    private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
     /// Mirror state, built on first use so a launch without ADB does no scrcpy
@@ -70,6 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
             takeSnapshot(to: basicPath, hasAdb: false)
             takeSnapshot(to: outPath, hasAdb: true)
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-devices"), idx + 1 < CommandLine.arguments.count {
+            let switcherPath = CommandLine.arguments[idx + 1]
+            let gattPath = switcherPath.replacingOccurrences(of: ".png", with: "_gatt.png")
+            takeDeviceSwitcherSnapshot(to: switcherPath, gatt: false)
+            takeDeviceSwitcherSnapshot(to: gattPath, gatt: true)
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
@@ -131,6 +139,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         capture(window, fallback: hostingView, to: path)
+    }
+
+    /// Renders the paired-phone switcher list (right-click popover) and the
+    /// GATT popover with the Switch list expanded, using realistic fixtures.
+    private static func takeDeviceSwitcherSnapshot(to path: String, gatt: Bool) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        model.seedMockPairedDevices()
+
+        let content = Group {
+            if gatt {
+                GattInfoPopover(model: model, startsWithSwitcher: true)
+            } else {
+                DeviceSwitcherView(model: model) { _ in }
+                    .padding(12)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(nsColor: NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 1)),
+                    Color(nsColor: NSColor(calibratedRed: 0.18, green: 0.15, blue: 0.13, alpha: 1))
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+
+        let size = gatt ? NSSize(width: 318, height: 520) : NSSize(width: 318, height: 262)
+        renderSnapshot(content, size: size, delay: 0.8, to: path)
     }
 
     /// Renders the Clip tab with a seeded feed for design review.
@@ -291,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let drop = StatusDropView(frame: button.bounds)
             drop.autoresizingMask = [.width, .height]
             drop.onOpen = { [weak self] in self?.togglePopover(nil) }
+            drop.onSecondaryClick = { [weak self] in self?.showDeviceSwitcher() }
             drop.onFiles = { [weak self] urls in
                 guard let self else { return }
                 self.model.shareToPhone(urls)
@@ -970,9 +1024,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.performClose(nil)
     }
 
+    /// Right-click / Control-click on the menu bar icon: native paired-phone
+    /// switcher. Selecting a row tries to link that phone over BLE; a failed
+    /// lookup falls back to the normal reconnect path.
+    private func showDeviceSwitcher() {
+        guard let button = statusItem?.button else { return }
+        if let switcher = deviceSwitcherPopover, switcher.isShown {
+            switcher.performClose(nil)
+            return
+        }
+        if popover?.isShown == true {
+            closePopover()
+        }
+        let hosting = NSHostingController(
+            rootView: DeviceSwitcherPanel(model: model) { [weak self] record in
+                guard let self else { return }
+                self.model.switchToDevice(record)
+                if self.model.bluetoothOK {
+                    self.closeDeviceSwitcher()
+                }
+            }
+        )
+        hosting.sizingOptions = .preferredContentSize
+        hosting.view.layoutSubtreeIfNeeded()
+
+        let switcher = NSPopover()
+        switcher.behavior = .transient
+        switcher.animates = true
+        switcher.delegate = self
+        switcher.contentViewController = hosting
+        let size = hosting.view.fittingSize
+        if size.width > 0, size.height > 0 {
+            switcher.contentSize = size
+        }
+        deviceSwitcherPopover = switcher
+        NSApp.activate(ignoringOtherApps: true)
+        switcher.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        switcher.contentViewController?.view.window?.makeKey()
+    }
+
+    private func closeDeviceSwitcher() {
+        deviceSwitcherPopover?.performClose(nil)
+    }
+
     func popoverDidClose(_ notification: Notification) {
         // Stale close of a replaced popover must not touch the current one.
-        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        guard let closed = notification.object as? NSPopover else { return }
+        if closed === deviceSwitcherPopover {
+            closed.contentViewController = nil
+            deviceSwitcherPopover = nil
+            return
+        }
+        guard closed === popover else { return }
         lastCloseTime = Date()
         closed.contentViewController = nil
         popover = nil
