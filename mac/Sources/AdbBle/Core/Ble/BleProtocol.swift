@@ -65,6 +65,9 @@ enum BleProtocol {
     /// Mac sends its phone→Mac WebDAV endpoint ({ip, port, user, pass}) so the
     /// phone can offer one-tap copy into a third-party file manager.
     static let notifOpMacShare: UInt8 = 0x1B
+    /// Mac tapped a forwarded notification banner (body: nk); phone fires
+    /// the notification's content intent (e.g. opens the chat).
+    static let notifOpTap: UInt8 = 0x1C
     /// Phone -> Mac frame: transport command for the Mac media mirror.
     static let macMediaCmdFrame: UInt8 = 0x0E
     /// Phone -> Mac frame: user opened the stream offer (stop resume-cancel).

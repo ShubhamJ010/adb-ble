@@ -53,6 +53,9 @@ final class MirrorSession {
     /// Set by the window controller on open: start as soon as scrcpy is
     /// located, so opening the window is the only user gesture needed.
     var startWhenReady = false
+    /// One automatic retry after a startup timeout (flaky first-frame
+    /// stall, mostly on virtual-display starts); reset on live/stop.
+    @ObservationIgnored private var startupRetryUsed = false
     /// Package requested for the next start; nil = full-display mirror.
     /// Snapshotted into `singleAppPackage` when the run starts, so a phone
     /// foreground change never retargets a running mirror.
@@ -241,6 +244,7 @@ final class MirrorSession {
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
+            let wasStarting = self.phase == .starting
             PersistentLogStore.shared.log("mirror · engine exit \(error ?? "ok")")
             self.displayPowerWork?.cancel()
             self.displayPowerWork = nil
@@ -257,6 +261,16 @@ final class MirrorSession {
             self.audioPlayer.stop()
             self.latestFrame = nil
             self.phase = error.map { Phase.failed($0) } ?? .idle
+            // First-frame stall (virtual-display starts especially) is
+            // transient: one immediate retry usually goes live. User
+            // close lands in stop() first (phase idle, runID bumped),
+            // so it can never resurrect the mirror.
+            if wasStarting, self.startWhenReady, !self.startupRetryUsed,
+               error?.contains("timed out starting") == true {
+                self.startupRetryUsed = true
+                PersistentLogStore.shared.log("mirror · startup timed out, retrying once")
+                self.start()
+            }
         }
         let onVideoSize: (CGSize) -> Void = { [weak self] size in
             guard let self, self.runID == run, size.width > 0, size.height > 0 else { return }
@@ -278,7 +292,7 @@ final class MirrorSession {
             self.latestFrame = buffer
             self.updateTopEdgeColor(for: buffer)
             self.updateBlackFrameState(for: buffer, run: run)
-            if self.phase == .starting { self.phase = .live }
+            if self.phase == .starting { self.phase = .live; self.startupRetryUsed = false }
         }
         let onMicStateChange: (Bool) -> Void = { [weak self] active in
             DispatchQueue.main.async {
@@ -438,6 +452,7 @@ final class MirrorSession {
 
     func stop() {
         startWhenReady = false
+        startupRetryUsed = false
         restorePendingDeviceState()
         runID = UUID()
         displayPowerWork?.cancel()
@@ -749,6 +764,14 @@ final class MirrorSession {
             lastDisplayOffAt = now
         }
         engine.setDisplayPower(on: on)
+    }
+
+    func setSingleAppKeyboardActive(_ active: Bool) {
+        if !active {
+            pressedKeys.removeAll()
+            capsSent = false
+        }
+        engine?.setSingleAppKeyboardActive(active)
     }
 
     /// Notification shade / quick settings (⌥E toggle, then E within 1s).

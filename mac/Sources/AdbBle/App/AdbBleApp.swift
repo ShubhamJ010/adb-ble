@@ -582,19 +582,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Pills are pre-27.3 fallback UI only; on 27.3+ Live Activities own
+    /// call/transfer UI even when the system has them disabled/refused.
+    private var pillsEnabled: Bool {
+        #if NO_LIVE_ACTIVITIES
+        return true
+        #else
+        if #available(macOS 27.3, *) { return false }
+        return true
+        #endif
+    }
+
     private func refreshCallPill() {
         guard let call = model.activeCall, call.state != "ended" else {
             dismissCallPill()
             return
         }
-        // macOS 27.3+: the Live Activity owns the call UI while it is active.
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
+        guard pillsEnabled else {
             dismissCallPill()
             return
         }
-        #endif
         // The pill is the only call UI; the popover never opens during a call.
         if popover?.isShown == true {
             popover?.performClose(nil)
@@ -622,16 +629,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refreshTransferPill()
     }
 
-    /// True only when the call pill itself is on screen (not suppressed
-    /// by a Live Activity), so a transfer pill centers only then.
+    /// True only when the call pill itself is on screen, so a transfer
+    /// pill centers only then (never on 27.3+, where pills are off).
     private var isCallPillVisible: Bool {
-        guard model.activeCall != nil else { return false }
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
-            return false
-        }
-        #endif
+        guard pillsEnabled, model.activeCall != nil else { return false }
         return true
     }
 
@@ -669,18 +670,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if transferPill?.isShowingDropHint == true {
             transferPill?.endDropHint()
         }
-        // macOS 27.3+: the Live Activity owns the transfer UI. Suppression is
-        // decided up front (enabled + start not refused), not after the
-        // activity starts, so the pill never flashes between drop and card.
-        // The drop hint still uses the pill (no Live Activity can show
-        // before a drop).
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.shouldSuppressTransferPill {
+        // 27.3+: Live Activities own transfer UI unconditionally (no pill
+        // fallback when disabled/refused). Pre-27.3: pill below.
+        guard pillsEnabled else {
             dismissTransferPill()
             return
         }
-        #endif
         transferPillPanel().show(
             transfer: transfer,
             centered: isCallPillVisible,
@@ -728,6 +723,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// A Finder drag is over the status item: preview the share so the drop has
     /// a visible destination. Letting go turns this capsule into the transfer.
     private func showDropHint(_ urls: [URL]) {
+        guard pillsEnabled else { return }
         // Busy: no hint pill (the drop would be ignored), but re-show the
         // active transfer so the drop visibly lands somewhere.
         guard model.transfer?.isActive != true else { refreshTransferPill(); return }

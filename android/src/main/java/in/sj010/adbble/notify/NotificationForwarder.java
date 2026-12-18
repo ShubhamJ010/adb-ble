@@ -366,7 +366,7 @@ public class NotificationForwarder extends NotificationListenerService {
             if (bodyHash.equals(prev.lastBodyHash)) {
                 return;
             }
-            activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction));
+            activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
             Map<String, Object> delta = new LinkedHashMap<>();
             delta.put("nk", key);
             delta.put("t", NotificationMeta.clamp(title, 120));
@@ -395,7 +395,7 @@ public class NotificationForwarder extends NotificationListenerService {
             Iterator<String> it = activeNotifs.keySet().iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction));
+        activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
 
         // Build full CBOR payload off main binder path if images/contacts need extraction
         final StatusBarNotification sbnRef = sbn;
@@ -557,6 +557,13 @@ public class NotificationForwarder extends NotificationListenerService {
                 media.execute(NotificationMeta.strVal(payload, "cmd"));
                 break;
             }
+            case 0x1C: { // Tap notification on the phone (banner click on Mac)
+                String nk = NotificationMeta.strVal(payload, "nk");
+                if (nk != null) {
+                    executeOpenNotification(nk);
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -626,6 +633,25 @@ public class NotificationForwarder extends NotificationListenerService {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    // Simulate the user tapping the notification in the shade: fire its
+    // content intent (opens the app/chat, e.g. a WhatsApp conversation),
+    // then cancel it like a real tap dismisses it with autoCancel. The
+    // Mac opens the same app in single-app mirror right after, moving
+    // the just-opened task to the virtual display. No interaction stat:
+    // the foreground open is credited by UsageTracker itself.
+    private void executeOpenNotification(String notifKey) {
+        ActiveNotifRecord rec = activeNotifs.get(notifKey);
+        if (rec == null || rec.contentIntent == null) return;
+        try {
+            rec.contentIntent.send(this, 0, null);
+            Log.i(TAG, "Fired notification content intent for key=" + notifKey);
+        } catch (Throwable t) {
+            Log.w(TAG, "Content intent send failed", t);
+            return;
+        }
+        try { cancelNotification(notifKey); } catch (Throwable t) { Log.w(TAG, "cancelNotification failed", t); }
     }
 
     private void executeCallAction(String action) {

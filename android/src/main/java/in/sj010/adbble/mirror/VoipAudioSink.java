@@ -15,8 +15,10 @@ import android.util.Log;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Phone VoIP-call audio -> Mac sink (downlink only).
@@ -106,6 +108,28 @@ public final class VoipAudioSink {
             }
 
             long deadline = selftest ? System.currentTimeMillis() + 4000 : Long.MAX_VALUE;
+            AtomicBoolean running = new AtomicBoolean(true);
+            final LocalSocket eofSocket = socket;
+            Thread eofWatcher = new Thread(() -> {
+                try {
+                    InputStream in = eofSocket.getInputStream();
+                    while (running.get() && in.read() >= 0) {
+                        // Mac never writes to this socket; drain until EOF.
+                    }
+                } catch (IOException ignored) {
+                    // Socket closed on Mac disconnect or local teardown.
+                } finally {
+                    running.set(false);
+                    try {
+                        record.stop();
+                    } catch (Throwable ignored) {
+                        // AudioRecord may already be stopped/released.
+                    }
+                }
+            }, "adbble-voip-eof");
+            eofWatcher.setDaemon(true);
+            eofWatcher.start();
+
             byte[] frame = new byte[FRAME_BYTES];
             long sentFrames = 0;
             long sentBytes = 0;
@@ -113,7 +137,7 @@ public final class VoipAudioSink {
             boolean loggedNonSilent = false;
             try (DataOutputStream out = new DataOutputStream(
                     new BufferedOutputStream(socket.getOutputStream()))) {
-                while (System.currentTimeMillis() < deadline) {
+                while (running.get() && System.currentTimeMillis() < deadline) {
                     int n = record.read(frame, 0, frame.length);
                     if (n < 0) {
                         Log.e(TAG, "AudioRecord read failed: " + n);

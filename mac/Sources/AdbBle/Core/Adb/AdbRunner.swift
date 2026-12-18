@@ -439,6 +439,26 @@ struct AdbRunner: AdbRunning {
 extension AdbRunning {
     func isServerRunning() async -> Bool { false }
 
+    /// Installed `versionCode` for `package`, or nil when absent/unreadable.
+    /// One `dumpsys package` roundtrip answers both present-check and version.
+    func installedVersionCode(_ package: String, serial: String) async -> Int64? {
+        guard let output = try? await shell(["dumpsys", "package", package], serial: serial)
+        else { return nil }
+        return Self.versionCode(in: output)
+    }
+
+    /// First `versionCode=<n>` token in `dumpsys package` output.
+    static func versionCode(in dumpsysOutput: String) -> Int64? {
+        for line in dumpsysOutput.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("versionCode=") else { continue }
+            let digits = trimmed.dropFirst("versionCode=".count)
+                .prefix { $0.isNumber }
+            return Int64(digits)
+        }
+        return nil
+    }
+
     /// Grants runtime permissions, usage access, and starts the phone service
     /// with a short balanced beacon burst in a single `adb shell` roundtrip.
     /// Returns short names of any permissions that failed.

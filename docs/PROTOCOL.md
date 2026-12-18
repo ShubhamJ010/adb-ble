@@ -111,6 +111,7 @@ Mac to phone:
 | `0x19` | Stream offer cancelled |
 | `0x1A` | Mac-media-state mirror (`track/artist/playing/pos/dur`/`clear`); Mac extrapolates `pos`→send-time, phone anchors playback-state at receive-time (clock-skew-safe) |
 | `0x1B` | Send phone→Mac WebDAV endpoint (`ip/port/user/pass`, ADR-010); phone posts Copy-Host/Copy-Pass notification |
+| `0x1C` | Tap notification (`nk`): phone fires the notification's `contentIntent` (opens app/chat, e.g. WhatsApp conversation) then cancels it, mimicking a shade tap. Mac pairs it with single-app mirror open for the same package |
 
 Phone to Mac:
 

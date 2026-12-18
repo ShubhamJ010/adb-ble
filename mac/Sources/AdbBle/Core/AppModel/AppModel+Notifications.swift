@@ -137,6 +137,19 @@ extension AppModel {
         removeNotifLocally(notifKey: notifKey)
     }
 
+    /// Banner body click: tap the notification on the phone (fires its
+    /// content intent — e.g. opens the WhatsApp chat), then open that app
+    /// in single-app mirror; START_APP moves its task, chat included, to
+    /// the virtual display. The banner stays in history; the phone-side
+    /// tap dismisses the shade notification itself.
+    func openNotifApp(notifKey: String, pkg: String?) {
+        ble.writeNotifCommand(opcode: BleProtocol.notifOpTap, body: ["nk": notifKey])
+        let target = pkg ?? notifHistory.first { $0.notifKey == notifKey }?.pkg
+        guard let target, MirrorTarget.isValidPackageName(target) else { return }
+        appendLog("notification tap · open \(target) in single-app mirror")
+        mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: target))
+    }
+
     func clearNotifHistory() {
         notifHistory.removeAll()
         persistNotifHistory()

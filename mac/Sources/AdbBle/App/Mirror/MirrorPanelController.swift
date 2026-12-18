@@ -85,7 +85,7 @@ final class MirrorPanelController: NSObject {
     /// watching a video means the mouse (and focus) is usually elsewhere.
     private var quitHotKey: EventHotKeyRef?
     private var quitHotKeyHandler: EventHandlerRef?
-    /// Bundle icon restored when the mirror closes.
+    /// Bundle icon restored (invisibly, while accessory) when the mirror closes.
     private let defaultAppIcon = NSImage(named: NSImage.applicationIconName)
     /// Fetches the mirrored app's icon for the Dock while single-app mode runs.
     private var appIconTask: Task<Void, Never>?
@@ -162,23 +162,14 @@ final class MirrorPanelController: NSObject {
 
     func show(targetPackage: String? = nil) {
         session.requestedSingleAppPackage = targetPackage
-        // Mirror window open -> show the app in the Dock as a regular app.
-        if NSApp.activationPolicy() != .regular {
-            NSApp.setActivationPolicy(.regular)
-        }
         appIconTask?.cancel()
-        if let defaultAppIcon {
-            NSApp.applicationIconImage = defaultAppIcon
-        }
-        if let targetPackage {
-            // Dock icon copies the mirrored app's icon (e.g. WhatsApp).
-            appIconTask = Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard let icon = await self.model.loadMirrorAppIcon(package: targetPackage) else { return }
-                guard !Task.isCancelled,
-                      self.session.requestedSingleAppPackage == targetPackage else { return }
-                NSApp.applicationIconImage = icon
-            }
+        appIconTask = nil
+        if let targetPackage, model.isMirrorDockIconEnabled {
+            applySingleAppDockIcon(package: targetPackage)
+        } else {
+            // Dock icon is opt-in (Settings → Mirror, default off); full
+            // mirror never gets one. Menu-bar only — no Dock icon at all.
+            hideDockIcon()
         }
         session.startWhenReady = true
         session.prepareIfNeeded()
@@ -865,12 +856,50 @@ final class MirrorPanelController: NSObject {
         panel.orderOut(nil)
         appIconTask?.cancel()
         appIconTask = nil
-        if let defaultAppIcon {
-            NSApp.applicationIconImage = defaultAppIcon
+        hideDockIcon()
+    }
+
+    /// Dock icon for single-app mode (opt-in): the mirrored app's icon
+    /// only — the AdbBle icon must never appear. Stay accessory (no Dock
+    /// icon) until that icon is ready; going regular first, or restoring
+    /// the bundle icon, flashes the AdbBle icon, and a failed fetch would
+    /// leave it up for the whole session.
+    private func applySingleAppDockIcon(package: String) {
+        appIconTask?.cancel()
+        appIconTask = nil
+        if let icon = IconCache.shared.cachedAppIconImage(
+            for: CborCodec.appHash16(package)) {
+            applyDockIcon(icon)
+        } else {
+            hideDockIcon()
+            appIconTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let icon = await self.model.loadMirrorAppIcon(package: package)
+                else { return }
+                guard !Task.isCancelled, self.model.isMirrorDockIconEnabled,
+                      self.session.requestedSingleAppPackage == package else { return }
+                self.applyDockIcon(icon)
+            }
         }
-        // Mirror closed -> return to menu-bar-only (no Dock icon).
+    }
+
+    /// Show `icon` in the Dock. Icon is set before going regular, so the
+    /// AdbBle bundle icon is never the visible Dock icon.
+    private func applyDockIcon(_ icon: NSImage) {
+        NSApp.applicationIconImage = icon
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+    }
+
+    /// Menu-bar only: drop the Dock icon first, then reset the (now
+    /// invisible) application icon so no mirrored-app icon lingers.
+    private func hideDockIcon() {
         if NSApp.activationPolicy() != .accessory {
             NSApp.setActivationPolicy(.accessory)
+        }
+        if let defaultAppIcon {
+            NSApp.applicationIconImage = defaultAppIcon
         }
     }
 
@@ -879,6 +908,9 @@ final class MirrorPanelController: NSObject {
         cancelHoverState()
         removeInputMonitors()
         usagePanel.hide()
+        appIconTask?.cancel()
+        appIconTask = nil
+        hideDockIcon()
         session.stop()
         panel.orderOut(nil)
     }
@@ -888,6 +920,9 @@ final class MirrorPanelController: NSObject {
         hoverWork = nil
         if !inside {
             isHovering = false
+            if session.singleAppPackage != nil {
+                session.setSingleAppKeyboardActive(false)
+            }
             guard model.isMirrorHoverFocusEnabled else { return }
             guard hosting?.isDragging != true, NSEvent.pressedMouseButtons == 0 else { return }
             guard panel.isKeyWindow else {
@@ -917,6 +952,7 @@ final class MirrorPanelController: NSObject {
             self.panel.makeKeyAndOrderFront(nil)
             NSApp.activate()
             self.wakePhoneIfAsleep()
+            self.focusVirtualDisplayAtMouse()
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
@@ -927,6 +963,20 @@ final class MirrorPanelController: NSObject {
         hoverWork = nil
         isHovering = false
         previousApp = nil
+    }
+
+    /// Hover made the panel key on the Mac side, but Android key focus
+    /// follows the last touched display: after using the physical phone,
+    /// Mac keys would land on the phone app, not the mirror. A tap at the
+    /// hover point (same as clicking there) flips focus to the virtual
+    /// display. Full mirror has one display — skip the extra tap.
+    private func focusVirtualDisplayAtMouse() {
+        guard session.singleAppPackage != nil, let view = panel.contentView else { return }
+        let windowPoint = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = view.convert(windowPoint, from: nil)
+        guard let unit = unitPoint(for: point, in: videoRect(in: view)) else { return }
+        session.handleDragBegan(atUnitPoint: unit)
+        session.handleDragEnded(atUnitPoint: unit)
     }
 
     private func wakePhoneIfAsleep() {
@@ -943,12 +993,24 @@ final class MirrorPanelController: NSObject {
         withObservationTracking {
             _ = model.isMirrorAlwaysOnTop
             _ = model.mirrorSizeRaw
+            _ = model.isMirrorDockIconEnabled
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.panel.level = self.model.isMirrorAlwaysOnTop ? .floating : .normal
                 if self.panel.isVisible {
                     await self.fitToDevice()
+                }
+                // Dock icon toggled live: off drops it now; on (re)shows
+                // the single-app target's icon, full mirror stays bare.
+                if !self.model.isMirrorDockIconEnabled {
+                    self.appIconTask?.cancel()
+                    self.appIconTask = nil
+                    self.hideDockIcon()
+                } else if self.panel.isVisible,
+                          let package = self.session.singleAppPackage
+                              ?? self.session.requestedSingleAppPackage {
+                    self.applySingleAppDockIcon(package: package)
                 }
                 self.observeMirrorSettings()
             }
@@ -960,11 +1022,18 @@ extension MirrorPanelController: NSWindowDelegate {
     /// Wake sleeping phone when mirror gains focus (covers click-to-focus mode).
     func windowDidBecomeKey(_ notification: Notification) {
         wakePhoneIfAsleep()
+        if session.singleAppPackage != nil {
+            session.setSingleAppKeyboardActive(true)
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        if session.singleAppPackage != nil {
+            session.setSingleAppKeyboardActive(false)
+            return
+        }
         // Usage sheet taking key must not power the phone screen off.
-        guard !usagePanel.isVisible, session.singleAppPackage == nil else { return }
+        guard !usagePanel.isVisible else { return }
         if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false)
         }
@@ -975,6 +1044,9 @@ extension MirrorPanelController: NSWindowDelegate {
         cancelHoverState()
         removeInputMonitors()
         usagePanel.hide()
+        appIconTask?.cancel()
+        appIconTask = nil
+        hideDockIcon()
         session.stop()
     }
 }

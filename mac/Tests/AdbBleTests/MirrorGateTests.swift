@@ -644,6 +644,7 @@ final class MirrorGateTests: XCTestCase {
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: false)
         XCTAssertFalse(full.contains("new_display"))
+        XCTAssertTrue(full.contains("stay_awake=true"))
         XCTAssertTrue(full.contains("scid=0a1b2c3d"))
         XCTAssertTrue(full.hasSuffix(
             "clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started"))
@@ -651,6 +652,7 @@ final class MirrorGateTests: XCTestCase {
         let single = ScrcpyStreamEngine.serverCommand(
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: true)
+        XCTAssertTrue(single.contains("stay_awake=false"))
         XCTAssertTrue(single.contains(
             "clipboard_autosync=true new_display= vd_system_decorations=false vd_destroy_content=true"))
         XCTAssertTrue(single.hasSuffix("> /data/local/tmp/scrcpy.log 2>&1 & echo started"))

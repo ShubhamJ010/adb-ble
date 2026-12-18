@@ -695,6 +695,17 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Show mirrored app in Dock",
+                    subtitle: "Single-app mirror shows the phone app's icon in the Dock. Off = menu-bar only, no Dock icon."
+                ) {
+                    Toggle("", isOn: $model.isMirrorDockIconEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Stream quality",
                     subtitle: "Auto drops to 30 fps on low phone battery."
                 ) {

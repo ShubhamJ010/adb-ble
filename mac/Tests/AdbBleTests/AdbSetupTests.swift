@@ -59,6 +59,16 @@ final class MockAdbRunner: AdbRunning {
 }
 
 final class AdbSetupTests: XCTestCase {
+    func testInstalledVersionCodeViaShell() async {
+        let adb = MockAdbRunner()
+        adb.shellOutputs["dumpsys package com.example.app"] =
+            "    versionCode=123 minSdk=26 targetSdk=35\n    installerVersionCode=99"
+        let have = await adb.installedVersionCode("com.example.app", serial: "s1")
+        XCTAssertEqual(have, 123)
+        let absent = await adb.installedVersionCode("com.absent.app", serial: "s1")
+        XCTAssertNil(absent)
+    }
+
     private func makeDefaults() -> (UserDefaults, String) {
         let suite = "in.sj010.adbble.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

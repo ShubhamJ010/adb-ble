@@ -55,6 +55,7 @@ final class AppModel {
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
         static let mirrorMicForwarding = "mirrorMicForwarding"
         static let mirrorCloseAppOnExit = "mirrorCloseAppOnExit"
+        static let mirrorDockIcon = "mirrorDockIcon"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
         static let mirrorUsageSeen = "mirrorUsageSeen"
@@ -306,6 +307,13 @@ final class AppModel {
     var isMirrorCloseAppOnExitEnabled: Bool {
         didSet {
             defaults.set(isMirrorCloseAppOnExitEnabled, forKey: Keys.mirrorCloseAppOnExit)
+        }
+    }
+    /// Single-app mirror: show the mirrored app's icon in the Dock. Default
+    /// off — with it off the app stays menu-bar only during any mirror.
+    var isMirrorDockIconEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorDockIconEnabled, forKey: Keys.mirrorDockIcon)
         }
     }
     /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
@@ -920,6 +928,7 @@ final class AppModel {
             Keys.mirrorAlwaysOnTop: true,
             Keys.mirrorMicForwarding: false,
             Keys.mirrorCloseAppOnExit: true,
+            Keys.mirrorDockIcon: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
             Keys.macShareEnabled: false,
@@ -936,6 +945,7 @@ final class AppModel {
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
         isMirrorMicForwardingEnabled = defaults.bool(forKey: Keys.mirrorMicForwarding)
         isMirrorCloseAppOnExitEnabled = defaults.object(forKey: Keys.mirrorCloseAppOnExit) as? Bool ?? true
+        isMirrorDockIconEnabled = defaults.bool(forKey: Keys.mirrorDockIcon)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
@@ -1112,6 +1122,9 @@ final class AppModel {
         }
         PhoneNotificationBanners.shared.onDismissAction = { [weak self] nk in
             self?.dismissNotif(notifKey: nk)
+        }
+        PhoneNotificationBanners.shared.onOpenAction = { [weak self] nk, pkg in
+            self?.openNotifApp(notifKey: nk, pkg: pkg)
         }
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
             self?.sendMediaCommand(cmd)
