@@ -87,6 +87,7 @@ extension MenuBarView {
                                 usedApps: model.phoneTopUsedApps,
                                 iconEpoch: model.iconCacheEpoch,
                                 isEnabled: model.isAdbConnected,
+                                theme: model.phoneTheme,
                                 onPick: { package in
                                     onMirror?(package)
                                 }

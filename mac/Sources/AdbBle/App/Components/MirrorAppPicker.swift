@@ -9,12 +9,29 @@ struct MirrorAppPickerButton: View {
     let usedApps: [PhoneUsedApp]
     let iconEpoch: Int
     let isEnabled: Bool
+    var theme: PhoneTheme? = nil
     let onPick: (String) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isPresented = false
     @State private var isHovered = false
 
     var body: some View {
+        // Proper MD3 tonal pairing using only PhoneTheme roles:
+        // - Dark mode: deep saturated tone-40 container (`primaryColor`) with
+        //   bright tone-80/90 icon (`primaryDarkColor` / `primaryContainerColor`).
+        // - Light mode: soft tone-90 container (`primaryContainerColor`) with
+        //   deep tone-40 icon (`primaryColor` / `tertiaryColor`).
+        let deepPrimary = theme?.primaryColor ?? .accentColor
+        let brightPrimary = theme?.primaryDarkColor ?? theme?.primaryColor ?? .accentColor
+        let lightContainer = theme?.primaryContainerColor ?? theme?.primaryColor ?? .accentColor
+        let accentDots = theme?.tertiaryColor ?? theme?.secondaryColor ?? deepPrimary
+
+        let containerTint = colorScheme == .dark ? deepPrimary : lightContainer
+        let symbolFrame = colorScheme == .dark ? brightPrimary : deepPrimary
+        let symbolDots = colorScheme == .dark ? lightContainer : accentDots
+        let rimColor = colorScheme == .dark ? brightPrimary : deepPrimary
+
         Button {
             isPresented.toggle()
         } label: {
@@ -23,23 +40,42 @@ struct MirrorAppPickerButton: View {
             VStack(spacing: 3) {
                 Image(systemName: "apps.iphone")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(
+                        isEnabled ? symbolFrame : Color.secondary,
+                        isEnabled ? symbolDots : Color.secondary.opacity(0.7)
+                    )
                     .frame(width: 38, height: 38)
+                    .background {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        containerTint.opacity(isHovered ? 0.50 : 0.36),
+                                        containerTint.opacity(isHovered ? 0.28 : 0.18),
+                                        containerTint.opacity(0.08),
+                                    ],
+                                    center: .center,
+                                    startRadius: 1,
+                                    endRadius: 20
+                                )
+                            )
+                    }
                     .liquidGlass(
-                        tint: .accentColor,
-                        tintOpacity: isHovered ? 0.30 : 0.16,
+                        tint: containerTint,
+                        tintOpacity: isHovered ? 0.62 : 0.50,
                         interactive: true,
-                        clear: true,
+                        clear: false,
                         in: Circle()
                     )
                     .overlay(
                         Circle().strokeBorder(
-                            Color.white.opacity(isHovered ? 0.45 : 0.18),
+                            rimColor.opacity(isHovered ? 0.60 : 0.34),
                             lineWidth: isHovered ? 1.0 : 0.75)
                     )
                     .shadow(
-                        color: Color.accentColor.opacity(isHovered ? 0.35 : 0),
-                        radius: 6, y: 1)
+                        color: deepPrimary.opacity(isHovered ? 0.38 : 0.16),
+                        radius: isHovered ? 7 : 3, y: 1)
                 Text("Apps")
                     .font(.system(size: 8.5, weight: .medium))
                     .foregroundStyle(.secondary)
