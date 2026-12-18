@@ -21,7 +21,7 @@ struct MirrorAppPickerButton: View {
             // Same 38pt circle + caption layout as ScrcpyLaunchTile so the
             // two circles (and captions) align side by side.
             VStack(spacing: 3) {
-                Image(systemName: "square.grid.2x2.fill")
+                Image(systemName: "apps.iphone")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
                     .frame(width: 38, height: 38)

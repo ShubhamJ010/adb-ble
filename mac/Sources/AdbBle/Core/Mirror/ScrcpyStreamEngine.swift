@@ -109,6 +109,7 @@ final class ScrcpyStreamEngine {
     /// back. The server accepts video, audio, control in that order, so
     /// it is the third connection (marked control by accept order).
     private var controlConnection: NWConnection?
+    private var controlWaiters: [CheckedContinuation<Void, Never>] = []
     /// Optional Mac-mic -> phone tunnel: a second listener and reverse pair,
     /// separate from the 3 scrcpy sockets so accept order stays intact.
     private var micListener: NWListener?
@@ -420,6 +421,8 @@ final class ScrcpyStreamEngine {
         let listener = self.listener
         let connections = self.connections
         let control = self.controlConnection
+        let waiters = self.controlWaiters
+        self.controlWaiters.removeAll()
         let micListener = self.micListener
         let micConnection = self.micConnection
         let voipListener = self.voipListener
@@ -448,6 +451,7 @@ final class ScrcpyStreamEngine {
         self.uhidAttached = false
         self.singleAppKeyboardActive = false
         stateLock.unlock()
+        waiters.forEach { $0.resume() }
         if micCapture != nil {
             micStateHandler?(false)
         }
@@ -974,6 +978,8 @@ final class ScrcpyStreamEngine {
             state.kind = .control
             stateLock.lock()
             controlConnection = connection
+            let waiters = controlWaiters
+            controlWaiters.removeAll()
             let shouldTurnOff = startScreenOff
             didTurnDisplayOff = shouldTurnOff
             let targetPackage = singleAppPackage
@@ -982,6 +988,7 @@ final class ScrcpyStreamEngine {
                 uhidAttached = true
             }
             stateLock.unlock()
+            waiters.forEach { $0.resume() }
             if shouldAttachUhid {
                 // Hardware keyboard (native scrcpy UHID mode): keys ride this
                 // socket as HID reports so Android hides the soft keyboard.
@@ -1234,16 +1241,22 @@ final class ScrcpyStreamEngine {
     /// Back with the IME shown is consumed by system policy to hide the
     /// IME — the app does not navigate back. Sent only while a check
     /// says shown (max 3 tries), so a hidden IME never gets a stray Back.
-    private func dismissSoftKeyboardIfShown(run: Int) async {
-        for _ in 0..<50 {
-            guard isCurrent(run) else { return }
+    private func waitForControlConnection(run: Int) async -> Bool {
+        await withCheckedContinuation { continuation in
             stateLock.lock()
-            let ready = controlConnection != nil
-            stateLock.unlock()
-            if ready { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            if generation != run || controlConnection != nil {
+                stateLock.unlock()
+                continuation.resume()
+            } else {
+                controlWaiters.append(continuation)
+                stateLock.unlock()
+            }
         }
-        guard isCurrent(run), !serial.isEmpty else { return }
+        return isCurrent(run)
+    }
+
+    private func dismissSoftKeyboardIfShown(run: Int) async {
+        guard await waitForControlConnection(run: run), !serial.isEmpty else { return }
         for _ in 0..<3 {
             guard isCurrent(run) else { return }
             guard let shown = try? await adb.shell(

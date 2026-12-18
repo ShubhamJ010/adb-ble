@@ -4,11 +4,14 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
 
@@ -18,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -74,6 +78,8 @@ public final class VoipAudioSink {
         AudioSink sink = null;
         LocalSocket socket = null;
         Thread tone = null;
+        HandlerThread monitorThread = null;
+        AudioManager.AudioPlaybackCallback playbackCallback = null;
         try {
             Context systemContext = MicInjector.createSystemContext();
             if (systemContext == null) {
@@ -97,10 +103,6 @@ public final class VoipAudioSink {
             Log.i(TAG, "VoIP audio channel connected");
 
             AudioRecord record = sink.record;
-            record.startRecording();
-            if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                throw new IllegalStateException("AudioRecord did not start recording");
-            }
             if (selftest) {
                 tone = new Thread(VoipAudioSink::playTone, "adbble-voip-tone");
                 tone.setDaemon(true);
@@ -109,6 +111,34 @@ public final class VoipAudioSink {
 
             long deadline = selftest ? System.currentTimeMillis() + 4000 : Long.MAX_VALUE;
             AtomicBoolean running = new AtomicBoolean(true);
+            AtomicBoolean callActive = new AtomicBoolean(selftest);
+            Object stateLock = new Object();
+
+            if (!selftest) {
+                try {
+                    monitorThread = new HandlerThread("adbble-voip-monitor");
+                    monitorThread.start();
+                    playbackCallback = new AudioManager.AudioPlaybackCallback() {
+                        @Override
+                        public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                            boolean active = hasVoipPlayback(configs);
+                            if (callActive.getAndSet(active) != active) {
+                                synchronized (stateLock) {
+                                    stateLock.notifyAll();
+                                }
+                            }
+                        }
+                    };
+                    sink.audioManager.registerAudioPlaybackCallback(
+                            playbackCallback, new Handler(monitorThread.getLooper()));
+                    boolean initial = hasVoipPlayback(sink.audioManager.getActivePlaybackConfigurations());
+                    callActive.set(initial);
+                } catch (Throwable t) {
+                    Log.w(TAG, "playback monitor unavailable; keeping VoIP sink active", t);
+                    callActive.set(true);
+                }
+            }
+
             final LocalSocket eofSocket = socket;
             Thread eofWatcher = new Thread(() -> {
                 try {
@@ -125,6 +155,9 @@ public final class VoipAudioSink {
                     } catch (Throwable ignored) {
                         // AudioRecord may already be stopped/released.
                     }
+                    synchronized (stateLock) {
+                        stateLock.notifyAll();
+                    }
                 }
             }, "adbble-voip-eof");
             eofWatcher.setDaemon(true);
@@ -135,11 +168,38 @@ public final class VoipAudioSink {
             long sentBytes = 0;
             int peak = 0;
             boolean loggedNonSilent = false;
+            boolean recording = false;
             try (DataOutputStream out = new DataOutputStream(
                     new BufferedOutputStream(socket.getOutputStream()))) {
                 while (running.get() && System.currentTimeMillis() < deadline) {
+                    if (!callActive.get()) {
+                        if (recording) {
+                            try {
+                                record.stop();
+                            } catch (Throwable ignored) {
+                                // ignore stop race
+                            }
+                            recording = false;
+                        }
+                        synchronized (stateLock) {
+                            while (running.get() && !callActive.get() && System.currentTimeMillis() < deadline) {
+                                stateLock.wait(selftest ? 100 : 0);
+                            }
+                        }
+                        continue;
+                    }
+                    if (!recording) {
+                        record.startRecording();
+                        if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+                            throw new IllegalStateException("AudioRecord did not start recording");
+                        }
+                        recording = true;
+                    }
                     int n = record.read(frame, 0, frame.length);
                     if (n < 0) {
+                        if (!running.get() || !callActive.get()) {
+                            continue;
+                        }
                         Log.e(TAG, "AudioRecord read failed: " + n);
                         break;
                     }
@@ -166,6 +226,16 @@ public final class VoipAudioSink {
             t.printStackTrace(System.err);
             return 1;
         } finally {
+            if (playbackCallback != null && sink != null) {
+                try {
+                    sink.audioManager.unregisterAudioPlaybackCallback(playbackCallback);
+                } catch (Throwable ignored) {
+                    // ignore
+                }
+            }
+            if (monitorThread != null) {
+                monitorThread.quitSafely();
+            }
             if (tone != null) {
                 tone.interrupt();
             }
@@ -320,6 +390,27 @@ public final class VoipAudioSink {
             track.release();
             Log.i(TAG, "selftest tone played");
         }
+    }
+
+    private static boolean hasVoipPlayback(List<AudioPlaybackConfiguration> configs) {
+        if (configs == null) {
+            return false;
+        }
+        for (AudioPlaybackConfiguration config : configs) {
+            if (config == null) {
+                continue;
+            }
+            AudioAttributes attrs = config.getAudioAttributes();
+            if (attrs == null) {
+                continue;
+            }
+            int usage = attrs.getUsage();
+            if (usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
+                    || usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final class AudioSink {

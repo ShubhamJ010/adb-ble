@@ -893,8 +893,10 @@ final class MirrorSession {
                 // live UI only at the edges, which no sampling grid can
                 // fully rule out (dark video, OLED black screens).
                 let adb = self.adb
+                let targetPackage = self.singleAppPackage
                 self.blackConfirmTask = Task { @MainActor [weak self] in
-                    let secure = await Self.focusedWindowIsSecure(adb: adb, serial: serial)
+                    let secure = await Self.focusedWindowIsSecure(
+                        adb: adb, serial: serial, targetPackage: targetPackage)
                     guard let self, self.runID == run, self.blackStreak == streak else { return }
                     self.blackConfirmPending = false
                     self.blackConfirmTask = nil
@@ -921,8 +923,18 @@ final class MirrorSession {
     /// One-shot prime-truth check: does the focused window carry
     /// FLAG_SECURE? Grepped on-device so the dump stays far under the
     /// pipe limits in `AdbRunner`. Nil when the answer is unknown.
-    static func focusedWindowIsSecure(adb: AdbRunning, serial: String) async -> Bool? {
-        let command = "F=$(dumpsys window 2>/dev/null | grep -m1 \"mCurrentFocus=Window\" | cut -d{ -f2 | cut -d' ' -f1); "
+    static func focusedWindowIsSecure(
+        adb: AdbRunning,
+        serial: String,
+        targetPackage: String? = nil
+    ) async -> Bool? {
+        let focusSelect: String
+        if let targetPackage {
+            focusSelect = "grep \"mCurrentFocus=Window\" | grep -m1 \" \(targetPackage)/\""
+        } else {
+            focusSelect = "grep -m1 \"mCurrentFocus=Window\""
+        }
+        let command = "F=$(dumpsys window 2>/dev/null | \(focusSelect) | cut -d{ -f2 | cut -d' ' -f1); "
             + "if [ -z \"$F\" ]; then echo unknown; else "
             + "dumpsys window windows 2>/dev/null | awk -v t=\"Window{$F\" "
             + "'/^  Window #/{b=index($0,t)>0} b && /fl=/{print; exit}'; fi"

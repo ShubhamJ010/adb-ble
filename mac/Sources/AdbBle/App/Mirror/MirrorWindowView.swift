@@ -482,13 +482,16 @@ private struct MirrorVideoCanvas: View {
 /// The decoded phone picture as layer contents. CIImage-as-contents and
 /// IOSurface-as-contents both rendered black for VT buffers on this OS
 /// (verified offscreen against a red test frame), so frames go through one
-/// shared CIContext to CGImage. The view never hit-tests, so mouse and key
-/// events reach the hosting view instantly.
+/// shared CIContext to CGImage on a background queue (coalescing to latest
+/// frame) so the main thread never blocks on image conversion. The view never
+/// hit-tests, so mouse and key events reach the hosting view instantly.
 private struct MirrorVideoView: NSViewRepresentable {
     let buffer: CVPixelBuffer
     let roundCorners: Bool
 
-    private static let context = CIContext()
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> NSView {
         let view = MirrorVideoPassthroughView()
@@ -497,6 +500,7 @@ private struct MirrorVideoView: NSViewRepresentable {
         view.layer?.backgroundColor = NSColor.black.cgColor
         view.layer?.cornerRadius = roundCorners ? 14 : 0
         view.layer?.masksToBounds = true
+        context.coordinator.layer = view.layer
         return view
     }
 
@@ -505,12 +509,56 @@ private struct MirrorVideoView: NSViewRepresentable {
         if nsView.layer?.cornerRadius != targetRadius {
             nsView.layer?.cornerRadius = targetRadius
         }
-        let image = CIImage(cvPixelBuffer: buffer)
-        if let cgImage = Self.context.createCGImage(image, from: image.extent) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            nsView.layer?.contents = cgImage
-            CATransaction.commit()
+        context.coordinator.layer = nsView.layer
+        context.coordinator.enqueue(buffer)
+    }
+
+    final class Coordinator: @unchecked Sendable {
+        private static let ciContext = CIContext()
+        private let renderQueue = DispatchQueue(label: "adbble.mirror-render", qos: .userInteractive)
+        private let lock = NSLock()
+        private var pendingBuffer: CVPixelBuffer?
+        private var isRendering = false
+        @MainActor weak var layer: CALayer?
+
+        func enqueue(_ buffer: CVPixelBuffer) {
+            lock.lock()
+            pendingBuffer = buffer
+            let shouldStart = !isRendering
+            if shouldStart {
+                isRendering = true
+            }
+            lock.unlock()
+            guard shouldStart else { return }
+            renderQueue.async { [weak self] in
+                self?.drainNext()
+            }
+        }
+
+        private func drainNext() {
+            while true {
+                lock.lock()
+                let next = pendingBuffer
+                pendingBuffer = nil
+                guard let buffer = next else {
+                    isRendering = false
+                    lock.unlock()
+                    return
+                }
+                lock.unlock()
+
+                let image = CIImage(cvPixelBuffer: buffer)
+                guard let cgImage = Self.ciContext.createCGImage(image, from: image.extent) else {
+                    continue
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let layer = self?.layer else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    layer.contents = cgImage
+                    CATransaction.commit()
+                }
+            }
         }
     }
 }

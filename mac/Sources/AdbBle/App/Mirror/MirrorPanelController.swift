@@ -329,6 +329,9 @@ final class MirrorPanelController: NSObject {
             guard let unit = dragUnitPoint else { return false }
             dragUnitPoint = nil
             session.handleDragEnded(atUnitPoint: unit)
+            if session.singleAppPackage != nil {
+                session.setSingleAppKeyboardActive(panel.isKeyWindow)
+            }
             return true
         default:
             return false
@@ -953,6 +956,9 @@ final class MirrorPanelController: NSObject {
             NSApp.activate()
             self.wakePhoneIfAsleep()
             self.focusVirtualDisplayAtMouse()
+            if self.session.singleAppPackage != nil {
+                self.session.setSingleAppKeyboardActive(true)
+            }
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)

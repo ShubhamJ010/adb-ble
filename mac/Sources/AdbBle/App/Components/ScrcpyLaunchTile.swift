@@ -21,23 +21,7 @@ struct ScrcpyLaunchTile: View {
     var body: some View {
         Button(action: onOpen) {
             VStack(spacing: 3) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isLoading || reduceMotion)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    let phase: CGFloat = isLoading && !reduceMotion
-                        ? CGFloat((t * 3.4).truncatingRemainder(dividingBy: .pi * 2))
-                        : 0.45
-                    let bob: CGFloat = isLoading && !reduceMotion
-                        ? CGFloat(sin(t * 2.6)) * 1.3
-                        : 0
-                    let amplitude: CGFloat = isLoading && !reduceMotion
-                        ? 2.4
-                        : (isHovered ? 2.0 : 1.55)
-                    let pulse: Double = isLoading && reduceMotion
-                        ? (0.55 + 0.35 * sin(t * 3.0))
-                        : 1.0
-
-                    tileBody(phase: phase, bob: bob, amplitude: amplitude, pulse: pulse)
-                }
+                tileBody()
 
                 Text("Mirror")
                     .font(.system(size: 8.5, weight: .medium))
@@ -61,15 +45,14 @@ struct ScrcpyLaunchTile: View {
         .accessibilityHint(accessibilityHint)
     }
 
-    private func tileBody(phase: CGFloat, bob: CGFloat, amplitude: CGFloat, pulse: Double) -> some View {
+    private func tileBody() -> some View {
         let base = theme?.adaptivePrimary(for: colorScheme) ?? .teal
         let lowerFill = theme?.primaryContainerColor ?? base
-        let crestOpacity = (isHovered || isLoading ? 0.85 : 0.58) * pulse
         let rimOpacity = isLoading ? 0.52 : (isHovered ? 0.45 : 0.18)
         let waveLevel: CGFloat = 0.55 + (isHovered && !isLoading ? -0.025 : 0)
 
         return ZStack {
-            // Subtle frost (+15%) over the clear glass base
+            // Subtle frost (+15%) over the clear glass base (static outside TimelineView)
             Circle()
                 .fill(.ultraThinMaterial)
                 .opacity(0.18)
@@ -80,23 +63,41 @@ struct ScrcpyLaunchTile: View {
                 .scaleEffect(1.18)
                 .blur(radius: 6)
                 .opacity(isHovered || isLoading ? 0.52 : 0.38)
-                .offset(y: (isHovered && !isLoading ? -0.5 : 0) + bob * 0.25)
+                .offset(y: isHovered && !isLoading ? -0.5 : 0)
 
             // Scrcpy logo SVG below the wave
             ScrcpyMark()
                 .frame(width: 21, height: 21)
-                .offset(y: (isHovered && !isLoading ? -0.5 : 0) + bob * 0.25)
+                .offset(y: isHovered && !isLoading ? -0.5 : 0)
 
-            // See-through lower liquid wave washing over the bottom of the SVG
-            MirrorWaveFillShape(level: waveLevel, amplitude: amplitude, phase: phase, offsetY: bob)
-                .fill(lowerFill.opacity(colorScheme == .dark ? 0.26 : 0.22))
+            // Only the wave shapes animate at 30fps while loading; heavy blur/glass stays static.
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isLoading || reduceMotion)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let phase: CGFloat = isLoading && !reduceMotion
+                    ? CGFloat((t * 3.4).truncatingRemainder(dividingBy: .pi * 2))
+                    : 0.45
+                let bob: CGFloat = isLoading && !reduceMotion
+                    ? CGFloat(sin(t * 2.6)) * 1.3
+                    : 0
+                let amplitude: CGFloat = isLoading && !reduceMotion
+                    ? 2.4
+                    : (isHovered ? 2.0 : 1.55)
+                let pulse: Double = isLoading && reduceMotion
+                    ? (0.55 + 0.35 * sin(t * 3.0))
+                    : 1.0
+                let crestOpacity = (isHovered || isLoading ? 0.85 : 0.58) * pulse
 
-            // Crisp wave horizon line
-            MirrorWaveCrestShape(level: waveLevel, amplitude: amplitude, phase: phase, offsetY: bob)
-                .stroke(
-                    Color.white.opacity(crestOpacity),
-                    style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
-                )
+                ZStack {
+                    MirrorWaveFillShape(level: waveLevel, amplitude: amplitude, phase: phase, offsetY: bob)
+                        .fill(lowerFill.opacity(colorScheme == .dark ? 0.26 : 0.22))
+
+                    MirrorWaveCrestShape(level: waveLevel, amplitude: amplitude, phase: phase, offsetY: bob)
+                        .stroke(
+                            Color.white.opacity(crestOpacity),
+                            style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
+                        )
+                }
+            }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
