@@ -292,7 +292,7 @@ public final class DeviceTelemetryMonitor {
      * caller's thread — start/SCREEN_ON (main, small window) or
      * refreshAccess (service ioExecutor); never on a GATT callback.
      */
-    private void refreshForegroundApp() {
+    public void refreshForegroundApp() {
         synchronized (this) {
             refreshForegroundAppLocked();
         }

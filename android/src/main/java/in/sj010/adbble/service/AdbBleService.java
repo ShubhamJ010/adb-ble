@@ -1862,9 +1862,12 @@ public class AdbBleService extends Service {
 
     private void handleNotifCommand(byte opcode, byte[] cborBody) {
         java.util.Map<String, Object> map = cborBody != null && cborBody.length > 0 ? CborCodec.decodeMap(cborBody) : null;
-        if (opcode == 0x03) { // Refresh top-5 apps & broadcast updated config
+        if (opcode == 0x03) { // Refresh top-5 apps, foreground app & broadcast updated config
             if (usageTracker != null) {
                 usageTracker.refreshNow();
+            }
+            if (telemetryMonitor != null) {
+                ioExecutor.execute(telemetryMonitor::refreshForegroundApp);
             }
             broadcastNotifConfig();
             return;

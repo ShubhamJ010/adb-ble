@@ -766,6 +766,12 @@ final class MirrorSession {
         engine.setDisplayPower(on: on)
     }
 
+    /// Restore or hide the phone's soft IME while the mirror stays warm.
+    func setSoftKeyboardVisible(_ visible: Bool) {
+        guard phase == .live, let engine, singleAppPackage == nil else { return }
+        engine.setSoftKeyboardVisible(visible)
+    }
+
     func setSingleAppKeyboardActive(_ active: Bool) {
         if !active {
             pressedKeys.removeAll()

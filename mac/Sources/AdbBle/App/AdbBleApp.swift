@@ -418,6 +418,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
+        observeMirrorPocketAlways()
+        if model.isMirrorPocketAlwaysEnabled {
+            DispatchQueue.main.async { [weak self] in
+                self?.showMirrorWindow(targetPackage: nil, pocketed: true)
+            }
+        }
     }
 
     /// Once per install: make AdbBle the default opener for `.apk` files
@@ -520,13 +526,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         didSet { syncMirrorLaunchState() }
     }
     private var mirrorPendingTarget: String?
+    private var mirrorPendingPocketed = false
     private var mirrorAdbObservationArmed = false
+    private var mirrorPocketAlwaysObserved = false
 
-    private func showMirrorWindow(targetPackage: String? = nil) {
+    private func showMirrorWindow(targetPackage: String? = nil, pocketed: Bool = false) {
+        let wantsPocket = pocketed || (targetPackage == nil && model.isMirrorPocketAlwaysEnabled)
         guard model.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
             model.mirrorErrorText = nil
             mirrorPendingTarget = targetPackage
+            mirrorPendingPocketed = wantsPocket
             mirrorAfterAdb = true
             model.enableAdb()
             observeMirrorAdb()
@@ -535,13 +545,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self, self.mirrorAfterAdb else { return }
                 self.mirrorAfterAdb = false
                 self.mirrorPendingTarget = nil
+                self.mirrorPendingPocketed = false
                 if !self.model.isAdbConnected {
                     self.model.mirrorErrorText = "ADB did not connect in 30s"
                 }
             }
             return
         }
-        openMirrorWindow(targetPackage: targetPackage)
+        openMirrorWindow(targetPackage: targetPackage, pocketed: wantsPocket)
+    }
+
+    /// Mirror tile action. With "Show pocket on launch" on, the tile removes
+    /// the pocket window while it is shown, and reopens it when it is gone.
+    private func handleMirrorAction(targetPackage: String?) {
+        if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
+            if mirrorPanel?.isVisible == true || model.isMirrorLive
+                || model.isMirrorLaunching || mirrorAfterAdb {
+                removePocketMirror()
+            } else {
+                showMirrorWindow(targetPackage: nil, pocketed: true)
+            }
+            return
+        }
+        showMirrorWindow(targetPackage: targetPackage)
+    }
+
+    private func removePocketMirror() {
+        mirrorAfterAdb = false
+        mirrorPendingTarget = nil
+        mirrorPendingPocketed = false
+        mirrorPanel?.hide()
+        model.isMirrorPocketed = false
+    }
+
+    /// Live follow of "Show pocket on launch": on opens/pockets the mirror,
+    /// off restores an existing pocketed panel to normal.
+    private func observeMirrorPocketAlways() {
+        guard !mirrorPocketAlwaysObserved else { return }
+        mirrorPocketAlwaysObserved = true
+        withObservationTracking {
+            _ = model.isMirrorPocketAlwaysEnabled
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.mirrorPocketAlwaysObserved = false
+                if self.model.isMirrorPocketAlwaysEnabled {
+                    if self.mirrorPanel?.isVisible == true {
+                        self.mirrorPanel?.setPocketed(true)
+                    } else {
+                        self.showMirrorWindow(targetPackage: nil, pocketed: true)
+                    }
+                } else {
+                    self.mirrorPanel?.setPocketed(false)
+                }
+                self.observeMirrorPocketAlways()
+            }
+        }
     }
 
     private func syncMirrorLaunchState() {
@@ -589,8 +648,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false
                         let target = self.mirrorPendingTarget
+                        let pocket = self.mirrorPendingPocketed
                         self.mirrorPendingTarget = nil
-                        self.openMirrorWindow(targetPackage: target)
+                        self.mirrorPendingPocketed = false
+                        self.openMirrorWindow(targetPackage: target, pocketed: pocket)
                     }
                 } else {
                     if self.mirrorSession.isMirroring {
@@ -604,13 +665,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openMirrorWindow(targetPackage: String? = nil) {
+    private func openMirrorWindow(targetPackage: String? = nil, pocketed: Bool = false) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
             self?.popover?.performClose(nil)
         }
         mirrorPanel = controller
-        controller.show(targetPackage: targetPackage)
+        controller.show(targetPackage: targetPackage, pocketOnPresent: pocketed)
         observeMirrorAdb()
     }
 
@@ -984,7 +1045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             rootView: MenuBarView(
                 model: model,
                 screenHeight: screen?.visibleFrame.height,
-                onMirror: { [weak self] target in self?.showMirrorWindow(targetPackage: target) }
+                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) }
             )
         )
         hosting.sizingOptions = .preferredContentSize

@@ -21,14 +21,12 @@ enum MirrorTarget {
     }
 
     /// Foreground app, else previous app, else nil (classic full mirror).
-    /// Launcher/SystemUI and invalid packages are skipped; screen off means
-    /// the reported package is stale, so it counts as unknown.
+    /// Launcher/SystemUI and invalid packages are skipped. Screen off still
+    /// resolves: Android keeps the last foreground app, shown as last opened.
     static func resolve(
         foreground: String?,
-        previous: String?,
-        isScreenOn: Bool? = nil
+        previous: String?
     ) -> String? {
-        if isScreenOn == false { return nil }
         for candidate in [foreground, previous] {
             guard let package = candidate,
                   isValidPackageName(package),

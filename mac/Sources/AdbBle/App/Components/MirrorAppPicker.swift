@@ -1,7 +1,27 @@
 import SwiftUI
 
+/// Shared MD3 tonal pairing for both Apps picker buttons.
+private struct MirrorAppPickerPalette {
+    let deepPrimary: Color
+    let containerTint: Color
+    let symbolFrame: Color
+    let symbolDots: Color
+    let rimColor: Color
+
+    init(theme: PhoneTheme?, colorScheme: ColorScheme) {
+        deepPrimary = theme?.primaryColor ?? .accentColor
+        let brightPrimary = theme?.primaryDarkColor ?? theme?.primaryColor ?? .accentColor
+        let lightContainer = theme?.primaryContainerColor ?? theme?.primaryColor ?? .accentColor
+        let accentDots = theme?.tertiaryColor ?? theme?.secondaryColor ?? deepPrimary
+        containerTint = colorScheme == .dark ? deepPrimary : lightContainer
+        symbolFrame = colorScheme == .dark ? brightPrimary : deepPrimary
+        symbolDots = colorScheme == .dark ? lightContainer : accentDots
+        rimColor = colorScheme == .dark ? brightPrimary : deepPrimary
+    }
+}
+
 /// Pill companion button to `ScrcpyLaunchTile`: opens a popup list with the
-/// current/last app under Opened and the phone's 10 most-used apps
+/// current/last app under Last opened and the phone's 10 most-used apps
 /// (ranked by Android usage stats, not notification interactions) below it.
 struct MirrorAppPickerButton: View {
     let pinnedPackage: String?
@@ -10,6 +30,7 @@ struct MirrorAppPickerButton: View {
     let iconEpoch: Int
     let isEnabled: Bool
     var theme: PhoneTheme? = nil
+    var onOpen: (() -> Void)? = nil
     let onPick: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -17,23 +38,16 @@ struct MirrorAppPickerButton: View {
     @State private var isHovered = false
 
     var body: some View {
-        // Proper MD3 tonal pairing using only PhoneTheme roles:
-        // - Dark mode: deep saturated tone-40 container (`primaryColor`) with
-        //   bright tone-80/90 icon (`primaryDarkColor` / `primaryContainerColor`).
-        // - Light mode: soft tone-90 container (`primaryContainerColor`) with
-        //   deep tone-40 icon (`primaryColor` / `tertiaryColor`).
-        let deepPrimary = theme?.primaryColor ?? .accentColor
-        let brightPrimary = theme?.primaryDarkColor ?? theme?.primaryColor ?? .accentColor
-        let lightContainer = theme?.primaryContainerColor ?? theme?.primaryColor ?? .accentColor
-        let accentDots = theme?.tertiaryColor ?? theme?.secondaryColor ?? deepPrimary
-
-        let containerTint = colorScheme == .dark ? deepPrimary : lightContainer
-        let symbolFrame = colorScheme == .dark ? brightPrimary : deepPrimary
-        let symbolDots = colorScheme == .dark ? lightContainer : accentDots
-        let rimColor = colorScheme == .dark ? brightPrimary : deepPrimary
+        let palette = MirrorAppPickerPalette(theme: theme, colorScheme: colorScheme)
+        let deepPrimary = palette.deepPrimary
+        let containerTint = palette.containerTint
+        let symbolFrame = palette.symbolFrame
+        let symbolDots = palette.symbolDots
+        let rimColor = palette.rimColor
 
         Button {
             isPresented.toggle()
+            if isPresented { onOpen?() }
         } label: {
             // Same 38pt circle + caption layout as ScrcpyLaunchTile so the
             // two circles (and captions) align side by side.
@@ -91,7 +105,7 @@ struct MirrorAppPickerButton: View {
         .opacity(isEnabled ? 1 : 0.48)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Choose app to mirror")
-        .accessibilityHint("Shows the opened app and the phone's 10 most-used apps")
+        .accessibilityHint("Shows the last opened app and the phone's 10 most-used apps")
         .popover(isPresented: $isPresented, arrowEdge: .trailing) {
             MirrorAppPickerList(
                 pinnedPackage: pinnedPackage,
@@ -107,7 +121,92 @@ struct MirrorAppPickerButton: View {
     }
 }
 
-private struct MirrorAppPickerList: View {
+/// Compact circular Apps button shown above the peeking corner of a pocketed
+/// mirror. Reuses the exact MD3 glass styling and `MirrorAppPickerList` popover.
+struct MirrorPocketAppsButton: View {
+    @Bindable var model: AppModel
+    let side: MirrorPanelController.SnapSide
+    let isRevealed: Bool
+    let onHoverChanged: (Bool) -> Void
+    let onPopoverChanged: (Bool) -> Void
+    let onPick: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPresented = false
+    @State private var isHovered = false
+
+    var body: some View {
+        let palette = MirrorAppPickerPalette(theme: model.phoneTheme, colorScheme: colorScheme)
+        let deepPrimary = palette.deepPrimary
+        let containerTint = palette.containerTint
+        let symbolFrame = palette.symbolFrame
+        let symbolDots = palette.symbolDots
+        let isEnabled = model.isAdbConnected
+
+        Button {
+            isPresented.toggle()
+        } label: {
+            Image(systemName: "apps.iphone")
+                .font(.system(size: 13.7, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(
+                    isEnabled ? symbolFrame : Color.secondary,
+                    isEnabled ? symbolDots : Color.secondary.opacity(0.7)
+                )
+                .frame(width: 36, height: 36)
+                .liquidGlass(
+                    tint: containerTint,
+                    tintOpacity: isHovered ? 0.34 : 0.22,
+                    interactive: true,
+                    clear: true,
+                    in: Circle()
+                )
+                .shadow(
+                    color: deepPrimary.opacity(isHovered ? 0.26 : 0.12),
+                    radius: isHovered ? 6 : 3, y: 1)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { hovering in
+            isHovered = hovering
+            onHoverChanged(hovering)
+        }
+        .onChange(of: isPresented) { _, presented in
+            if presented { model.refreshTopApps() }
+            onPopoverChanged(presented)
+        }
+        .help("Choose an app to open from pocket")
+        .opacity(isEnabled ? 1 : 0.48)
+        .accessibilityLabel("Choose app to mirror")
+        .scaleEffect(isRevealed ? 1.0 : 0.42, anchor: .bottom)
+        .offset(y: isRevealed ? 0 : 18)
+        .opacity(isRevealed ? 1.0 : 0.0)
+        .allowsHitTesting(isRevealed)
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.72),
+            value: isRevealed
+        )
+        .popover(
+            isPresented: $isPresented,
+            arrowEdge: side == .right ? .trailing : .leading
+        ) {
+            MirrorAppPickerList(
+                pinnedPackage: model.mirrorTargetPackage,
+                pinnedLabel: model.mirrorTargetLabel,
+                usedApps: model.phoneTopUsedApps,
+                iconEpoch: model.iconCacheEpoch,
+                onPick: { package in
+                    isPresented = false
+                    onPick(package)
+                }
+            )
+        }
+    }
+}
+
+struct MirrorAppPickerList: View {
     let pinnedPackage: String?
     let pinnedLabel: String?
     let usedApps: [PhoneUsedApp]
@@ -121,7 +220,7 @@ private struct MirrorAppPickerList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let pinnedPackage {
-                sectionHeader("Opened", systemImage: "app.fill")
+                sectionHeader("Last opened", systemImage: "app.fill")
                 appRow(
                     package: pinnedPackage,
                     label: pinnedLabel ?? BatteryStatusText.shortAppName(forPackage: pinnedPackage),

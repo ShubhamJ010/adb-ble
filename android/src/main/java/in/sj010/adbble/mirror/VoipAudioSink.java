@@ -22,7 +22,10 @@ import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Phone VoIP-call audio -> Mac sink (downlink only).
@@ -112,7 +115,8 @@ public final class VoipAudioSink {
             long deadline = selftest ? System.currentTimeMillis() + 4000 : Long.MAX_VALUE;
             AtomicBoolean running = new AtomicBoolean(true);
             AtomicBoolean callActive = new AtomicBoolean(selftest);
-            Object stateLock = new Object();
+            ReentrantLock stateLock = new ReentrantLock();
+            Condition stateChanged = stateLock.newCondition();
 
             if (!selftest) {
                 try {
@@ -123,8 +127,11 @@ public final class VoipAudioSink {
                         public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
                             boolean active = hasVoipPlayback(configs);
                             if (callActive.getAndSet(active) != active) {
-                                synchronized (stateLock) {
-                                    stateLock.notifyAll();
+                                stateLock.lock();
+                                try {
+                                    stateChanged.signalAll();
+                                } finally {
+                                    stateLock.unlock();
                                 }
                             }
                         }
@@ -155,8 +162,11 @@ public final class VoipAudioSink {
                     } catch (Throwable ignored) {
                         // AudioRecord may already be stopped/released.
                     }
-                    synchronized (stateLock) {
-                        stateLock.notifyAll();
+                    stateLock.lock();
+                    try {
+                        stateChanged.signalAll();
+                    } finally {
+                        stateLock.unlock();
                     }
                 }
             }, "adbble-voip-eof");
@@ -181,10 +191,13 @@ public final class VoipAudioSink {
                             }
                             recording = false;
                         }
-                        synchronized (stateLock) {
+                        stateLock.lock();
+                        try {
                             while (running.get() && !callActive.get() && System.currentTimeMillis() < deadline) {
-                                stateLock.wait(selftest ? 100 : 0);
+                                stateChanged.await(selftest ? 100 : 0, TimeUnit.MILLISECONDS);
                             }
+                        } finally {
+                            stateLock.unlock();
                         }
                         continue;
                     }

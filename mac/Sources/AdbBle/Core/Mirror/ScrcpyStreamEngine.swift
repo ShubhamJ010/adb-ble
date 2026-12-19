@@ -1232,6 +1232,23 @@ final class ScrcpyStreamEngine {
         sendControl(ScrcpyControlMessage.setDisplayPower(on: on))
     }
 
+    /// Temporarily restore or hide Android's soft keyboard while full-display
+    /// mirror stays warm (e.g. soft-releasing the phone after 15 s pocketed).
+    func setSoftKeyboardVisible(_ visible: Bool) {
+        stateLock.lock()
+        let allowed = singleAppPackage == nil && changedImeSetting && !serial.isEmpty
+        let targetSerial = serial
+        stateLock.unlock()
+        guard allowed else { return }
+        let adb = self.adb
+        let value = visible ? "1" : "0"
+        Task.detached(priority: .utility) {
+            _ = try? await adb.shell(
+                ["settings put secure show_ime_with_hard_keyboard \(value)"],
+                serial: targetSerial)
+        }
+    }
+
     /// One-shot at run start: if the soft IME is already shown (latched
     /// before the UHID keyboard attached / setting flipped), dismiss it.
     /// Runs after the control socket connects (UHID create rides it):

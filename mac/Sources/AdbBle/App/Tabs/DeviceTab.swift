@@ -88,6 +88,7 @@ extension MenuBarView {
                                 iconEpoch: model.iconCacheEpoch,
                                 isEnabled: model.isAdbConnected,
                                 theme: model.phoneTheme,
+                                onOpen: { model.refreshTopApps() },
                                 onPick: { package in
                                     onMirror?(package)
                                 }
@@ -96,7 +97,9 @@ extension MenuBarView {
                                 isEnabled: model.isAdbConnected,
                                 isLoading: model.isMirrorLaunching,
                                 theme: model.phoneTheme,
-                                errorText: model.mirrorErrorText
+                                errorText: model.mirrorErrorText,
+                                isPocketAlways: model.isMirrorPocketAlwaysEnabled,
+                                isPocketVisible: model.isMirrorLive || model.isMirrorLaunching
                             ) {
                                 onMirror?(nil)
                             }
@@ -108,6 +111,9 @@ extension MenuBarView {
                 }
                 .padding(12)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .onAppear {
+                model.refreshTopApps()
             }
             .animation(
                 reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),

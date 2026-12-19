@@ -133,8 +133,8 @@ private struct MirrorUsageTrackpadPane: View {
         .init(symbol: "hand.draw", title: "Hold and drag", detail: "phone drag"),
         .init(symbol: "arrow.up.arrow.down", title: "Mouse wheel / two-finger scroll", detail: "scroll"),
         .init(symbol: "hand.tap", title: "Two-finger tap or hold", detail: "long-press"),
-        .init(symbol: "hand.raised", title: "Three-finger tap", detail: "snap to screen edge"),
-        .init(symbol: "arrow.up.left.and.arrow.down.right", title: "Drag frame", detail: "move window"),
+        .init(symbol: "hand.raised", title: "Three-finger tap", detail: "pocket mode"),
+        .init(symbol: "arrow.up.left.and.arrow.down.right", title: "Drag or top-edge swipe", detail: "move · snap / resize"),
         .init(symbol: "moon.zzz.fill", title: "Hover or click sleeping phone", detail: "wake"),
     ]
 

@@ -57,14 +57,69 @@ final class MirrorPanelController: NSObject {
     /// Local system-defined monitor: Mac media keys (volume/brightness/
     /// mute/power) drive the phone while the panel shows.
     private var mediaKeyMonitor: Any?
-    /// Side the panel snaps to on spawn/three-finger tap (default right edge).
+    /// Side the panel snaps to on spawn/top-edge tap (default right edge).
     private var snapSide: SnapSide = .right
+    /// Pocket mode: the tilted phone hides past the screen edge on
+    /// `pocketSide`, leaving only a corner wedge visible.
+    private var isPocketed = false
+    private var pocketSide: SnapSide = .right
+    /// Real phone-content size while pocketed (the panel frame is the larger
+    /// rotated bounding box, so it cannot be read from `panel.frame`).
+    private var pocketPhoneSize: NSSize?
+    /// Invalidates stale pocket animation completions.
+    private var pocketAnimationGeneration = 0
+    /// Depth of the visible corner wedge and phone tilt while pocketed.
+    static let pocketPeekWidth: CGFloat = 48
+    static let pocketAngleDegrees: CGFloat = 15
+    /// Compact upright Apps button shown above the peeking pocket corner.
+    static let pocketAppsPanelSize: CGFloat = 46
+    /// Shared smooth, quick motion for pocket, snap and resize.
+    static let motionDuration: TimeInterval = 0.24
+    /// Top glass bezel strip (matches `.padding(8)` outside the video) that
+    /// owns horizontal snap and vertical resize gestures.
+    static let topGestureHeight: CGFloat = 8
+    static let autoPocketDelay: TimeInterval = 15
+    /// Hard-release (stop scrcpy, keep quiet pocket wedge visible) after
+    /// staying pocketed this long. Soft release happens immediately on pocket.
+    static let pocketHardReleaseDelay: TimeInterval = 15
+    /// Set by the app delegate when this launch should start pocketed.
+    private var pendingPocketOnPresent = false
+    private var pocketAppsPanel: NSPanel?
+    private var pocketAppsVisible = false
+    private var isHoveringPocketApps = false
+    private var isPocketAppsPopoverOpen = false
+    private var pocketMouseMonitor: Any?
+    private var autoPocketWork: DispatchWorkItem?
+    private var pocketReleaseWork: DispatchWorkItem?
+    private var isPocketSoftReleased = false
+    private var isPocketHardReleased = false
+    private var isObservingAutoPocket = false
+
+    private var isSingleAppMode: Bool {
+        session.singleAppPackage != nil || session.requestedSingleAppPackage != nil
+    }
+
+    enum TopSwipeAction: Equatable {
+        case none
+        case snap(SnapSide)
+        case resize(Int)
+    }
+
+    /// Pocketed window frame (rotated bounding box), content frame inside
+    /// that window, and content rotation in degrees (positive = CCW).
+    struct PocketLayout: Equatable {
+        let frame: NSRect
+        let contentFrame: NSRect
+        let rotation: CGFloat
+    }
     /// ⌥E shade toggle state: true while shade/quick-tiles opened by ⌥E.
     private var shadeOpen = false
     /// Timestamp of ⌥E shade open; E within 1s expands quick tiles.
     private var shadeOpenedAt: Date?
     /// True once quick tiles opened for this shade session (E latches once).
     private var quickSettingsOpen = false
+
+    var isVisible: Bool { panel.isVisible }
 
     enum SnapSide: Equatable {
         case left
@@ -125,13 +180,28 @@ final class MirrorPanelController: NSObject {
         self.panel = panel
         super.init()
         panel.delegate = self
-        let hosting = MirrorHostingView(rootView: MirrorWindowView(session: session, model: model))
+        let hosting = MirrorHostingView(
+            rootView: MirrorWindowView(
+                session: session,
+                model: model,
+                onExitSingleApp: { [weak self] in
+                    self?.switchMirrorMode(to: nil)
+                }
+            )
+        )
         hosting.sizingOptions = []
         hosting.onRestart = { [weak self] in self?.session.restart() }
         hosting.onHoverChanged = { [weak self] inside in self?.handleHover(inside) }
         hosting.onDragMoved = { [weak self] in self?.hasUserMoved = true }
-        hosting.onThreeFingerTap = { [weak self] in self?.toggleSnapSide() }
+        hosting.onThreeFingerTap = { [weak self] in
+            guard let self else { return }
+            self.setPocketed(!self.isPocketed)
+        }
+        hosting.onTopEdgeTap = { [weak self] in self?.toggleSnapSide() }
         hosting.onTwoFingerHold = { [weak self] point in self?.handleTwoFingerHold(at: point) }
+        hosting.onTwoFingerSwipe = { [weak self] dx, dy, startedInTopStrip in
+            self?.handleTwoFingerSwipe(dx: dx, dy: dy, startedInTopStrip: startedInTopStrip)
+        }
         self.hosting = hosting
         panel.contentView = hosting
         usagePanel.onDismiss = { [weak self] in
@@ -152,6 +222,7 @@ final class MirrorPanelController: NSObject {
             panel.setFrameOrigin(defaultOrigin(for: Self.size, on: screen))
         }
         observeMirrorSettings()
+        observeAutoPocket()
     }
 
     deinit {
@@ -160,7 +231,8 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    func show(targetPackage: String? = nil) {
+    func show(targetPackage: String? = nil, pocketOnPresent: Bool = false) {
+        pendingPocketOnPresent = pocketOnPresent
         session.requestedSingleAppPackage = targetPackage
         appIconTask?.cancel()
         appIconTask = nil
@@ -179,11 +251,13 @@ final class MirrorPanelController: NSObject {
         }() {
             session.start()
         }
-        if session.phase == .live && session.latestFrame != nil {
+        if (session.phase == .live && session.latestFrame != nil)
+            || (!pocketOnPresent && !panel.isVisible) {
             presentPanel()
         }
         observeSessionVisibility()
         observeVideoSize()
+        scheduleAutoPocketIfNeeded()
     }
 
     /// Device rotation arrives as a new encoder config, flipping
@@ -232,13 +306,25 @@ final class MirrorPanelController: NSObject {
             panel.setFrameOrigin(defaultOrigin(for: panel.frame.size, on: screen))
         }
         onReadyToShow?()
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        if pendingPocketOnPresent {
+            panel.orderFront(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        }
         installScrollMonitor()
         installMouseMonitor()
         installKeyMonitor()
         installMediaKeyMonitor()
-        Task { @MainActor [weak self] in await self?.fitToDevice() }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.fitToDevice()
+            if self.pendingPocketOnPresent {
+                self.pendingPocketOnPresent = false
+                self.setPocketed(true, animated: false)
+            }
+        }
+        scheduleAutoPocketIfNeeded()
         usagePanel.showIfFirstRun(on: activeScreen())
     }
 
@@ -259,8 +345,15 @@ final class MirrorPanelController: NSObject {
                     }
                     self.observeSessionVisibility()
                 case .checking, .starting:
+                    if !self.pendingPocketOnPresent, !self.panel.isVisible {
+                        self.presentPanel()
+                    }
                     self.observeSessionVisibility()
                 case .idle, .needsScrcpy, .failed:
+                    if self.isPocketed, self.isPocketHardReleased, self.session.phase == .idle {
+                        self.observeSessionVisibility()
+                        return
+                    }
                     PersistentLogStore.shared.log("mirror · session \(self.session.phase) -> hide panel")
                     self.hideWithoutStopping()
                 }
@@ -290,12 +383,19 @@ final class MirrorPanelController: NSObject {
         ) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
             if event.type == .rightMouseDown {
+                // Pocketed: no phone input; secondary click does nothing.
+                if self.isPocketed { return nil }
                 // Two-finger tap/click (synthetic secondary click) triggers
                 // Android long-press at the pointer.
                 if let view = self.panel.contentView {
                     let point = view.convert(event.locationInWindow, from: nil)
                     self.handleTwoFingerHold(at: point)
                 }
+                return nil
+            }
+            if self.isPocketed {
+                // Click on the peek wedge brings the mirror back (no phone tap).
+                if event.type == .leftMouseDown { self.setPocketed(false) }
                 return nil
             }
             self.handleMouse(event)
@@ -311,6 +411,8 @@ final class MirrorPanelController: NSObject {
     private func handleMouse(_ event: NSEvent) -> Bool {
         guard session.phase == .live, let view = panel.contentView else { return false }
         let point = view.convert(event.locationInWindow, from: nil)
+        // The glass frame strip is for drag/top-edge tap, never a phone tap.
+        if hosting?.isFrameStripPoint(point) == true { return false }
         let rect = videoRect(in: view)
         switch event.type {
         case .leftMouseDown:
@@ -428,6 +530,10 @@ final class MirrorPanelController: NSObject {
             }
             if flags.isOnlyOption, event.keyCode == 13 { // ⌥W -> phone Home
                 self.session.pressHome(isDown: isDown)
+                return nil
+            }
+            if flags.isOnlyOption, event.keyCode == 35 { // ⌥P toggle pocket mode
+                if isDown, !event.isARepeat { self.setPocketed(!self.isPocketed) }
                 return nil
             }
             if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
@@ -592,7 +698,14 @@ final class MirrorPanelController: NSObject {
     }
 
     private func handleScroll(_ event: NSEvent) {
-        guard session.phase == .live else { return }
+        guard session.phase == .live, !isPocketed else { return }
+        let screenPoint = panel.convertPoint(toScreen: event.locationInWindow)
+        if Self.isInTopGestureBand(screenY: screenPoint.y, panelMaxY: panel.frame.maxY) {
+            return
+        }
+        // Any scroll starting inside the video cancels top-bezel swipe state so
+        // video scrolls can never trigger window snap/resize.
+        hosting?.cancelTopStripSwipe()
         // Inertia after lift would keep dragging with no finger; the phone
         // gets the real gesture only.
         guard event.momentumPhase == [] else { return }
@@ -737,6 +850,21 @@ final class MirrorPanelController: NSObject {
             preferredLongSide: model.mirrorWindowHeight,
             available: available,
             topInset: activeTopInset)
+        if isPocketed {
+            guard pocketPhoneSize != newSize else {
+                session.setRotating(false)
+                return
+            }
+            if let screen {
+                applyPocketLayout(
+                    phoneSize: newSize, side: pocketSide,
+                    visibleFrame: screen.visibleFrame, animated: false)
+            }
+            session.setRotating(false)
+            PersistentLogStore.shared.log(
+                "mirror · fitToDevice pocketed new=\(newSize) side=\(pocketSide == .left ? "left" : "right")")
+            return
+        }
         guard panel.frame.size != newSize else {
             session.setRotating(false)
             return
@@ -757,9 +885,10 @@ final class MirrorPanelController: NSObject {
         if animated {
             panel.minSize = NSSize(width: 120, height: 120)
             panel.maxSize = NSSize(width: 4000, height: 4000)
+            rotateGeneration &+= 1
             let gen = rotateGeneration
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.26
+                context.duration = Self.motionDuration
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 context.allowsImplicitAnimation = true
                 panel.animator().setFrame(targetFrame, display: true)
@@ -796,7 +925,7 @@ final class MirrorPanelController: NSObject {
     private var lastLongPressAt: Date = .distantPast
 
     private func handleTwoFingerHold(at point: NSPoint) {
-        guard session.phase == .live, let view = panel.contentView else { return }
+        guard !isPocketed, session.phase == .live, let view = panel.contentView else { return }
         let now = Date()
         guard now.timeIntervalSince(lastLongPressAt) > 0.8 else { return }
         lastLongPressAt = now
@@ -805,18 +934,494 @@ final class MirrorPanelController: NSObject {
         session.handleLongPress(atUnitPoint: unit)
     }
 
-    /// Three-finger tap anywhere on the panel: toggle snapped side. A panel the
-    /// user dragged elsewhere snaps back to the left (see `nextSnapSide`).
+    /// Top-edge click: toggle snapped side. A panel the user dragged
+    /// elsewhere snaps back to the left (see `nextSnapSide`).
     private func toggleSnapSide() {
+        guard !isPocketed, let screen = panel.screen ?? activeScreen() else { return }
+        let next = Self.nextSnapSide(
+            currentOrigin: panel.frame.origin, size: panel.frame.size,
+            visibleFrame: screen.visibleFrame)
+        snapMirror(to: next)
+    }
+
+    /// Move the upright mirror to a snap edge with the shared smooth motion.
+    private func snapMirror(to side: SnapSide, animated: Bool = true) {
+        guard !isPocketed, let screen = panel.screen ?? activeScreen() else { return }
+        snapSide = side
+        hasUserMoved = false
+        let origin = Self.snapOrigin(
+            size: panel.frame.size, side: side, visibleFrame: screen.visibleFrame)
+        let target = NSRect(origin: origin, size: panel.frame.size)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if animated && !reduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.motionDuration
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.allowsImplicitAnimation = true
+                panel.animator().setFrame(target, display: true)
+            }
+        } else {
+            panel.setFrame(target, display: true, animate: false)
+        }
+        PersistentLogStore.shared.log("mirror · snap \(side == .left ? "left" : "right")")
+    }
+
+    /// Change the window size preset one step (-1 smaller, +1 larger).
+    private func resizeMirror(by step: Int) {
+        let next = AppModel.resizedMirrorSizeRaw(model.mirrorSizeRaw, direction: step)
+        guard next != model.mirrorSizeRaw else { return }
+        model.mirrorSizeRaw = next
+        PersistentLogStore.shared.log("mirror · resize \(next) (top swipe)")
+    }
+
+    // MARK: - Trackpad gestures
+
+    static func isInTopGestureBand(
+        screenY: CGFloat,
+        panelMaxY: CGFloat,
+        height: CGFloat = topGestureHeight
+    ) -> Bool {
+        screenY >= panelMaxY - height
+    }
+
+    static func topSwipeAction(dx: CGFloat, dy: CGFloat) -> TopSwipeAction {
+        let threshold = MirrorTouchGestureState.swipeThreshold
+        if abs(dx) >= abs(dy) {
+            guard abs(dx) >= threshold else { return .none }
+            return .snap(dx < 0 ? .left : .right)
+        }
+        guard abs(dy) >= threshold else { return .none }
+        return .resize(dy > 0 ? 1 : -1)
+    }
+
+    /// Two-finger swipe on the trackpad. Pocketed: only the inward direction
+    /// restores the mirror. Upright: only when the gesture started in the 8pt
+    /// top glass bezel strip; horizontal swipes snap, vertical swipes resize.
+    private func handleTwoFingerSwipe(dx: CGFloat, dy: CGFloat, startedInTopStrip: Bool) {
+        if isPocketed {
+            let towardInside = pocketSide == .right ? dx < 0 : dx > 0
+            if abs(dx) > abs(dy), towardInside { setPocketed(false) }
+            return
+        }
+        guard startedInTopStrip else { return }
+        switch Self.topSwipeAction(dx: dx, dy: dy) {
+        case .none:
+            break
+        case .snap(let side):
+            snapMirror(to: side)
+        case .resize(let step):
+            resizeMirror(by: step)
+        }
+    }
+
+    // MARK: - Pocket mode
+
+    /// Enter or leave pocket mode. Pocketed: the phone tilts and slides past
+    /// the screen edge, leaving only a `pocketPeekWidth`-deep corner wedge
+    /// visible. Restore animates it upright back to the snapped edge. Phone
+    /// input is off while pocketed; click the wedge or swipe inward restores.
+    func setPocketed(_ pocketed: Bool, animated: Bool = true) {
+        guard pocketed != isPocketed, panel.isVisible else { return }
         guard let screen = panel.screen ?? activeScreen() else { return }
         let visible = screen.visibleFrame
-        let next = Self.nextSnapSide(
-            currentOrigin: panel.frame.origin, size: panel.frame.size, visibleFrame: visible)
-        snapSide = next
-        hasUserMoved = false
-        let origin = Self.snapOrigin(size: panel.frame.size, side: next, visibleFrame: visible)
-        panel.setFrame(NSRect(origin: origin, size: panel.frame.size), display: true, animate: true)
-        PersistentLogStore.shared.log("mirror · snap \(next == .left ? "left" : "right")")
+        if pocketed {
+            let size = panel.frame.size
+            let side = Self.pocketSide(
+                origin: panel.frame.origin, size: size, visibleFrame: visible)
+            pocketSide = side
+            snapSide = side
+            hasUserMoved = false
+            cancelHoverState()
+            hosting?.cancelTwoFingerHold()
+            if session.singleAppPackage != nil {
+                session.setSingleAppKeyboardActive(false)
+            }
+            if isSingleAppMode {
+                appIconTask?.cancel()
+                appIconTask = nil
+                hideDockIcon()
+            }
+            pocketPhoneSize = size
+            isPocketed = true
+            model.isMirrorPocketed = true
+            cancelAutoPocketWork()
+            schedulePocketReleaseIfNeeded()
+            applyPocketLayout(
+                phoneSize: size, side: side, visibleFrame: visible, animated: animated)
+            PersistentLogStore.shared.log(
+                "mirror · pocket in side=\(side == .left ? "left" : "right")")
+        } else {
+            let size = pocketPhoneSize ?? panel.frame.size
+            let wasSoftReleased = isPocketSoftReleased
+            let wasHardReleased = isPocketHardReleased
+            isPocketSoftReleased = false
+            isPocketHardReleased = false
+            cancelPocketReleaseWork()
+            isPocketed = false
+            model.isMirrorPocketed = false
+            pocketPhoneSize = nil
+            hidePocketAppsButton()
+            let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
+            restoreFromPocket(
+                phoneSize: size, origin: origin, animated: animated)
+            if wasHardReleased {
+                session.requestedSingleAppPackage = nil
+                session.startWhenReady = true
+                session.start()
+            } else {
+                if wasSoftReleased && !isSingleAppMode {
+                    session.setSoftKeyboardVisible(false)
+                    if model.isGattConnected && model.isMirrorScreenOffEnabled {
+                        session.setDisplayPower(on: false, after: 0.30)
+                    }
+                }
+                wakePhoneIfAsleep()
+            }
+            if !panel.isKeyWindow,
+               let front = NSWorkspace.shared.frontmostApplication,
+               front.bundleIdentifier != Bundle.main.bundleIdentifier {
+                previousApp = front
+            }
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            scheduleAutoPocketIfNeeded()
+            PersistentLogStore.shared.log(
+                "mirror · pocket out side=\(pocketSide == .left ? "left" : "right")")
+        }
+    }
+
+    /// Move, resize and tilt the panel into the pocket layout. The window
+    /// grows to the phone's rotated bounding box so the tilted phone is not
+    /// clipped; the phone view is centered in it and rotated about its center.
+    private func applyPocketLayout(
+        phoneSize: NSSize,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        animated: Bool
+    ) {
+        let layout = Self.pocketLayout(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
+        pocketPhoneSize = phoneSize
+        pocketAnimationGeneration &+= 1
+        let generation = pocketAnimationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.minSize = NSSize(width: 120, height: 120)
+        panel.maxSize = NSSize(width: 4000, height: 4000)
+        hosting?.autoresizingMask = []
+        hosting?.layer?.masksToBounds = false
+        let applyFinal = { [weak self] in
+            guard let self, self.pocketAnimationGeneration == generation else { return }
+            self.hosting?.frame = layout.contentFrame
+            self.setHostingRotation(layout.rotation, animated: false)
+            self.panel.minSize = layout.frame.size
+            self.panel.maxSize = layout.frame.size
+        }
+        if animated && !reduceMotion {
+            setHostingRotation(layout.rotation, animated: true, duration: Self.motionDuration)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.motionDuration
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.allowsImplicitAnimation = true
+                panel.animator().setFrame(layout.frame, display: true)
+                hosting?.animator().frame = layout.contentFrame
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isPocketed else { return }
+                    applyFinal()
+                }
+            }
+        } else {
+            panel.setFrame(layout.frame, display: true, animate: false)
+            applyFinal()
+        }
+        showPocketAppsButton(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
+    }
+
+    /// Rotate the phone view about its own center via the layer transform.
+    /// `frameCenterRotation` rotated around the window origin for the hosting
+    /// view and clipped the pocket corner, so the offset is explicit here.
+    private func setHostingRotation(_ degrees: CGFloat, animated: Bool, duration: Double = 0.24) {
+        guard let hosting, let layer = hosting.layer else { return }
+        let bounds = hosting.bounds
+        let radians = degrees * .pi / 180
+        let transform = CGAffineTransform(translationX: bounds.midX, y: bounds.midY)
+            .rotated(by: radians)
+            .translatedBy(x: -bounds.midX, y: -bounds.midY)
+        let target = CATransform3DMakeAffineTransform(transform)
+        if animated {
+            let animation = CABasicAnimation(keyPath: "transform")
+            animation.fromValue = NSValue(caTransform3D: layer.transform)
+            animation.toValue = NSValue(caTransform3D: target)
+            animation.duration = duration
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            layer.add(animation, forKey: "pocket-rotation")
+        } else {
+            layer.removeAnimation(forKey: "pocket-rotation")
+        }
+        layer.setAffineTransform(transform)
+    }
+
+    /// Animate the pocketed phone upright and back to its snap position.
+    private func restoreFromPocket(phoneSize: NSSize, origin: NSPoint, animated: Bool) {
+        let targetFrame = NSRect(origin: origin, size: phoneSize)
+        let targetContent = NSRect(origin: .zero, size: phoneSize)
+        pocketAnimationGeneration &+= 1
+        let generation = pocketAnimationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.minSize = NSSize(width: 120, height: 120)
+        panel.maxSize = NSSize(width: 4000, height: 4000)
+        hosting?.autoresizingMask = []
+        let finish = { [weak self] in
+            guard let self, self.pocketAnimationGeneration == generation, !self.isPocketed else { return }
+            self.panel.setFrame(targetFrame, display: true, animate: false)
+            self.hosting?.frame = targetContent
+            self.setHostingRotation(0, animated: false)
+            self.hosting?.autoresizingMask = [.width, .height]
+            self.hosting?.layer?.masksToBounds = true
+            self.panel.minSize = phoneSize
+            self.panel.maxSize = phoneSize
+        }
+        if animated && !reduceMotion {
+            setHostingRotation(0, animated: true, duration: Self.motionDuration)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.motionDuration
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.allowsImplicitAnimation = true
+                panel.animator().setFrame(targetFrame, display: true)
+                hosting?.animator().frame = targetContent
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isPocketed else { return }
+                    finish()
+                }
+            }
+        } else {
+            panel.setFrame(targetFrame, display: true, animate: false)
+            finish()
+        }
+    }
+
+    /// Put the panel and phone view back to normal size/orientation before
+    /// hiding, without animation.
+    private func resetPocketLayout() {
+        guard let phoneSize = pocketPhoneSize else { return }
+        pocketPhoneSize = nil
+        pocketAnimationGeneration &+= 1
+        panel.minSize = NSSize(width: 120, height: 120)
+        panel.maxSize = NSSize(width: 4000, height: 4000)
+        let frame = NSRect(origin: panel.frame.origin, size: phoneSize)
+        panel.setFrame(frame, display: false, animate: false)
+        hosting?.frame = NSRect(origin: .zero, size: phoneSize)
+        setHostingRotation(0, animated: false)
+        hosting?.autoresizingMask = [.width, .height]
+        hosting?.layer?.masksToBounds = true
+        panel.minSize = phoneSize
+        panel.maxSize = phoneSize
+    }
+
+    /// Which screen edge the panel belongs to: the nearer edge by its center.
+    static func pocketSide(origin: NSPoint, size: NSSize, visibleFrame: NSRect) -> SnapSide {
+        origin.x + size.width / 2 <= visibleFrame.midX ? .left : .right
+    }
+
+    /// Pocketed geometry: the phone is rotated so only its inner top corner
+    /// peeks out. The window frame is the rotated bounding box, shifted past
+    /// the edge by `peek`; the phone view is centered inside and tilted
+    /// (counterclockwise on the right edge, clockwise on the left edge).
+    static func pocketLayout(
+        phoneSize: NSSize,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        peek: CGFloat = pocketPeekWidth
+    ) -> PocketLayout {
+        let rotation = side == .right ? pocketAngleDegrees : -pocketAngleDegrees
+        let radians = abs(rotation) * .pi / 180
+        let width = phoneSize.width * cos(radians) + phoneSize.height * sin(radians)
+        let height = phoneSize.width * sin(radians) + phoneSize.height * cos(radians)
+        let x: CGFloat
+        switch side {
+        case .right: x = visibleFrame.maxX - peek
+        case .left: x = visibleFrame.minX + peek - width
+        }
+        let frame = NSRect(x: x, y: visibleFrame.midY - height / 2, width: width, height: height)
+        let contentFrame = NSRect(
+            x: (width - phoneSize.width) / 2,
+            y: (height - phoneSize.height) / 2,
+            width: phoneSize.width,
+            height: phoneSize.height)
+        return PocketLayout(frame: frame, contentFrame: contentFrame, rotation: rotation)
+    }
+
+    /// Screen origin for the compact circular Apps button above the peeking
+    /// top corner of the tilted pocketed phone.
+    static func pocketAppsOrigin(
+        phoneSize: NSSize,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        panelSize: CGFloat = pocketAppsPanelSize,
+        peek: CGFloat = pocketPeekWidth
+    ) -> NSPoint {
+        let layout = pocketLayout(
+            phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, peek: peek)
+        let radians = pocketAngleDegrees * .pi / 180
+        let cornerY = layout.frame.midY
+            - (phoneSize.width / 2) * sin(radians)
+            + (phoneSize.height / 2) * cos(radians)
+        let x: CGFloat
+        switch side {
+        case .right:
+            x = visibleFrame.maxX - panelSize - 2
+        case .left:
+            x = visibleFrame.minX + 2
+        }
+        let y = min(max(cornerY + 3, visibleFrame.minY + 4), visibleFrame.maxY - panelSize - 4)
+        return NSPoint(x: x, y: y)
+    }
+
+    private func showPocketAppsButton(
+        phoneSize: NSSize,
+        side: SnapSide,
+        visibleFrame: NSRect
+    ) {
+        let size = Self.pocketAppsPanelSize
+        let buttonPanel = pocketAppsPanel ?? makePocketAppsPanel(size: size)
+        pocketAppsPanel = buttonPanel
+        updatePocketAppsRootView(on: buttonPanel, side: side)
+        buttonPanel.level = panel.level
+        let origin = Self.pocketAppsOrigin(
+            phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, panelSize: size)
+        buttonPanel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: true)
+        buttonPanel.orderFront(nil)
+        installPocketMouseMonitor()
+    }
+
+    private func installPocketMouseMonitor() {
+        guard pocketMouseMonitor == nil else { return }
+        pocketMouseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged]
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updatePocketHoverFromCursor()
+            }
+        }
+    }
+
+    private func removePocketMouseMonitor() {
+        if let pocketMouseMonitor {
+            NSEvent.removeMonitor(pocketMouseMonitor)
+            self.pocketMouseMonitor = nil
+        }
+    }
+
+    private func updatePocketHoverFromCursor() {
+        guard isPocketed, panel.isVisible else { return }
+        let mouse = NSEvent.mouseLocation
+        let overEdge = panel.frame.contains(mouse)
+        let overButton = pocketAppsPanel?.frame.contains(mouse) ?? false
+        isHovering = overEdge
+        if overEdge || overButton {
+            revealPocketAppsButton()
+        } else {
+            schedulePocketAppsHideIfNeeded()
+        }
+    }
+
+    private func updatePocketAppsRootView(on buttonPanel: NSPanel, side: SnapSide) {
+        let root = MirrorPocketAppsButton(
+            model: model,
+            side: side,
+            isRevealed: pocketAppsVisible,
+            onHoverChanged: { [weak self] hovering in
+                guard let self else { return }
+                self.isHoveringPocketApps = hovering
+                if hovering {
+                    self.revealPocketAppsButton()
+                } else {
+                    self.schedulePocketAppsHideIfNeeded()
+                }
+            },
+            onPopoverChanged: { [weak self] open in
+                guard let self else { return }
+                self.isPocketAppsPopoverOpen = open
+                if !open {
+                    self.schedulePocketAppsHideIfNeeded()
+                }
+            },
+            onPick: { [weak self] package in
+                self?.openAppFromPocket(package)
+            }
+        )
+        if let host = buttonPanel.contentView as? NSHostingView<MirrorPocketAppsButton> {
+            host.rootView = root
+        } else {
+            buttonPanel.contentView = NSHostingView(rootView: root)
+        }
+    }
+
+    private func revealPocketAppsButton() {
+        guard isPocketed, !pocketAppsVisible, let buttonPanel = pocketAppsPanel else { return }
+        pocketAppsVisible = true
+        updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
+    }
+
+    private func schedulePocketAppsHideIfNeeded() {
+        guard isPocketed, pocketAppsVisible,
+              !isHovering, !isHoveringPocketApps, !isPocketAppsPopoverOpen,
+              let buttonPanel = pocketAppsPanel else { return }
+        pocketAppsVisible = false
+        updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
+    }
+
+    private func makePocketAppsPanel(size: CGFloat) -> NSPanel {
+        let buttonPanel = MirrorPanel(
+            contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        buttonPanel.isOpaque = false
+        buttonPanel.backgroundColor = .clear
+        buttonPanel.hasShadow = false
+        buttonPanel.hidesOnDeactivate = false
+        buttonPanel.isReleasedWhenClosed = false
+        buttonPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        buttonPanel.level = panel.level
+        return buttonPanel
+    }
+
+    private func hidePocketAppsButton() {
+        removePocketMouseMonitor()
+        pocketAppsVisible = false
+        isHoveringPocketApps = false
+        isPocketAppsPopoverOpen = false
+        pocketAppsPanel?.orderOut(nil)
+    }
+
+    private func openAppFromPocket(_ package: String) {
+        hidePocketAppsButton()
+        switchMirrorMode(to: package)
+        if isPocketed {
+            setPocketed(false, animated: true)
+        }
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        PersistentLogStore.shared.log("mirror · pocket open app=\(package)")
+    }
+
+    /// Switch live mirror between normal full-display (`nil`) and single-app mode.
+    private func switchMirrorMode(to targetPackage: String?) {
+        appIconTask?.cancel()
+        appIconTask = nil
+        if let targetPackage, model.isMirrorDockIconEnabled {
+            applySingleAppDockIcon(package: targetPackage)
+        } else {
+            hideDockIcon()
+        }
+        let current = session.singleAppPackage ?? session.requestedSingleAppPackage
+        guard current != targetPackage else { return }
+        session.stop()
+        session.requestedSingleAppPackage = targetPackage
+        session.startWhenReady = true
+        session.start()
     }
 
     /// Edge origin (24pt margin, vertically centered) for a snap side,
@@ -849,17 +1454,31 @@ final class MirrorPanelController: NSObject {
         session.stop()
     }
 
-    private func hideWithoutStopping() {
+    /// Shared teardown for hide, quit, and window close paths.
+    private func resetPresentationState() {
         cancelHoverState()
+        cancelAutoPocketWork()
+        cancelPocketReleaseWork()
+        isPocketSoftReleased = false
+        isPocketHardReleased = false
+        pendingPocketOnPresent = false
+        hidePocketAppsButton()
         removeInputMonitors()
         usagePanel.hide()
+        isPocketed = false
+        model.isMirrorPocketed = false
+        resetPocketLayout()
+        appIconTask?.cancel()
+        appIconTask = nil
+        hideDockIcon()
+    }
+
+    private func hideWithoutStopping() {
+        resetPresentationState()
         shadeOpen = false
         quickSettingsOpen = false
         shadeOpenedAt = nil
         panel.orderOut(nil)
-        appIconTask?.cancel()
-        appIconTask = nil
-        hideDockIcon()
     }
 
     /// Dock icon for single-app mode (opt-in): the mirrored app's icon
@@ -908,17 +1527,21 @@ final class MirrorPanelController: NSObject {
 
     /// App quit: stop the mirror first, then hide (no second stop).
     func shutdown() {
-        cancelHoverState()
-        removeInputMonitors()
-        usagePanel.hide()
-        appIconTask?.cancel()
-        appIconTask = nil
-        hideDockIcon()
+        resetPresentationState()
         session.stop()
         panel.orderOut(nil)
     }
 
     private func handleHover(_ inside: Bool) {
+        guard !isPocketed else {
+            isHovering = inside
+            if inside {
+                revealPocketAppsButton()
+            } else {
+                schedulePocketAppsHideIfNeeded()
+            }
+            return
+        }
         hoverWork?.cancel()
         hoverWork = nil
         if !inside {
@@ -936,7 +1559,7 @@ final class MirrorPanelController: NSObject {
                 app.activate()
             }
             previousApp = nil
-            if session.phase == .live && session.singleAppPackage == nil
+            if session.phase == .live && !isPocketed && session.singleAppPackage == nil
                 && model.isGattConnected && model.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false)
             }
@@ -986,13 +1609,87 @@ final class MirrorPanelController: NSObject {
     }
 
     private func wakePhoneIfAsleep() {
-        guard session.singleAppPackage == nil else { return }
+        guard !isSingleAppMode else { return }
         if model.phoneScreenStateKnown && !model.isPhoneScreenOn {
             session.wakeDevice()
             if model.isGattConnected && model.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false, after: 0.30)
             }
         }
+    }
+
+    private func observeAutoPocket() {
+        guard !isObservingAutoPocket else { return }
+        isObservingAutoPocket = true
+        withObservationTracking {
+            _ = model.isGattConnected
+            _ = model.phoneScreenStateKnown
+            _ = model.isPhoneScreenOn
+            _ = model.isMirrorAutoPocketEnabled
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isObservingAutoPocket = false
+                self.scheduleAutoPocketIfNeeded()
+                self.observeAutoPocket()
+            }
+        }
+    }
+
+    private func cancelAutoPocketWork() {
+        autoPocketWork?.cancel()
+        autoPocketWork = nil
+    }
+
+    private func cancelPocketReleaseWork() {
+        pocketReleaseWork?.cancel()
+        pocketReleaseWork = nil
+    }
+
+    private func schedulePocketReleaseIfNeeded() {
+        cancelPocketReleaseWork()
+        isPocketSoftReleased = false
+        isPocketHardReleased = false
+        guard panel.isVisible, isPocketed, !isSingleAppMode else { return }
+        // Immediate soft release: phone screen & soft keyboard stay usable right away.
+        isPocketSoftReleased = true
+        session.setDisplayPower(on: true)
+        session.setSoftKeyboardVisible(true)
+        // Hard release after 15 s: stop scrcpy to free RAM/battery while
+        // keeping the quiet pocket wedge ready to restart on unpocket.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pocketReleaseWork = nil
+            guard self.panel.isVisible, self.isPocketed, !self.isSingleAppMode else { return }
+            self.isPocketHardReleased = true
+            self.isPocketSoftReleased = false
+            self.session.stop()
+            PersistentLogStore.shared.log(
+                "mirror · pocket hard-released scrcpy after \(Int(Self.pocketHardReleaseDelay))s")
+        }
+        pocketReleaseWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pocketHardReleaseDelay, execute: work)
+    }
+
+    // Flow: asleep 15 s -> pocket (soft release immediate) -> 15 s -> hard
+    // release. Wake never pockets: waking is the user wanting the phone.
+    private func scheduleAutoPocketIfNeeded() {
+        cancelAutoPocketWork()
+        guard panel.isVisible, !isPocketed, !isSingleAppMode, model.isMirrorAutoPocketEnabled,
+              model.isGattConnected, model.phoneScreenStateKnown,
+              !model.isPhoneScreenOn else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.autoPocketWork = nil
+            guard self.panel.isVisible, !self.isPocketed, !self.isSingleAppMode,
+                  self.model.isMirrorAutoPocketEnabled, self.model.isGattConnected,
+                  self.model.phoneScreenStateKnown, !self.model.isPhoneScreenOn else { return }
+            self.setPocketed(true)
+            PersistentLogStore.shared.log(
+                "mirror · auto pocket after \(Int(Self.autoPocketDelay))s asleep")
+        }
+        autoPocketWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoPocketDelay, execute: work)
     }
 
     private func observeMirrorSettings() {
@@ -1004,8 +1701,9 @@ final class MirrorPanelController: NSObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.panel.level = self.model.isMirrorAlwaysOnTop ? .floating : .normal
+                self.pocketAppsPanel?.level = self.panel.level
                 if self.panel.isVisible {
-                    await self.fitToDevice()
+                    await self.fitToDevice(animated: !self.isPocketed)
                 }
                 // Dock icon toggled live: off drops it now; on (re)shows
                 // the single-app target's icon, full mirror stays bare.
@@ -1027,6 +1725,7 @@ final class MirrorPanelController: NSObject {
 extension MirrorPanelController: NSWindowDelegate {
     /// Wake sleeping phone when mirror gains focus (covers click-to-focus mode).
     func windowDidBecomeKey(_ notification: Notification) {
+        guard !isPocketed else { return }
         wakePhoneIfAsleep()
         if session.singleAppPackage != nil {
             session.setSingleAppKeyboardActive(true)
@@ -1038,8 +1737,8 @@ extension MirrorPanelController: NSWindowDelegate {
             session.setSingleAppKeyboardActive(false)
             return
         }
-        // Usage sheet taking key must not power the phone screen off.
-        guard !usagePanel.isVisible else { return }
+        // Usage sheet taking key or pocket mode must not power the phone screen off.
+        guard !usagePanel.isVisible, !isPocketed else { return }
         if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false)
         }
@@ -1047,12 +1746,7 @@ extension MirrorPanelController: NSWindowDelegate {
 
     /// Any close path must still stop scrcpy + monitors.
     func windowWillClose(_ notification: Notification) {
-        cancelHoverState()
-        removeInputMonitors()
-        usagePanel.hide()
-        appIconTask?.cancel()
-        appIconTask = nil
-        hideDockIcon()
+        resetPresentationState()
         session.stop()
     }
 }
@@ -1068,10 +1762,15 @@ final class MirrorPanel: NSPanel {
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     var onRestart: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
-    /// Three-finger tap on the trackpad: switch the panel's snap side.
+    /// Three-finger tap on the trackpad: toggle pocket mode.
     var onThreeFingerTap: (() -> Void)?
+    /// Single click on the top edge: toggle the snapped side.
+    var onTopEdgeTap: (() -> Void)?
     /// Two-finger tap-or-hold: Android long-press at this view point.
     var onTwoFingerHold: ((NSPoint) -> Void)?
+    /// Two-finger swipe: average normalized travel (dx < 0 = left, dy > 0 = up)
+    /// and whether the gesture began in the top glass bezel strip.
+    var onTwoFingerSwipe: ((CGFloat, CGFloat, Bool) -> Void)?
     var onDragMoved: (() -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
     var isDragging: Bool { dragStart != nil }
@@ -1124,9 +1823,19 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     // placed in the strip needs its own hit-test exception.
     private var dragStart: NSPoint?
     private var windowStartOrigin: NSPoint?
+    private var dragMoved = false
+    private var dragStartedOnTopEdge = false
+
+    func isFrameStripPoint(_ point: NSPoint) -> Bool {
+        isFrameStrip(point)
+    }
 
     private func isFrameStrip(_ point: NSPoint) -> Bool {
         point.x < 12 || point.y < 12 || point.x > bounds.width - 12 || point.y > bounds.height - 12
+    }
+
+    private func isTopEdge(_ point: NSPoint) -> Bool {
+        isFlipped ? point.y <= 12 : point.y >= bounds.height - 12
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -1134,17 +1843,23 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isFrameStrip(event.locationInWindow) else {
+        let point = convert(event.locationInWindow, from: nil)
+        guard isFrameStrip(point) else {
             dragStart = nil
             windowStartOrigin = nil
+            dragMoved = false
+            dragStartedOnTopEdge = false
             return
         }
         dragStart = NSEvent.mouseLocation
         windowStartOrigin = window?.frame.origin
+        dragMoved = false
+        dragStartedOnTopEdge = isTopEdge(point)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let dragStart, let windowStartOrigin, let window else { return }
+        dragMoved = true
         let current = NSEvent.mouseLocation
         window.setFrameOrigin(NSPoint(
             x: windowStartOrigin.x + current.x - dragStart.x,
@@ -1154,8 +1869,13 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if dragStart != nil, !dragMoved, dragStartedOnTopEdge {
+            onTopEdgeTap?()
+        }
         dragStart = nil
         windowStartOrigin = nil
+        dragMoved = false
+        dragStartedOnTopEdge = false
     }
 
     // MARK: - Trackpad finger gestures
@@ -1167,6 +1887,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     // `rightMouseDown` in `MirrorPanelController` (macOS secondary click).
     private var touchGestureState = MirrorTouchGestureState()
     private var twoFingerHoldTimer: DispatchWorkItem?
+    private var touchStartedInTopStrip = false
 
     func cancelTwoFingerHold() {
         twoFingerHoldTimer?.cancel()
@@ -1174,7 +1895,19 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
         touchGestureState.cancelHold()
     }
 
+    func cancelTopStripSwipe() {
+        touchStartedInTopStrip = false
+    }
+
     override func touchesBegan(with event: NSEvent) {
+        if touchGestureState.peakCount == 0, let window {
+            let mouse = NSEvent.mouseLocation
+            touchStartedInTopStrip = window.frame.contains(mouse)
+                && MirrorPanelController.isInTopGestureBand(
+                    screenY: mouse.y,
+                    panelMaxY: window.frame.maxY
+                )
+        }
         handleTouchEvent(event)
         super.touchesBegan(with: event)
     }
@@ -1191,6 +1924,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
 
     override func touchesCancelled(with event: NSEvent) {
         cancelTwoFingerHold()
+        touchStartedInTopStrip = false
         touchGestureState.reset()
         super.touchesCancelled(with: event)
     }
@@ -1202,7 +1936,11 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
                 position: $0.normalizedPosition
             )
         }
+        let startedInTopStrip = touchStartedInTopStrip
         let result = touchGestureState.update(touching: touching, at: event.timestamp)
+        if touching.isEmpty {
+            touchStartedInTopStrip = false
+        }
         switch result.hold {
         case .arm:
             armTwoFingerHoldTimer()
@@ -1212,8 +1950,13 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
         case .none:
             break
         }
-        if result.event == .threeFingerTap {
-            onThreeFingerTap?()
+        if let event = result.event {
+            switch event {
+            case .threeFingerTap:
+                onThreeFingerTap?()
+            case .twoFingerSwipe(let dx, let dy):
+                onTwoFingerSwipe?(dx, dy, startedInTopStrip)
+            }
         }
     }
 

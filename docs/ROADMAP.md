@@ -6,7 +6,8 @@ Ex-README roadmap + old TODO. Order changes, no dates.
 
 - [x] scrcpy from menu bar: mirror/control via existing ADB session, no second tool.
 - [x] Finder mount via local WebDAV, no MTP client.
-- [ ] Tasker/MacroDroid actions/events: send clip, toggle ADB, read link/device state.
+- [ ] Tasker/MacroDroid actions/events: send clip, toggle ADB, read link/device state, ping phone (ring + notification), create notification.
+- [ ] Apple Shortcuts / App Intents: Shortcuts actions for ping phone, start/stop mirror, send clip, read device state (`AppIntents` + `AppShortcutsProvider`); none today.
 - [x] Agent skills/CLI: `adbble` socket (Claude/Codex/other) for link/clipboard/notifications/ADB. No MCP.
 
 Want one sooner? Open an issue.
@@ -16,9 +17,9 @@ Want one sooner? Open an issue.
 - [x] **[High] Mic forwarding**: Mac mic → phone (calls/voice notes); `audio=true` phone -> Mac only.
 - [ ] **Pinch-to-zoom**: `.magnify` monitor/session events never reached handler ([ADR-0013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md#L66)); restore two-finger pinch.
 - [ ] **Mute vibration/haptics while mirroring**: ADB (`settings`/`cmd`) off in mirror, restore on stop/cleanup (pattern: `show_ime_with_hard_keyboard`).
-- [ ] **PiP mode**: Picture-in-Picture floating mirror window.
+- [x] **PiP mode**: shipped as pocket mode — floating mirror tilts/slides to the screen edge leaving a corner wedge (+ upright Apps button); unpocket restores it exactly as it was (full or single-app).
 - [ ] **Display calibration**: Touch/pointer coordinate & aspect calibration for mirror.
-- [ ] **Single-app launch**: Launch individual Android app directly into mirror virtual display.
+- [x] **Single-app launch**: launch an individual Android app into a mirror virtual display (Apps picker, `SingleAppStatusBar` hover reset to full mirror).
 
 ## UI
 
@@ -27,13 +28,13 @@ Want one sooner? Open an issue.
 
 ## Camera
 
-- [ ] **Mac FaceTime -> Android front cam**: Route Mac FaceTime camera feed as Android front camera.
-- [ ] **Android cam -> Mac webcam**: Expose Android camera as Mac virtual camera.
+- ~~**Mac FaceTime -> Android front cam**~~: dropped, not feasible — scrcpy has no camera-frame injection; would need a custom Android virtual-camera provider app.
+- ~~**Android cam -> Mac webcam**~~: dropped, not feasible — macOS virtual camera needs a signed system extension/DriverKit provider, out of scope for this app's signing/distribution.
 
 ## BLE / Multi-Device
 
-- [ ] **Multi-Android picker**: `Setup` pairs via `CB04` `0x07`; [BleLink.swift:1178](../mac/Sources/AdbBle/Core/Ble/BleLink.swift#L1178) takes first `ADB0`. Add `SetupCoordinator.registry` picker first.
-- [ ] **Multi-device quick switch**: Switch paired Androids via BLE popover, new UI, and menu bar right-click.
+- [x] **Multi-Android picker**: `SetupCoordinator.registry` holds paired phones; `DeviceSwitcherView` picks among them and `BleLink`'s advertisement filter matches registered devices (no first-`ADB0` grab).
+- [x] **Multi-device quick switch**: switch paired Androids via BLE popover (`DeviceSwitcherPanel`/`switchToDevice`) and menu-bar right-click.
 
 ## Storage / Share
 

@@ -147,6 +147,12 @@ final class MirrorGateTests: XCTestCase {
         // Repeated true->true does not re-trigger.
         model.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
+
+        // While pocketed (soft-released), waking the phone must not turn display back off.
+        model.updatePhoneScreenState(false)
+        model.isMirrorPocketed = true
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
     }
 
     /// ⌘Q passthrough: plain ⌘Q (Caps ignored) only — ⇧⌘Q / ⌃⌘Q / plain Q
@@ -197,6 +203,63 @@ final class MirrorGateTests: XCTestCase {
             .left)
     }
 
+    /// Pocket origin hides the panel past the screen edge, leaving only a
+    /// peek sliver; the side is the nearer edge.
+    func testPocketLayoutAndSide() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 306, height: 660)
+        let peek = MirrorPanelController.pocketPeekWidth
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        let expectedWidth = size.width * cos(radians) + size.height * sin(radians)
+        let expectedHeight = size.width * sin(radians) + size.height * cos(radians)
+        let right = MirrorPanelController.pocketLayout(phoneSize: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.pocketLayout(phoneSize: size, side: .left, visibleFrame: visible)
+
+        // Tilted phone: window is the rotated bounding box, content centered.
+        XCTAssertEqual(right.rotation, MirrorPanelController.pocketAngleDegrees)
+        XCTAssertEqual(left.rotation, -MirrorPanelController.pocketAngleDegrees)
+        for layout in [right, left] {
+            XCTAssertEqual(layout.frame.width, expectedWidth, accuracy: 0.5)
+            XCTAssertEqual(layout.frame.height, expectedHeight, accuracy: 0.5)
+            XCTAssertEqual(layout.frame.midY, visible.midY, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.width, size.width, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.height, size.height, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.midX, layout.frame.width / 2, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.midY, layout.frame.height / 2, accuracy: 0.5)
+        }
+        // Only `peek` depth of the rotated phone is inside the screen edge.
+        XCTAssertEqual(visible.maxX - right.frame.minX, peek, accuracy: 0.5)
+        XCTAssertEqual(left.frame.maxX - visible.minX, peek, accuracy: 0.5)
+        XCTAssertLessThan(right.frame.minX, visible.maxX)
+        XCTAssertGreaterThan(left.frame.maxX, visible.minX)
+
+        XCTAssertEqual(
+            MirrorPanelController.pocketSide(origin: NSPoint(x: 1200, y: 100), size: size, visibleFrame: visible),
+            .right)
+        XCTAssertEqual(
+            MirrorPanelController.pocketSide(origin: NSPoint(x: 20, y: 100), size: size, visibleFrame: visible),
+            .left)
+
+        // Compact Apps button sits upright above the peeking top corner on both edges.
+        let buttonSize = MirrorPanelController.pocketAppsPanelSize
+        let rightApps = MirrorPanelController.pocketAppsOrigin(
+            phoneSize: size, side: .right, visibleFrame: visible)
+        let leftApps = MirrorPanelController.pocketAppsOrigin(
+            phoneSize: size, side: .left, visibleFrame: visible)
+        XCTAssertEqual(rightApps.x, visible.maxX - buttonSize - 2, accuracy: 0.5)
+        XCTAssertEqual(leftApps.x, visible.minX + 2, accuracy: 0.5)
+        XCTAssertEqual(rightApps.y, leftApps.y, accuracy: 0.5)
+        let rightCornerY = right.frame.midY
+            - (size.width / 2) * sin(radians)
+            + (size.height / 2) * cos(radians)
+        XCTAssertGreaterThan(rightApps.y, rightCornerY)
+        XCTAssertLessThanOrEqual(rightApps.y + buttonSize, visible.maxY)
+
+        // Sleep flow: 15 s asleep -> pocket, then 15 s pocketed -> hard release.
+        XCTAssertEqual(MirrorPanelController.autoPocketDelay, 15)
+        XCTAssertEqual(MirrorPanelController.pocketHardReleaseDelay, 15)
+    }
+
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
@@ -206,6 +269,9 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertTrue(model.isMirrorAlwaysOnTop)
         XCTAssertEqual(model.mirrorQualityRaw, "auto")
         XCTAssertEqual(model.mirrorSizeRaw, "m")
+        XCTAssertTrue(model.isMirrorAutoPocketEnabled)
+        XCTAssertFalse(model.isMirrorPocketAlwaysEnabled)
+        XCTAssertFalse(model.isMirrorPocketed)
         XCTAssertEqual(model.mirrorWindowHeight, 540)
         XCTAssertFalse(model.isMirrorLowPower)
         XCTAssertFalse(model.isMirrorMicForwardingEnabled)
@@ -219,6 +285,13 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertTrue(model.isMirrorLowPower)
         model.mirrorQualityRaw = "high"
         XCTAssertFalse(model.isMirrorLowPower)
+
+        // New pocket settings persist across a reload.
+        model.isMirrorAutoPocketEnabled = false
+        model.isMirrorPocketAlwaysEnabled = true
+        let reloaded = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        XCTAssertFalse(reloaded.isMirrorAutoPocketEnabled)
+        XCTAssertTrue(reloaded.isMirrorPocketAlwaysEnabled)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations
@@ -409,6 +482,69 @@ final class MirrorGateTests: XCTestCase {
         let moved2 = Sample(id: 2, position: CGPoint(x: 0.6, y: 0.5))
         XCTAssertEqual(state.update(touching: [s1, moved2], at: 30.2).hold, .cancel)
         XCTAssertNil(state.update(touching: [], at: 30.3).event)
+    }
+
+    func testTouchGestureStateTwoFingerSwipe() {
+        typealias Sample = MirrorTouchGestureState.TouchSample
+        var state = MirrorTouchGestureState()
+        let a = Sample(id: 1, position: CGPoint(x: 0.7, y: 0.5))
+        let b = Sample(id: 2, position: CGPoint(x: 0.6, y: 0.55))
+        // Two fingers move left past the threshold, lift -> negative dx.
+        _ = state.update(touching: [a, b], at: 10.0)
+        let a2 = Sample(id: 1, position: CGPoint(x: 0.45, y: 0.5))
+        let b2 = Sample(id: 2, position: CGPoint(x: 0.35, y: 0.56))
+        _ = state.update(touching: [a2, b2], at: 10.08)
+        let left = state.update(touching: [], at: 10.12)
+        guard let swipeEvent = left.event,
+              case .twoFingerSwipe(let dx, let dy) = swipeEvent else {
+            return XCTFail("expected two-finger swipe, got \(String(describing: left.event))")
+        }
+        XCTAssertEqual(dx, -0.25, accuracy: 0.01)
+        XCTAssertEqual(dy, 0.005, accuracy: 0.01)
+
+        // Mostly vertical two-finger move down: negative dy (normalized).
+        _ = state.update(touching: [a, b], at: 20.0)
+        let down = Sample(id: 1, position: CGPoint(x: 0.71, y: 0.2))
+        let down2 = Sample(id: 2, position: CGPoint(x: 0.61, y: 0.25))
+        _ = state.update(touching: [down, down2], at: 20.08)
+        let downLift = state.update(touching: [], at: 20.12)
+        guard let downEvent = downLift.event,
+              case .twoFingerSwipe(let downDx, let downDy) = downEvent else {
+            return XCTFail("expected vertical swipe, got \(String(describing: downLift.event))")
+        }
+        XCTAssertEqual(downDx, 0.01, accuracy: 0.01)
+        XCTAssertEqual(downDy, -0.3, accuracy: 0.01)
+
+        // Mostly vertical two-finger move up: positive dy.
+        _ = state.update(touching: [a, b], at: 30.0)
+        let up = Sample(id: 1, position: CGPoint(x: 0.71, y: 0.75))
+        let up2 = Sample(id: 2, position: CGPoint(x: 0.61, y: 0.8))
+        _ = state.update(touching: [up, up2], at: 30.08)
+        let upLift = state.update(touching: [], at: 30.12)
+        guard let upEvent = upLift.event,
+              case .twoFingerSwipe(let upDx, let upDy) = upEvent else {
+            return XCTFail("expected vertical swipe up, got \(String(describing: upLift.event))")
+        }
+        XCTAssertEqual(upDx, 0.01, accuracy: 0.01)
+        XCTAssertEqual(upDy, 0.25, accuracy: 0.01)
+    }
+
+    func testMirrorTopEdgeGesturesAndSizeSteps() {
+        XCTAssertTrue(MirrorPanelController.isInTopGestureBand(screenY: 922, panelMaxY: 922))
+        XCTAssertTrue(MirrorPanelController.isInTopGestureBand(screenY: 914, panelMaxY: 922))
+        XCTAssertFalse(MirrorPanelController.isInTopGestureBand(screenY: 913, panelMaxY: 922))
+
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: -0.2, dy: 0.01), .snap(.left))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.2, dy: -0.01), .snap(.right))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.01, dy: 0.2), .resize(1))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.01, dy: -0.2), .resize(-1))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.02, dy: 0.02), .none)
+
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: 1), "m")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("m", direction: 1), "l")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: 1), "l")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: -1), "m")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: -1), "s")
     }
 
     func testMirrorUsageGateSeenOnlyAfterMarkSeen() {
@@ -618,9 +754,10 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(
             MirrorTarget.resolve(foreground: "com.android.systemui", previous: "com.whatsapp"),
             "com.whatsapp")
-        // Screen off or no telemetry -> classic full mirror.
-        XCTAssertNil(MirrorTarget.resolve(
-            foreground: "com.whatsapp", previous: nil, isScreenOn: false))
+        // No telemetry -> nil. Screen-off last app still resolves (picker
+        // shows it as "Last opened"; caller gates display on screen state).
+        XCTAssertEqual(MirrorTarget.resolve(
+            foreground: "com.whatsapp", previous: nil), "com.whatsapp")
         XCTAssertNil(MirrorTarget.resolve(
             foreground: nil, previous: "com.android.launcher3"))
         XCTAssertNil(MirrorTarget.resolve(foreground: nil, previous: nil))

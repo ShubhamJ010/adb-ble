@@ -58,6 +58,8 @@ final class AppModel {
         static let mirrorDockIcon = "mirrorDockIcon"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
+        static let mirrorAutoPocket = "mirrorAutoPocket"
+        static let mirrorPocketAlways = "mirrorPocketAlways"
         static let mirrorUsageSeen = "mirrorUsageSeen"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
@@ -142,6 +144,8 @@ final class AppModel {
     @ObservationIgnored var onMirrorMacClip: ((String) -> Void)?
     var isMirrorLaunching = false
     var isMirrorLive = false
+    /// True while the mirror panel is pocketed (set by MirrorPanelController).
+    var isMirrorPocketed = false
     var mirrorErrorText: String?
 
     func setMirrorLive(_ live: Bool) {
@@ -290,7 +294,7 @@ final class AppModel {
     var isMirrorScreenOffEnabled: Bool {
         didSet {
             defaults.set(isMirrorScreenOffEnabled, forKey: Keys.mirrorScreenOff)
-            if isMirrorLive && isGattConnected {
+            if isMirrorLive && !isMirrorPocketed && isGattConnected {
                 onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
             }
         }
@@ -341,6 +345,28 @@ final class AppModel {
         case "l": return 660
         default: return 540
         }
+    }
+
+    /// Pocket after 15 s asleep; unpocketing wakes it.
+    var isMirrorAutoPocketEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorAutoPocketEnabled, forKey: Keys.mirrorAutoPocket)
+        }
+    }
+
+    /// Open the mirror pocketed at launch; the Mirror button removes it.
+    var isMirrorPocketAlwaysEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorPocketAlwaysEnabled, forKey: Keys.mirrorPocketAlways)
+        }
+    }
+
+    /// One step through the window size presets (-1 smaller, +1 larger).
+    static func resizedMirrorSizeRaw(_ raw: String, direction: Int) -> String {
+        let order = ["s", "m", "l"]
+        guard let index = order.firstIndex(of: raw) else { return "m" }
+        let next = min(max(index + direction, 0), order.count - 1)
+        return order[next]
     }
 
     var isMirrorLowPower: Bool {
@@ -652,8 +678,7 @@ final class AppModel {
     var mirrorTargetPackage: String? {
         MirrorTarget.resolve(
             foreground: phoneForegroundApp,
-            previous: phonePreviousApp,
-            isScreenOn: phoneScreenStateKnown ? isPhoneScreenOn : nil)
+            previous: phonePreviousApp)
     }
     /// Display label for the single-app mirror target (topApps, else short name).
     var mirrorTargetLabel: String? {
@@ -937,6 +962,8 @@ final class AppModel {
             Keys.mirrorDockIcon: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
+            Keys.mirrorAutoPocket: true,
+            Keys.mirrorPocketAlways: false,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -954,6 +981,8 @@ final class AppModel {
         isMirrorDockIconEnabled = defaults.bool(forKey: Keys.mirrorDockIcon)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
+        isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
+        isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
