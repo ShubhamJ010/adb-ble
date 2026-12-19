@@ -1078,7 +1078,10 @@ public class BleClipboardServer {
                 boolean notifyTelemetrySub = false;
                 synchronized (BleClipboardServer.this) {
                     if (targetSet != null) {
-                        boolean isNotif = targetSet == subscribedNotifDevices;
+                        // Subscription kind by characteristic UUID (same mapping
+                        // as subscriptionSetFor), not Set identity.
+                        UUID parentUuid = descriptor.getCharacteristic().getUuid();
+                        boolean isNotif = CHAR_NOTIF_UUID.equals(parentUuid);
                         boolean hadNotif = isNotif && !subscribedNotifDevices.isEmpty();
                         if (enable) {
                             targetSet.add(device);
@@ -1089,13 +1092,13 @@ public class BleClipboardServer {
                             hasNotifSubsNow = !subscribedNotifDevices.isEmpty();
                             notifyNotifSub = (hadNotif != hasNotifSubsNow) || enable;
                         }
-                        if (targetSet == subscribedImageDevices && enable) {
+                        if (CHAR_IMAGE_UUID.equals(parentUuid) && enable) {
                             notifyImageSub = true;
                         }
-                        if (targetSet == subscribedClipDevices && enable) {
+                        if (CHAR_LATEST_UUID.equals(parentUuid) && enable) {
                             notifyClipSub = true;
                         }
-                        if (targetSet == subscribedTelemetryDevices && enable) {
+                        if (CHAR_TELEMETRY_UUID.equals(parentUuid) && enable) {
                             notifyTelemetrySub = true;
                         }
                     }
