@@ -8,6 +8,7 @@ import android.app.AppOpsManager;
 import android.app.WallpaperColors;
 import android.app.WallpaperManager;
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -15,7 +16,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.app.NotificationManager;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -26,8 +29,13 @@ import android.provider.Settings;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Objects;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
@@ -79,6 +87,9 @@ public final class DeviceTelemetryMonitor {
     private volatile String foregroundApp = null;
     private volatile String previousApp = null;
     private long lastFgQueryMs = 0;
+    /** Top 10 launchable apps by foreground usage (last 7 days), for the mirror app picker. */
+    private List<Map<String, Object>> topUsedApps = new ArrayList<>();
+    private String cachedUsedSignature = "";
 
     /** Installed app version, reported so the Mac can offer an update over BLE. */
     private int appVersionCode = -1;
@@ -99,6 +110,7 @@ public final class DeviceTelemetryMonitor {
     private boolean lastEmittedLocked = false;
     private String lastEmittedForegroundApp = null;
     private String lastEmittedPreviousApp = null;
+    private String lastEmittedUsedSignature = null;
     private int lastEmittedVersion = -2;
     private String lastEmittedBuild = null;
     private String lastEmittedPermissionSignature = null;
@@ -238,6 +250,9 @@ public final class DeviceTelemetryMonitor {
         if (previousApp != null) {
             m.put("prev", previousApp);
         }
+        if (!topUsedApps.isEmpty()) {
+            m.put("used", new ArrayList<>(topUsedApps));
+        }
         if (appVersionCode > 0) {
             m.put("vc", appVersionCode);
         }
@@ -277,7 +292,7 @@ public final class DeviceTelemetryMonitor {
      * caller's thread — start/SCREEN_ON (main, small window) or
      * refreshAccess (service ioExecutor); never on a GATT callback.
      */
-    private void refreshForegroundApp() {
+    public void refreshForegroundApp() {
         synchronized (this) {
             refreshForegroundAppLocked();
         }
@@ -289,6 +304,8 @@ public final class DeviceTelemetryMonitor {
             foregroundApp = null;
             previousApp = null;
             lastFgQueryMs = 0;
+            topUsedApps = new ArrayList<>();
+            cachedUsedSignature = "";
             return;
         }
         try {
@@ -307,8 +324,94 @@ public final class DeviceTelemetryMonitor {
                 foregroundApp = pkg;
             }
             lastFgQueryMs = now;
+            refreshTopUsedAppsLocked(usm, now);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * Ranks the 10 most-used launchable apps by foreground time over the last
+     * 7 days. Called only with the event-driven foreground refresh (start,
+     * SCREEN_ON, refreshAccess); never polled.
+     */
+    private void refreshTopUsedAppsLocked(UsageStatsManager usm, long now) {
+        List<Map<String, Object>> next = new ArrayList<>();
+        try {
+            long startWeek = now - 7L * 24 * 60 * 60 * 1000;
+            List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_WEEKLY, startWeek, now);
+            Map<String, Long> totals = new HashMap<>();
+            if (stats != null) {
+                for (UsageStats us : stats) {
+                    String pkg = us.getPackageName();
+                    if (pkg == null || pkg.isEmpty()) continue;
+                    long fg = us.getTotalTimeInForeground();
+                    if (fg > 0) totals.put(pkg, totals.getOrDefault(pkg, 0L) + fg);
+                }
+            }
+            if (!totals.isEmpty()) {
+                PackageManager pm = context.getPackageManager();
+                Set<String> launchable = queryLaunchablePackages(pm);
+                List<Map.Entry<String, Long>> entries = new ArrayList<>(totals.entrySet());
+                entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+                for (Map.Entry<String, Long> e : entries) {
+                    if (next.size() >= 10) break;
+                    String pkg = e.getKey();
+                    if (pkg.equals(context.getPackageName()) || isLauncherOrSystemUi(pkg)) continue;
+                    if (!launchable.isEmpty() && !launchable.contains(pkg)) continue;
+                    String label = pkg;
+                    try {
+                        ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                        CharSequence cs = pm.getApplicationLabel(ai);
+                        if (cs != null && cs.length() > 0) label = cs.toString();
+                    } catch (PackageManager.NameNotFoundException ignored) {
+                        continue;
+                    }
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("pkg", pkg);
+                    m.put("label", label);
+                    m.put("min", e.getValue() / 60000L);
+                    next.add(m);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        topUsedApps = next;
+        cachedUsedSignature = buildUsedSignature(next);
+    }
+
+    private Set<String> queryLaunchablePackages(PackageManager pm) {
+        Set<String> out = new HashSet<>();
+        try {
+            Intent main = new Intent(Intent.ACTION_MAIN);
+            main.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> list = pm.queryIntentActivities(main, 0);
+            for (ResolveInfo ri : list) {
+                if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                    out.add(ri.activityInfo.packageName);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static boolean isLauncherOrSystemUi(String pkg) {
+        return "com.android.systemui".equals(pkg)
+                || pkg.contains("launcher")
+                || "android".equals(pkg)
+                || "com.android.settings".equals(pkg);
+    }
+
+    private synchronized String usedSignature() {
+        return cachedUsedSignature;
+    }
+
+    private static String buildUsedSignature(List<Map<String, Object>> apps) {
+        StringBuilder sb = new StringBuilder();
+        for (Map<String, Object> m : apps) {
+            sb.append(m.get("pkg")).append('=').append(m.get("min")).append(';');
+        }
+        return sb.toString();
     }
 
     /**
@@ -607,6 +710,43 @@ public final class DeviceTelemetryMonitor {
         }
     }
 
+    /// Sends the current snapshot to the listener even when unchanged, so a
+    /// newly subscribed Mac gets battery and app telemetry immediately.
+    /// Syncs the last-emitted snapshot so the next emitIfChanged does not
+    /// resend the same payload.
+    public void emitForSubscriber() {
+        final byte[] payload;
+        final Listener target;
+        synchronized (this) {
+            target = listener;
+            payload = target != null ? toCborBytes() : null;
+            if (target != null && payload != null) {
+                snapshotLastEmittedLocked();
+            }
+        }
+        if (target != null && payload != null) {
+            target.onTelemetryChanged(payload);
+        }
+    }
+
+    private void snapshotLastEmittedLocked() {
+        lastEmittedBattery = batteryPct;
+        lastEmittedCharging = isCharging;
+        lastEmittedRinger = ringerMode;
+        lastEmittedDndFilter = dndFilter;
+        lastEmittedNotifCount = notificationCount;
+        lastEmittedName = deviceName;
+        lastEmittedScreen = screenOn;
+        lastEmittedLocked = deviceLocked;
+        lastEmittedForegroundApp = foregroundApp;
+        lastEmittedPreviousApp = previousApp;
+        lastEmittedUsedSignature = usedSignature();
+        lastEmittedVersion = appVersionCode;
+        lastEmittedBuild = appBuild;
+        lastEmittedPermissionSignature = permissionSignature();
+        lastEmittedThemeSignature = themeSignature();
+    }
+
     private void emitIfChanged() {
         final byte[] payload;
         final Listener target;
@@ -621,26 +761,14 @@ public final class DeviceTelemetryMonitor {
                     && deviceLocked == lastEmittedLocked
                     && Objects.equals(foregroundApp, lastEmittedForegroundApp)
                     && Objects.equals(previousApp, lastEmittedPreviousApp)
+                    && Objects.equals(usedSignature(), lastEmittedUsedSignature)
                     && appVersionCode == lastEmittedVersion
                     && Objects.equals(appBuild, lastEmittedBuild)
                     && Objects.equals(permissionSignature(), lastEmittedPermissionSignature)
                     && Objects.equals(themeSignature(), lastEmittedThemeSignature)) {
                 return;
             }
-            lastEmittedBattery = batteryPct;
-            lastEmittedCharging = isCharging;
-            lastEmittedRinger = ringerMode;
-            lastEmittedDndFilter = dndFilter;
-            lastEmittedNotifCount = notificationCount;
-            lastEmittedName = deviceName;
-            lastEmittedScreen = screenOn;
-            lastEmittedLocked = deviceLocked;
-            lastEmittedForegroundApp = foregroundApp;
-            lastEmittedPreviousApp = previousApp;
-            lastEmittedVersion = appVersionCode;
-            lastEmittedBuild = appBuild;
-            lastEmittedPermissionSignature = permissionSignature();
-            lastEmittedThemeSignature = themeSignature();
+            snapshotLastEmittedLocked();
             target = listener;
             payload = target != null ? toCborBytes() : null;
         }

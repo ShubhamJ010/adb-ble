@@ -1,8 +1,8 @@
 import SwiftUI
 
 enum ShizukuHelpContent {
-    static let setup = "Install and start Shizuku, or start Sui, then allow AdbBle. Wireless ADB port fetch and privileged background clipboard access need a live Shizuku-compatible API. BLE stays available without it. With Display over other apps, manual Pull and Push use a focus fallback; Quick Tile, Share, and screenshot sync can work without Shizuku."
-    static let availability = "Install and start Shizuku, or start Sui, then allow AdbBle. Wireless ADB and privileged background clipboard access need a live Shizuku-compatible API; BLE still works without it."
+    static let setup = "Wireless ADB port fetch and privileged background clipboard access need a live Shizuku-compatible API (Shizuku or Sui). Recommended: thedjchi Shizuku fork — Watchdog restarts it, it can start on boot, and TCP mode keeps it alive. Use Install Shizuku here (or 'adbble shizuku' in a terminal) to download and start it over ADB, then allow AdbBle if the phone asks. BLE stays available without it. With Display over other apps, manual Pull and Push use a focus fallback; Quick Tile, Share, and screenshot sync can work without Shizuku."
+    static let availability = "Install and start Shizuku (recommended thedjchi fork) or Sui, then allow AdbBle. Wireless ADB and privileged background clipboard access need a live Shizuku-compatible API; BLE still works without it."
 }
 
 struct HelpTooltip: View {

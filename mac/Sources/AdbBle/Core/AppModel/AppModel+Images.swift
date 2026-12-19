@@ -75,9 +75,8 @@ extension AppModel {
     private static let clipImagePath = "/clip/image"
 
     func handlePhoneImageAvailable(port: Int, size: Int, sha256: String, psm: Int = 0) {
-        // Mirror live: BLE clipboard auto-sync paused (ADR-0014); native
-        // clipboard is text-only, images resume after the mirror stops.
-        guard !isMirrorLive else { return }
+        // Scrcpy's native clipboard is text-only (ADR-0014), so BLE/HTTP image
+        // and screenshot sync stays active while mirroring.
         guard isSyncClipboardImagesEnabled else { return }
         guard size > 0, size <= Self.maxImageBytes else {
             appendLog("skipped oversized image (\(size / 1024) KB)")

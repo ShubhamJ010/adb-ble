@@ -672,11 +672,55 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
+                    title: "Auto pocket when phone sleeps",
+                    subtitle: "Pocket after 15 s asleep; unpocketing wakes it."
+                ) {
+                    Toggle("", isOn: $model.isMirrorAutoPocketEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Show pocket on launch",
+                    subtitle: "Open the mirror pocketed at launch. The Mirror button removes the pocket window."
+                ) {
+                    Toggle("", isOn: $model.isMirrorPocketAlwaysEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
                     title: "Forward Mac microphone",
                     subtitle: "Send Mac mic to phone for calls and voice notes, and hear VoIP call audio (e.g. WhatsApp) from the phone on the Mac too. Android 13+, applies when a mirror starts.",
                     tooltip: "Runs a shell-run microphone injector on the phone over a separate ADB reverse tunnel while the mirror is live. The phone's microphone input receives your Mac microphone."
                 ) {
                     Toggle("", isOn: $model.isMirrorMicForwardingEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Close app when mirror closes",
+                    subtitle: "Single-app mirror closes the app instead of moving it back to the phone screen."
+                ) {
+                    Toggle("", isOn: $model.isMirrorCloseAppOnExitEnabled)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+
+                SettingDivider()
+
+                SettingRow(
+                    title: "Show mirrored app in Dock",
+                    subtitle: "Single-app mirror shows the phone app's icon in the Dock. Off = menu-bar only, no Dock icon."
+                ) {
+                    Toggle("", isOn: $model.isMirrorDockIconEnabled)
                         .labelsHidden()
                         .controlSize(.small)
                 }

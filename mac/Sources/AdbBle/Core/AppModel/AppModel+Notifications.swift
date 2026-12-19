@@ -137,6 +137,19 @@ extension AppModel {
         removeNotifLocally(notifKey: notifKey)
     }
 
+    /// Banner body click: tap the notification on the phone (fires its
+    /// content intent — e.g. opens the WhatsApp chat), then open that app
+    /// in single-app mirror; START_APP moves its task, chat included, to
+    /// the virtual display. The banner stays in history; the phone-side
+    /// tap dismisses the shade notification itself.
+    func openNotifApp(notifKey: String, pkg: String?) {
+        ble.writeNotifCommand(opcode: BleProtocol.notifOpTap, body: ["nk": notifKey])
+        let target = pkg ?? notifHistory.first { $0.notifKey == notifKey }?.pkg
+        guard let target, MirrorTarget.isValidPackageName(target) else { return }
+        appendLog("notification tap · open \(target) in single-app mirror")
+        mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: target))
+    }
+
     func clearNotifHistory() {
         notifHistory.removeAll()
         persistNotifHistory()
@@ -445,6 +458,59 @@ extension AppModel {
         let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
         if activeCall != call {
             activeCall = call
+        }
+    }
+
+    /// App icon for the single-app mirror target, fetched from the phone
+    /// icon endpoint (cached on disk by IconCache). Used as the Dock icon
+    /// while the mirror window shows that app.
+    func loadMirrorAppIcon(package: String) async -> NSImage? {
+        let hash = CborCodec.appHash16(package)
+        if let cached = IconCache.shared.cachedAppIconImage(for: hash) { return cached }
+        let label = mirrorTargetLabel ?? package
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        guard let url = await IconCache.shared.ensureAppIcon(
+            pkg: package, hash: hash, label: label, versionCode: 0,
+            endpoint: ep, httpPort: port, l2capFetcher: fetcher
+        ) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    /// Fetches icons for the usage-ranked mirror app picker in parallel and
+    /// bumps `iconCacheEpoch` when any icon lands.
+    func prefetchMirrorAppIcons() {
+        var apps = phoneTopUsedApps
+        // The picker's Opened row is not necessarily in the top 10.
+        if let pinned = mirrorTargetPackage, !apps.contains(where: { $0.package == pinned }) {
+            apps.append(PhoneUsedApp(
+                package: pinned, label: mirrorTargetLabel ?? pinned, foregroundMinutes: 0))
+        }
+        guard !apps.isEmpty else { return }
+        let missing = apps.filter {
+            IconCache.shared.cachedAppIconImage(for: CborCodec.appHash16($0.package)) == nil
+        }
+        guard !missing.isEmpty else { return }
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        Task { @MainActor [weak self] in
+            let fetched = await withTaskGroup(of: Bool.self) { group -> Bool in
+                for app in missing {
+                    let hash = CborCodec.appHash16(app.package)
+                    group.addTask {
+                        let url = await IconCache.shared.ensureAppIcon(
+                            pkg: app.package, hash: hash, label: app.label, versionCode: 0,
+                            endpoint: ep, httpPort: port, l2capFetcher: fetcher)
+                        return url != nil
+                    }
+                }
+                var any = false
+                for await ok in group where ok { any = true }
+                return any
+            }
+            if fetched { self?.iconCacheEpoch += 1 }
         }
     }
 

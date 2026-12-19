@@ -116,6 +116,10 @@ final class PhoneNotificationBanners {
     var onReplyAction: ((_ notifKey: String, _ text: String) -> Void)?
     var onMarkReadAction: ((_ notifKey: String) -> Void)?
     var onDismissAction: ((_ notifKey: String) -> Void)?
+    /// Banner body click: tap the notification on the phone and open its
+    /// app in single-app mirror. `pkg` nil on banners posted before it
+    /// was stored in userInfo (AppModel falls back to history).
+    var onOpenAction: ((_ notifKey: String, _ pkg: String?) -> Void)?
 
     private var quietQueue: [(entry: NotifEntry, sound: NotifSound)] = []
 
@@ -174,6 +178,8 @@ final class PhoneNotificationBanners {
             onMarkReadAction?(nk)
         case Self.dismissActionId:
             onDismissAction?(nk)
+        case UNNotificationDefaultActionIdentifier:
+            onOpenAction?(nk, info["pkg"] as? String)
         default:
             break
         }
@@ -351,6 +357,7 @@ final class PhoneNotificationBanners {
         content.userInfo = [
             "adbbleNotifKind": "phoneNotif",
             "notifKey": entry.notifKey,
+            "pkg": entry.pkg,
         ]
         if entry.priority >= 2 {
             content.interruptionLevel = .timeSensitive

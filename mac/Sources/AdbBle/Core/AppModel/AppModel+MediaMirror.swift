@@ -16,12 +16,15 @@ extension AppModel {
         }
     }
 
-    /// Helper serves both the mirror and (auto-handover) pause detection +
-    /// web-link resume offsets; runs while either feature is on and the BLE
-    /// link is live — disconnected, its emits go nowhere (57 MB interpreter
-    /// held for nothing). Reconnect restarts it via handleGattStatus.
+    /// Helper always runs while BLE is live so `lastMediaInfo` is fresh:
+    /// the Device tab stream icon appears automatically when Mac media
+    /// (local/browser) exists, with both toggles off. Detection only —
+    /// auto-offer stays gated on `isAutoVideoHandoverEnabled`, mirroring
+    /// on `isMacMediaMirrorEnabled`; sending stays a manual tap.
+    /// Disconnected, emits go nowhere (57 MB interpreter held for nothing);
+    /// reconnect restarts it via handleGattStatus.
     func updateMediaRemoteHelper() {
-        if (isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled), isGattConnected {
+        if isGattConnected {
             mediaRemoteSource.start()
         } else {
             mediaRemoteSource.stop()

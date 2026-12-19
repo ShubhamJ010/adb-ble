@@ -7,6 +7,16 @@ enum RingerMode: String, Sendable {
     case normal
 }
 
+/// One app in the phone's usage-ranked list (CB07 `used`), for the mirror
+/// app picker. `foregroundMinutes` is total foreground time over 7 days.
+struct PhoneUsedApp: Equatable, Sendable, Identifiable {
+    let package: String
+    let label: String
+    let foregroundMinutes: Int
+
+    var id: String { package }
+}
+
 /// Device telemetry delivered over BLE GATT `CB07` without ADB.
 struct DeviceTelemetry: Equatable, Sendable {
     let batteryPct: Int?
@@ -26,6 +36,9 @@ struct DeviceTelemetry: Equatable, Sendable {
     /// is off these name the last-resumed app, not a visible one.
     let foregroundApp: String?
     let previousApp: String?
+    /// Top 10 launchable apps by foreground usage over 7 days. Empty without
+    /// Usage Access or on older phone payloads.
+    let topUsedApps: [PhoneUsedApp]
     /// Installed phone app version, sent so the Mac can offer an update.
     let appVersionCode: Int?
     let appVersionName: String?
@@ -47,6 +60,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         isLocked: Bool? = nil,
         foregroundApp: String? = nil,
         previousApp: String? = nil,
+        topUsedApps: [PhoneUsedApp] = [],
         appVersionCode: Int? = nil,
         appVersionName: String? = nil,
         appBuild: String? = nil,
@@ -63,6 +77,7 @@ struct DeviceTelemetry: Equatable, Sendable {
         self.isLocked = isLocked
         self.foregroundApp = foregroundApp
         self.previousApp = previousApp
+        self.topUsedApps = topUsedApps
         self.appVersionCode = appVersionCode
         self.appVersionName = appVersionName
         self.appBuild = appBuild
@@ -85,6 +100,16 @@ struct DeviceTelemetry: Equatable, Sendable {
         let fg = (rawFg?.isEmpty == false) ? rawFg : nil
         let rawPrev = (dict["prev"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let prev = (rawPrev?.isEmpty == false) ? rawPrev : nil
+        let used: [PhoneUsedApp] = ((dict["used"] as? [[String: Any]]) ?? []).compactMap { item in
+            guard let pkg = (item["pkg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !pkg.isEmpty else { return nil }
+            let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mins = (item["min"] as? Int64).map(Int.init) ?? 0
+            return PhoneUsedApp(
+                package: pkg,
+                label: (label?.isEmpty == false) ? label! : pkg,
+                foregroundMinutes: max(0, mins))
+        }
         let versionCode = (dict["vc"] as? Int64).map(Int.init)
         let rawVersion = (dict["ver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let versionName = (rawVersion?.isEmpty == false) ? rawVersion : nil
@@ -112,6 +137,7 @@ struct DeviceTelemetry: Equatable, Sendable {
             isLocked: locked,
             foregroundApp: fg,
             previousApp: prev,
+            topUsedApps: Array(used.prefix(10)),
             appVersionCode: versionCode,
             appVersionName: versionName,
             appBuild: appBuild,

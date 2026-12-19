@@ -41,6 +41,7 @@ Mac: GATT client. Phone: GATT server.
 | `lck` | bool | Keyguard-locked (`KeyguardManager.isKeyguardLocked`); screen/unlock-updated |
 | `fg` | string | Frontmost (latest-resumed) package; Usage-Access needed; screen-off: last-resumed |
 | `prev` | string | Distinct package resumed before `fg` |
+| `used` | array | Top 10 launchable apps by 7-day foreground usage: `[{pkg, label, min}]`, descending; omitted without Usage Access. Refreshed on start/SCREEN_ON/refreshAccess only (no polling). CB07 payloads larger than the ATT payload are split into `[0x80][seq][idx][total][chunk]` notifications and reassembled by the Mac; the phone emits the current snapshot when the Mac subscribes |
 | `vc`, `ver`, `bld` | int, string, string | Version code/name, APK build tag |
 | `perm` | map | `bt`/`notif`/`media`/`shizuku`/`overlay`/`listener`/`usage`/`battery` |
 | `thm` | map | Material-You wallpaper RGB ints (`p`/`pd`/`pc`/`s`/`t`/`sf`); cached-both-sides until wallpaper-change |
@@ -98,7 +99,7 @@ Mac to phone:
 
 | Opcode | Action |
 |--------|--------|
-| `0x03` | Refresh-top-apps; broadcast-config |
+| `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
 | `0x05` | Pin/unpin one app |
 | `0x06` | Update-config flags incl. `forwarding`/`clipLimit` |
@@ -110,6 +111,7 @@ Mac to phone:
 | `0x19` | Stream offer cancelled |
 | `0x1A` | Mac-media-state mirror (`track/artist/playing/pos/dur`/`clear`); Mac extrapolates `pos`→send-time, phone anchors playback-state at receive-time (clock-skew-safe) |
 | `0x1B` | Send phone→Mac WebDAV endpoint (`ip/port/user/pass`, ADR-010); phone posts Copy-Host/Copy-Pass notification |
+| `0x1C` | Tap notification (`nk`): phone fires the notification's `contentIntent` (opens app/chat, e.g. WhatsApp conversation) then cancels it, mimicking a shade tap. Mac pairs it with single-app mirror open for the same package |
 
 Phone to Mac:
 

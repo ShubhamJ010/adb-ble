@@ -18,7 +18,8 @@ struct MenuBarView: View {
     @State var streamTapCount = 0
     @Namespace var notifRowGlass
     /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
-    let onMirror: (() -> Void)?
+    /// The package selects single-app mode; nil opens classic full mirror.
+    let onMirror: ((String?) -> Void)?
 
     /// The tab whose content is mounted. Lags `selectedTab` by one frame so the
     /// swap happens while the content is invisible.
@@ -28,13 +29,14 @@ struct MenuBarView: View {
     @State private var contentBlur: CGFloat = 0
     @State private var contentScale: CGFloat = 1
     @State private var isShadeExpanded = false
+    @State private var hostWindowBox = WeakWindowBox()
     @State private var shadeScrollMonitor: Any?
     @State private var shadeScrollDistance: CGFloat = 0
     @State private var shadeScrollResetWork: DispatchWorkItem?
     @State private var shadeRevealProgress: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    init(model: AppModel, screenHeight: CGFloat? = nil, onMirror: (() -> Void)? = nil) {
+    init(model: AppModel, screenHeight: CGFloat? = nil, onMirror: ((String?) -> Void)? = nil) {
         self.model = model
         self.screenHeight = screenHeight
         self.onMirror = onMirror
@@ -78,6 +80,11 @@ struct MenuBarView: View {
         .padding(14)
         .frame(width: 360)
         .background(.ultraThinMaterial)
+        .background(
+            HostWindowLocator { window in
+                hostWindowBox.window = window
+            }
+        )
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .onAppear {
             startSwipeMonitor()
@@ -159,7 +166,9 @@ struct MenuBarView: View {
     private func startShadeScrollMonitor() {
         guard shadeScrollMonitor == nil else { return }
         shadeScrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard event.window != nil, model.selectedTab == .device else { return event }
+            guard let hostWindow = hostWindowBox.window,
+                  event.window === hostWindow,
+                  model.selectedTab == .device else { return event }
 
             if !event.momentumPhase.isEmpty {
                 if event.momentumPhase == .ended || event.momentumPhase == .cancelled {
@@ -358,6 +367,34 @@ private struct CaffeinateActiveBanner: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
             )
+        }
+    }
+}
+
+private final class WeakWindowBox {
+    weak var window: NSWindow?
+}
+
+private struct HostWindowLocator: NSViewRepresentable {
+    let onResolve: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> LocatorView {
+        let view = LocatorView()
+        view.onResolve = onResolve
+        return view
+    }
+
+    func updateNSView(_ nsView: LocatorView, context: Context) {
+        nsView.onResolve = onResolve
+        onResolve(nsView.window)
+    }
+
+    final class LocatorView: NSView {
+        var onResolve: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onResolve?(window)
         }
     }
 }

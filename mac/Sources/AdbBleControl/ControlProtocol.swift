@@ -25,6 +25,8 @@ public enum ControlSocketConfig {
     2. Check socket `0600`: `stat -f '%OLp' "$HOME/Library/Application Support/AdbBle/control.sock"` (if missing, ask user to toggle Local Agent Control ON in AdbBle Settings -> AI Agentic).
     3. Install global skill + symlink active agent dirs (~/.claude, ~/.codex, ~/.cursor, ~/.gemini/antigravity): `mkdir -p ~/.agents/skills/adbble && ln -sf /Applications/AdbBle.app/Contents/Resources/SKILL.md ~/.agents/skills/adbble/SKILL.md`, then `ln -sfn ~/.agents/skills/adbble <dir>/skills/adbble` only where `<dir>` exists.
     Use: `adbble adb connect` -> get `serial` -> `adb -s <serial> ...`. Run `adbble doctor` to verify setup, `adbble --help` or `adbble schema` for all commands.
+    Phone app setup/update/reinstall: `adbble --setup [--intent add|update|reinstall] [--serial S] [--pair ADDR --code CODE] [--connect ADDR] [--shizuku]` (default add; reinstall needs --yes); it guides with `next[]` when the phone needs connection or debugging approval.
+    Shizuku (wireless ADB wake): `adbble shizuku [--serial S]` installs the recommended thedjchi fork when missing and starts it over ADB; results include `next[]` for manual phone steps.
     Download found files: `adbble files download <phone-path...>` (dest defaults to ~/Downloads; `--waiting` pulls a phone Share Sheet batch). `adbble files upload <path...> --wait` waits for the transfer to finish.
     """
 
@@ -194,7 +196,23 @@ public struct ControlError: Codable, Sendable {
         "adb_connect_failed": "Run 'adbble status'; use 'adbble adb connect' to re-establish wireless ADB, then retry (retryable).",
         "mount_failed": "Run 'adbble doctor'; keep BLE connected and the phone on this Wi-Fi, then retry (retryable).",
         "socket_error": "Ensure AdbBle is running and Local Agent Control is on, then retry (retryable).",
-        "window_unavailable": "Update AdbBle; this build has no mirror window."
+        "window_unavailable": "Update AdbBle; this build has no mirror window.",
+        "adb_missing": "Install Android platform-tools or set $ADB, then retry.",
+        "no_device": "Connect the phone with USB debugging on (or --connect <ip:port>), approve the prompt, then rerun 'adbble --setup'.",
+        "device_unauthorized": "Approve the debugging prompt on the phone, then rerun 'adbble --setup'.",
+        "device_offline": "Reconnect USB or wireless ADB, then rerun 'adbble --setup'.",
+        "already_setup": "Use 'adbble --setup --intent update' (keeps data) or 'adbble --setup --intent reinstall --yes' (fresh).",
+        "multiple_devices": "Pass --serial <serial> (from 'adb devices -l') to choose the phone, then retry.",
+        "apk_missing": "Run 'make android', then 'make install'; then retry 'adbble --setup'.",
+        "bad_signature": "Rebuild the bundled APK with the pinned release key: 'make android', then 'make install'.",
+        "install_failed": "Check the phone connection and debugging approval, then retry 'adbble --setup'.",
+        "signature_mismatch": "Run 'adbble --setup --intent reinstall --yes' to replace the differently signed app.",
+        "pair_failed": "Check the pairing IP:port and 6-digit code on the phone's Wireless debugging screen, then retry.",
+        "connect_failed": "Check the Wireless debugging IP:port and that phone and Mac share Wi-Fi, then retry.",
+        "pair_token_failed": "Check the phone connection, then retry 'adbble --setup'.",
+        "setup_failed": "Run 'adbble --setup' again; check 'adbble status' and 'adbble logs' for the cause.",
+        "shizuku_download_failed": "Check the internet connection, then retry 'adbble shizuku'; or download the latest APK from thedjchi/Shizuku and install it over ADB.",
+        "shizuku_install_failed": "Uninstall any other Shizuku build on the phone for moe.shizuku.privileged.api, then retry 'adbble shizuku'."
     ]
 
     public init(code: String, message: String, exitCode: Int32 = 1, retryable: Bool? = nil, hint: String? = nil) {
@@ -259,13 +277,15 @@ public struct ControlResponse: Codable, Sendable {
         code: String,
         message: String,
         exitCode: Int32 = 1,
-        retryable: Bool? = nil
+        retryable: Bool? = nil,
+        next: [String]? = nil
     ) -> ControlResponse {
         ControlResponse(
             id: id,
             ok: false,
             result: nil,
             error: ControlError(code: code, message: message, exitCode: exitCode, retryable: retryable),
+            next: next,
             meta: ControlMeta(method: method)
         )
     }
@@ -530,14 +550,46 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "mirror",
-            cli: "adbble mirror [--close]",
-            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --close stops the mirror",
+            cli: "adbble mirror [--app <pkg>] [--close]",
+            summary: "Open the native phone mirror window (one click opens it; ADB connects first if needed). Trackpad scroll over the window drives the phone: two-finger up/down/left/right moves the phone content the same way; three-finger tap switches the panel's snap side, two-finger tap-or-hold long-presses the phone at the pointer. --app <pkg> opens only that app on a virtual display while the physical phone stays usable; omit for full-display mirror. --close stops the mirror",
             mutating: true,
             params: [
-                ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true))
+                ControlCommandParam(name: "open", type: "bool", required: false, summary: "true opens the window (default), false closes it", defaultValue: .bool(true)),
+                ControlCommandParam(name: "app", type: "string", required: false, summary: "Android package name to show alone on a virtual display (e.g. com.whatsapp); omit for full-display mirror")
             ],
-            result: "{open, adbConnected}",
+            result: "{open, adbConnected, targetPackage?}",
             since: "0.0.64"
+        ),
+        ControlCommandDescriptor(
+            method: "setup",
+            cli: "adbble --setup [--intent add|update|reinstall] [--serial S] [--pair ADDR --code CODE] [--connect ADDR] [--shizuku]",
+            summary: "Set up, update, or reinstall the Android app over ADB: picks the phone, installs the bundled signed APK, grants permissions and starts the service, writes the Mac pair token, applies phone settings, and registers the phone. Default intent add skips an already-set-up phone; reinstall removes the app first and requires --yes. With shizuku:true/--shizuku it also installs and starts the recommended Shizuku fork (thedjchi). Missing phone or debugging approval returns next[] user guidance.",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "intent", type: "string", required: false, summary: "add = set up a new phone; update = replace app, keep data; reinstall = uninstall then install (needs --yes)", defaultValue: .string("add"), enumValues: ["add", "update", "reinstall"]),
+                ControlCommandParam(name: "serial", type: "string", required: false, summary: "ADB serial of the target phone when more than one is attached"),
+                ControlCommandParam(name: "pair", type: "string", required: false, summary: "Wireless debugging pairing IP:port (use with code)"),
+                ControlCommandParam(name: "code", type: "string", required: false, summary: "6-digit wireless debugging pairing code (use with pair)"),
+                ControlCommandParam(name: "connect", type: "string", required: false, summary: "Wireless debugging IP:port to connect before setup"),
+                ControlCommandParam(name: "suppressCopiedPopup", type: "bool", required: false, summary: "Silence Android's copied-toast (hides other System UI toasts too)", defaultValue: .bool(false)),
+                ControlCommandParam(name: "notificationAccess", type: "bool", required: false, summary: "Grant notification listener access (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "batteryWhitelist", type: "bool", required: false, summary: "Whitelist AdbBle from battery saver (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "pinQuickTile", type: "bool", required: false, summary: "Add the AdbBle tile to Quick Settings (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "shizuku", type: "bool", required: false, summary: "Also install and start the recommended Shizuku fork (thedjchi) for wireless ADB wake", defaultValue: .bool(false))
+            ],
+            result: "{completed, step, intent, device{serial,name,model,identity,registered}, installed, versionCode, versionName, permissionsFailed[], preferences{option:applied|already_pinned|skipped|failed}, shizuku?, warnings[], message, next[]}; failures carry error.code and next[] user steps",
+            since: "0.0.67"
+        ),
+        ControlCommandDescriptor(
+            method: "shizuku.setup",
+            cli: "adbble shizuku [--serial S]",
+            summary: "Install and start Shizuku on the phone over ADB. Uses the recommended thedjchi fork (Watchdog, start on boot, TCP mode) when Shizuku is missing, starts the service with Shizuku's ADB start command, and grants AdbBle access. Wireless ADB wake needs Shizuku; BLE works without it. ok:true with started:false means installed but the user must start it on the phone.",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "serial", type: "string", required: false, summary: "ADB serial of the target phone when more than one is attached")
+            ],
+            result: "{installed, alreadyInstalled, started, version, message, next[]}; failures carry error.code and next[] user steps",
+            since: "0.0.67"
         ),
         ControlCommandDescriptor(
             method: "schema",

@@ -236,7 +236,7 @@ extension AppModel {
             }
             if isMirrorLive {
                 ble.reportMirrorState(true)
-                if isMirrorScreenOffEnabled {
+                if isMirrorScreenOffEnabled && !isMirrorPocketed {
                     onMirrorDisplayPower?(false, 0)
                 }
             }
