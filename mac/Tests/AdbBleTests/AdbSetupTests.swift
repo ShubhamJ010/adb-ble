@@ -932,6 +932,17 @@ final class AdbSetupTests: XCTestCase {
             tabTitle: "Anything", title: nil, artist: nil))
     }
 
+    func testExtraBrowserConfigAddsAppleScriptTab() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["com.example.xyz:XYZ Browser", "", ":"], forKey: LocalMediaWatcher.extraBrowsersKey)
+        let extra = LocalMediaWatcher.configuredBrowsers(defaults: defaults)
+        XCTAssertEqual(extra.count, 1)
+        XCTAssertEqual(extra.first?.bundleID, "com.example.xyz")
+        XCTAssertEqual(extra.first?.script,
+            "tell application \"XYZ Browser\" to return {URL of active tab of front window, title of active tab of front window}")
+    }
+
     func testStreamTitlesMatchAcrossSuffixes() {
         XCTAssertTrue(LocalMediaWatcher.titlesMatch(
             "Why the Internet is Dying. - YouTube",

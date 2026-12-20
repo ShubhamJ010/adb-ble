@@ -94,12 +94,17 @@ final class ScrcpyStreamEngine {
     /// Single-app close behavior: true destroys the app task, false returns it
     /// to the phone's main display.
     private var destroyContentOnClose = true
-    /// True while `AdbBle Keyboard` UHID device is currently created on the
-    /// server. Full-display attaches for the whole run; single-app attaches
-    /// only while the mirror panel is active/hovered so the physical phone's
-    /// soft keyboard stays available when the user types on the phone.
+    /// Full-display mirror attaches UHID for the whole run. Single-app mirror
+    /// attaches lazily on the first keystroke and detaches on blur/pocket so
+    /// no hardware keyboard lingers while the mirror is not being typed into.
     private var uhidAttached = false
-    private var singleAppKeyboardActive = false
+
+    /// Full-display mirror sets `show_ime_with_hard_keyboard=0` (Mac keys are
+    /// the keyboard); single-app mirror sets `1` so the phone's soft keyboard
+    /// remains available while the mirror's hardware keyboard is attached.
+    static func targetImeValue(singleApp: Bool) -> String {
+        singleApp ? "1" : "0"
+    }
 
     private var listener: NWListener?
     /// One parser per socket: video/audio/control connections must never
@@ -126,8 +131,6 @@ final class ScrcpyStreamEngine {
     private var voipForwardingEnabled = false
     private static let maxVoipFrameBytes = 1 << 20
     private static let maxVoipBufferedBytes = 1 << 19
-    /// Android's `show_ime_with_hard_keyboard` before this run, set back on
-    /// stop. Nil = never changed it.
     /// True when this run changed `show_ime_with_hard_keyboard` and should
     /// restore it on exit (the prior value itself is persisted in `defaults`
     /// so a crash, ADB drop, or quick quit still heals on next connect).
@@ -220,21 +223,32 @@ final class ScrcpyStreamEngine {
         self.defaults = defaults
     }
 
+    static func restoreIme(
+        prior: String,
+        adb: AdbRunning,
+        serial: String,
+        defaults: UserDefaults = .standard
+    ) async {
+        let cmd = prior == "null"
+            ? "settings delete secure show_ime_with_hard_keyboard"
+            : "settings put secure show_ime_with_hard_keyboard \(prior)"
+        do {
+            _ = try await adb.shell([cmd], serial: serial)
+            if defaults.string(forKey: imeRestoreKey) == prior {
+                defaults.removeObject(forKey: imeRestoreKey)
+            }
+        } catch {
+            // Leave imeRestoreKey set so the next ADB connect retries.
+        }
+    }
+
     static func restorePendingIme(
         adb: AdbRunning,
         serial: String,
         defaults: UserDefaults = .standard
     ) async {
         guard let prev = defaults.string(forKey: imeRestoreKey), !prev.isEmpty else { return }
-        let cmd = prev == "null"
-            ? "settings delete secure show_ime_with_hard_keyboard"
-            : "settings put secure show_ime_with_hard_keyboard \(prev)"
-        do {
-            _ = try await adb.shell([cmd], serial: serial)
-            defaults.removeObject(forKey: imeRestoreKey)
-        } catch {
-            // Leave imeRestoreKey set so the next ADB connect retries.
-        }
+        await restoreIme(prior: prev, adb: adb, serial: serial, defaults: defaults)
     }
 
     func start(
@@ -367,27 +381,40 @@ final class ScrcpyStreamEngine {
                     """
                     _ = try? await adb.shell([voipCommand], serial: serial)
                 }
-                // Full-display mirror attaches a UHID keyboard for the whole
-                // run, so force `show_ime_with_hard_keyboard=0` (Mac keys are
-                // the keyboard) and dismiss any latched soft IME. Single-app
-                // mode leaves this setting untouched and detaches UHID whenever
-                // the mirror is not active, so the physical phone's keyboard
-                // behaves normally.
-                if singleAppPackage == nil {
-                    if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
-                       let current = try? await adb.shell(
-                        ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
-                        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
+                // Attach-time IME policy: full-display hides the soft keyboard
+                // (Mac keys own input); single-app sets `1` so the phone's soft
+                // keyboard stays available with the mirror's hardware keyboard.
+                // Only override when the prior value is known and restore it on exit.
+                guard self.isCurrent(run) else { return }
+                if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
+                   let current = try? await adb.shell(
+                    ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
+                    guard self.isCurrent(run) else { return }
+                    let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
+                    }
+                }
+                if let prior = self.defaults.string(forKey: Self.imeRestoreKey), !prior.isEmpty {
+                    guard self.isCurrent(run) else { return }
+                    let imeValue = Self.targetImeValue(singleApp: singleAppPackage != nil)
+                    let applied = (try? await adb.shell(
+                        ["settings put secure show_ime_with_hard_keyboard \(imeValue)"],
+                        serial: serial)) != nil
+                    if applied {
+                        self.stateLock.lock()
+                        let stillCurrent = self.generation == run
+                        if stillCurrent { self.changedImeSetting = true }
+                        self.stateLock.unlock()
+                        guard stillCurrent else {
+                            await Self.restoreIme(
+                                prior: prior, adb: adb, serial: serial, defaults: self.defaults)
+                            return
                         }
                     }
-                    _ = try? await adb.shell(
-                        ["settings put secure show_ime_with_hard_keyboard 0"],
-                        serial: serial)
-                    self.stateLock.lock()
-                    self.changedImeSetting = true
-                    self.stateLock.unlock()
+                }
+                guard self.isCurrent(run) else { return }
+                if singleAppPackage == nil {
                     await self.dismissSoftKeyboardIfShown(run: run)
                 }
                 // Server launched: 10s to first video packet from here.
@@ -446,10 +473,9 @@ final class ScrcpyStreamEngine {
         self.videoSize = nil
         let wasSingleApp = self.singleAppPackage != nil
         let wasUhidAttached = self.uhidAttached
+        self.uhidAttached = false
         self.singleAppPackage = nil
         self.destroyContentOnClose = true
-        self.uhidAttached = false
-        self.singleAppKeyboardActive = false
         stateLock.unlock()
         waiters.forEach { $0.resume() }
         if micCapture != nil {
@@ -983,15 +1009,11 @@ final class ScrcpyStreamEngine {
             let shouldTurnOff = startScreenOff
             didTurnDisplayOff = shouldTurnOff
             let targetPackage = singleAppPackage
-            let shouldAttachUhid = (targetPackage == nil) || singleAppKeyboardActive
-            if shouldAttachUhid {
-                uhidAttached = true
-            }
+            let attachNow = targetPackage == nil
+            if attachNow { uhidAttached = true }
             stateLock.unlock()
             waiters.forEach { $0.resume() }
-            if shouldAttachUhid {
-                // Hardware keyboard (native scrcpy UHID mode): keys ride this
-                // socket as HID reports so Android hides the soft keyboard.
+            if attachNow {
                 connection.send(
                     content: ScrcpyControlMessage.uhidCreate(
                         name: "AdbBle Keyboard",
@@ -1157,52 +1179,31 @@ final class ScrcpyStreamEngine {
         sendControl(ScrcpyControlMessage.setClipboard(text: text, paste: paste))
     }
 
-    /// Attaches or detaches the UHID keyboard in single-app mode so the
-    /// physical phone's soft keyboard is never suppressed while the user is
-    /// typing on the phone.
-    func setSingleAppKeyboardActive(_ active: Bool) {
+    /// Detaches the UHID keyboard in single-app mode so Android sees no
+    /// hardware keyboard when the user switches back to the physical phone.
+    func detachSingleAppKeyboard() {
         stateLock.lock()
-        guard singleAppPackage != nil else {
+        guard singleAppPackage != nil, uhidAttached, let control = controlConnection else {
             stateLock.unlock()
             return
         }
-        singleAppKeyboardActive = active
-        let control = controlConnection
-        let shouldAttach = active && !uhidAttached && control != nil
-        let shouldDetach = !active && uhidAttached && control != nil
-        if shouldAttach {
-            uhidAttached = true
-        } else if shouldDetach {
-            uhidAttached = false
-        }
+        uhidAttached = false
         stateLock.unlock()
-
-        guard let control else { return }
-        if shouldAttach {
-            control.send(
-                content: ScrcpyControlMessage.uhidCreate(
-                    name: "AdbBle Keyboard",
-                    descriptor: MirrorKeyboard.hidReportDescriptor),
-                completion: .contentProcessed { _ in })
-        } else if shouldDetach {
-            let emptyReport = MirrorKeyboard.hidReport(modifierByte: 0, usages: [])
-            control.send(
-                content: ScrcpyControlMessage.uhidInput(report: emptyReport),
-                completion: .contentProcessed { _ in })
-            control.send(
-                content: ScrcpyControlMessage.uhidDestroy(),
-                completion: .contentProcessed { _ in })
-        }
+        let emptyReport = MirrorKeyboard.hidReport(modifierByte: 0, usages: [])
+        control.send(
+            content: ScrcpyControlMessage.uhidInput(report: emptyReport),
+            completion: .contentProcessed { _ in })
+        control.send(
+            content: ScrcpyControlMessage.uhidDestroy(),
+            completion: .contentProcessed { _ in })
     }
 
     /// Sends one UHID HID report (keyboard currently held keys + modifiers).
+    /// In single-app mode, attaches lazily on the first actual keystroke.
     func sendHidReport(_ report: [UInt8]) {
         stateLock.lock()
         let needsAttach = singleAppPackage != nil && !uhidAttached && controlConnection != nil
-        if needsAttach {
-            uhidAttached = true
-            singleAppKeyboardActive = true
-        }
+        if needsAttach { uhidAttached = true }
         let control = controlConnection
         stateLock.unlock()
         if needsAttach, let control {

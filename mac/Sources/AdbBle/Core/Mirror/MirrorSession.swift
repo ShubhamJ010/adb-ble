@@ -176,6 +176,17 @@ final class MirrorSession {
 
     // MARK: - scrcpy
 
+    /// Always-on pocket wedges sit idle on launch: reflect that without
+    /// locating scrcpy or touching ADB until the user opens the wedge or
+    /// picks an app.
+    func markPocketIdle() {
+        guard !isMirroring else { return }
+        locateTask?.cancel()
+        locateTask = nil
+        startWhenReady = false
+        phase = .idle
+    }
+
     /// Locates scrcpy the first time the window opens. Recheck stays explicit.
     func prepareIfNeeded() {
         guard !hasLocated else { return }
@@ -478,7 +489,13 @@ final class MirrorSession {
         topEdgeColor = nil
         singleAppPackage = nil
         requestedSingleAppPackage = nil
-        if phase != .needsScrcpy && phase != .checking {
+        switch phase {
+        case .checking:
+            // Locate was cancelled: fall back to the last known install state.
+            phase = hasLocated && install == nil ? .needsScrcpy : .idle
+        case .needsScrcpy:
+            break
+        default:
             phase = .idle
         }
     }
@@ -846,12 +863,10 @@ final class MirrorSession {
         engine.setSoftKeyboardVisible(visible)
     }
 
-    func setSingleAppKeyboardActive(_ active: Bool) {
-        if !active {
-            pressedKeys.removeAll()
-            capsSent = false
-        }
-        engine?.setSingleAppKeyboardActive(active)
+    func detachSingleAppKeyboard() {
+        pressedKeys.removeAll()
+        capsSent = false
+        engine?.detachSingleAppKeyboard()
     }
 
     /// Notification shade / quick settings (⌥E toggle, then E within 1s).

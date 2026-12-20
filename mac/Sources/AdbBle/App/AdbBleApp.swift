@@ -421,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         observeMirrorPocketAlways()
         if model.isMirrorPocketAlwaysEnabled {
             DispatchQueue.main.async { [weak self] in
-                self?.showMirrorWindow(targetPackage: nil, pocketed: true)
+                self?.showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
             }
         }
     }
@@ -530,8 +530,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var mirrorAdbObservationArmed = false
     private var mirrorPocketAlwaysObserved = false
 
-    private func showMirrorWindow(targetPackage: String? = nil, pocketed: Bool = false) {
-        let wantsPocket = pocketed || (targetPackage == nil && model.isMirrorPocketAlwaysEnabled)
+    private func showMirrorWindow(
+        targetPackage: String? = nil,
+        pocketed: Bool = false,
+        idlePocket: Bool = false
+    ) {
+        let wantsPocket = pocketed
+        // Always-on pocket mode attaches the pocket wedge on launch without
+        // starting ADB or scrcpy; mirror starts only when the user opens it.
+        // Explicit CLI `adbble mirror` still opens a live mirror.
+        if idlePocket && wantsPocket && targetPackage == nil {
+            openMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
+            return
+        }
         guard model.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
             model.mirrorErrorText = nil
@@ -563,7 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 || model.isMirrorLaunching || mirrorAfterAdb {
                 removePocketMirror()
             } else {
-                showMirrorWindow(targetPackage: nil, pocketed: true)
+                showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
             }
             return
         }
@@ -593,7 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     if self.mirrorPanel?.isVisible == true {
                         self.mirrorPanel?.setPocketed(true)
                     } else {
-                        self.showMirrorWindow(targetPackage: nil, pocketed: true)
+                        self.showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
                     }
                 } else {
                     self.mirrorPanel?.setPocketed(false)
@@ -665,13 +676,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openMirrorWindow(targetPackage: String? = nil, pocketed: Bool = false) {
+    private func openMirrorWindow(
+        targetPackage: String? = nil,
+        pocketed: Bool = false,
+        idlePocket: Bool = false
+    ) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
             self?.popover?.performClose(nil)
         }
         mirrorPanel = controller
-        controller.show(targetPackage: targetPackage, pocketOnPresent: pocketed)
+        controller.show(
+            targetPackage: targetPackage,
+            pocketOnPresent: pocketed,
+            idleOnPresent: idlePocket)
         observeMirrorAdb()
     }
 

@@ -78,7 +78,7 @@ Connect: telemetry on, clipboard monitor Mac-connected, image servers evaluated,
 | Clipboard screen gate | 1 held clip (gate on/screen off); release screen-on/gate-off | No CB03/upload; paste impossible |
 | ADB independence | Auto ADB, manual request, on-demand task only | No idle daemon/reconnect; no half-open ADB post-BLE-drop |
 | Battery warning | Saver on, battery <=20%: 1 line added to ongoing notification | No receiver/polling/wakeup |
-| Stream offer | 1 max; untapped 2 min, tapped 5 min/GET re-arm. Mac resume cancels untapped auto. `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown (local Stop toggle, web send-link) | No listener/banner post-death |
+| Stream offer | 1 max; untapped 2 min, tapped 5 min/GET re-arm. Mac resume cancels untapped auto. `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown (local Stop toggle, web send-link). Tabs: Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab + `extraBrowsers` `UserDefaults` array (`"AppName"` or `"bundleID:AppName"`, AppleScript) | No listener/banner post-death |
 | Media mirror | MediaRemote events only; helper on iff mirror/auto-handover | No polling. Phone media unforwarded (no echo). Bridge echoes gated from mirror/handover |
 
 Costs: [PERFORMANCE.md](PERFORMANCE.md).

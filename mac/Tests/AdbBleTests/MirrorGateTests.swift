@@ -576,8 +576,8 @@ final class MirrorGateTests: XCTestCase {
         let visible = NSRect(x: 100, y: 50, width: 1512, height: 950)
         let origin = MirrorUsagePanelController.centeredOrigin(
             size: MirrorUsageView.sheetSize, visibleFrame: visible)
-        XCTAssertEqual(origin.x, 526, accuracy: 0.5)
-        XCTAssertEqual(origin.y, 269, accuracy: 0.5)
+        XCTAssertEqual(origin.x, visible.midX - MirrorUsageView.sheetSize.width / 2, accuracy: 0.5)
+        XCTAssertEqual(origin.y, visible.midY - MirrorUsageView.sheetSize.height / 2, accuracy: 0.5)
 
         // Oversized sheet clamps inside the visible frame, never offscreen.
         let clamped = MirrorUsagePanelController.centeredOrigin(
@@ -896,5 +896,31 @@ final class MirrorGateTests: XCTestCase {
             topResumedActivity=ActivityRecord{1234 u0 com.android.launcher3/.Launcher t1}
         """
         XCTAssertNil(MirrorTarget.foregroundPackage(fromDumpsys: launcherOut))
+    }
+
+    func testTargetImeValueForSingleAppVsFullMirror() {
+        XCTAssertEqual(ScrcpyStreamEngine.targetImeValue(singleApp: false), "0")
+        XCTAssertEqual(ScrcpyStreamEngine.targetImeValue(singleApp: true), "1")
+    }
+
+    @MainActor
+    func testIdlePocketPhaseIsIdleAndNotLaunching() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let session = MirrorSession(adb: MockAdbRunner(), defaults: suite, serial: { nil })
+        XCTAssertEqual(session.phase, .checking)
+        session.startWhenReady = true
+        session.markPocketIdle()
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertFalse(session.startWhenReady)
+        XCTAssertFalse(session.isMirroring)
+    }
+
+    @MainActor
+    func testStopFromCheckingLeavesIdleNotChecking() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let session = MirrorSession(adb: MockAdbRunner(), defaults: suite, serial: { nil })
+        XCTAssertEqual(session.phase, .checking)
+        session.stop()
+        XCTAssertEqual(session.phase, .idle)
     }
 }

@@ -22,13 +22,13 @@ Constraints: no Android code, no new BLE characteristic, no phone polling. All r
 
 3. **Pinch: dropped.** Implemented, never worked on device (magnify events dispatched, session handler never entered — unresolved). All pinch code since removed.
 
-4. **Keyboard = UHID HID reports** (native `scrcpy -K`). UHID id 1 "AdbBle Keyboard" created on control-connect, boot 8-byte descriptor, destroyed on teardown. `MirrorSession` held-key set → full report per change. Modifier byte from flags (left bits); `flagsChanged` monitor refreshes (macOS modifiers = flagsChanged, never keyDown) → no stuck modifier. Caps: usage-57 tap when Mac caps toggles. Table (`MirrorKeyboard.hidUsage`) + wire format locked by `MirrorKeyboardTests`.
+4. **Keyboard = UHID HID reports** (native `scrcpy -K`). UHID id 1 "AdbBle Keyboard" created on control-connect in full-display mirror and lazily on the first keystroke in single-app mirror (detached on blur, hover-exit, or pocket), boot 8-byte descriptor, destroyed on teardown. `MirrorSession` held-key set → full report per change. Modifier byte from flags (left bits); `flagsChanged` monitor refreshes (macOS modifiers = flagsChanged, never keyDown) → no stuck modifier. Caps: usage-57 tap when Mac caps toggles. Table (`MirrorKeyboard.hidUsage`) + wire format locked by `MirrorKeyboardTests`.
 
 5. **Shortcuts, Mac-side, one place.** ⌘C/V/X/A/Z (+⇧⌘Z redo), ⌘⌫/fwd-del: Meta bit → Ctrl bit (Android apps expect Ctrl). ⌘←/→/↑/↓ → Home/End usages.
 
 6. **Enter universal, no per-app gate.** Enter/⌘Enter → Ctrl+Enter report. Shift+Enter → plain Enter report (0 modifiers). Verified live vs WhatsApp: Ctrl+Enter + Shift+Enter = send; plain/Meta/Numpad Enter = newline; Alt+Enter = nothing. Ctrl bit = editor-action send signal; plain EditText ignores Ctrl → newline/submit as designed.
 
-7. **IME suppression.** Start: save `show_ime_with_hard_keyboard`, set 0; restore in scid-scoped cleanup on stop. 0 blocks future show, not latched IME → after control-connect dismiss once: on-device `grep -m 1 mInputShown`; while shown (max 3) `input keyevent 4` (Back). Back+IME-shown = policy consumes, hides IME, no navigation. Never Back when hidden.
+7. **IME policy.** Full-display: start saves `show_ime_with_hard_keyboard`, sets 0, restores in scid-scoped cleanup on stop. 0 blocks future show, not latched IME → after control-connect dismiss once: on-device `grep -m 1 mInputShown`; while shown (max 3) `input keyevent 4` (Back). Back+IME-shown = policy consumes, hides IME, no navigation. Never Back when hidden. Single-app: saves the prior value, sets 1, restores on cleanup, and does not run the latched dismiss.
 
 ## Alternatives considered
 

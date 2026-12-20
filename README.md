@@ -137,6 +137,14 @@ LAN HTTP (per-install token via Bluetooth) or BLE L2CAP (LAN unreachable). Notif
 
 Pause Mac video → accept on phone → resumes same point there. Recording: [smart-screen-webdav-video.mp4](docs/assets/smart-screen-webdav-video.mp4).
 
+Built-in browser tab reads: Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab. Add another Chromium fork with AppleScript tab support:
+
+```bash
+defaults write in.sj010.adbble.mac extraBrowsers -array "com.example.browser:App Name"
+```
+
+Or pass `"AppName"` only to match a running app by name. Restart AdbBle after editing; first read triggers macOS Automation approval. Non-scriptable Chromium wrappers return nothing.
+
 <p align="center">
   <img src="docs/assets/smart-screen-webdav-video.gif" alt="A Mac video continuing on the phone" width="720" />
 </p>

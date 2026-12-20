@@ -99,6 +99,11 @@ final class MirrorPanelController: NSObject {
     private var isPocketSoftReleased = false
     private var isPocketHardReleased = false
     private var isObservingAutoPocket = false
+    /// Pending mirror start from an idle/hard-released pocket while ADB is
+    /// still connecting. Cleared when hidden or pocketed again.
+    private var pendingMirrorStart = false
+    private var pendingMirrorStartPackage: String?
+    private var isObservingPendingAdb = false
 
     private var isSingleAppMode: Bool {
         session.singleAppPackage != nil || session.requestedSingleAppPackage != nil
@@ -236,7 +241,11 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    func show(targetPackage: String? = nil, pocketOnPresent: Bool = false) {
+    func show(
+        targetPackage: String? = nil,
+        pocketOnPresent: Bool = false,
+        idleOnPresent: Bool = false
+    ) {
         pendingPocketOnPresent = pocketOnPresent
         session.requestedSingleAppPackage = targetPackage
         appIconTask?.cancel()
@@ -247,6 +256,30 @@ final class MirrorPanelController: NSObject {
             // Dock icon is opt-in (Settings → Mirror, default off); full
             // mirror never gets one. Menu-bar only — no Dock icon at all.
             hideDockIcon()
+        }
+        if idleOnPresent && pocketOnPresent && targetPackage == nil
+            && !session.isMirroring && !session.startWhenReady {
+            // Attach the pocket wedge idle: never start ADB/scrcpy on launch.
+            // Opening the pocket (or picking an app) starts the mirror.
+            cancelPocketReleaseWork()
+            isPocketSoftReleased = false
+            isPocketHardReleased = true
+            pocketSingleAppPackage = nil
+            pendingMirrorStart = false
+            pendingMirrorStartPackage = nil
+            session.markPocketIdle()
+            presentPanel()
+            observeSessionVisibility()
+            observeVideoSize()
+            return
+        }
+        if !pocketOnPresent, panel.isVisible, isPocketed {
+            // CLI / notification / tile opened a live mirror from a pocketed
+            // wedge: bring the panel out instead of keeping it pocketed.
+            cancelPocketReleaseWork()
+            isPocketSoftReleased = false
+            isPocketHardReleased = false
+            setPocketed(false)
         }
         session.startWhenReady = true
         session.prepareIfNeeded()
@@ -311,7 +344,9 @@ final class MirrorPanelController: NSObject {
             panel.setFrameOrigin(defaultOrigin(for: panel.frame.size, on: screen))
         }
         onReadyToShow?()
-        if pendingPocketOnPresent {
+        let pocketOnPresent = pendingPocketOnPresent
+        pendingPocketOnPresent = false
+        if pocketOnPresent {
             panel.orderFront(nil)
         } else {
             panel.makeKeyAndOrderFront(nil)
@@ -321,13 +356,12 @@ final class MirrorPanelController: NSObject {
         installMouseMonitor()
         installKeyMonitor()
         installMediaKeyMonitor()
+        if pocketOnPresent {
+            setPocketed(true, animated: false)
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.fitToDevice()
-            if self.pendingPocketOnPresent {
-                self.pendingPocketOnPresent = false
-                self.setPocketed(true, animated: false)
-            }
         }
         scheduleAutoPocketIfNeeded()
         usagePanel.showIfFirstRun(on: activeScreen())
@@ -436,9 +470,6 @@ final class MirrorPanelController: NSObject {
             guard let unit = dragUnitPoint else { return false }
             dragUnitPoint = nil
             session.handleDragEnded(atUnitPoint: unit)
-            if session.singleAppPackage != nil {
-                session.setSingleAppKeyboardActive(panel.isKeyWindow)
-            }
             return true
         default:
             return false
@@ -889,7 +920,11 @@ final class MirrorPanelController: NSObject {
     /// while `session.isRotating` holds the video blurred.
     @MainActor
     private func fitToDevice(animated: Bool = false) async {
-        if session.videoSize == nil { await session.refreshDeviceSize() }
+        // Keep the idle pocket wedge off ADB: it only fits once a mirror
+        // run has started (or from cached size, without a shell call).
+        if session.videoSize == nil, session.phase != .idle {
+            await session.refreshDeviceSize()
+        }
         guard let video = session.displaySize, video.width > 0, video.height > 0 else {
             session.setRotating(false)
             return
@@ -1086,7 +1121,7 @@ final class MirrorPanelController: NSObject {
             hosting?.cancelTwoFingerHold()
             pocketSingleAppPackage = session.singleAppPackage ?? session.requestedSingleAppPackage
             if session.singleAppPackage != nil {
-                session.setSingleAppKeyboardActive(false)
+                session.detachSingleAppKeyboard()
             }
             if isSingleAppMode {
                 appIconTask?.cancel()
@@ -1105,7 +1140,11 @@ final class MirrorPanelController: NSObject {
                 }
             )
             cancelAutoPocketWork()
-            schedulePocketReleaseIfNeeded()
+            pendingMirrorStart = false
+            pendingMirrorStartPackage = nil
+            if !isPocketHardReleased {
+                schedulePocketReleaseIfNeeded()
+            }
             applyPocketLayout(
                 phoneSize: size, side: side, visibleFrame: visible, animated: animated)
             PersistentLogStore.shared.log(
@@ -1127,12 +1166,10 @@ final class MirrorPanelController: NSObject {
             restoreFromPocket(
                 phoneSize: size, origin: origin, animated: animated)
             if wasHardReleased {
-                session.requestedSingleAppPackage = relaunchPackage
                 if let relaunchPackage, model.isMirrorDockIconEnabled {
                     applySingleAppDockIcon(package: relaunchPackage)
                 }
-                session.startWhenReady = true
-                session.start()
+                startMirrorWhenReady(package: relaunchPackage)
             } else {
                 if wasSoftReleased && relaunchPackage == nil {
                     session.setSoftKeyboardVisible(false)
@@ -1463,6 +1500,12 @@ final class MirrorPanelController: NSObject {
 
     private func openAppFromPocket(_ package: String) {
         hidePocketAppsButton()
+        if isPocketed {
+            // The picked app starts below; do not relaunch the old pocket app.
+            cancelPocketReleaseWork()
+            isPocketSoftReleased = false
+            isPocketHardReleased = false
+        }
         switchMirrorMode(to: package)
         if isPocketed {
             setPocketed(false, animated: true)
@@ -1513,9 +1556,58 @@ final class MirrorPanelController: NSObject {
         let current = session.singleAppPackage ?? session.requestedSingleAppPackage
         guard current != targetPackage else { return }
         session.stop()
-        session.requestedSingleAppPackage = targetPackage
+        startMirrorWhenReady(package: targetPackage)
+    }
+
+    /// Starts a full or single-app mirror once ADB is connected and scrcpy
+    /// is located. Idle always-on pocket launches reach the first start with
+    /// neither, so wait for ADB and let `prepareIfNeeded` locate scrcpy.
+    private func startMirrorWhenReady(package: String?) {
+        guard panel.isVisible else {
+            pendingMirrorStart = false
+            pendingMirrorStartPackage = nil
+            return
+        }
+        session.requestedSingleAppPackage = package
+        guard model.isAdbConnected else {
+            pendingMirrorStart = true
+            pendingMirrorStartPackage = package
+            model.enableAdb()
+            observePendingAdbStart()
+            return
+        }
+        pendingMirrorStart = false
+        pendingMirrorStartPackage = nil
         session.startWhenReady = true
-        session.start()
+        session.prepareIfNeeded()
+        switch session.phase {
+        case .idle, .failed:
+            session.start()
+        default:
+            break
+        }
+    }
+
+    private func observePendingAdbStart() {
+        guard !isObservingPendingAdb else { return }
+        isObservingPendingAdb = true
+        withObservationTracking {
+            _ = model.isAdbConnected
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isObservingPendingAdb = false
+                guard self.pendingMirrorStart else { return }
+                if self.model.isAdbConnected {
+                    let package = self.pendingMirrorStartPackage
+                    self.pendingMirrorStart = false
+                    self.pendingMirrorStartPackage = nil
+                    self.startMirrorWhenReady(package: package)
+                } else {
+                    self.observePendingAdbStart()
+                }
+            }
+        }
     }
 
     /// Edge origin (24pt margin, vertically centered) for a snap side,
@@ -1574,6 +1666,8 @@ final class MirrorPanelController: NSObject {
         isPocketSoftReleased = false
         isPocketHardReleased = false
         pocketSingleAppPackage = nil
+        pendingMirrorStart = false
+        pendingMirrorStartPackage = nil
         pendingPocketOnPresent = false
         hidePocketAppsButton()
         removeInputMonitors()
@@ -1660,7 +1754,7 @@ final class MirrorPanelController: NSObject {
         if !inside {
             isHovering = false
             if session.singleAppPackage != nil {
-                session.setSingleAppKeyboardActive(false)
+                session.detachSingleAppKeyboard()
             }
             guard model.isMirrorHoverFocusEnabled else { return }
             guard hosting?.isDragging != true, NSEvent.pressedMouseButtons == 0 else { return }
@@ -1692,9 +1786,6 @@ final class MirrorPanelController: NSObject {
             self.panel.makeKeyAndOrderFront(nil)
             NSApp.activate()
             self.wakePhoneIfAsleep()
-            if self.session.singleAppPackage != nil {
-                self.session.setSingleAppKeyboardActive(true)
-            }
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
@@ -1830,14 +1921,11 @@ extension MirrorPanelController: NSWindowDelegate {
     func windowDidBecomeKey(_ notification: Notification) {
         guard !isPocketed else { return }
         wakePhoneIfAsleep()
-        if session.singleAppPackage != nil {
-            session.setSingleAppKeyboardActive(true)
-        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
         if session.singleAppPackage != nil {
-            session.setSingleAppKeyboardActive(false)
+            session.detachSingleAppKeyboard()
             return
         }
         // Usage sheet taking key or pocket mode must not power the phone screen off.

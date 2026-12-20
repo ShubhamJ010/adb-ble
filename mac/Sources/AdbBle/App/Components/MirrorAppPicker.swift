@@ -168,7 +168,6 @@ struct MirrorPocketAppsButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(!isEnabled)
         .onHover { hovering in
             isHovered = hovering
             onHoverChanged(hovering)
