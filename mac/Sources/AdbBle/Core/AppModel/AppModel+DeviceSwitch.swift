@@ -87,7 +87,7 @@ extension AppModel {
             if !name.isEmpty {
                 for candidate in [record.name, record.model] where !candidate.isEmpty {
                     let value = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if name == value || name.contains(value) || value.contains(name) { return true }
+                    if name == value { return true }
                 }
             }
         }

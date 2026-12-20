@@ -103,11 +103,12 @@ struct DeviceTelemetry: Equatable, Sendable {
         let used: [PhoneUsedApp] = ((dict["used"] as? [[String: Any]]) ?? []).compactMap { item in
             guard let pkg = (item["pkg"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !pkg.isEmpty else { return nil }
-            let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawLabel = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = (rawLabel?.isEmpty == false) ? rawLabel : nil
             let mins = (item["min"] as? Int64).map(Int.init) ?? 0
             return PhoneUsedApp(
                 package: pkg,
-                label: (label?.isEmpty == false) ? label! : pkg,
+                label: label ?? pkg,
                 foregroundMinutes: max(0, mins))
         }
         let versionCode = (dict["vc"] as? Int64).map(Int.init)

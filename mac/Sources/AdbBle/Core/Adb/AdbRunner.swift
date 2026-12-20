@@ -487,6 +487,24 @@ extension AdbRunning {
         return Self.versionCode(in: output)
     }
 
+    /// SHA-256 of the installed base APK, or nil when the path/hash is
+    /// unreadable. Used only to confirm a same-versionCode APK is the same build.
+    func installedAPKSHA256(_ package: String, serial: String) async -> String? {
+        guard let paths = try? await shell(["pm", "path", package], serial: serial),
+              let line = paths.split(whereSeparator: \.isNewline)
+                  .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                  .first(where: { $0.hasPrefix("package:") })
+        else { return nil }
+        let apkPath = String(line.dropFirst("package:".count))
+        guard !apkPath.isEmpty,
+              let output = try? await shell(["sha256sum", apkPath], serial: serial),
+              let digest = output.split(whereSeparator: \.isWhitespace).first,
+              digest.count == 64
+        else { return nil }
+        let value = String(digest).lowercased()
+        return value.allSatisfy(\.isHexDigit) ? value : nil
+    }
+
     /// First `versionCode=<n>` token in `dumpsys package` output.
     static func versionCode(in dumpsysOutput: String) -> Int64? {
         for line in dumpsysOutput.components(separatedBy: .newlines) {

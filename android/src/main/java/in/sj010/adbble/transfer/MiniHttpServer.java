@@ -5,6 +5,7 @@ import android.util.Log;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -140,9 +141,27 @@ public final class MiniHttpServer {
                 }
             }
 
+            // Handlers read the body until EOF. HTTP keep-alive leaves the
+            // socket open after the body, so cap reads at Content-Length or the
+            // handler blocks until its read timeout.
+            InputStream body = contentLength > 0 ? new BoundedInputStream(in, contentLength) : in;
             TransferRoutes.Request request =
-                    new TransferRoutes.Request(method, path, headers, in, contentLength);
+                    new TransferRoutes.Request(method, path, headers, body, contentLength);
             HttpResponse response = new HttpResponse(out);
+            // URLSession uploads send Expect: 100-continue and wait for this
+            // interim reply before sending the body; without it the body never
+            // arrives and the read times out.
+            String expect = null;
+            for (Map.Entry<String, String> h : headers.entrySet()) {
+                if ("Expect".equalsIgnoreCase(h.getKey())) {
+                    expect = h.getValue();
+                    break;
+                }
+            }
+            if (expect != null && expect.equalsIgnoreCase("100-continue")) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+            }
 
             String required = authToken;
             if (required != null && !required.isEmpty()
@@ -179,6 +198,32 @@ public final class MiniHttpServer {
         }
         sb.append("Connection: close\r\n\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Streams at most the announced body length, then reports EOF. */
+    private static final class BoundedInputStream extends FilterInputStream {
+        private long remaining;
+
+        BoundedInputStream(InputStream in, long limit) {
+            super(in);
+            this.remaining = limit;
+        }
+
+        @Override
+        public int read() throws java.io.IOException {
+            if (remaining <= 0) return -1;
+            int b = super.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buf, int off, int len) throws java.io.IOException {
+            if (remaining <= 0) return -1;
+            int n = super.read(buf, off, (int) Math.min(len, remaining));
+            if (n > 0) remaining -= n;
+            return n;
+        }
     }
 
     private static String readLine(BufferedInputStream in) throws Exception {

@@ -795,6 +795,7 @@ final class MirrorGateTests: XCTestCase {
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: false)
         XCTAssertFalse(full.contains("new_display"))
+        XCTAssertFalse(full.contains("audio_source=playback"))
         XCTAssertTrue(full.contains("stay_awake=true"))
         XCTAssertTrue(full.contains("scid=0a1b2c3d"))
         XCTAssertTrue(full.hasSuffix(
@@ -804,6 +805,7 @@ final class MirrorGateTests: XCTestCase {
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: true)
         XCTAssertTrue(single.contains("stay_awake=false"))
+        XCTAssertTrue(single.contains("audio_source=playback"))
         XCTAssertTrue(single.contains(
             "clipboard_autosync=true new_display= vd_system_decorations=false vd_destroy_content=true"))
         XCTAssertTrue(single.hasSuffix("> /data/local/tmp/scrcpy.log 2>&1 & echo started"))

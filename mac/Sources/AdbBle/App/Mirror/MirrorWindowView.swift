@@ -9,6 +9,9 @@ struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
     @Bindable var model: AppModel
     var pocketSide: MirrorPanelController.SnapSide = .right
+    /// App package remembered by the pocket wedge, kept visible after
+    /// hard-release clears the live session until the mirror is unpocketed.
+    var pocketedPackage: String? = nil
     var onExitSingleApp: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,8 +39,9 @@ struct MirrorWindowView: View {
             : frameTint
         let innerBezel = theme?.primaryDarkColor ?? theme?.primaryContainerColor ?? frameTint
 
-        let activePackage = session.singleAppPackage ?? session.requestedSingleAppPackage
         let isPocketed = model.isMirrorPocketed
+        let activePackage = session.singleAppPackage ?? session.requestedSingleAppPackage
+            ?? (isPocketed ? pocketedPackage : nil)
         let isPocketFocused = isPocketed && appearsActive
 
         return ZStack {

@@ -550,6 +550,7 @@ final class SetupCoordinator {
         skippingInstall = false
         permissionFailures = []
         pairResult = .idle
+        shizukuActivity = .idle
         preferenceResults = [:]
         isApplying = false
         allowsRegisteredDevice = false

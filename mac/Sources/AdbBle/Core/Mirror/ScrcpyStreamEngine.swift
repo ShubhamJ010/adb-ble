@@ -47,6 +47,11 @@ final class ScrcpyStreamEngine {
     /// `destroyContentOnClose` (default true) closes the app when the
     /// virtual display is destroyed; false moves its task back to the
     /// main display.
+    /// Single-app uses `audio_source=playback` (loopback only, no audio_dup):
+    /// default `output` (REMOTE_SUBMIX) does not silence virtual-display audio,
+    /// so it keeps playing on the phone. Playback capture sends phone playback
+    /// to the Mac and keeps the phone silent. Needs Android 13+; on older
+    /// Android scrcpy disables audio and video continues.
     static func serverCommand(
         version: String,
         scidHex: String,
@@ -55,11 +60,12 @@ final class ScrcpyStreamEngine {
         singleApp: Bool,
         destroyContentOnClose: Bool = true
     ) -> String {
+        let audioSource = singleApp ? " audio_source=playback" : ""
         let base = """
         CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
         scid=\(scidHex) log_level=info \
         video_codec=h265 video_bit_rate=\(bitRate) \
-        audio=true audio_codec=aac control=true \
+        audio=true audio_codec=aac\(audioSource) control=true \
         max_size=1080 max_fps=\(maxFps) stay_awake=\(singleApp ? "false" : "true") \
         clipboard_autosync=true
         """

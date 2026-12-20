@@ -1,5 +1,6 @@
 import AppKit
 import CoreVideo
+import Darwin
 import Foundation
 
 /// Mirror window state. Main thread only, like `AppModel`: the menu bar button,
@@ -344,6 +345,13 @@ final class MirrorSession {
     func handleAdbDisconnect() {
         guard isMirroring else { return }
         runID = UUID()
+        clearRunState()
+        forcedRotation = nil // in-memory toggle ends with stream; persisted flag heals on ADB reconnect
+        phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
+    }
+
+    /// Tears down every per-run resource; shared by stop and ADB disconnect.
+    private func clearRunState() {
         displayPowerWork?.cancel()
         displayPowerWork = nil
         blackFrameWork?.cancel()
@@ -365,8 +373,6 @@ final class MirrorSession {
         engine = nil
         singleAppPackage = nil
         requestedSingleAppPackage = nil
-        forcedRotation = nil // in-memory toggle ends with stream; persisted flag heals on ADB reconnect
-        phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
     }
 
     /// Locked user rotation from a manual rotate (`cmd window`), or nil.
@@ -466,29 +472,9 @@ final class MirrorSession {
         startupRetryUsed = false
         restorePendingDeviceState()
         runID = UUID()
-        displayPowerWork?.cancel()
-        displayPowerWork = nil
-        blackFrameWork?.cancel()
-        blackFrameWork = nil
-        resetBlackDetection()
-        lockedTypedCount = 0
-        isMicActive = false
-        micLevel = 0
-        isRotating = false
-        swipe = nil
-        pressedKeys.removeAll()
-        capsSent = false
-        frameGate.reset()
-        topEdgeColorGate.reset()
-        audioPlayer.stop()
+        clearRunState()
         locateTask?.cancel()
         locateTask = nil
-        engine?.stop()
-        engine = nil
-        latestFrame = nil
-        topEdgeColor = nil
-        singleAppPackage = nil
-        requestedSingleAppPackage = nil
         switch phase {
         case .checking:
             // Locate was cancelled: fall back to the last known install state.
@@ -796,12 +782,35 @@ final class MirrorSession {
         let base = "Screenshot \(formatter.string(from: date))"
         var url = dir.appendingPathComponent("\(base).png")
         var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
+        while true {
+            // O_EXCL makes the name claim atomic across rapid captures.
+            let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            if fd >= 0 {
+                let wrote = png.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> Bool in
+                    guard let baseAddress = buf.baseAddress else { return true }
+                    var offset = 0
+                    while offset < buf.count {
+                        let count = Darwin.write(
+                            fd, baseAddress.advanced(by: offset), buf.count - offset)
+                        if count < 0 {
+                            if errno == EINTR { continue }
+                            return false
+                        }
+                        offset += count
+                    }
+                    return true
+                }
+                Darwin.close(fd)
+                if wrote { return url }
+                try? FileManager.default.removeItem(at: url)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            guard errno == EEXIST else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             url = dir.appendingPathComponent("\(base) \(n).png")
             n += 1
         }
-        try png.write(to: url, options: .atomic)
-        return url
     }
 
     private func pressMediaKey(_ keycode: Int, label: String) {

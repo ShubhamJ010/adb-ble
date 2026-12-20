@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattServer;
 import android.bluetooth.BluetoothGattServerCallback;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -663,18 +664,28 @@ public class BleClipboardServer {
      * Single place for the API-33 notify signature split and error handling, so
      * every characteristic notification follows the same path.
      */
-    private void notifyCharacteristic(BluetoothDevice device, BluetoothGattCharacteristic characteristic,
-                                      byte[] payload) {
-        if (device == null || characteristic == null || payload == null) return;
+    private boolean notifyCharacteristic(BluetoothDevice device, BluetoothGattCharacteristic characteristic,
+                                         byte[] payload) {
+        if (device == null || characteristic == null || payload == null) return false;
         try {
             characteristic.setValue(payload);
             if (Build.VERSION.SDK_INT >= 33) {
-                gattServer.notifyCharacteristicChanged(device, characteristic, false, payload);
-            } else {
-                gattServer.notifyCharacteristicChanged(device, characteristic, false);
+                int status = gattServer.notifyCharacteristicChanged(device, characteristic, false, payload);
+                if (status != BluetoothStatusCodes.SUCCESS) {
+                    Log.w(TAG, "Notify failed (" + status + ") " + characteristic.getUuid()
+                            + " to " + device.getAddress());
+                    return false;
+                }
+                return true;
             }
+            if (!gattServer.notifyCharacteristicChanged(device, characteristic, false)) {
+                Log.w(TAG, "Notify failed " + characteristic.getUuid() + " to " + device.getAddress());
+                return false;
+            }
+            return true;
         } catch (Exception e) {
             Log.w(TAG, "Failed notify " + characteristic.getUuid() + " to " + device.getAddress(), e);
+            return false;
         }
     }
 
@@ -698,7 +709,10 @@ public class BleClipboardServer {
             }
             int chunkSize = Math.max(1, max - 4);
             int total = (payload.length + chunkSize - 1) / chunkSize;
-            if (total > 255) continue;
+            if (total > 255) {
+                Log.w(TAG, "CB07 telemetry too large (" + payload.length + " bytes, " + total + " chunks), dropping");
+                continue;
+            }
             byte seq = (byte) (telemetryChunkSeq++ & 0xFF);
             for (int i = 0; i < total; i++) {
                 int start = i * chunkSize;
@@ -709,7 +723,10 @@ public class BleClipboardServer {
                 pkt[2] = (byte) i;
                 pkt[3] = (byte) total;
                 System.arraycopy(payload, start, pkt, 4, end - start);
-                notifyCharacteristic(device, charTelemetry, pkt);
+                if (!notifyCharacteristic(device, charTelemetry, pkt)) {
+                    Log.w(TAG, "CB07 telemetry chunk " + (i + 1) + "/" + total + " rejected; dropping payload");
+                    break;
+                }
             }
         }
     }

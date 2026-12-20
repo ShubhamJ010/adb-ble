@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -53,6 +54,10 @@ public final class DeviceTelemetryMonitor {
     }
 
     private static final long NOTIF_DEBOUNCE_MS = 350L;
+    /** Top-used apps are a picker hint: recompute at most this often. */
+    private static final long TOP_USED_TTL_MS = 15L * 60_000L;
+    /** Installed launcher list changes rarely; cache it longer than usage. */
+    private static final long LAUNCHABLE_TTL_MS = 60L * 60_000L;
     private static final String THEME_PREFS = "adbble_telemetry_prefs";
     private static final String KEY_THEME = "wallpaper_theme_v1";
 
@@ -90,6 +95,12 @@ public final class DeviceTelemetryMonitor {
     /** Top 10 launchable apps by foreground usage (last 7 days), for the mirror app picker. */
     private List<Map<String, Object>> topUsedApps = new ArrayList<>();
     private String cachedUsedSignature = "";
+    private long lastTopUsedQueryMs = 0;
+    private Set<String> cachedLaunchablePackages = null;
+    private long launchableQueryMs = 0;
+    private boolean topUsedRefreshQueued = false;
+    /** Service worker pool so usage/package queries never run on BLE or main threads. */
+    private volatile Executor heavyExecutor;
 
     /** Installed app version, reported so the Mac can offer an update over BLE. */
     private int appVersionCode = -1;
@@ -123,6 +134,10 @@ public final class DeviceTelemetryMonitor {
 
     public void setListener(Listener listener) {
         this.listener = listener;
+    }
+
+    public void setHeavyExecutor(Executor executor) {
+        this.heavyExecutor = executor;
     }
 
     public synchronized void start() {
@@ -208,6 +223,8 @@ public final class DeviceTelemetryMonitor {
 
     public synchronized void stop() {
         active = false;
+        // Next session re-reads usage ranking instead of reusing it until TTL.
+        lastTopUsedQueryMs = 0;
         handler.removeCallbacks(notifDebounceRunnable);
         if (receiver != null) {
             try {
@@ -280,7 +297,7 @@ public final class DeviceTelemetryMonitor {
     public void refreshAccess() {
         synchronized (this) {
             refreshAppInfo();
-            refreshForegroundAppLocked();
+            refreshForegroundAppLocked(false);
         }
         emitIfChanged();
     }
@@ -294,18 +311,27 @@ public final class DeviceTelemetryMonitor {
      */
     public void refreshForegroundApp() {
         synchronized (this) {
-            refreshForegroundAppLocked();
+            refreshForegroundAppLocked(false);
         }
         emitIfChanged();
     }
 
-    private void refreshForegroundAppLocked() {
+    /** Explicit Mac refresh (0x03): recompute top-used apps even inside the TTL. */
+    public void forceRefreshForegroundApp() {
+        synchronized (this) {
+            refreshForegroundAppLocked(true);
+        }
+        emitIfChanged();
+    }
+
+    private void refreshForegroundAppLocked(boolean forceTopUsed) {
         if (!usageAccessGranted()) {
             foregroundApp = null;
             previousApp = null;
             lastFgQueryMs = 0;
             topUsedApps = new ArrayList<>();
             cachedUsedSignature = "";
+            lastTopUsedQueryMs = 0;
             return;
         }
         try {
@@ -324,19 +350,65 @@ public final class DeviceTelemetryMonitor {
                 foregroundApp = pkg;
             }
             lastFgQueryMs = now;
-            refreshTopUsedAppsLocked(usm, now);
+            scheduleTopUsedRefreshLocked(forceTopUsed);
         } catch (Throwable ignored) {
         }
     }
 
     /**
-     * Ranks the 10 most-used launchable apps by foreground time over the last
-     * 7 days. Called only with the event-driven foreground refresh (start,
-     * SCREEN_ON, refreshAccess); never polled.
+     * Throttled, off-thread top-used refresh: the weekly usage query and the
+     * launcher-app scan are heavy, so they run on the service worker pool at
+     * most once per TTL instead of on every screen-on or BLE callback.
      */
-    private void refreshTopUsedAppsLocked(UsageStatsManager usm, long now) {
+    private void scheduleTopUsedRefreshLocked(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastTopUsedQueryMs < TOP_USED_TTL_MS) return;
+        if (topUsedRefreshQueued) return;
+        lastTopUsedQueryMs = now;
+        Executor exec = heavyExecutor;
+        if (exec == null) {
+            refreshTopUsedAppsLocked(now);
+            return;
+        }
+        topUsedRefreshQueued = true;
+        try {
+            exec.execute(() -> {
+                synchronized (DeviceTelemetryMonitor.this) {
+                    topUsedRefreshQueued = false;
+                    if (!active) return;
+                }
+                // Heavy queries stay outside the monitor lock: BLE callbacks
+                // and screen-on receivers must never wait for them.
+                List<Map<String, Object>> next = computeTopUsedApps(System.currentTimeMillis());
+                synchronized (DeviceTelemetryMonitor.this) {
+                    if (!active) return;
+                    topUsedApps = next;
+                    cachedUsedSignature = buildUsedSignature(next);
+                }
+                emitIfChanged();
+            });
+        } catch (Throwable t) {
+            topUsedRefreshQueued = false;
+            lastTopUsedQueryMs = 0;
+        }
+    }
+
+    /**
+     * Ranks the 10 most-used launchable apps by foreground time over the last
+     * 7 days. Runs on the service worker pool (or under the caller's lock when
+     * no executor is set); never polled on a timer.
+     */
+    private void refreshTopUsedAppsLocked(long now) {
+        List<Map<String, Object>> next = computeTopUsedApps(now);
+        topUsedApps = next;
+        cachedUsedSignature = buildUsedSignature(next);
+    }
+
+    private List<Map<String, Object>> computeTopUsedApps(long now) {
         List<Map<String, Object>> next = new ArrayList<>();
         try {
+            UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return next;
             long startWeek = now - 7L * 24 * 60 * 60 * 1000;
             List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_WEEKLY, startWeek, now);
             Map<String, Long> totals = new HashMap<>();
@@ -350,7 +422,14 @@ public final class DeviceTelemetryMonitor {
             }
             if (!totals.isEmpty()) {
                 PackageManager pm = context.getPackageManager();
-                Set<String> launchable = queryLaunchablePackages(pm);
+                Set<String> launchable;
+                if (cachedLaunchablePackages != null && now - launchableQueryMs < LAUNCHABLE_TTL_MS) {
+                    launchable = cachedLaunchablePackages;
+                } else {
+                    launchable = queryLaunchablePackages(pm);
+                    cachedLaunchablePackages = launchable;
+                    launchableQueryMs = now;
+                }
                 List<Map.Entry<String, Long>> entries = new ArrayList<>(totals.entrySet());
                 entries.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
                 for (Map.Entry<String, Long> e : entries) {
@@ -375,8 +454,7 @@ public final class DeviceTelemetryMonitor {
             }
         } catch (Throwable ignored) {
         }
-        topUsedApps = next;
-        cachedUsedSignature = buildUsedSignature(next);
+        return next;
     }
 
     private Set<String> queryLaunchablePackages(PackageManager pm) {

@@ -71,7 +71,7 @@ The Device tab mirror tile opens the current or last app alone on an Android vir
 CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> log_level=info video_codec=h265 video_bit_rate=<n> audio=true audio_codec=aac control=true max_size=1080 max_fps=<n> stay_awake=<true full-display|false single-app> clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started
 ```
 
-   Single-app mode appends `new_display= vd_system_decorations=false vd_destroy_content=true` (or `false` when `Close app when mirror closes` is off) before the redirect and sends the start-app control message (§Single-app mode).
+   Single-app mode adds `audio_source=playback` and appends `new_display= vd_system_decorations=false vd_destroy_content=true` (or `false` when `Close app when mirror closes` is off) before the redirect and sends the start-app control message (§Single-app mode).
 
 5. Mic forwarding on: launch `MicInjector` over `adb shell` from the installed APK (`CLASSPATH=<pm path base.apk> app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_<hex> > /data/local/tmp/adbble-mic.log 2>&1 &`). The process connects back on the mic reverse and starts capture only after it connects.
 6. IME save/set 0 (§IME suppression).
@@ -101,7 +101,7 @@ Per-callback generation token. Stale events ignored, cannot kill newer run.
 
 ## Audio wire + playback
 
-Raw s16le stereo 48kHz PCM only, `MirrorAudioPlayer` (AVAudioEngine). Silent sans packets. Non-raw discarded, no playback. `audio=true` (default `output` source) keeps phone audio flowing to the Mac only; device playback stays disabled.
+Raw s16le stereo 48kHz PCM only (`MirrorAudioPlayer`, AVAudioEngine); AAC from scrcpy is decoded to PCM before playback. Silent sans packets. Non-raw discarded, no playback. Full-display uses the default `output` source (REMOTE_SUBMIX): phone audio flows to the Mac only and device playback stays disabled. Single-app uses `audio_source=playback` without `audio_dup` (loopback only): virtual-display audio is not silenced by REMOTE_SUBMIX, so playback capture is the workaround to send phone playback to the Mac and keep the phone speaker silent. Playback capture needs Android 13+; on older Android scrcpy disables audio and video continues. Apps that opt out of playback capture may stay silent. Stock scrcpy 5.0.1 has no per-app virtual-display audio isolation.
 
 ## Microphone forwarding (Mac mic → phone)
 

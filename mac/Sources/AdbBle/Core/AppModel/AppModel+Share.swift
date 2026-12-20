@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UniformTypeIdentifiers
 
 extension AppModel {
@@ -486,28 +487,45 @@ extension AppModel {
                 self?.appendLog("install blocked · transfer in progress")
                 return
             }
-            // Already on the phone at this version or newer: no upload, no
+            // Already on the phone at the same build or newer: no upload, no
             // Sending/Installing — flash the succeeded card, open mirror.
-            // ADB down / unknown version falls through to the full install.
+            // Same versionCode must also match the installed APK hash, so a
+            // rebuilt APK with the same version still installs. ADB down or
+            // unknown version/hash falls through to the full install.
             if let metadata, let serial = self.endpoint?.address, self.isAdbConnected,
                let pkg = Self.mirrorablePackage(metadata),
                let want = metadata.versionCode,
                let have = await self.adb.installedVersionCode(pkg, serial: serial),
                have >= want {
-                self.transfer = TransferState(
-                    direction: .outgoing,
-                    displayName: name,
-                    isFolder: false,
-                    itemCount: 1,
-                    phase: .progress
-                )
-                self.completeTransfer(.succeeded)
-                self.appendLog("\(name) · phone has \(pkg) v\(have) ≥ APK v\(want), skipping install")
-                self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
-                return
+                var skipInstall = have > want
+                if have == want, let local = await Self.fileSHA256(url),
+                   let installed = await self.adb.installedAPKSHA256(pkg, serial: serial) {
+                    skipInstall = local.caseInsensitiveCompare(installed) == .orderedSame
+                }
+                if skipInstall {
+                    self.transfer = TransferState(
+                        direction: .outgoing,
+                        displayName: name,
+                        isFolder: false,
+                        itemCount: 1,
+                        phase: .progress
+                    )
+                    self.completeTransfer(.succeeded)
+                    self.appendLog("\(name) · phone has \(pkg) v\(have) ≥ APK v\(want), skipping install")
+                    self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
+                    return
+                }
             }
             self.beginAPKInstall(url, metadata: metadata)
         }
+    }
+
+    /// SHA-256 of a local file, read off the main thread.
+    private static func fileSHA256(_ url: URL) async -> String? {
+        await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }.value
     }
 
     /// Package worth mirroring after install: valid shape, non-empty.

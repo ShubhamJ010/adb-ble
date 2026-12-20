@@ -630,6 +630,7 @@ public class AdbBleService extends Service {
         l2capAssetServer = new L2capAssetServer(this, transferRoutes);
         bleClipboardServer.setL2capReadySupplier(() -> l2capAssetServer != null && l2capAssetServer.getPsm() > 0);
         telemetryMonitor = new DeviceTelemetryMonitor(this);
+        telemetryMonitor.setHeavyExecutor(ioExecutor);
         telemetryMonitor.setListener(payload -> {
             if (bleClipboardServer != null) {
                 bleClipboardServer.notifyTelemetry(payload);
@@ -1867,7 +1868,7 @@ public class AdbBleService extends Service {
                 usageTracker.refreshNow();
             }
             if (telemetryMonitor != null) {
-                ioExecutor.execute(telemetryMonitor::refreshForegroundApp);
+                ioExecutor.execute(telemetryMonitor::forceRefreshForegroundApp);
             }
             broadcastNotifConfig();
             return;

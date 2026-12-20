@@ -194,7 +194,11 @@ public final class VoipAudioSink {
                         stateLock.lock();
                         try {
                             while (running.get() && !callActive.get() && System.currentTimeMillis() < deadline) {
-                                stateChanged.await(selftest ? 100 : 0, TimeUnit.MILLISECONDS);
+                                if (selftest) {
+                                    stateChanged.await(100, TimeUnit.MILLISECONDS);
+                                } else {
+                                    stateChanged.await();
+                                }
                             }
                         } finally {
                             stateLock.unlock();

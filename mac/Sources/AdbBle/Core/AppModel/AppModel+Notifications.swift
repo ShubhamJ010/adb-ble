@@ -496,19 +496,14 @@ extension AppModel {
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()
         Task { @MainActor [weak self] in
-            let fetched = await withTaskGroup(of: Bool.self) { group -> Bool in
-                for app in missing {
-                    let hash = CborCodec.appHash16(app.package)
-                    group.addTask {
-                        let url = await IconCache.shared.ensureAppIcon(
-                            pkg: app.package, hash: hash, label: app.label, versionCode: 0,
-                            endpoint: ep, httpPort: port, l2capFetcher: fetcher)
-                        return url != nil
-                    }
-                }
-                var any = false
-                for await ok in group where ok { any = true }
-                return any
+            var fetched = false
+            for app in missing {
+                if Task.isCancelled { break }
+                let hash = CborCodec.appHash16(app.package)
+                let url = await IconCache.shared.ensureAppIcon(
+                    pkg: app.package, hash: hash, label: app.label, versionCode: 0,
+                    endpoint: ep, httpPort: port, l2capFetcher: fetcher)
+                if url != nil { fetched = true }
             }
             if fetched { self?.iconCacheEpoch += 1 }
         }

@@ -1135,6 +1135,7 @@ final class MirrorPanelController: NSObject {
                 session: session,
                 model: model,
                 pocketSide: side,
+                pocketedPackage: pocketSingleAppPackage,
                 onExitSingleApp: { [weak self] in
                     self?.switchMirrorMode(to: nil)
                 }
