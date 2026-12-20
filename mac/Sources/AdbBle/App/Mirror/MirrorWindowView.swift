@@ -151,17 +151,19 @@ struct MirrorWindowView: View {
         )
         .overlay(alignment: pocketSide == .right ? .topLeading : .topTrailing) {
             if isPocketed, let activePackage {
-                MirrorPocketAppBadge(
-                    package: activePackage,
-                    theme: theme,
-                    fallbackTint: frameTint,
-                    iconEpoch: model.iconCacheEpoch,
-                    counterRotation: pocketSide == .right
+                NotifAppIcon(
+                    hash: CborCodec.appHash16(activePackage),
+                    label: model.appLabel(forPackage: activePackage),
+                    epoch: model.iconCacheEpoch,
+                    size: 22
+                )
+                .rotationEffect(.degrees(
+                    pocketSide == .right
                         ? -MirrorPanelController.pocketAngleDegrees
                         : MirrorPanelController.pocketAngleDegrees
-                )
-                .padding(.top, 14)
-                .padding(pocketSide == .right ? .leading : .trailing, 12)
+                ))
+                .padding(.top, 8)
+                .padding(pocketSide == .right ? .leading : .trailing, 8)
                 .allowsHitTesting(false)
             }
         }
@@ -205,32 +207,6 @@ private enum MirrorOverlayState: Equatable {
     case asleep
     case lockedPin
     case privateScreen
-}
-
-/// Small upright app-icon indicator on the peeking corner when a single-app
-/// mirror is pocketed. Absent in normal full-display mirror mode.
-private struct MirrorPocketAppBadge: View {
-    let package: String
-    let theme: PhoneTheme?
-    let fallbackTint: Color
-    let iconEpoch: Int
-    let counterRotation: Double
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let tint = theme?.adaptivePrimary(for: colorScheme) ?? fallbackTint
-        AppIconBadge(
-            appHash: CborCodec.appHash16(package),
-            epoch: iconEpoch,
-            size: 20
-        )
-        .frame(width: 30, height: 30)
-        .liquidGlass(tint: tint, tintOpacity: 0.28, clear: true, in: Circle())
-        .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-        .rotationEffect(.degrees(counterRotation))
-    }
 }
 
 /// Dark-orange privacy-indicator glow along the upper rim of the glass

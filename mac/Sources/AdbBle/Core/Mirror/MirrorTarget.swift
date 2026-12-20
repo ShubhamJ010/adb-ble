@@ -35,4 +35,18 @@ enum MirrorTarget {
         }
         return nil
     }
+
+    /// Parses the resumed activity package from `dumpsys activity activities`,
+    /// returning nil for launchers, SystemUI, or invalid packages.
+    static func foregroundPackage(fromDumpsys output: String) -> String? {
+        for line in output.components(separatedBy: .newlines) {
+            guard line.contains("ResumedActivity"),
+                  let range = line.range(of: "ActivityRecord{") else { continue }
+            let fields = line[range.upperBound...].split(separator: " ")
+            guard let component = fields.first(where: { $0.contains("/") }),
+                  let pkg = component.split(separator: "/", maxSplits: 1).first else { continue }
+            return resolve(foreground: String(pkg), previous: nil)
+        }
+        return nil
+    }
 }

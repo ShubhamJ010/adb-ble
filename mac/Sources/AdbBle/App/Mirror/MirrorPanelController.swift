@@ -572,6 +572,26 @@ final class MirrorPanelController: NSObject {
             }
             if flags.contains(.command), flags.contains(.control),
                !flags.contains(.option), !flags.contains(.shift),
+               event.keyCode == 0 { // ⌃⌘A toggle full mirror <-> single-app mirror
+                if isDown, !event.isARepeat {
+                    if self.isSingleAppMode {
+                        PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> full mirror")
+                        self.switchMirrorMode(to: nil)
+                    } else {
+                        self.popOutCurrentApp()
+                    }
+                }
+                return nil
+            }
+            if flags.contains(.command), !flags.contains(.control), !flags.contains(.option),
+               event.keyCode == 44 { // ⌘/ or ⌘? show shortcut & gesture guide
+                if isDown, !event.isARepeat {
+                    self.usagePanel.show(on: self.panel.screen ?? self.activeScreen())
+                }
+                return nil
+            }
+            if flags.contains(.command), flags.contains(.control),
+               !flags.contains(.option), !flags.contains(.shift),
                event.keyCode == 1 { // ⌃⌘S screenshot -> macOS screenshot location
                 if isDown, !event.isARepeat { self.session.takeScreenshot() }
                 return nil
@@ -1450,6 +1470,35 @@ final class MirrorPanelController: NSObject {
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate()
         PersistentLogStore.shared.log("mirror · pocket open app=\(package)")
+    }
+
+    /// Queries the live resumed activity over ADB (CB07 telemetry can be
+    /// stale or nil) and promotes a non-launcher foreground app to single-app mode.
+    private func popOutCurrentApp() {
+        guard let serial = model.endpoint?.address, model.isAdbConnected else {
+            if let pkg = MirrorTarget.resolve(foreground: model.phoneForegroundApp, previous: nil) {
+                PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> single-app \(pkg)")
+                switchMirrorMode(to: pkg)
+            } else {
+                PersistentLogStore.shared.log("mirror · cmd-ctrl-a skipped (no adb/foreground app)")
+            }
+            return
+        }
+        let adb = model.adb
+        Task { @MainActor [weak self] in
+            let output = try? await adb.shell(
+                ["dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity|ResumedActivity'"],
+                serial: serial)
+            guard let self, !self.isSingleAppMode, !self.isPocketed, self.panel.isVisible else { return }
+            let livePkg = output.flatMap(MirrorTarget.foregroundPackage(fromDumpsys:))
+            if let pkg = livePkg ?? MirrorTarget.resolve(
+                foreground: self.model.phoneForegroundApp, previous: nil) {
+                PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> single-app \(pkg)")
+                self.switchMirrorMode(to: pkg)
+            } else {
+                PersistentLogStore.shared.log("mirror · cmd-ctrl-a skipped (no foreground app)")
+            }
+        }
     }
 
     /// Switch live mirror between normal full-display (`nil`) and single-app mode.

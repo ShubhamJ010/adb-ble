@@ -99,7 +99,7 @@ extension MenuBarView {
                                 theme: model.phoneTheme,
                                 errorText: model.mirrorErrorText,
                                 isPocketAlways: model.isMirrorPocketAlwaysEnabled,
-                                isPocketVisible: model.isMirrorLive || model.isMirrorLaunching
+                                isPocketVisible: model.isMirrorPocketed || model.isMirrorLive || model.isMirrorLaunching
                             ) {
                                 onMirror?(nil)
                             }

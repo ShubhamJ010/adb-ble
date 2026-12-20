@@ -885,4 +885,16 @@ final class MirrorGateTests: XCTestCase {
         let fallback = MirrorSession.macScreenshotDirectory(suite: suite)
         XCTAssertEqual(fallback.lastPathComponent, "Desktop")
     }
+
+    func testForegroundPackageParsesDumpsysAndFiltersLauncher() {
+        let appOut = """
+            topResumedActivity=ActivityRecord{884c89c u0 com.t3tools.t3code/.MainActivity t86473}
+        """
+        XCTAssertEqual(MirrorTarget.foregroundPackage(fromDumpsys: appOut), "com.t3tools.t3code")
+
+        let launcherOut = """
+            topResumedActivity=ActivityRecord{1234 u0 com.android.launcher3/.Launcher t1}
+        """
+        XCTAssertNil(MirrorTarget.foregroundPackage(fromDumpsys: launcherOut))
+    }
 }
