@@ -683,8 +683,8 @@ extension MenuBarView {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Show pocket on launch",
-                    subtitle: "Open the mirror pocketed at launch. The Mirror button removes the pocket window."
+                    title: "Always on pocket mode",
+                    subtitle: "Open the mirror pocketed at launch. Click Remove to close it."
                 ) {
                     Toggle("", isOn: $model.isMirrorPocketAlwaysEnabled)
                         .labelsHidden()

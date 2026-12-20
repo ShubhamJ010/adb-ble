@@ -110,7 +110,8 @@ private struct MirrorUsageKeyboardPane: View {
         .init(symbol: "text.cursor", title: "⌘←→↑↓", detail: "line / document ends"),
         .init(symbol: "house.fill", title: "Esc Back · ⌥W Home · ⌥Tab Recents", detail: "phone keys"),
         .init(symbol: "bell.fill", title: "⌥E, then E", detail: "shade toggle / quick tiles"),
-        .init(symbol: "rotate.right", title: "⌃⌘O rotate · ⌃⌘P/F6 power", detail: "phone"),
+        .init(symbol: "rotate.right", title: "⌃⌘O rotate · ⌃⌘P power (hold = menu)", detail: "phone"),
+        .init(symbol: "camera", title: "⌃⌘S screenshot", detail: "to Mac screenshots"),
         .init(symbol: "speaker.wave.2.fill", title: "⌃⌘+ − 0", detail: "volume, mute"),
     ]
 

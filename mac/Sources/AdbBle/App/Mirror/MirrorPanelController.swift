@@ -57,6 +57,8 @@ final class MirrorPanelController: NSObject {
     /// Local system-defined monitor: Mac media keys (volume/brightness/
     /// mute/power) drive the phone while the panel shows.
     private var mediaKeyMonitor: Any?
+    /// ⌃⌘P power press is down on the phone (tap = toggle, hold = power menu).
+    private var powerDown = false
     /// Side the panel snaps to on spawn/top-edge tap (default right edge).
     private var snapSide: SnapSide = .right
     /// Pocket mode: the tilted phone hides past the screen edge on
@@ -84,6 +86,9 @@ final class MirrorPanelController: NSObject {
     static let pocketHardReleaseDelay: TimeInterval = 15
     /// Set by the app delegate when this launch should start pocketed.
     private var pendingPocketOnPresent = false
+    /// Single-app package captured on pocket so hard-release reopen
+    /// relaunches only that app, never the whole mirror.
+    private var pocketSingleAppPackage: String?
     private var pocketAppsPanel: NSPanel?
     private var pocketAppsVisible = false
     private var isHoveringPocketApps = false
@@ -466,7 +471,7 @@ final class MirrorPanelController: NSObject {
                 DispatchQueue.main.async { [weak controller] in
                     guard let controller, controller.panel.isVisible else { return }
                     PersistentLogStore.shared.log("mirror · cmd-esc quit (hotkey)")
-                    controller.hide()
+                    controller.closeMirrorByShortcut()
                 }
                 return noErr
             },
@@ -508,7 +513,7 @@ final class MirrorPanelController: NSObject {
                 if preFlags.isOnlyCommand, event.keyCode == 53, self.panel.isVisible {
                     if event.type == .keyDown {
                         PersistentLogStore.shared.log("mirror · cmd-esc quit (local monitor)")
-                        self.hide()
+                        self.closeMirrorByShortcut()
                     }
                     return nil
                 }
@@ -550,10 +555,25 @@ final class MirrorPanelController: NSObject {
                 if isDown, !event.isARepeat { self.session.rotateDevice() }
                 return nil
             }
+            if event.keyCode == 35,
+               isDown ? Self.hasPowerChordModifiers(flags: flags)
+                      : (Self.hasPowerChordModifiers(flags: flags) || self.powerDown) {
+                // ⌃⌘P power: tap = toggle, hold = power menu.
+                if isDown {
+                    if !event.isARepeat, !self.powerDown {
+                        self.powerDown = true
+                        self.session.pressPowerHold()
+                    }
+                } else if self.powerDown {
+                    self.powerDown = false
+                    self.session.releasePowerHold()
+                }
+                return nil
+            }
             if flags.contains(.command), flags.contains(.control),
                !flags.contains(.option), !flags.contains(.shift),
-               event.keyCode == 35 { // ⌃⌘P power toggle (F6 DND never reaches app)
-                if isDown, !event.isARepeat { self.session.pressPowerToggle() }
+               event.keyCode == 1 { // ⌃⌘S screenshot -> macOS screenshot location
+                if isDown, !event.isARepeat { self.session.takeScreenshot() }
                 return nil
             }
             if flags.contains(.command), flags.contains(.control),
@@ -693,6 +713,10 @@ final class MirrorPanelController: NSObject {
             NSEvent.removeMonitor(mediaKeyMonitor)
         }
         mediaKeyMonitor = nil
+        if powerDown {
+            powerDown = false
+            session.releasePowerHold()
+        }
         unregisterQuitHotKey()
         dragUnitPoint = nil
     }
@@ -798,6 +822,13 @@ final class MirrorPanelController: NSObject {
     /// phone input), Caps Lock bit ignored via `isOnlyCommand`.
     static func isPassthroughQuitKey(flags: NSEvent.ModifierFlags, keyCode: UInt16) -> Bool {
         flags.isOnlyCommand && keyCode == 12
+    }
+
+    /// ⌃⌘ without extra modifiers: gates the power chord and its `-` join
+    /// (F6 DND never reaches the app, so ⌃⌘P is the power shortcut).
+    static func hasPowerChordModifiers(flags: NSEvent.ModifierFlags) -> Bool {
+        flags.contains(.command) && flags.contains(.control)
+            && !flags.contains(.option) && !flags.contains(.shift)
     }
 
     static func fittedSize(
@@ -1033,6 +1064,7 @@ final class MirrorPanelController: NSObject {
             hasUserMoved = false
             cancelHoverState()
             hosting?.cancelTwoFingerHold()
+            pocketSingleAppPackage = session.singleAppPackage ?? session.requestedSingleAppPackage
             if session.singleAppPackage != nil {
                 session.setSingleAppKeyboardActive(false)
             }
@@ -1044,6 +1076,14 @@ final class MirrorPanelController: NSObject {
             pocketPhoneSize = size
             isPocketed = true
             model.isMirrorPocketed = true
+            hosting?.rootView = MirrorWindowView(
+                session: session,
+                model: model,
+                pocketSide: side,
+                onExitSingleApp: { [weak self] in
+                    self?.switchMirrorMode(to: nil)
+                }
+            )
             cancelAutoPocketWork()
             schedulePocketReleaseIfNeeded()
             applyPocketLayout(
@@ -1054,6 +1094,8 @@ final class MirrorPanelController: NSObject {
             let size = pocketPhoneSize ?? panel.frame.size
             let wasSoftReleased = isPocketSoftReleased
             let wasHardReleased = isPocketHardReleased
+            let relaunchPackage = pocketSingleAppPackage
+            pocketSingleAppPackage = nil
             isPocketSoftReleased = false
             isPocketHardReleased = false
             cancelPocketReleaseWork()
@@ -1065,11 +1107,14 @@ final class MirrorPanelController: NSObject {
             restoreFromPocket(
                 phoneSize: size, origin: origin, animated: animated)
             if wasHardReleased {
-                session.requestedSingleAppPackage = nil
+                session.requestedSingleAppPackage = relaunchPackage
+                if let relaunchPackage, model.isMirrorDockIconEnabled {
+                    applySingleAppDockIcon(package: relaunchPackage)
+                }
                 session.startWhenReady = true
                 session.start()
             } else {
-                if wasSoftReleased && !isSingleAppMode {
+                if wasSoftReleased && relaunchPackage == nil {
                     session.setSoftKeyboardVisible(false)
                     if model.isGattConnected && model.isMirrorScreenOffEnabled {
                         session.setDisplayPower(on: false, after: 0.30)
@@ -1449,6 +1494,24 @@ final class MirrorPanelController: NSObject {
         return .left
     }
 
+    /// ⌘Esc: with "Always on pocket mode" on, immediately hard-releases
+    /// scrcpy and returns the panel to the pocket wedge instead of removing it.
+    /// Otherwise closes and hides the mirror window.
+    private func closeMirrorByShortcut() {
+        guard model.isMirrorPocketAlwaysEnabled else {
+            hide()
+            return
+        }
+        if !isPocketed {
+            setPocketed(true)
+        }
+        cancelPocketReleaseWork()
+        isPocketSoftReleased = false
+        isPocketHardReleased = true
+        session.stop()
+        PersistentLogStore.shared.log("mirror · cmd-esc -> pocket + hard-release")
+    }
+
     func hide() {
         hideWithoutStopping()
         session.stop()
@@ -1461,6 +1524,7 @@ final class MirrorPanelController: NSObject {
         cancelPocketReleaseWork()
         isPocketSoftReleased = false
         isPocketHardReleased = false
+        pocketSingleAppPackage = nil
         pendingPocketOnPresent = false
         hidePocketAppsButton()
         removeInputMonitors()
@@ -1569,7 +1633,8 @@ final class MirrorPanelController: NSObject {
         isHovering = true
         guard model.isMirrorHoverFocusEnabled else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.isHovering, self.model.isMirrorHoverFocusEnabled, self.panel.isVisible else { return }
+            guard let self, self.isHovering, !self.isPocketed,
+                  self.model.isMirrorHoverFocusEnabled, self.panel.isVisible else { return }
             if !self.panel.isKeyWindow,
                let front = NSWorkspace.shared.frontmostApplication,
                front.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -1578,7 +1643,6 @@ final class MirrorPanelController: NSObject {
             self.panel.makeKeyAndOrderFront(nil)
             NSApp.activate()
             self.wakePhoneIfAsleep()
-            self.focusVirtualDisplayAtMouse()
             if self.session.singleAppPackage != nil {
                 self.session.setSingleAppKeyboardActive(true)
             }
@@ -1592,20 +1656,6 @@ final class MirrorPanelController: NSObject {
         hoverWork = nil
         isHovering = false
         previousApp = nil
-    }
-
-    /// Hover made the panel key on the Mac side, but Android key focus
-    /// follows the last touched display: after using the physical phone,
-    /// Mac keys would land on the phone app, not the mirror. A tap at the
-    /// hover point (same as clicking there) flips focus to the virtual
-    /// display. Full mirror has one display — skip the extra tap.
-    private func focusVirtualDisplayAtMouse() {
-        guard session.singleAppPackage != nil, let view = panel.contentView else { return }
-        let windowPoint = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let point = view.convert(windowPoint, from: nil)
-        guard let unit = unitPoint(for: point, in: videoRect(in: view)) else { return }
-        session.handleDragBegan(atUnitPoint: unit)
-        session.handleDragEnded(atUnitPoint: unit)
     }
 
     private func wakePhoneIfAsleep() {
@@ -1650,22 +1700,26 @@ final class MirrorPanelController: NSObject {
         cancelPocketReleaseWork()
         isPocketSoftReleased = false
         isPocketHardReleased = false
-        guard panel.isVisible, isPocketed, !isSingleAppMode else { return }
+        guard panel.isVisible, isPocketed else { return }
+        let singleApp = pocketSingleAppPackage
         // Immediate soft release: phone screen & soft keyboard stay usable right away.
         isPocketSoftReleased = true
-        session.setDisplayPower(on: true)
-        session.setSoftKeyboardVisible(true)
-        // Hard release after 15 s: stop scrcpy to free RAM/battery while
-        // keeping the quiet pocket wedge ready to restart on unpocket.
+        if singleApp == nil {
+            session.setDisplayPower(on: true)
+            session.setSoftKeyboardVisible(true)
+        }
+        // Hard release after 15 s: stop scrcpy (and close the single app via
+        // `destroyContentOnClose`) while keeping the quiet pocket wedge ready
+        // to relaunch the same app or full mirror on unpocket.
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pocketReleaseWork = nil
-            guard self.panel.isVisible, self.isPocketed, !self.isSingleAppMode else { return }
+            guard self.panel.isVisible, self.isPocketed else { return }
             self.isPocketHardReleased = true
             self.isPocketSoftReleased = false
             self.session.stop()
             PersistentLogStore.shared.log(
-                "mirror · pocket hard-released scrcpy after \(Int(Self.pocketHardReleaseDelay))s")
+                "mirror · pocket hard-released \(singleApp ?? "mirror") after \(Int(Self.pocketHardReleaseDelay))s")
         }
         pocketReleaseWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pocketHardReleaseDelay, execute: work)
@@ -1675,13 +1729,13 @@ final class MirrorPanelController: NSObject {
     // release. Wake never pockets: waking is the user wanting the phone.
     private func scheduleAutoPocketIfNeeded() {
         cancelAutoPocketWork()
-        guard panel.isVisible, !isPocketed, !isSingleAppMode, model.isMirrorAutoPocketEnabled,
+        guard panel.isVisible, !isPocketed, model.isMirrorAutoPocketEnabled,
               model.isGattConnected, model.phoneScreenStateKnown,
               !model.isPhoneScreenOn else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.autoPocketWork = nil
-            guard self.panel.isVisible, !self.isPocketed, !self.isSingleAppMode,
+            guard self.panel.isVisible, !self.isPocketed,
                   self.model.isMirrorAutoPocketEnabled, self.model.isGattConnected,
                   self.model.phoneScreenStateKnown, !self.model.isPhoneScreenOn else { return }
             self.setPocketed(true)

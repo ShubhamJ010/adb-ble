@@ -16,8 +16,7 @@ struct ScrcpyLaunchTile: View {
 
     private var isRemoveAction: Bool { isPocketAlways && isPocketVisible }
     private var title: String {
-        if isRemoveAction { return "Remove" }
-        return isPocketAlways ? "Pocket" : "Mirror"
+        isRemoveAction ? "Remove" : "Mirror"
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -133,14 +132,14 @@ struct ScrcpyLaunchTile: View {
     }
 
     private var accessibilityHint: String {
-        if isRemoveAction { return "Removes the pocket mirror window" }
-        if isPocketAlways { return "Opens the mirror in pocket mode" }
+        if isRemoveAction { return "Removes the mirror window" }
+        if isPocketAlways { return "Opens the mirror in always-on pocket mode" }
         return isEnabled ? "Opens the phone mirror window" : "Connects ADB, then opens the mirror"
     }
 
     private var helpText: String {
-        if isRemoveAction { return "Remove the pocket mirror window" }
-        if isPocketAlways { return "Show the pocket mirror" }
+        if isRemoveAction { return "Remove the mirror window" }
+        if isPocketAlways { return "Show the mirror" }
         if let errorText, !errorText.isEmpty {
             return errorText
         }

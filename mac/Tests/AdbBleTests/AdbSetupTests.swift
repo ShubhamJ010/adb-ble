@@ -74,6 +74,14 @@ final class MockAdbRunner: AdbRunning {
         if let err = shellErrorForCommand?(command) { throw err }
         return shellOutputs[command.joined(separator: " ")] ?? shellFallbackOutput
     }
+
+    var screenshotResult: Result<Data, Error> = .success(Data())
+    private(set) var screenshotSerials: [String] = []
+
+    func screenshot(serial: String) async throws -> Data {
+        screenshotSerials.append(serial)
+        return try screenshotResult.get()
+    }
 }
 
 final class AdbSetupTests: XCTestCase {

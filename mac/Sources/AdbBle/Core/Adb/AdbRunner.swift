@@ -23,6 +23,8 @@ protocol AdbRunning {
     func installApp(atPath path: String, serial: String) async throws -> String
     func uninstallApp(_ package: String, serial: String) async throws -> String
     func shell(_ command: [String], serial: String) async throws -> String
+    /// Raw PNG of the phone screen (`adb exec-out screencap -p`).
+    func screenshot(serial: String) async throws -> Data
     func push(local: String, remote: String, serial: String) async throws -> String
     /// `adb reverse localabstract:<remote> tcp:<localPort>` — the phone
     /// connects back to a Mac listener through this mapping.
@@ -237,6 +239,10 @@ struct AdbRunner: AdbRunning {
         try await run(["-s", serial, "shell"] + command, timeout: 20)
     }
 
+    func screenshot(serial: String) async throws -> Data {
+        try await runData(["-s", serial, "exec-out", "screencap", "-p"], timeout: 15)
+    }
+
     func push(local: String, remote: String, serial: String) async throws -> String {
         try await run(["-s", serial, "push", local, remote], timeout: 30)
     }
@@ -352,38 +358,72 @@ struct AdbRunner: AdbRunning {
     }
 
     private func run(_ arguments: [String], timeout: TimeInterval = 10) async throws -> String {
+        let data = try await runData(arguments, timeout: timeout)
+        return String(decoding: data, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func runData(
+        _ arguments: [String], timeout: TimeInterval = 10
+    ) async throws -> Data {
         guard let executable else { throw AdbError.notFound }
 
         return try await withCheckedThrowingContinuation { continuation in
             let process = Process()
-            let pipe = Pipe()
+            let outPipe = Pipe()
+            let errPipe = Pipe()
             let latch = RunLatch()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
-            process.standardOutput = pipe
-            process.standardError = pipe
+            process.standardOutput = outPipe
+            process.standardError = errPipe
 
             process.environment = Self.adbEnvironment()
 
+            // Drain stdout and stderr concurrently while the process runs so
+            // payloads larger than the 64 KB pipe buffer (e.g. screencap PNGs)
+            // never deadlock waiting for terminationHandler.
+            let readGroup = DispatchGroup()
+            var stdoutData = Data()
+            var stderrData = Data()
+
             process.terminationHandler = { process in
-                guard latch.finish() else { return }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(decoding: data, as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: output)
-                } else {
-                    continuation.resume(throwing: AdbError.failed(Self.humanReadableOutput(output)))
+                readGroup.notify(queue: .global(qos: .userInitiated)) {
+                    guard latch.finish() else { return }
+                    if process.terminationStatus == 0 {
+                        continuation.resume(returning: stdoutData)
+                    } else {
+                        let output = String(
+                            decoding: stderrData.isEmpty ? stdoutData : stderrData, as: UTF8.self)
+                        continuation.resume(
+                            throwing: AdbError.failed(Self.humanReadableOutput(output)))
+                    }
                 }
             }
+
+            // Enter before `process.run()` so a fast exit cannot trigger
+            // `readGroup.notify` while the group count is still 0.
+            readGroup.enter()
+            readGroup.enter()
 
             do {
                 try process.run()
             } catch {
+                readGroup.leave()
+                readGroup.leave()
                 if latch.finish() {
                     continuation.resume(throwing: error)
                 }
                 return
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
             }
 
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {

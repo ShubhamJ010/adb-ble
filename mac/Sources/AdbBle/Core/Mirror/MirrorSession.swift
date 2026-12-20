@@ -713,6 +713,80 @@ final class MirrorSession {
     /// asleep -> wake to lockscreen. Mac Power/DND key lands here.
     func pressPowerToggle() { pressMediaKey(26, label: "power toggle") }
 
+    /// ⌃⌘P press: power down held until releasePowerHold(). Android turns a
+    /// short press into power toggle and a long hold into the power menu. A
+    /// lone down is dropped on this build, so the repeat down is what
+    /// actually starts the press.
+    func pressPowerHold() {
+        guard phase == .live, let engine else { return }
+        PersistentLogStore.shared.log("mirror · power down")
+        engine.sendKey(action: 0, keycode: 26, repeatCount: 0, metaState: 0)
+        engine.sendKey(action: 0, keycode: 26, repeatCount: 1, metaState: 0)
+    }
+
+    func releasePowerHold() {
+        guard phase == .live, let engine else { return }
+        PersistentLogStore.shared.log("mirror · power up")
+        engine.sendKey(action: 1, keycode: 26, repeatCount: 0, metaState: 0)
+    }
+
+    /// ⌃⌘S screenshot shortcut: saves the phone screen (PNG via
+    /// `adb exec-out screencap -p`) to macOS's configured screenshot folder
+    /// (falling back to ~/Desktop). Never writes to the phone.
+    func takeScreenshot() {
+        guard phase == .live, let serial = serial() else { return }
+        PersistentLogStore.shared.log("mirror · screenshot")
+        Task { [adb] in
+            do {
+                let png = try await adb.screenshot(serial: serial)
+                let url = try Self.writeScreenshot(png)
+                PersistentLogStore.shared.log("mirror · screenshot saved \(url.path)")
+            } catch {
+                PersistentLogStore.shared.log(
+                    "mirror · screenshot failed \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Reads macOS's live screenshot location (`com.apple.screencapture`),
+    /// expanding `~` and falling back to ~/Desktop if unset or missing.
+    static func macScreenshotDirectory(
+        suite: UserDefaults? = UserDefaults(suiteName: "com.apple.screencapture"),
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let raw = suite?.string(forKey: "location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            let expanded = (raw as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        return (try? fileManager.url(
+            for: .desktopDirectory, in: .userDomainMask, appropriateFor: nil, create: false))
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    }
+
+    /// Writes `png` to `directory` (default macOS screenshot location) as
+    /// "Screenshot <date>.png", numbering collisions in the same second.
+    static func writeScreenshot(
+        _ png: Data, directory: URL? = nil, date: Date = Date()
+    ) throws -> URL {
+        let dir = directory ?? macScreenshotDirectory()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let base = "Screenshot \(formatter.string(from: date))"
+        var url = dir.appendingPathComponent("\(base).png")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(base) \(n).png")
+            n += 1
+        }
+        try png.write(to: url, options: .atomic)
+        return url
+    }
+
     private func pressMediaKey(_ keycode: Int, label: String) {
         guard phase == .live, let engine else { return }
         PersistentLogStore.shared.log("mirror · \(label)")
@@ -819,6 +893,20 @@ final class MirrorSession {
         engine.sendHidReport(MirrorKeyboard.hidReport(modifierByte: 0, usages: [57]))
     }
 
+    /// Modifier byte for Enter/Return. Full-display mirror on the locked
+    /// Keyguard sends plain Enter (`0`) to submit PIN/password reliably;
+    /// single-app mirror on a virtual display is never Keyguard, so it always
+    /// follows `MirrorKeyboard` chat semantics (plain/⌘Enter = send `0x01`,
+    /// ⇧Enter = newline `0`).
+    static func enterModifierByte(
+        modifiers: NSEvent.ModifierFlags,
+        isLocked: Bool,
+        isSingleApp: Bool
+    ) -> UInt8 {
+        if isLocked && !isSingleApp { return 0 }
+        return MirrorKeyboard.modifierByte(from: modifiers, for: 0x24)
+    }
+
     private func sendHidReport(
         engine: ScrcpyStreamEngine,
         modifiers: NSEvent.ModifierFlags,
@@ -826,9 +914,11 @@ final class MirrorSession {
     ) {
         let byte: UInt8
         if let currentKey {
-            if isLocked(), MirrorKeyboard.isEnterKey(currentKey) {
-                // Plain Enter submits Android Keyguard PIN/password reliably.
-                byte = 0
+            if MirrorKeyboard.isEnterKey(currentKey) {
+                byte = Self.enterModifierByte(
+                    modifiers: modifiers,
+                    isLocked: isLocked(),
+                    isSingleApp: singleAppPackage != nil)
             } else {
                 byte = MirrorKeyboard.modifierByte(from: modifiers, for: currentKey)
             }

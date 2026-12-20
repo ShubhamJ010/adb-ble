@@ -555,8 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         openMirrorWindow(targetPackage: targetPackage, pocketed: wantsPocket)
     }
 
-    /// Mirror tile action. With "Show pocket on launch" on, the tile removes
-    /// the pocket window while it is shown, and reopens it when it is gone.
+    /// Mirror tile action. With "Always on pocket mode" on, the tile removes
+    /// the mirror window while it is shown, and reopens it when it is gone.
     private func handleMirrorAction(targetPackage: String?) {
         if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
             if mirrorPanel?.isVisible == true || model.isMirrorLive
@@ -578,7 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.isMirrorPocketed = false
     }
 
-    /// Live follow of "Show pocket on launch": on opens/pockets the mirror,
+    /// Live follow of "Always on pocket mode": on opens/pockets the mirror,
     /// off restores an existing pocketed panel to normal.
     private func observeMirrorPocketAlways() {
         guard !mirrorPocketAlwaysObserved else { return }

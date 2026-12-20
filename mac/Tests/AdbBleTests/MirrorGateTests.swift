@@ -167,6 +167,20 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 13))
     }
 
+    /// ⌃⌘ (no extra modifiers) gates the ⌃⌘P power chord and its ⌃⌘-
+    /// screenshot join; ⇧/⌥ variants stay phone input.
+    func testPowerChordModifiers() {
+        XCTAssertTrue(MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control]))
+        XCTAssertTrue(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .capsLock]))
+        XCTAssertFalse(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .shift]))
+        XCTAssertFalse(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .option]))
+        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.command]))
+        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.control]))
+    }
+
     /// NX_KEYTYPE decode (ev_keymap.h): sound 0/1, brightness 2/3, power 6,
     /// mute 7. Down (0x0A) and repeat (0x0C) act in both nibble forms;
     /// key-up (0x0B) and unmapped codes (play 16, F6-Focus unknown) don't.
@@ -831,5 +845,44 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(telemetry.topUsedApps.first?.label, "WhatsApp")
         XCTAssertEqual(telemetry.topUsedApps.first?.foregroundMinutes, 120)
         XCTAssertEqual(telemetry.topUsedApps.last?.foregroundMinutes, 30)
+    }
+
+    /// Screenshot chord saves a PNG on disk named like Mac screenshots and
+    /// numbers same-second collisions instead of overwriting.
+    func testScreenshotWriteNumbersCollisions() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screenshot-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let date = Date(timeIntervalSince1970: 0)
+        let first = try MirrorSession.writeScreenshot(png, directory: dir, date: date)
+        let second = try MirrorSession.writeScreenshot(png, directory: dir, date: date)
+        XCTAssertTrue(first.lastPathComponent.hasPrefix("Screenshot "))
+        XCTAssertEqual(first.pathExtension, "png")
+        XCTAssertEqual(
+            second.lastPathComponent,
+            first.deletingPathExtension().lastPathComponent + " 2.png")
+        XCTAssertEqual(try Data(contentsOf: first), png)
+    }
+
+    func testMacScreenshotDirectoryExpandsAndFallsBack() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screencap-loc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "MirrorGateTests.screencap.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        suite.set(dir.path, forKey: "location")
+        XCTAssertEqual(
+            MirrorSession.macScreenshotDirectory(suite: suite).standardizedFileURL,
+            dir.standardizedFileURL)
+
+        suite.set(dir.appendingPathComponent("missing").path, forKey: "location")
+        let fallback = MirrorSession.macScreenshotDirectory(suite: suite)
+        XCTAssertEqual(fallback.lastPathComponent, "Desktop")
     }
 }
