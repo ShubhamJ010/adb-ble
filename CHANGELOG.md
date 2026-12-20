@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+## 0.0.67 (21 Dec 2026)
+
 - **Single-app mirror phone audio**: single-app mirror now starts scrcpy with `audio_source=playback` so phone playback goes to the Mac and the phone speaker stays silent instead of playing virtual-display audio on the phone (Android 13+; on older Android scrcpy disables audio and video continues). Apps that opt out of playback capture may stay silent. Stock scrcpy 5.0.1 has no per-app virtual-display audio isolation, so phone-wide playback is routed to the Mac while single-app mirror is live.
 - **Helium, Ardia & configurable Chromium browser tabs**: Stream offers and Mirror Mac Media now read active tabs from Helium (`net.imput.helium`) and Ardia (`com.ardia.browser`) in addition to Safari/Chrome/Arc/Brave/Edge/Yab. Add any other Chromium fork with AppleScript tab support via `defaults write in.sj010.adbble.mac extraBrowsers -array "com.example.browser:App Name"` (or just `"AppName"` to resolve the bundle ID from the running app). The configured browser must be running and have its tab AppleScript accessible; restart AdbBle after editing the list.
 - **Mirror screenshot shortcut `⌃⌘S` (to macOS screenshot folder)**: `⌃⌘S` saves a PNG of the phone screen via `exec-out screencap -p` to macOS's live screenshot location (`com.apple.screencapture location`, fallback `~/Desktop`) as `Screenshot <date>.png` (same-second captures numbered, never overwritten); never writes to the phone. `⌃⌘P` remains power (tap = toggle, hold = power menu) and `⌃⌘-` stays volume down. Added `MirrorSession.macScreenshotDirectory`.
