@@ -11,9 +11,9 @@ private let liveActivityLog = Logger(subsystem: "in.sj010.adbble.mac", category:
 /// Mac-side owner of the two Live Activities (call, transfer) on macOS 27.3+.
 ///
 /// Mirrors the custom pills: one activity per feature, updated in place, ended
-/// when the feature ends. While an activity is live the matching pill is
-/// suppressed; when Live Activities are disabled, start is refused, or the
-/// user hides an activity, the pill takes over.
+/// when the feature ends. On 27.3+ pills never show (gated in `AdbBleApp`),
+/// so a disabled/refused/hidden activity simply has no card UI; pills are
+/// the pre-27.3 fallback only.
 @available(macOS 27.3, *)
 @MainActor
 final class LiveActivityManager {
@@ -436,6 +436,11 @@ final class LiveActivityManager {
         case .succeeded where content.hasInstall:
             return AlertConfiguration(
                 title: "Ready to install", body: "\(displayName)", sound: .default)
+        case .succeeded where isStart:
+            // Born-succeeded only from the APK already-installed skip:
+            // pop the card so the skip is visible, not silent.
+            return AlertConfiguration(
+                title: "\(displayName)", body: "Already on Android", sound: .default)
         case .failed:
             return AlertConfiguration(
                 title: "Transfer failed", body: "\(content.detailText)", sound: .default)
@@ -560,10 +565,10 @@ final class LiveActivityManager {
     /// without changing its accessory policy (no Dock icon); only if the
     /// system still refuses does it briefly switch to a regular policy.
     private func requestInForeground<A: ActivityAttributes>(_ make: () throws -> Activity<A>) async throws -> Activity<A> {
-        if NSApp.isActive,
-           NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            return try make()
-        }
+        // No already-frontmost fast path: an accessory app can be frontmost
+        // yet still "not foreground" to ActivityKit (policy matters), and
+        // returning `try make()` there skipped the regular-policy retry
+        // ladder below. Attempt 0 covers the genuinely-active case.
         let previousApp = NSWorkspace.shared.frontmostApplication
         let previousPolicy = NSApp.activationPolicy()
         defer {

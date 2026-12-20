@@ -21,6 +21,13 @@ extension String {
     }
 }
 
+/// Window request from the dock tile or CLI: open/close, with an optional
+/// single-app package target (nil = classic full-display mirror).
+struct MirrorWindowRequest: Equatable {
+    let open: Bool
+    let targetPackage: String?
+}
+
 /// Menu bar state and commands. All access happens on the main thread:
 /// CoreBluetooth callbacks arrive on the main queue, and SwiftUI invokes
 /// the views on it.
@@ -47,8 +54,12 @@ final class AppModel {
         static let mirrorScreenOff = "mirrorScreenOff"
         static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
         static let mirrorMicForwarding = "mirrorMicForwarding"
+        static let mirrorCloseAppOnExit = "mirrorCloseAppOnExit"
+        static let mirrorDockIcon = "mirrorDockIcon"
         static let mirrorQuality = "mirrorQuality"
         static let mirrorSize = "mirrorSize"
+        static let mirrorAutoPocket = "mirrorAutoPocket"
+        static let mirrorPocketAlways = "mirrorPocketAlways"
         static let mirrorUsageSeen = "mirrorUsageSeen"
         static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
@@ -101,6 +112,12 @@ final class AppModel {
         }
     }
     var deviceName: String?
+    /// Paired phone being looked up by the device switcher, if any.
+    var switchingDeviceIdentity: String?
+    /// Short status line after a switch attempt (not found, fallback).
+    var deviceSwitchNotice: String?
+    @ObservationIgnored var switchFallbackWork: DispatchWorkItem?
+    @ObservationIgnored var switchNoticeWork: DispatchWorkItem?
     var adbState: AdbState = .unknown
     var isAdbConnected = false
     var isAdbConnecting = false
@@ -118,15 +135,17 @@ final class AppModel {
     var logs: [LogEntry] = []
     var launchAtLogin = LaunchAtLogin.isEnabled
     /// The mirror window is owned by the app delegate, not by this model.
-    /// Set once at launch: the CLI `mirror` command calls it (true = open,
-    /// false = close).
-    @ObservationIgnored var mirrorWindowRequest: ((Bool) -> Void)?
+    /// Set once at launch: the CLI `mirror` command and the dock tile call
+    /// it (open/close, with an optional single-app target package).
+    @ObservationIgnored var mirrorWindowRequest: ((MirrorWindowRequest) -> Void)?
     @ObservationIgnored var onMirrorDisplayPower: ((Bool, TimeInterval) -> Void)?
     /// Mirror session sink for Mac copies detected while mirror-live
     /// routes them native instead of over BLE (set by the app delegate).
     @ObservationIgnored var onMirrorMacClip: ((String) -> Void)?
     var isMirrorLaunching = false
     var isMirrorLive = false
+    /// True while the mirror panel is pocketed (set by MirrorPanelController).
+    var isMirrorPocketed = false
     var mirrorErrorText: String?
 
     func setMirrorLive(_ live: Bool) {
@@ -275,7 +294,7 @@ final class AppModel {
     var isMirrorScreenOffEnabled: Bool {
         didSet {
             defaults.set(isMirrorScreenOffEnabled, forKey: Keys.mirrorScreenOff)
-            if isMirrorLive && isGattConnected {
+            if isMirrorLive && !isMirrorPocketed && isGattConnected {
                 onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
             }
         }
@@ -291,6 +310,20 @@ final class AppModel {
     var isMirrorMicForwardingEnabled: Bool {
         didSet {
             defaults.set(isMirrorMicForwardingEnabled, forKey: Keys.mirrorMicForwarding)
+        }
+    }
+    /// Single-app mirror: close the app when the mirror closes instead of
+    /// moving its task back to the phone's main display. Default on.
+    var isMirrorCloseAppOnExitEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorCloseAppOnExitEnabled, forKey: Keys.mirrorCloseAppOnExit)
+        }
+    }
+    /// Single-app mirror: show the mirrored app's icon in the Dock. Default
+    /// off — with it off the app stays menu-bar only during any mirror.
+    var isMirrorDockIconEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorDockIconEnabled, forKey: Keys.mirrorDockIcon)
         }
     }
     /// Stream quality mode: `"auto"`, `"high"`, or `"saver"`.
@@ -312,6 +345,28 @@ final class AppModel {
         case "l": return 660
         default: return 540
         }
+    }
+
+    /// Pocket after 15 s asleep; unpocketing wakes it.
+    var isMirrorAutoPocketEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorAutoPocketEnabled, forKey: Keys.mirrorAutoPocket)
+        }
+    }
+
+    /// Open the mirror pocketed at launch; the Mirror button removes it.
+    var isMirrorPocketAlwaysEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorPocketAlwaysEnabled, forKey: Keys.mirrorPocketAlways)
+        }
+    }
+
+    /// One step through the window size presets (-1 smaller, +1 larger).
+    static func resizedMirrorSizeRaw(_ raw: String, direction: Int) -> String {
+        let order = ["s", "m", "l"]
+        guard let index = order.firstIndex(of: raw) else { return "m" }
+        let next = min(max(index + direction, 0), order.count - 1)
+        return order[next]
     }
 
     var isMirrorLowPower: Bool {
@@ -616,6 +671,26 @@ final class AppModel {
     /// without phone Usage Access). Exposed via CLI `status`.
     var phoneForegroundApp: String?
     var phonePreviousApp: String?
+    /// Top 10 most-used launchable apps from CB07 usage telemetry.
+    var phoneTopUsedApps: [PhoneUsedApp] = []
+    /// Package the dock tile opens in single-app mirror mode (foreground,
+    /// else previous, filtered); nil falls back to full-display mirror.
+    var mirrorTargetPackage: String? {
+        MirrorTarget.resolve(
+            foreground: phoneForegroundApp,
+            previous: phonePreviousApp)
+    }
+    /// Display label for the single-app mirror target (topApps, else short name).
+    var mirrorTargetLabel: String? {
+        mirrorTargetPackage.map(appLabel(forPackage:))
+    }
+
+    /// Human-readable label for a package, checking usage stats and notification apps first.
+    func appLabel(forPackage package: String) -> String {
+        phoneTopUsedApps.first(where: { $0.package == package })?.label
+            ?? topApps.first(where: { $0.pkg == package })?.label
+            ?? BatteryStatusText.shortAppName(forPackage: package)
+    }
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
     var phoneHttpPort = 0
@@ -883,8 +958,12 @@ final class AppModel {
             Keys.mirrorScreenOff: true,
             Keys.mirrorAlwaysOnTop: true,
             Keys.mirrorMicForwarding: false,
+            Keys.mirrorCloseAppOnExit: true,
+            Keys.mirrorDockIcon: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
+            Keys.mirrorAutoPocket: true,
+            Keys.mirrorPocketAlways: false,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -898,8 +977,12 @@ final class AppModel {
         isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
         isMirrorMicForwardingEnabled = defaults.bool(forKey: Keys.mirrorMicForwarding)
+        isMirrorCloseAppOnExitEnabled = defaults.object(forKey: Keys.mirrorCloseAppOnExit) as? Bool ?? true
+        isMirrorDockIconEnabled = defaults.bool(forKey: Keys.mirrorDockIcon)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
+        isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
+        isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
@@ -1075,6 +1158,9 @@ final class AppModel {
         PhoneNotificationBanners.shared.onDismissAction = { [weak self] nk in
             self?.dismissNotif(notifKey: nk)
         }
+        PhoneNotificationBanners.shared.onOpenAction = { [weak self] nk, pkg in
+            self?.openNotifApp(notifKey: nk, pkg: pkg)
+        }
         MacNowPlayingBridge.shared.configure { [weak self] cmd in
             self?.sendMediaCommand(cmd)
         }
@@ -1192,6 +1278,9 @@ final class AppModel {
         }
         if let name, !name.isEmpty {
             self.deviceName = name
+        }
+        if switchingDeviceIdentity != nil {
+            finishDeviceSwitch(matched: true)
         }
         lastSync = Date()
         errorText = nil

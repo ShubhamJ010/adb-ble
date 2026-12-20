@@ -108,6 +108,7 @@ adb shell "appops set in.sj010.adbble SYSTEM_ALERT_WINDOW allow"
 
 - Stream-button dead: BLE-needed. Local-offer: same-Wi-Fi (Wi-Fi-IPv4-bound server). Log: `no LAN URL`/`phone BLE not connected`.
 - No pause auto-offer: `Smart Stream` off (Settings > Notification and Media) / video-call (call sites+titles excluded) / offer-up. Toggle-on-paused: one offer, helper-next-emit.
+- Chromium fork not read: built-ins are Safari/Chrome/Helium/Ardia/Arc/Brave/Edge/Yab. Add another fork with AppleScript tab support: `defaults write in.sj010.adbble.mac extraBrowsers -array "com.example.browser:App Name"` then restart AdbBle. Test with `osascript -e 'tell application "App Name" to return URL of active tab of front window'`; first run needs macOS Automation approval. Non-scriptable Chromium wrappers return nothing.
 - Mirror blank: `Mirror Mac Media` off (Settings > Notification and Media) / disconnected / nothing playing. Subtitle identifies: `Nothing playing on this Mac`/track name/mirror off. Track-on-subtitle/phone-blank: Mac-helper log; `/usr/bin/swift` (Command-Line-Tools) needed, else off, unavailable-logged.
 - 0:00 start: player must honor `position` extra (browser: `#t=` fragment). Players/mpv-forks ignore both. Chooser: vanilla-mpv-android/MX-Player/browser.
 - Offer gone: untapped 2-min expiry; Mac-resume cancels untapped auto-offer. Tap/Copy settles: tap opens/stops-resume-cancel, Copy cancels-server immediately.

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UniformTypeIdentifiers
 
 extension AppModel {
@@ -449,10 +450,13 @@ extension AppModel {
         }
     }
 
-    /// Installs an APK file (Finder double-click, or the share pill above)
-    /// over the transfer layer: pill shows Sending % for the PUT, then
-    /// Installing… for the phone-side `pm install`, then the usual
-    /// succeeded/failed capsule. The phone app is replaced in place.
+    /// Installs an APK file (Finder double-click / Open With AdbBle, or the
+    /// share pill above) over the transfer layer: pill shows Sending % for
+    /// the PUT, then Installing… for the phone-side `pm install`, then the
+    /// usual succeeded/failed capsule. The phone app is replaced in place.
+    /// Same-or-newer already on the phone (ADB `dumpsys` versionCode check)
+    /// skips Sending/Installing and flashes the succeeded card instead.
+    /// On success the app also opens in single-app mirror.
     @MainActor
     func installAPK(_ url: URL) {
         guard transfer?.isActive != true else {
@@ -460,10 +464,11 @@ extension AppModel {
             return
         }
         let name = url.lastPathComponent
+        let metadata = try? ApkMetadata.read(url: url)
         // A Play base APK whose config splits are not in this file can never
         // install (INSTALL_FAILED_MISSING_SPLIT): fail in the pill at once
         // instead of after a full on-demand ADB round-trip.
-        if let metadata = try? ApkMetadata.read(url: url),
+        if let metadata,
            let required = metadata.requiredSplitTypes, !required.isEmpty,
            required.contains("__abi"), metadata.architectures.isEmpty {
             transfer = TransferState(
@@ -477,6 +482,61 @@ extension AppModel {
             appendLog("install blocked · \(name) requires splits (\(required)) but ships no native libs; install the full bundle")
             return
         }
+        Task { @MainActor [weak self] in
+            guard let self, self.transfer?.isActive != true else {
+                self?.appendLog("install blocked · transfer in progress")
+                return
+            }
+            // Already on the phone at the same build or newer: no upload, no
+            // Sending/Installing — flash the succeeded card, open mirror.
+            // Same versionCode must also match the installed APK hash, so a
+            // rebuilt APK with the same version still installs. ADB down or
+            // unknown version/hash falls through to the full install.
+            if let metadata, let serial = self.endpoint?.address, self.isAdbConnected,
+               let pkg = Self.mirrorablePackage(metadata),
+               let want = metadata.versionCode,
+               let have = await self.adb.installedVersionCode(pkg, serial: serial),
+               have >= want {
+                var skipInstall = have > want
+                if have == want, let local = await Self.fileSHA256(url),
+                   let installed = await self.adb.installedAPKSHA256(pkg, serial: serial) {
+                    skipInstall = local.caseInsensitiveCompare(installed) == .orderedSame
+                }
+                if skipInstall {
+                    self.transfer = TransferState(
+                        direction: .outgoing,
+                        displayName: name,
+                        isFolder: false,
+                        itemCount: 1,
+                        phase: .progress
+                    )
+                    self.completeTransfer(.succeeded)
+                    self.appendLog("\(name) · phone has \(pkg) v\(have) ≥ APK v\(want), skipping install")
+                    self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
+                    return
+                }
+            }
+            self.beginAPKInstall(url, metadata: metadata)
+        }
+    }
+
+    /// SHA-256 of a local file, read off the main thread.
+    private static func fileSHA256(_ url: URL) async -> String? {
+        await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }.value
+    }
+
+    /// Package worth mirroring after install: valid shape, non-empty.
+    private static func mirrorablePackage(_ metadata: ApkMetadata) -> String? {
+        let pkg = metadata.packageName
+        return MirrorTarget.isValidPackageName(pkg) ? pkg : nil
+    }
+
+    @MainActor
+    private func beginAPKInstall(_ url: URL, metadata: ApkMetadata?) {
+        let name = url.lastPathComponent
         // Transfer-layer install: PUT the APK to /Download over the share
         // engine (pill shows Sending %), then CB04 0x0B makes the Android
         // `pm install` it via Shizuku (pill shows Installing…). No adb
@@ -523,6 +583,9 @@ extension AppModel {
             self.appendLog("installed \(name) on the Android")
             self.transfer?.installURL = nil
             self.completeTransfer(.succeeded, reveal: url)
+            if let metadata, let pkg = Self.mirrorablePackage(metadata) {
+                self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
+            }
         }
     }
 

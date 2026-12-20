@@ -147,6 +147,12 @@ final class MirrorGateTests: XCTestCase {
         // Repeated true->true does not re-trigger.
         model.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
+
+        // While pocketed (soft-released), waking the phone must not turn display back off.
+        model.updatePhoneScreenState(false)
+        model.isMirrorPocketed = true
+        model.updatePhoneScreenState(true)
+        XCTAssertEqual(calls.count, 1)
     }
 
     /// ⌘Q passthrough: plain ⌘Q (Caps ignored) only — ⇧⌘Q / ⌃⌘Q / plain Q
@@ -159,6 +165,20 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .option], keyCode: 12))
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [], keyCode: 12))
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 13))
+    }
+
+    /// ⌃⌘ (no extra modifiers) gates the ⌃⌘P power chord and its ⌃⌘-
+    /// screenshot join; ⇧/⌥ variants stay phone input.
+    func testPowerChordModifiers() {
+        XCTAssertTrue(MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control]))
+        XCTAssertTrue(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .capsLock]))
+        XCTAssertFalse(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .shift]))
+        XCTAssertFalse(
+            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .option]))
+        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.command]))
+        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.control]))
     }
 
     /// NX_KEYTYPE decode (ev_keymap.h): sound 0/1, brightness 2/3, power 6,
@@ -197,6 +217,63 @@ final class MirrorGateTests: XCTestCase {
             .left)
     }
 
+    /// Pocket origin hides the panel past the screen edge, leaving only a
+    /// peek sliver; the side is the nearer edge.
+    func testPocketLayoutAndSide() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 306, height: 660)
+        let peek = MirrorPanelController.pocketPeekWidth
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        let expectedWidth = size.width * cos(radians) + size.height * sin(radians)
+        let expectedHeight = size.width * sin(radians) + size.height * cos(radians)
+        let right = MirrorPanelController.pocketLayout(phoneSize: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.pocketLayout(phoneSize: size, side: .left, visibleFrame: visible)
+
+        // Tilted phone: window is the rotated bounding box, content centered.
+        XCTAssertEqual(right.rotation, MirrorPanelController.pocketAngleDegrees)
+        XCTAssertEqual(left.rotation, -MirrorPanelController.pocketAngleDegrees)
+        for layout in [right, left] {
+            XCTAssertEqual(layout.frame.width, expectedWidth, accuracy: 0.5)
+            XCTAssertEqual(layout.frame.height, expectedHeight, accuracy: 0.5)
+            XCTAssertEqual(layout.frame.midY, visible.midY, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.width, size.width, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.height, size.height, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.midX, layout.frame.width / 2, accuracy: 0.5)
+            XCTAssertEqual(layout.contentFrame.midY, layout.frame.height / 2, accuracy: 0.5)
+        }
+        // Only `peek` depth of the rotated phone is inside the screen edge.
+        XCTAssertEqual(visible.maxX - right.frame.minX, peek, accuracy: 0.5)
+        XCTAssertEqual(left.frame.maxX - visible.minX, peek, accuracy: 0.5)
+        XCTAssertLessThan(right.frame.minX, visible.maxX)
+        XCTAssertGreaterThan(left.frame.maxX, visible.minX)
+
+        XCTAssertEqual(
+            MirrorPanelController.pocketSide(origin: NSPoint(x: 1200, y: 100), size: size, visibleFrame: visible),
+            .right)
+        XCTAssertEqual(
+            MirrorPanelController.pocketSide(origin: NSPoint(x: 20, y: 100), size: size, visibleFrame: visible),
+            .left)
+
+        // Compact Apps button sits upright above the peeking top corner on both edges.
+        let buttonSize = MirrorPanelController.pocketAppsPanelSize
+        let rightApps = MirrorPanelController.pocketAppsOrigin(
+            phoneSize: size, side: .right, visibleFrame: visible)
+        let leftApps = MirrorPanelController.pocketAppsOrigin(
+            phoneSize: size, side: .left, visibleFrame: visible)
+        XCTAssertEqual(rightApps.x, visible.maxX - buttonSize - 2, accuracy: 0.5)
+        XCTAssertEqual(leftApps.x, visible.minX + 2, accuracy: 0.5)
+        XCTAssertEqual(rightApps.y, leftApps.y, accuracy: 0.5)
+        let rightCornerY = right.frame.midY
+            - (size.width / 2) * sin(radians)
+            + (size.height / 2) * cos(radians)
+        XCTAssertGreaterThan(rightApps.y, rightCornerY)
+        XCTAssertLessThanOrEqual(rightApps.y + buttonSize, visible.maxY)
+
+        // Sleep flow: 15 s asleep -> pocket, then 15 s pocketed -> hard release.
+        XCTAssertEqual(MirrorPanelController.autoPocketDelay, 15)
+        XCTAssertEqual(MirrorPanelController.pocketHardReleaseDelay, 15)
+    }
+
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
@@ -206,6 +283,9 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertTrue(model.isMirrorAlwaysOnTop)
         XCTAssertEqual(model.mirrorQualityRaw, "auto")
         XCTAssertEqual(model.mirrorSizeRaw, "m")
+        XCTAssertTrue(model.isMirrorAutoPocketEnabled)
+        XCTAssertFalse(model.isMirrorPocketAlwaysEnabled)
+        XCTAssertFalse(model.isMirrorPocketed)
         XCTAssertEqual(model.mirrorWindowHeight, 540)
         XCTAssertFalse(model.isMirrorLowPower)
         XCTAssertFalse(model.isMirrorMicForwardingEnabled)
@@ -219,6 +299,13 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertTrue(model.isMirrorLowPower)
         model.mirrorQualityRaw = "high"
         XCTAssertFalse(model.isMirrorLowPower)
+
+        // New pocket settings persist across a reload.
+        model.isMirrorAutoPocketEnabled = false
+        model.isMirrorPocketAlwaysEnabled = true
+        let reloaded = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
+        XCTAssertFalse(reloaded.isMirrorAutoPocketEnabled)
+        XCTAssertTrue(reloaded.isMirrorPocketAlwaysEnabled)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations
@@ -411,6 +498,69 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertNil(state.update(touching: [], at: 30.3).event)
     }
 
+    func testTouchGestureStateTwoFingerSwipe() {
+        typealias Sample = MirrorTouchGestureState.TouchSample
+        var state = MirrorTouchGestureState()
+        let a = Sample(id: 1, position: CGPoint(x: 0.7, y: 0.5))
+        let b = Sample(id: 2, position: CGPoint(x: 0.6, y: 0.55))
+        // Two fingers move left past the threshold, lift -> negative dx.
+        _ = state.update(touching: [a, b], at: 10.0)
+        let a2 = Sample(id: 1, position: CGPoint(x: 0.45, y: 0.5))
+        let b2 = Sample(id: 2, position: CGPoint(x: 0.35, y: 0.56))
+        _ = state.update(touching: [a2, b2], at: 10.08)
+        let left = state.update(touching: [], at: 10.12)
+        guard let swipeEvent = left.event,
+              case .twoFingerSwipe(let dx, let dy) = swipeEvent else {
+            return XCTFail("expected two-finger swipe, got \(String(describing: left.event))")
+        }
+        XCTAssertEqual(dx, -0.25, accuracy: 0.01)
+        XCTAssertEqual(dy, 0.005, accuracy: 0.01)
+
+        // Mostly vertical two-finger move down: negative dy (normalized).
+        _ = state.update(touching: [a, b], at: 20.0)
+        let down = Sample(id: 1, position: CGPoint(x: 0.71, y: 0.2))
+        let down2 = Sample(id: 2, position: CGPoint(x: 0.61, y: 0.25))
+        _ = state.update(touching: [down, down2], at: 20.08)
+        let downLift = state.update(touching: [], at: 20.12)
+        guard let downEvent = downLift.event,
+              case .twoFingerSwipe(let downDx, let downDy) = downEvent else {
+            return XCTFail("expected vertical swipe, got \(String(describing: downLift.event))")
+        }
+        XCTAssertEqual(downDx, 0.01, accuracy: 0.01)
+        XCTAssertEqual(downDy, -0.3, accuracy: 0.01)
+
+        // Mostly vertical two-finger move up: positive dy.
+        _ = state.update(touching: [a, b], at: 30.0)
+        let up = Sample(id: 1, position: CGPoint(x: 0.71, y: 0.75))
+        let up2 = Sample(id: 2, position: CGPoint(x: 0.61, y: 0.8))
+        _ = state.update(touching: [up, up2], at: 30.08)
+        let upLift = state.update(touching: [], at: 30.12)
+        guard let upEvent = upLift.event,
+              case .twoFingerSwipe(let upDx, let upDy) = upEvent else {
+            return XCTFail("expected vertical swipe up, got \(String(describing: upLift.event))")
+        }
+        XCTAssertEqual(upDx, 0.01, accuracy: 0.01)
+        XCTAssertEqual(upDy, 0.25, accuracy: 0.01)
+    }
+
+    func testMirrorTopEdgeGesturesAndSizeSteps() {
+        XCTAssertTrue(MirrorPanelController.isInTopGestureBand(screenY: 922, panelMaxY: 922))
+        XCTAssertTrue(MirrorPanelController.isInTopGestureBand(screenY: 914, panelMaxY: 922))
+        XCTAssertFalse(MirrorPanelController.isInTopGestureBand(screenY: 913, panelMaxY: 922))
+
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: -0.2, dy: 0.01), .snap(.left))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.2, dy: -0.01), .snap(.right))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.01, dy: 0.2), .resize(1))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.01, dy: -0.2), .resize(-1))
+        XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.02, dy: 0.02), .none)
+
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: 1), "m")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("m", direction: 1), "l")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: 1), "l")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: -1), "m")
+        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: -1), "s")
+    }
+
     func testMirrorUsageGateSeenOnlyAfterMarkSeen() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let gate = MirrorUsageGate(defaults: suite)
@@ -426,8 +576,8 @@ final class MirrorGateTests: XCTestCase {
         let visible = NSRect(x: 100, y: 50, width: 1512, height: 950)
         let origin = MirrorUsagePanelController.centeredOrigin(
             size: MirrorUsageView.sheetSize, visibleFrame: visible)
-        XCTAssertEqual(origin.x, 526, accuracy: 0.5)
-        XCTAssertEqual(origin.y, 269, accuracy: 0.5)
+        XCTAssertEqual(origin.x, visible.midX - MirrorUsageView.sheetSize.width / 2, accuracy: 0.5)
+        XCTAssertEqual(origin.y, visible.midY - MirrorUsageView.sheetSize.height / 2, accuracy: 0.5)
 
         // Oversized sheet clamps inside the visible frame, never offscreen.
         let clamped = MirrorUsagePanelController.centeredOrigin(
@@ -603,5 +753,176 @@ final class MirrorGateTests: XCTestCase {
         model.isMirrorMicForwardingEnabled = true
         let relaunched = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
         XCTAssertTrue(relaunched.isMirrorMicForwardingEnabled)
+    }
+
+    // MARK: - Single-app mirror mode
+
+    func testMirrorTargetResolutionOrderAndFallback() {
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.whatsapp", previous: "com.instagram"),
+            "com.whatsapp")
+        // Launcher/SystemUI never becomes the single-app target; previous app does.
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.android.launcher3", previous: "com.whatsapp"),
+            "com.whatsapp")
+        XCTAssertEqual(
+            MirrorTarget.resolve(foreground: "com.android.systemui", previous: "com.whatsapp"),
+            "com.whatsapp")
+        // No telemetry -> nil. Screen-off last app still resolves (picker
+        // shows it as "Last opened"; caller gates display on screen state).
+        XCTAssertEqual(MirrorTarget.resolve(
+            foreground: "com.whatsapp", previous: nil), "com.whatsapp")
+        XCTAssertNil(MirrorTarget.resolve(
+            foreground: nil, previous: "com.android.launcher3"))
+        XCTAssertNil(MirrorTarget.resolve(foreground: nil, previous: nil))
+    }
+
+    func testMirrorTargetRejectsUnsafePackageNames() {
+        let bad = [
+            "com.whatsapp; rm -rf /", "com.whatsapp && id", "com.whatsapp\n",
+            "$(whoami)", "whatsapp", "com..whatsapp", "1com.app", "com.whatsapp'",
+            "com.whatsapp `id`", "com.whatsapp|x"
+        ]
+        for name in bad {
+            XCTAssertFalse(MirrorTarget.isValidPackageName(name), name)
+        }
+        XCTAssertTrue(MirrorTarget.isValidPackageName("com.whatsapp"))
+        XCTAssertTrue(MirrorTarget.isValidPackageName("com.google.android.apps.messaging"))
+    }
+
+    func testServerCommandFullAndSingleAppModes() {
+        let full = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: false)
+        XCTAssertFalse(full.contains("new_display"))
+        XCTAssertFalse(full.contains("audio_source=playback"))
+        XCTAssertTrue(full.contains("stay_awake=true"))
+        XCTAssertTrue(full.contains("scid=0a1b2c3d"))
+        XCTAssertTrue(full.hasSuffix(
+            "clipboard_autosync=true > /data/local/tmp/scrcpy.log 2>&1 & echo started"))
+
+        let single = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: true)
+        XCTAssertTrue(single.contains("stay_awake=false"))
+        XCTAssertTrue(single.contains("audio_source=playback"))
+        XCTAssertTrue(single.contains(
+            "clipboard_autosync=true new_display= vd_system_decorations=false vd_destroy_content=true"))
+        XCTAssertTrue(single.hasSuffix("> /data/local/tmp/scrcpy.log 2>&1 & echo started"))
+
+        let keep = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: true, destroyContentOnClose: false)
+        XCTAssertTrue(keep.contains("vd_destroy_content=false"))
+    }
+
+    func testStartAppControlMessageEncoding() {
+        let payload = Array("com.whatsapp".utf8)
+        var expected = Data([16, UInt8(payload.count)])
+        expected.append(contentsOf: payload)
+        XCTAssertEqual(ScrcpyControlMessage.startApp(package: "com.whatsapp"), expected)
+    }
+
+    func testEngineRejectsInvalidSingleAppPackage() throws {
+        let engine = ScrcpyStreamEngine(adb: MockAdbRunner())
+        XCTAssertThrowsError(try engine.start(
+            install: ScrcpyInstall(path: "/nonexistent/scrcpy", version: "5.0.1"),
+            serial: "192.168.1.2:37123",
+            singleAppPackage: "com.whatsapp;id",
+            onExit: { _ in },
+            onFrame: { _ in })) { error in
+            XCTAssertEqual((error as? ScrcpyStreamEngine.StreamError), .invalidPackage)
+        }
+    }
+
+    func testTelemetryDecodesUsageRankedApps() throws {
+        let data = CborCodec.encode([
+            "used": [
+                ["pkg": "com.whatsapp", "label": "WhatsApp", "min": Int64(120)],
+                ["pkg": "com.instagram.android", "label": "Instagram", "min": Int64(30)]
+            ]
+        ])
+        let telemetry = try XCTUnwrap(DeviceTelemetry(cborData: data))
+        XCTAssertEqual(telemetry.topUsedApps.map(\.package), ["com.whatsapp", "com.instagram.android"])
+        XCTAssertEqual(telemetry.topUsedApps.first?.label, "WhatsApp")
+        XCTAssertEqual(telemetry.topUsedApps.first?.foregroundMinutes, 120)
+        XCTAssertEqual(telemetry.topUsedApps.last?.foregroundMinutes, 30)
+    }
+
+    /// Screenshot chord saves a PNG on disk named like Mac screenshots and
+    /// numbers same-second collisions instead of overwriting.
+    func testScreenshotWriteNumbersCollisions() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screenshot-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        let date = Date(timeIntervalSince1970: 0)
+        let first = try MirrorSession.writeScreenshot(png, directory: dir, date: date)
+        let second = try MirrorSession.writeScreenshot(png, directory: dir, date: date)
+        XCTAssertTrue(first.lastPathComponent.hasPrefix("Screenshot "))
+        XCTAssertEqual(first.pathExtension, "png")
+        XCTAssertEqual(
+            second.lastPathComponent,
+            first.deletingPathExtension().lastPathComponent + " 2.png")
+        XCTAssertEqual(try Data(contentsOf: first), png)
+    }
+
+    func testMacScreenshotDirectoryExpandsAndFallsBack() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("screencap-loc-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "MirrorGateTests.screencap.\(UUID().uuidString)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        suite.set(dir.path, forKey: "location")
+        XCTAssertEqual(
+            MirrorSession.macScreenshotDirectory(suite: suite).standardizedFileURL,
+            dir.standardizedFileURL)
+
+        suite.set(dir.appendingPathComponent("missing").path, forKey: "location")
+        let fallback = MirrorSession.macScreenshotDirectory(suite: suite)
+        XCTAssertEqual(fallback.lastPathComponent, "Desktop")
+    }
+
+    func testForegroundPackageParsesDumpsysAndFiltersLauncher() {
+        let appOut = """
+            topResumedActivity=ActivityRecord{884c89c u0 com.t3tools.t3code/.MainActivity t86473}
+        """
+        XCTAssertEqual(MirrorTarget.foregroundPackage(fromDumpsys: appOut), "com.t3tools.t3code")
+
+        let launcherOut = """
+            topResumedActivity=ActivityRecord{1234 u0 com.android.launcher3/.Launcher t1}
+        """
+        XCTAssertNil(MirrorTarget.foregroundPackage(fromDumpsys: launcherOut))
+    }
+
+    func testTargetImeValueForSingleAppVsFullMirror() {
+        XCTAssertEqual(ScrcpyStreamEngine.targetImeValue(singleApp: false), "0")
+        XCTAssertEqual(ScrcpyStreamEngine.targetImeValue(singleApp: true), "1")
+    }
+
+    @MainActor
+    func testIdlePocketPhaseIsIdleAndNotLaunching() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let session = MirrorSession(adb: MockAdbRunner(), defaults: suite, serial: { nil })
+        XCTAssertEqual(session.phase, .checking)
+        session.startWhenReady = true
+        session.markPocketIdle()
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertFalse(session.startWhenReady)
+        XCTAssertFalse(session.isMirroring)
+    }
+
+    @MainActor
+    func testStopFromCheckingLeavesIdleNotChecking() {
+        let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
+        let session = MirrorSession(adb: MockAdbRunner(), defaults: suite, serial: { nil })
+        XCTAssertEqual(session.phase, .checking)
+        session.stop()
+        XCTAssertEqual(session.phase, .idle)
     }
 }

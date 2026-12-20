@@ -126,8 +126,10 @@ struct SetupFlowView: View {
                 intent: setup.intent,
                 link: link,
                 hasShizukuManager: setup.hasShizukuManagerInstalled == true,
+                shizukuActivity: setup.shizukuActivity,
                 activity: setup.activity,
                 onReconnectLink: onReconnectLink,
+                onInstallShizuku: { Task { await setup.installShizuku() } },
                 onFinish: { setup.finish() },
                 onAddAnother: { setup.presentAddPhone() }
             )

@@ -86,6 +86,81 @@ final class ControlServerTests: XCTestCase {
     }
 
     @MainActor
+    func testSetupControlDescriptorConfirmationAndGuidance() async {
+        let suiteName = "ControlServerTests-Setup-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let adb = MockAdbRunner()
+        let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false)
+        defer { model.controlServer?.stop() }
+        model.aiAgentControlEnabled = true
+
+        let descriptor = ControlCommandSchema.descriptor(for: "setup")
+        XCTAssertEqual(descriptor?.mutating, true)
+        XCTAssertEqual(descriptor?.destructive, false)
+        XCTAssertEqual(descriptor?.requiresBle, false)
+        XCTAssertEqual(descriptor?.params.first { $0.name == "intent" }?.enumValues, ["add", "update", "reinstall"])
+
+        let dry = await model.handleControlRequest(
+            ControlRequest(method: "setup", params: ["intent": .string("reinstall")], dryRun: true), caller: "test")
+        XCTAssertTrue(dry.ok)
+        XCTAssertEqual(dry.result?["requiresConfirmation"]?.boolValue, true)
+        XCTAssertEqual(dry.result?["intent"]?.stringValue, "reinstall")
+        XCTAssertTrue(adb.installedPaths.isEmpty)
+
+        let unconfirmed = await model.handleControlRequest(
+            ControlRequest(method: "setup", params: ["intent": .string("reinstall")]), caller: "test")
+        XCTAssertFalse(unconfirmed.ok)
+        XCTAssertEqual(unconfirmed.error?.code, "confirmation_required")
+        XCTAssertFalse(unconfirmed.next?.isEmpty ?? true)
+        XCTAssertTrue(adb.installedPaths.isEmpty)
+
+        let noDevice = await model.handleControlRequest(ControlRequest(method: "setup"), caller: "test")
+        XCTAssertFalse(noDevice.ok)
+        XCTAssertEqual(noDevice.error?.code, "no_device")
+        XCTAssertFalse(noDevice.next?.isEmpty ?? true)
+        XCTAssertFalse(noDevice.error?.hint?.isEmpty ?? true)
+
+        let pairOnly = await model.handleControlRequest(
+            ControlRequest(method: "setup", params: ["pair": .string("192.168.1.80:37001")]), caller: "test")
+        XCTAssertFalse(pairOnly.ok)
+        XCTAssertEqual(pairOnly.error?.code, "invalid_params")
+
+        let badConnect = await model.handleControlRequest(
+            ControlRequest(method: "setup", params: ["connect": .string("not-an-address")]), caller: "test")
+        XCTAssertFalse(badConnect.ok)
+        XCTAssertEqual(badConnect.error?.code, "invalid_params")
+
+        let apkURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbble-control-setup-\(UUID().uuidString).apk")
+        FileManager.default.createFile(atPath: apkURL.path, contents: Data([0x50, 0x4B]))
+        defer { try? FileManager.default.removeItem(at: apkURL) }
+        model.setup.apkPath = apkURL.path
+        model.setup.apkVerifier = { _ in true }
+        adb.devicesToList = [AdbDevice(serial: "USB123", model: "KB2001", state: "device")]
+        adb.hardwareIds["USB123"] = "HW-123"
+        let success = await model.handleControlRequest(ControlRequest(method: "setup"), caller: "test")
+        XCTAssertTrue(success.ok, success.error?.message ?? "")
+        XCTAssertEqual(success.result?["completed"]?.boolValue, true)
+        XCTAssertEqual(success.result?["device"]?.objectValue?["identity"]?.stringValue, "HW-123")
+        XCTAssertEqual(success.result?["preferences"]?.objectValue?["notificationAccess"]?.stringValue, "applied")
+        XCTAssertFalse(success.next?.isEmpty ?? true)
+
+        let shizukuDescriptor = ControlCommandSchema.descriptor(for: "shizuku.setup")
+        XCTAssertEqual(shizukuDescriptor?.mutating, true)
+        XCTAssertEqual(shizukuDescriptor?.requiresBle, false)
+        model.setup.shizukuDownloader = {
+            ShizukuInstaller.Download(path: apkURL.path, version: "vtest")
+        }
+        let shizuku = await model.handleControlRequest(ControlRequest(method: "shizuku.setup"), caller: "test")
+        XCTAssertTrue(shizuku.ok, shizuku.error?.message ?? "")
+        XCTAssertEqual(shizuku.result?["installed"]?.boolValue, true)
+        XCTAssertEqual(shizuku.result?["started"]?.boolValue, false)
+        XCTAssertEqual(shizuku.result?["version"]?.stringValue, "vtest")
+        XCTAssertFalse(shizuku.next?.isEmpty ?? true)
+    }
+
+    @MainActor
     func testAppModelControlGatingAndStatus() async {
         let suiteName = "ControlServerTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

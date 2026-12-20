@@ -23,6 +23,8 @@ protocol AdbRunning {
     func installApp(atPath path: String, serial: String) async throws -> String
     func uninstallApp(_ package: String, serial: String) async throws -> String
     func shell(_ command: [String], serial: String) async throws -> String
+    /// Raw PNG of the phone screen (`adb exec-out screencap -p`).
+    func screenshot(serial: String) async throws -> Data
     func push(local: String, remote: String, serial: String) async throws -> String
     /// `adb reverse localabstract:<remote> tcp:<localPort>` — the phone
     /// connects back to a Mac listener through this mapping.
@@ -237,6 +239,10 @@ struct AdbRunner: AdbRunning {
         try await run(["-s", serial, "shell"] + command, timeout: 20)
     }
 
+    func screenshot(serial: String) async throws -> Data {
+        try await runData(["-s", serial, "exec-out", "screencap", "-p"], timeout: 15)
+    }
+
     func push(local: String, remote: String, serial: String) async throws -> String {
         try await run(["-s", serial, "push", local, remote], timeout: 30)
     }
@@ -352,38 +358,72 @@ struct AdbRunner: AdbRunning {
     }
 
     private func run(_ arguments: [String], timeout: TimeInterval = 10) async throws -> String {
+        let data = try await runData(arguments, timeout: timeout)
+        return String(decoding: data, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func runData(
+        _ arguments: [String], timeout: TimeInterval = 10
+    ) async throws -> Data {
         guard let executable else { throw AdbError.notFound }
 
         return try await withCheckedThrowingContinuation { continuation in
             let process = Process()
-            let pipe = Pipe()
+            let outPipe = Pipe()
+            let errPipe = Pipe()
             let latch = RunLatch()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
-            process.standardOutput = pipe
-            process.standardError = pipe
+            process.standardOutput = outPipe
+            process.standardError = errPipe
 
             process.environment = Self.adbEnvironment()
 
+            // Drain stdout and stderr concurrently while the process runs so
+            // payloads larger than the 64 KB pipe buffer (e.g. screencap PNGs)
+            // never deadlock waiting for terminationHandler.
+            let readGroup = DispatchGroup()
+            var stdoutData = Data()
+            var stderrData = Data()
+
             process.terminationHandler = { process in
-                guard latch.finish() else { return }
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                let output = String(decoding: data, as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: output)
-                } else {
-                    continuation.resume(throwing: AdbError.failed(Self.humanReadableOutput(output)))
+                readGroup.notify(queue: .global(qos: .userInitiated)) {
+                    guard latch.finish() else { return }
+                    if process.terminationStatus == 0 {
+                        continuation.resume(returning: stdoutData)
+                    } else {
+                        let output = String(
+                            decoding: stderrData.isEmpty ? stdoutData : stderrData, as: UTF8.self)
+                        continuation.resume(
+                            throwing: AdbError.failed(Self.humanReadableOutput(output)))
+                    }
                 }
             }
+
+            // Enter before `process.run()` so a fast exit cannot trigger
+            // `readGroup.notify` while the group count is still 0.
+            readGroup.enter()
+            readGroup.enter()
 
             do {
                 try process.run()
             } catch {
+                readGroup.leave()
+                readGroup.leave()
                 if latch.finish() {
                     continuation.resume(throwing: error)
                 }
                 return
+            }
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                readGroup.leave()
             }
 
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
@@ -438,6 +478,44 @@ struct AdbRunner: AdbRunning {
 
 extension AdbRunning {
     func isServerRunning() async -> Bool { false }
+
+    /// Installed `versionCode` for `package`, or nil when absent/unreadable.
+    /// One `dumpsys package` roundtrip answers both present-check and version.
+    func installedVersionCode(_ package: String, serial: String) async -> Int64? {
+        guard let output = try? await shell(["dumpsys", "package", package], serial: serial)
+        else { return nil }
+        return Self.versionCode(in: output)
+    }
+
+    /// SHA-256 of the installed base APK, or nil when the path/hash is
+    /// unreadable. Used only to confirm a same-versionCode APK is the same build.
+    func installedAPKSHA256(_ package: String, serial: String) async -> String? {
+        guard let paths = try? await shell(["pm", "path", package], serial: serial),
+              let line = paths.split(whereSeparator: \.isNewline)
+                  .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                  .first(where: { $0.hasPrefix("package:") })
+        else { return nil }
+        let apkPath = String(line.dropFirst("package:".count))
+        guard !apkPath.isEmpty,
+              let output = try? await shell(["sha256sum", apkPath], serial: serial),
+              let digest = output.split(whereSeparator: \.isWhitespace).first,
+              digest.count == 64
+        else { return nil }
+        let value = String(digest).lowercased()
+        return value.allSatisfy(\.isHexDigit) ? value : nil
+    }
+
+    /// First `versionCode=<n>` token in `dumpsys package` output.
+    static func versionCode(in dumpsysOutput: String) -> Int64? {
+        for line in dumpsysOutput.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("versionCode=") else { continue }
+            let digits = trimmed.dropFirst("versionCode=".count)
+                .prefix { $0.isNumber }
+            return Int64(digits)
+        }
+        return nil
+    }
 
     /// Grants runtime permissions, usage access, and starts the phone service
     /// with a short balanced beacon burst in a single `adb shell` roundtrip.

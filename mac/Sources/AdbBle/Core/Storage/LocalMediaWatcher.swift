@@ -83,17 +83,41 @@ final class LocalMediaWatcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + (immediate ? 0.5 : 1.5), execute: work)
     }
 
-    /// (bundleID, appName) for browsers whose active tab we can read via
+    /// (bundleID, script) for browsers whose active tab we can read via
     /// AppleScript. All running browsers are scanned (frontmost first):
     /// the Stream tap lives in AdbBle's menu, so AdbBle is frontmost then.
     static let browsers: [(bundleID: String, script: String)] = [
         ("com.apple.Safari", #"tell application "Safari" to return {URL of current tab of front window, name of current tab of front window}"#),
         ("com.google.Chrome", #"tell application "Google Chrome" to return {URL of active tab of front window, title of active tab of front window}"#),
+        ("net.imput.helium", #"tell application "Helium" to return {URL of active tab of front window, title of active tab of front window}"#),
+        ("com.ardia.browser", #"tell application "Ardia" to return {URL of active tab of front window, title of active tab of front window}"#),
         ("company.thebrowser.Browser", #"tell application "Arc" to return {URL of active tab of front window, title of active tab of front window}"#),
         ("com.brave.Browser", #"tell application "Brave Browser" to return {URL of active tab of front window, title of active tab of front window}"#),
         ("com.microsoft.edgemac", #"tell application "Microsoft Edge" to return {URL of active tab of front window, title of active tab of front window}"#),
         ("dev.serafim.fast", #"tell application "Yab" to return {URL of active tab of front window, title of active tab of front window}"#),
     ]
+
+    /// Extra Chromium-family browsers from `UserDefaults` array `extraBrowsers`
+    /// (`"AppName"` or `"bundleID:AppName"`). Appended to `browsers`; needs
+    /// AppleScript tab support (Chromium forks inherit it).
+    static let extraBrowsersKey = "extraBrowsers"
+
+    static func configuredBrowsers(defaults: UserDefaults = .standard) -> [(bundleID: String, script: String)] {
+        let running = NSWorkspace.shared.runningApplications
+        return (defaults.stringArray(forKey: extraBrowsersKey) ?? []).compactMap { raw in
+            let parts = raw.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let appName = parts.last, !appName.isEmpty else { return nil }
+            let explicit = parts.count == 2 ? parts[0] : ""
+            let bundleID = explicit.isEmpty
+                ? running.first { $0.localizedName == appName }?.bundleIdentifier ?? ""
+                : explicit
+            guard !bundleID.isEmpty else { return nil }
+            let safe = appName.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            let script = "tell application \"\(safe)\" to return {URL of active tab of front window, title of active tab of front window}"
+            return (bundleID, script)
+        }
+    }
 
     /// Tab matches the paused Now Playing item. Title normally suffices;
     /// artist rescues sites whose MR title is an episode/track name while
@@ -113,8 +137,9 @@ final class LocalMediaWatcher {
         queue.async {
             let running = NSWorkspace.shared.runningApplications
             let frontID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+            let all = Self.browsers + Self.configuredBrowsers()
+            let ordered = all.sorted { ($0.bundleID == frontID && $1.bundleID != frontID) }
             var candidates: [(url: URL, title: String)] = []
-            let ordered = Self.browsers.sorted { ($0.bundleID == frontID && $1.bundleID != frontID) }
             for browser in ordered where running.contains(where: { $0.bundleIdentifier == browser.bundleID }) {
                 guard let appleScript = NSAppleScript(source: browser.script) else { continue }
                 var error: NSDictionary?

@@ -41,7 +41,12 @@ final class MirrorUsagePanelController: NSObject {
     }
 
     func showIfFirstRun(on screen: NSScreen?) {
-        guard !gate.hasSeen, !panel.isVisible else { return }
+        guard !gate.hasSeen else { return }
+        show(on: screen)
+    }
+
+    func show(on screen: NSScreen?) {
+        guard !panel.isVisible else { return }
         let screen = screen ?? NSScreen.main
         if let screen {
             panel.setFrameOrigin(Self.centeredOrigin(size: MirrorUsageView.sheetSize, visibleFrame: screen.visibleFrame))

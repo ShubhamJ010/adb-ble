@@ -142,6 +142,10 @@ extension AppModel {
             } else if request.method == "files.upload" {
                 preview["dest"] = .string(request.params["dest"]?.stringValue ?? "/Download")
                 preview["overwrite"] = .bool(request.params["overwrite"]?.boolValue ?? false)
+            } else if request.method == "setup" {
+                let intent = request.params["intent"]?.stringValue ?? "add"
+                preview["intent"] = .string(intent)
+                preview["requiresConfirmation"] = .bool(intent == "reinstall")
             }
             // Mount preview: headless/Finder mode + live URL, so `--dry-run`
             // distinguishes the two mount shapes before anything starts.
@@ -366,6 +370,19 @@ extension AppModel {
                 }
             }
         }
+        if request.method == "setup" {
+            let pair = request.params["pair"]?.stringValue
+            let code = request.params["code"]?.stringValue
+            if (pair == nil) != (code == nil) {
+                return invalid("Params 'pair' and 'code' must be provided together")
+            }
+            if let pair, Endpoint(address: pair)?.isUsable != true {
+                return invalid("Param 'pair' must be <ip>:<port>")
+            }
+            if let connect = request.params["connect"]?.stringValue, Endpoint(address: connect)?.isUsable != true {
+                return invalid("Param 'connect' must be <ip>:<port>")
+            }
+        }
         if request.method.hasPrefix("files.") {
             if let failure = validatePhonePathParams(request) { return failure }
             if request.method == "files.find", let failure = filesFindQuery(request).failure { return failure }
@@ -400,6 +417,8 @@ extension AppModel {
         case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
         case "caffeinate.on", "stream", "stream.stop", "caffeinate.off": return await executeControlMedia(request)
         case "mirror": return executeControlMirror(request)
+        case "setup": return await executeControlSetup(request)
+        case "shizuku.setup": return await executeControlShizuku(request)
         default:
             return .failure(
                 id: request.id,
@@ -703,17 +722,93 @@ extension AppModel {
                 message: "Mirror window is not available in this build", exitCode: 1, retryable: false)
         }
         let open = request.params["open"]?.boolValue ?? true
-        handler(open)
+        var targetPackage: String?
+        if open, let app = request.params["app"]?.stringValue {
+            guard MirrorTarget.isValidPackageName(app) else {
+                return .failure(
+                    id: request.id, method: request.method, code: "invalid_params",
+                    message: "Invalid package name '\(app)'", exitCode: 1, retryable: false)
+            }
+            targetPackage = app
+        }
+        handler(MirrorWindowRequest(open: open, targetPackage: targetPackage))
+        var result: [String: JSONValue] = [
+            "open": .bool(open),
+            "adbConnected": .bool(isAdbConnected)
+        ]
+        if let targetPackage { result["targetPackage"] = .string(targetPackage) }
         return .success(
             id: request.id, method: request.method,
-            result: [
-                "open": .bool(open),
-                "adbConnected": .bool(isAdbConnected)
-            ],
+            result: result,
             next: open
                 ? ["Two-finger scroll over the mirror window scrolls the phone"]
                 : ["adbble mirror"]
         )
+    }
+
+    /// Headless setup/update/reinstall of the Android app for agents. Delegates
+    /// to `SetupCoordinator.runCLI` and returns its structured guidance.
+    @MainActor
+    private func executeControlSetup(_ request: ControlRequest) async -> ControlResponse {
+        let intentRaw = request.params["intent"]?.stringValue ?? "add"
+        guard let intent = SetupIntent(cliValue: intentRaw) else {
+            return .failure(
+                id: request.id, method: request.method, code: "invalid_params",
+                message: "Param 'intent' must be add, update, or reinstall", exitCode: 1, retryable: false)
+        }
+        if intent == .reinstall, !request.confirm {
+            return .failure(
+                id: request.id, method: request.method, code: "confirmation_required",
+                message: "'setup --intent reinstall' removes the phone app before reinstalling — retry with --yes to confirm",
+                exitCode: 1, retryable: false,
+                next: ["adbble --setup --intent reinstall --yes"])
+        }
+        let preferences = SetupCoordinator.PhonePreferences(
+            suppressCopiedPopup: request.params["suppressCopiedPopup"]?.boolValue ?? false,
+            notificationAccess: request.params["notificationAccess"]?.boolValue ?? true,
+            batteryWhitelist: request.params["batteryWhitelist"]?.boolValue ?? true,
+            pinQuickTile: request.params["pinQuickTile"]?.boolValue ?? true
+        )
+        let outcome = await setup.runCLI(
+            intent: intent,
+            serial: request.params["serial"]?.stringValue,
+            pairAddress: request.params["pair"]?.stringValue,
+            pairCode: request.params["code"]?.stringValue,
+            connectAddress: request.params["connect"]?.stringValue,
+            preferences: preferences,
+            confirm: request.confirm,
+            withShizuku: request.params["shizuku"]?.boolValue ?? false
+        )
+        if outcome.ok, let result = outcome.result, let object = controlObject(result) {
+            return .success(id: request.id, method: request.method, result: object, next: outcome.next)
+        }
+        return .failure(
+            id: request.id, method: request.method,
+            code: outcome.code ?? "setup_failed",
+            message: outcome.message,
+            exitCode: 1, retryable: false,
+            next: outcome.next)
+    }
+
+    /// Install and start the recommended Shizuku fork over ADB.
+    @MainActor
+    private func executeControlShizuku(_ request: ControlRequest) async -> ControlResponse {
+        let outcome = await setup.runShizukuSetup(serial: request.params["serial"]?.stringValue)
+        if outcome.ok, let result = outcome.result, let object = controlObject(result) {
+            return .success(id: request.id, method: request.method, result: object, next: outcome.next)
+        }
+        return .failure(
+            id: request.id, method: request.method,
+            code: outcome.code ?? "shizuku_failed",
+            message: outcome.message,
+            exitCode: 1, retryable: false,
+            next: outcome.next)
+    }
+
+    private func controlObject<T: Encodable>(_ value: T) -> [String: JSONValue]? {
+        guard let data = try? JSONEncoder().encode(value),
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        return decoded.objectValue
     }
 
     // MARK: - Helpers

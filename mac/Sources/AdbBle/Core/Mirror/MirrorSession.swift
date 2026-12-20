@@ -1,5 +1,6 @@
 import AppKit
 import CoreVideo
+import Darwin
 import Foundation
 
 /// Mirror window state. Main thread only, like `AppModel`: the menu bar button,
@@ -53,6 +54,18 @@ final class MirrorSession {
     /// Set by the window controller on open: start as soon as scrcpy is
     /// located, so opening the window is the only user gesture needed.
     var startWhenReady = false
+    /// One automatic retry after a startup timeout (flaky first-frame
+    /// stall, mostly on virtual-display starts); reset on live/stop.
+    @ObservationIgnored private var startupRetryUsed = false
+    /// Package requested for the next start; nil = full-display mirror.
+    /// Snapshotted into `singleAppPackage` when the run starts, so a phone
+    /// foreground change never retargets a running mirror.
+    @ObservationIgnored var requestedSingleAppPackage: String?
+    /// Package this run shows on a virtual display, nil for full mirror.
+    private(set) var singleAppPackage: String?
+    /// Sampled top-edge color of the active frame in single-app mode, used to
+    /// bleed the app's header tint into the synthetic status bar strip.
+    private(set) var topEdgeColor: MirrorTopEdgeColor?
 
     static let rotationDirtyKey = "mirror.forcedRotationPending"
     static let priorAutoRotateKey = "mirror.priorAutoRotate"
@@ -67,6 +80,9 @@ final class MirrorSession {
     @ObservationIgnored private let screenOff: () -> Bool
     /// True when the Mac microphone should feed the phone mic while mirroring.
     @ObservationIgnored private let micForwarding: () -> Bool
+    /// True when closing a single-app mirror should close the app instead of
+    /// returning it to the phone's main display.
+    @ObservationIgnored private let closeAppOnExit: () -> Bool
     /// True when Android Keyguard is currently locked.
     @ObservationIgnored private let isLocked: () -> Bool
     /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
@@ -92,6 +108,7 @@ final class MirrorSession {
     /// Coalesce to display rate — dropped frames are simply never shown,
     /// the next decoded frame replaces them. Same gate transfers use.
     @ObservationIgnored private let frameGate = TransferProgressGate(interval: 1.0 / 60.0)
+    @ObservationIgnored private let topEdgeColorGate = TransferProgressGate(interval: 0.12)
     /// Raw-PCM sink for the audio socket; silent unless packets arrive.
     @ObservationIgnored private let audioPlayer = MirrorAudioPlayer()
     /// Trackpad scroll calibration (one place for gain/direction).
@@ -135,6 +152,7 @@ final class MirrorSession {
         lowPower: @escaping () -> Bool = { false },
         screenOff: @escaping () -> Bool = { true },
         micForwarding: @escaping () -> Bool = { false },
+        closeAppOnExit: @escaping () -> Bool = { true },
         isLocked: @escaping () -> Bool = { false },
         phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
@@ -144,6 +162,7 @@ final class MirrorSession {
         self.lowPower = lowPower
         self.screenOff = screenOff
         self.micForwarding = micForwarding
+        self.closeAppOnExit = closeAppOnExit
         self.isLocked = isLocked
         self.phoneClipboard = phoneClipboard
     }
@@ -157,6 +176,17 @@ final class MirrorSession {
     }
 
     // MARK: - scrcpy
+
+    /// Always-on pocket wedges sit idle on launch: reflect that without
+    /// locating scrcpy or touching ADB until the user opens the wedge or
+    /// picks an app.
+    func markPocketIdle() {
+        guard !isMirroring else { return }
+        locateTask?.cancel()
+        locateTask = nil
+        startWhenReady = false
+        phase = .idle
+    }
 
     /// Locates scrcpy the first time the window opens. Recheck stays explicit.
     func prepareIfNeeded() {
@@ -199,12 +229,15 @@ final class MirrorSession {
 
         let run = UUID()
         runID = run
+        singleAppPackage = requestedSingleAppPackage
         mirrorClipSent = ""
         mirrorClipReceived = ""
         latestFrame = nil
+        topEdgeColor = nil
         videoSize = nil
         isRotating = false
         frameGate.reset()
+        topEdgeColorGate.reset()
         phase = .starting
 
         let onAudio: (Data) -> Void = { [weak self] data in
@@ -223,6 +256,7 @@ final class MirrorSession {
         }
         let onExit: (String?) -> Void = { [weak self] error in
             guard let self, self.runID == run else { return }
+            let wasStarting = self.phase == .starting
             PersistentLogStore.shared.log("mirror · engine exit \(error ?? "ok")")
             self.displayPowerWork?.cancel()
             self.displayPowerWork = nil
@@ -234,9 +268,21 @@ final class MirrorSession {
             self.micLevel = 0
             self.isRotating = false
             self.engine = nil
+            self.singleAppPackage = nil
+            self.topEdgeColor = nil
             self.audioPlayer.stop()
             self.latestFrame = nil
             self.phase = error.map { Phase.failed($0) } ?? .idle
+            // First-frame stall (virtual-display starts especially) is
+            // transient: one immediate retry usually goes live. User
+            // close lands in stop() first (phase idle, runID bumped),
+            // so it can never resurrect the mirror.
+            if wasStarting, self.startWhenReady, !self.startupRetryUsed,
+               error?.contains("timed out starting") == true {
+                self.startupRetryUsed = true
+                PersistentLogStore.shared.log("mirror · startup timed out, retrying once")
+                self.start()
+            }
         }
         let onVideoSize: (CGSize) -> Void = { [weak self] size in
             guard let self, self.runID == run, size.width > 0, size.height > 0 else { return }
@@ -256,8 +302,9 @@ final class MirrorSession {
                 width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
             if size != self.videoSize { self.videoSize = size }
             self.latestFrame = buffer
+            self.updateTopEdgeColor(for: buffer)
             self.updateBlackFrameState(for: buffer, run: run)
-            if self.phase == .starting { self.phase = .live }
+            if self.phase == .starting { self.phase = .live; self.startupRetryUsed = false }
         }
         let onMicStateChange: (Bool) -> Void = { [weak self] active in
             DispatchQueue.main.async {
@@ -277,7 +324,8 @@ final class MirrorSession {
         do {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
-                micForwarding: micForwarding(),
+                micForwarding: micForwarding(), singleAppPackage: singleAppPackage,
+                destroyContentOnClose: closeAppOnExit(),
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
                 onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard,
                 onMicStateChange: onMicStateChange, onMicLevel: onMicLevel,
@@ -297,6 +345,13 @@ final class MirrorSession {
     func handleAdbDisconnect() {
         guard isMirroring else { return }
         runID = UUID()
+        clearRunState()
+        forcedRotation = nil // in-memory toggle ends with stream; persisted flag heals on ADB reconnect
+        phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
+    }
+
+    /// Tears down every per-run resource; shared by stop and ADB disconnect.
+    private func clearRunState() {
         displayPowerWork?.cancel()
         displayPowerWork = nil
         blackFrameWork?.cancel()
@@ -310,12 +365,14 @@ final class MirrorSession {
         pressedKeys.removeAll()
         capsSent = false
         frameGate.reset()
+        topEdgeColorGate.reset()
         audioPlayer.stop()
         latestFrame = nil
+        topEdgeColor = nil
         engine?.stop()
         engine = nil
-        forcedRotation = nil // in-memory toggle ends with stream; persisted flag heals on ADB reconnect
-        phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
+        singleAppPackage = nil
+        requestedSingleAppPackage = nil
     }
 
     /// Locked user rotation from a manual rotate (`cmd window`), or nil.
@@ -343,6 +400,10 @@ final class MirrorSession {
     /// re-sent landscape on every press and never toggled back.
     func rotateDevice() {
         guard phase == .live, let serial = serial() else { return }
+        guard singleAppPackage == nil else {
+            PersistentLogStore.shared.log("mirror · rotate ignored in single-app mode")
+            return
+        }
         let target = forcedRotation.map { $0 == 1 ? 0 : 1 }
             ?? ((videoSize.map { $0.width > $0.height } ?? false) ? 0 : 1)
         PersistentLogStore.shared.log("mirror · force rotate -> \(target == 1 ? "landscape" : "portrait")")
@@ -408,34 +469,27 @@ final class MirrorSession {
 
     func stop() {
         startWhenReady = false
+        startupRetryUsed = false
         restorePendingDeviceState()
         runID = UUID()
-        displayPowerWork?.cancel()
-        displayPowerWork = nil
-        blackFrameWork?.cancel()
-        blackFrameWork = nil
-        resetBlackDetection()
-        lockedTypedCount = 0
-        isMicActive = false
-        micLevel = 0
-        isRotating = false
-        swipe = nil
-        pressedKeys.removeAll()
-        capsSent = false
-        frameGate.reset()
-        audioPlayer.stop()
+        clearRunState()
         locateTask?.cancel()
         locateTask = nil
-        engine?.stop()
-        engine = nil
-        latestFrame = nil
-        if phase != .needsScrcpy && phase != .checking {
+        switch phase {
+        case .checking:
+            // Locate was cancelled: fall back to the last known install state.
+            phase = hasLocated && install == nil ? .needsScrcpy : .idle
+        case .needsScrcpy:
+            break
+        default:
             phase = .idle
         }
     }
 
     func restart() {
+        let target = singleAppPackage ?? requestedSingleAppPackage
         stop()
+        requestedSingleAppPackage = target
         start()
     }
 
@@ -662,6 +716,103 @@ final class MirrorSession {
     /// asleep -> wake to lockscreen. Mac Power/DND key lands here.
     func pressPowerToggle() { pressMediaKey(26, label: "power toggle") }
 
+    /// ⌃⌘P press: power down held until releasePowerHold(). Android turns a
+    /// short press into power toggle and a long hold into the power menu. A
+    /// lone down is dropped on this build, so the repeat down is what
+    /// actually starts the press.
+    func pressPowerHold() {
+        guard phase == .live, let engine else { return }
+        PersistentLogStore.shared.log("mirror · power down")
+        engine.sendKey(action: 0, keycode: 26, repeatCount: 0, metaState: 0)
+        engine.sendKey(action: 0, keycode: 26, repeatCount: 1, metaState: 0)
+    }
+
+    func releasePowerHold() {
+        guard phase == .live, let engine else { return }
+        PersistentLogStore.shared.log("mirror · power up")
+        engine.sendKey(action: 1, keycode: 26, repeatCount: 0, metaState: 0)
+    }
+
+    /// ⌃⌘S screenshot shortcut: saves the phone screen (PNG via
+    /// `adb exec-out screencap -p`) to macOS's configured screenshot folder
+    /// (falling back to ~/Desktop). Never writes to the phone.
+    func takeScreenshot() {
+        guard phase == .live, let serial = serial() else { return }
+        PersistentLogStore.shared.log("mirror · screenshot")
+        Task { [adb] in
+            do {
+                let png = try await adb.screenshot(serial: serial)
+                let url = try Self.writeScreenshot(png)
+                PersistentLogStore.shared.log("mirror · screenshot saved \(url.path)")
+            } catch {
+                PersistentLogStore.shared.log(
+                    "mirror · screenshot failed \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Reads macOS's live screenshot location (`com.apple.screencapture`),
+    /// expanding `~` and falling back to ~/Desktop if unset or missing.
+    static func macScreenshotDirectory(
+        suite: UserDefaults? = UserDefaults(suiteName: "com.apple.screencapture"),
+        fileManager: FileManager = .default
+    ) -> URL {
+        if let raw = suite?.string(forKey: "location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            let expanded = (raw as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: expanded, isDirectory: true)
+            }
+        }
+        return (try? fileManager.url(
+            for: .desktopDirectory, in: .userDomainMask, appropriateFor: nil, create: false))
+            ?? fileManager.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    }
+
+    /// Writes `png` to `directory` (default macOS screenshot location) as
+    /// "Screenshot <date>.png", numbering collisions in the same second.
+    static func writeScreenshot(
+        _ png: Data, directory: URL? = nil, date: Date = Date()
+    ) throws -> URL {
+        let dir = directory ?? macScreenshotDirectory()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let base = "Screenshot \(formatter.string(from: date))"
+        var url = dir.appendingPathComponent("\(base).png")
+        var n = 2
+        while true {
+            // O_EXCL makes the name claim atomic across rapid captures.
+            let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+            if fd >= 0 {
+                let wrote = png.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> Bool in
+                    guard let baseAddress = buf.baseAddress else { return true }
+                    var offset = 0
+                    while offset < buf.count {
+                        let count = Darwin.write(
+                            fd, baseAddress.advanced(by: offset), buf.count - offset)
+                        if count < 0 {
+                            if errno == EINTR { continue }
+                            return false
+                        }
+                        offset += count
+                    }
+                    return true
+                }
+                Darwin.close(fd)
+                if wrote { return url }
+                try? FileManager.default.removeItem(at: url)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            guard errno == EEXIST else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            url = dir.appendingPathComponent("\(base) \(n).png")
+            n += 1
+        }
+    }
+
     private func pressMediaKey(_ keycode: Int, label: String) {
         guard phase == .live, let engine else { return }
         PersistentLogStore.shared.log("mirror · \(label)")
@@ -706,13 +857,25 @@ final class MirrorSession {
     }
 
     private func applyDisplayPower(on: Bool) {
-        guard phase == .live, let engine else { return }
+        guard phase == .live, let engine, singleAppPackage == nil else { return }
         if !on {
             let now = Date()
             guard now.timeIntervalSince(lastDisplayOffAt) >= 1.0 else { return }
             lastDisplayOffAt = now
         }
         engine.setDisplayPower(on: on)
+    }
+
+    /// Restore or hide the phone's soft IME while the mirror stays warm.
+    func setSoftKeyboardVisible(_ visible: Bool) {
+        guard phase == .live, let engine, singleAppPackage == nil else { return }
+        engine.setSoftKeyboardVisible(visible)
+    }
+
+    func detachSingleAppKeyboard() {
+        pressedKeys.removeAll()
+        capsSent = false
+        engine?.detachSingleAppKeyboard()
     }
 
     /// Notification shade / quick settings (⌥E toggle, then E within 1s).
@@ -754,6 +917,20 @@ final class MirrorSession {
         engine.sendHidReport(MirrorKeyboard.hidReport(modifierByte: 0, usages: [57]))
     }
 
+    /// Modifier byte for Enter/Return. Full-display mirror on the locked
+    /// Keyguard sends plain Enter (`0`) to submit PIN/password reliably;
+    /// single-app mirror on a virtual display is never Keyguard, so it always
+    /// follows `MirrorKeyboard` chat semantics (plain/⌘Enter = send `0x01`,
+    /// ⇧Enter = newline `0`).
+    static func enterModifierByte(
+        modifiers: NSEvent.ModifierFlags,
+        isLocked: Bool,
+        isSingleApp: Bool
+    ) -> UInt8 {
+        if isLocked && !isSingleApp { return 0 }
+        return MirrorKeyboard.modifierByte(from: modifiers, for: 0x24)
+    }
+
     private func sendHidReport(
         engine: ScrcpyStreamEngine,
         modifiers: NSEvent.ModifierFlags,
@@ -761,9 +938,11 @@ final class MirrorSession {
     ) {
         let byte: UInt8
         if let currentKey {
-            if isLocked(), MirrorKeyboard.isEnterKey(currentKey) {
-                // Plain Enter submits Android Keyguard PIN/password reliably.
-                byte = 0
+            if MirrorKeyboard.isEnterKey(currentKey) {
+                byte = Self.enterModifierByte(
+                    modifiers: modifiers,
+                    isLocked: isLocked(),
+                    isSingleApp: singleAppPackage != nil)
             } else {
                 byte = MirrorKeyboard.modifierByte(from: modifiers, for: currentKey)
             }
@@ -834,8 +1013,10 @@ final class MirrorSession {
                 // live UI only at the edges, which no sampling grid can
                 // fully rule out (dark video, OLED black screens).
                 let adb = self.adb
+                let targetPackage = self.singleAppPackage
                 self.blackConfirmTask = Task { @MainActor [weak self] in
-                    let secure = await Self.focusedWindowIsSecure(adb: adb, serial: serial)
+                    let secure = await Self.focusedWindowIsSecure(
+                        adb: adb, serial: serial, targetPackage: targetPackage)
                     guard let self, self.runID == run, self.blackStreak == streak else { return }
                     self.blackConfirmPending = false
                     self.blackConfirmTask = nil
@@ -862,8 +1043,18 @@ final class MirrorSession {
     /// One-shot prime-truth check: does the focused window carry
     /// FLAG_SECURE? Grepped on-device so the dump stays far under the
     /// pipe limits in `AdbRunner`. Nil when the answer is unknown.
-    static func focusedWindowIsSecure(adb: AdbRunning, serial: String) async -> Bool? {
-        let command = "F=$(dumpsys window 2>/dev/null | grep -m1 \"mCurrentFocus=Window\" | cut -d{ -f2 | cut -d' ' -f1); "
+    static func focusedWindowIsSecure(
+        adb: AdbRunning,
+        serial: String,
+        targetPackage: String? = nil
+    ) async -> Bool? {
+        let focusSelect: String
+        if let targetPackage {
+            focusSelect = "grep \"mCurrentFocus=Window\" | grep -m1 \" \(targetPackage)/\""
+        } else {
+            focusSelect = "grep -m1 \"mCurrentFocus=Window\""
+        }
+        let command = "F=$(dumpsys window 2>/dev/null | \(focusSelect) | cut -d{ -f2 | cut -d' ' -f1); "
             + "if [ -z \"$F\" ]; then echo unknown; else "
             + "dumpsys window windows 2>/dev/null | awk -v t=\"Window{$F\" "
             + "'/^  Window #/{b=index($0,t)>0} b && /fl=/{print; exit}'; fi"
@@ -1000,5 +1191,104 @@ final class MirrorSession {
             }
         }
         deviceSize = override ?? physical
+    }
+
+    private func updateTopEdgeColor(for buffer: CVPixelBuffer) {
+        guard singleAppPackage != nil else { return }
+        guard topEdgeColor == nil || topEdgeColorGate.admits() else { return }
+        guard let sampled = Self.sampleTopEdgeColor(buffer) else { return }
+        if let current = topEdgeColor, !current.differsSignificantly(from: sampled) {
+            return
+        }
+        topEdgeColor = sampled
+    }
+
+    /// Samples a row near the very top edge of the decoded frame (12 points across
+    /// the middle 84% of width) so the synthetic single-app status bar bleeds the
+    /// app's own top-bar background color.
+    static func sampleTopEdgeColor(_ buffer: CVPixelBuffer) -> MirrorTopEdgeColor? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        let sampleCount = 12
+        var rSum = 0.0
+        var gSum = 0.0
+        var bSum = 0.0
+
+        switch format {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            guard let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+                  let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+            let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+            let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+            let uvWidth = CVPixelBufferGetWidthOfPlane(buffer, 1)
+            let uvHeight = CVPixelBufferGetHeightOfPlane(buffer, 1)
+            guard width >= 16, height >= 8, uvWidth >= 8, uvHeight >= 4 else { return nil }
+            let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+            let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+            let yPtr = yBase.assumingMemoryBound(to: UInt8.self)
+            let uvPtr = uvBase.assumingMemoryBound(to: UInt8.self)
+            let fullRange = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            let yRow = min(3, height - 1)
+            let uvRow = min(yRow / 2, uvHeight - 1)
+
+            for idx in 0..<sampleCount {
+                let frac = 0.08 + 0.84 * (Double(idx) / Double(sampleCount - 1))
+                let x = min(width - 1, Int(frac * Double(width)))
+                let uvX = min(uvWidth - 1, x / 2)
+                let yRaw = Double(yPtr[yRow * yStride + x])
+                let uvOffset = uvRow * uvStride + uvX * 2
+                let cbRaw = Double(uvPtr[uvOffset])
+                let crRaw = Double(uvPtr[uvOffset + 1])
+
+                let yVal = fullRange ? yRaw / 255.0 : max(0, (yRaw - 16.0) / 219.0)
+                let cbVal = (cbRaw - 128.0) / (fullRange ? 255.0 : 224.0)
+                let crVal = (crRaw - 128.0) / (fullRange ? 255.0 : 224.0)
+
+                rSum += min(max(yVal + 1.5748 * crVal, 0), 1)
+                gSum += min(max(yVal - 0.1873 * cbVal - 0.4681 * crVal, 0), 1)
+                bSum += min(max(yVal + 1.8556 * cbVal, 0), 1)
+            }
+        case kCVPixelFormatType_32BGRA:
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            let width = CVPixelBufferGetWidth(buffer)
+            let height = CVPixelBufferGetHeight(buffer)
+            guard width >= 16, height >= 8 else { return nil }
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            let row = min(3, height - 1)
+
+            for idx in 0..<sampleCount {
+                let frac = 0.08 + 0.84 * (Double(idx) / Double(sampleCount - 1))
+                let x = min(width - 1, Int(frac * Double(width)))
+                let offset = row * stride + x * 4
+                bSum += Double(ptr[offset]) / 255.0
+                gSum += Double(ptr[offset + 1]) / 255.0
+                rSum += Double(ptr[offset + 2]) / 255.0
+            }
+        default:
+            return nil
+        }
+
+        let count = Double(sampleCount)
+        return MirrorTopEdgeColor(red: rSum / count, green: gSum / count, blue: bSum / count)
+    }
+}
+
+struct MirrorTopEdgeColor: Equatable, Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    var luminance: Double {
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
+    func differsSignificantly(from other: MirrorTopEdgeColor) -> Bool {
+        let dr = abs(red - other.red)
+        let dg = abs(green - other.green)
+        let db = abs(blue - other.blue)
+        return max(dr, max(dg, db)) > 0.015
     }
 }

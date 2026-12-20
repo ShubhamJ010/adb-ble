@@ -75,6 +75,23 @@ final class MirrorKeyboardTests: XCTestCase {
         XCTAssertEqual(MirrorKeyboard.modifierByte(from: [.command, .shift], for: 0x4C), 0)
     }
 
+    /// Regression: opening single-app mirror from a notification while the
+    /// phone's Keyguard is locked must still send on Enter (virtual display
+    /// is never Keyguard); only full-display mirror on locked Keyguard sends
+    /// plain Enter (0) to submit PIN/password.
+    func testEnterModifierByteRespectsSingleAppVsLockedKeyguard() {
+        XCTAssertEqual(
+            MirrorSession.enterModifierByte(modifiers: [], isLocked: true, isSingleApp: false), 0)
+        XCTAssertEqual(
+            MirrorSession.enterModifierByte(modifiers: [], isLocked: true, isSingleApp: true), 0x01)
+        XCTAssertEqual(
+            MirrorSession.enterModifierByte(modifiers: [.command], isLocked: true, isSingleApp: true), 0x01)
+        XCTAssertEqual(
+            MirrorSession.enterModifierByte(modifiers: [.shift], isLocked: true, isSingleApp: true), 0)
+        XCTAssertEqual(
+            MirrorSession.enterModifierByte(modifiers: [], isLocked: false, isSingleApp: false), 0x01)
+    }
+
     func testModifierKeyClassification() {
         XCTAssertTrue(MirrorKeyboard.isModifierKey(56)) // left shift
         XCTAssertTrue(MirrorKeyboard.isModifierKey(55)) // left cmd

@@ -17,6 +17,7 @@ final class ScrcpyStreamEngine {
     enum StreamError: LocalizedError, Equatable {
         case missingServerJar
         case unsupportedVersion(String)
+        case invalidPackage
         case micUnavailable
         case voipUnavailable
 
@@ -26,6 +27,8 @@ final class ScrcpyStreamEngine {
                 "scrcpy-server not found next to the scrcpy install"
             case .unsupportedVersion(let version):
                 "scrcpy \(version.isEmpty ? "unknown" : version) is not supported — mirror needs scrcpy 5.x"
+            case .invalidPackage:
+                "The foreground app package is not valid for single-app mirror"
             case .micUnavailable:
                 "microphone channel could not open"
             case .voipUnavailable:
@@ -36,6 +39,41 @@ final class ScrcpyStreamEngine {
 
     private static let remoteJar = "/data/local/tmp/scrcpy-server.jar"
     private static let remoteLog = "/data/local/tmp/scrcpy.log"
+
+    /// Server launch command. One place so full-display and single-app
+    /// variants stay pure and testable. Single-app adds a new virtual
+    /// display with no system decorations and no stay-awake wake lock, so
+    /// the physical phone sleeps/uses its keyboard as always.
+    /// `destroyContentOnClose` (default true) closes the app when the
+    /// virtual display is destroyed; false moves its task back to the
+    /// main display.
+    /// Single-app uses `audio_source=playback` (loopback only, no audio_dup):
+    /// default `output` (REMOTE_SUBMIX) does not silence virtual-display audio,
+    /// so it keeps playing on the phone. Playback capture sends phone playback
+    /// to the Mac and keeps the phone silent. Needs Android 13+; on older
+    /// Android scrcpy disables audio and video continues.
+    static func serverCommand(
+        version: String,
+        scidHex: String,
+        bitRate: Int,
+        maxFps: Int,
+        singleApp: Bool,
+        destroyContentOnClose: Bool = true
+    ) -> String {
+        let audioSource = singleApp ? " audio_source=playback" : ""
+        let base = """
+        CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
+        scid=\(scidHex) log_level=info \
+        video_codec=h265 video_bit_rate=\(bitRate) \
+        audio=true audio_codec=aac\(audioSource) control=true \
+        max_size=1080 max_fps=\(maxFps) stay_awake=\(singleApp ? "false" : "true") \
+        clipboard_autosync=true
+        """
+        let displayArgs = singleApp
+            ? " new_display= vd_system_decorations=false vd_destroy_content=\(destroyContentOnClose ? "true" : "false")"
+            : ""
+        return "\(base)\(displayArgs) > \(remoteLog) 2>&1 & echo started"
+    }
     static let imeRestoreKey = "mirror.pendingImeRestore"
 
     private let adb: AdbRunning
@@ -57,6 +95,22 @@ final class ScrcpyStreamEngine {
     private var onVoipAudio: ((Data) -> Void)?
     private var serial = ""
     private var scid: UInt32 = 0
+    /// Package to launch on a new virtual display; nil = full-display mirror.
+    private var singleAppPackage: String?
+    /// Single-app close behavior: true destroys the app task, false returns it
+    /// to the phone's main display.
+    private var destroyContentOnClose = true
+    /// Full-display mirror attaches UHID for the whole run. Single-app mirror
+    /// attaches lazily on the first keystroke and detaches on blur/pocket so
+    /// no hardware keyboard lingers while the mirror is not being typed into.
+    private var uhidAttached = false
+
+    /// Full-display mirror sets `show_ime_with_hard_keyboard=0` (Mac keys are
+    /// the keyboard); single-app mirror sets `1` so the phone's soft keyboard
+    /// remains available while the mirror's hardware keyboard is attached.
+    static func targetImeValue(singleApp: Bool) -> String {
+        singleApp ? "1" : "0"
+    }
 
     private var listener: NWListener?
     /// One parser per socket: video/audio/control connections must never
@@ -66,6 +120,7 @@ final class ScrcpyStreamEngine {
     /// back. The server accepts video, audio, control in that order, so
     /// it is the third connection (marked control by accept order).
     private var controlConnection: NWConnection?
+    private var controlWaiters: [CheckedContinuation<Void, Never>] = []
     /// Optional Mac-mic -> phone tunnel: a second listener and reverse pair,
     /// separate from the 3 scrcpy sockets so accept order stays intact.
     private var micListener: NWListener?
@@ -82,8 +137,6 @@ final class ScrcpyStreamEngine {
     private var voipForwardingEnabled = false
     private static let maxVoipFrameBytes = 1 << 20
     private static let maxVoipBufferedBytes = 1 << 19
-    /// Android's `show_ime_with_hard_keyboard` before this run, set back on
-    /// stop. Nil = never changed it.
     /// True when this run changed `show_ime_with_hard_keyboard` and should
     /// restore it on exit (the prior value itself is persisted in `defaults`
     /// so a crash, ADB drop, or quick quit still heals on next connect).
@@ -164,7 +217,7 @@ final class ScrcpyStreamEngine {
     /// Serializes phone cleanup across restarts: a new run awaits the
     /// previous run's cleanup instead of racing it.
     private var cleanupTask: Task<Void, Never>?
-    /// Startup watchdog (queue-confined): 10s to first packet, then off.
+    /// Startup watchdog (queue-confined): 10s to first video packet, then off.
     private var watchdogItem: DispatchWorkItem?
     private var lastPacketAt: TimeInterval = 0
     private var sawPacket = false
@@ -176,21 +229,32 @@ final class ScrcpyStreamEngine {
         self.defaults = defaults
     }
 
+    static func restoreIme(
+        prior: String,
+        adb: AdbRunning,
+        serial: String,
+        defaults: UserDefaults = .standard
+    ) async {
+        let cmd = prior == "null"
+            ? "settings delete secure show_ime_with_hard_keyboard"
+            : "settings put secure show_ime_with_hard_keyboard \(prior)"
+        do {
+            _ = try await adb.shell([cmd], serial: serial)
+            if defaults.string(forKey: imeRestoreKey) == prior {
+                defaults.removeObject(forKey: imeRestoreKey)
+            }
+        } catch {
+            // Leave imeRestoreKey set so the next ADB connect retries.
+        }
+    }
+
     static func restorePendingIme(
         adb: AdbRunning,
         serial: String,
         defaults: UserDefaults = .standard
     ) async {
         guard let prev = defaults.string(forKey: imeRestoreKey), !prev.isEmpty else { return }
-        let cmd = prev == "null"
-            ? "settings delete secure show_ime_with_hard_keyboard"
-            : "settings put secure show_ime_with_hard_keyboard \(prev)"
-        do {
-            _ = try await adb.shell([cmd], serial: serial)
-            defaults.removeObject(forKey: imeRestoreKey)
-        } catch {
-            // Leave imeRestoreKey set so the next ADB connect retries.
-        }
+        await restoreIme(prior: prev, adb: adb, serial: serial, defaults: defaults)
     }
 
     func start(
@@ -199,6 +263,8 @@ final class ScrcpyStreamEngine {
         lowPower: Bool = false,
         screenOff: Bool = true,
         micForwarding: Bool = false,
+        singleAppPackage: String? = nil,
+        destroyContentOnClose: Bool = true,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
@@ -212,6 +278,9 @@ final class ScrcpyStreamEngine {
         guard install.isSupportedVersion else {
             throw StreamError.unsupportedVersion(install.version)
         }
+        if let singleAppPackage, !MirrorTarget.isValidPackageName(singleAppPackage) {
+            throw StreamError.invalidPackage
+        }
         guard let jar = install.serverJarPath else { throw StreamError.missingServerJar }
         stop()
         self.onExit = onExit
@@ -224,6 +293,8 @@ final class ScrcpyStreamEngine {
         self.onMicLevel = onMicLevel
         self.onVoipAudio = onVoipAudio
         self.serial = serial
+        self.singleAppPackage = singleAppPackage
+        self.destroyContentOnClose = destroyContentOnClose
         // The server parses scid as a signed Java int: keep it positive.
         scid = UInt32.random(in: 1...0x7FFF_FFFF)
         let micAbstract = String(format: "adbble_mic_%08x", scid)
@@ -232,7 +303,7 @@ final class ScrcpyStreamEngine {
         generation &+= 1
         exitReported = false
         didTurnDisplayOff = false
-        startScreenOff = screenOff
+        startScreenOff = screenOff && singleAppPackage == nil
         micForwardingEnabled = micForwarding
         voipForwardingEnabled = false
         let run = generation
@@ -288,17 +359,17 @@ final class ScrcpyStreamEngine {
                 }
                 let bitRate = lowPower ? 3_000_000 : 5_000_000
                 let maxFps = lowPower ? 30 : 60
-                let command = """
-                CLASSPATH=\(Self.remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
-                scid=\(String(format: "%08x", self.scid)) log_level=info \
-                video_codec=h265 video_bit_rate=\(bitRate) \
-                audio=true audio_codec=aac control=true \
-                max_size=1080 max_fps=\(maxFps) stay_awake=true \
-                clipboard_autosync=true > \(Self.remoteLog) 2>&1 & echo started
-                """
+                let command = Self.serverCommand(
+                    version: version,
+                    scidHex: String(format: "%08x", self.scid),
+                    bitRate: bitRate,
+                    maxFps: maxFps,
+                    singleApp: singleAppPackage != nil,
+                    destroyContentOnClose: self.destroyContentOnClose)
                 _ = try await adb.shell([command], serial: serial)
                 if micForwarding, micReady {
                     let micCommand = """
+                    pkill -f '[a]dbble_mic_' || true; \
                     APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
                     if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-mic.log; \
                     else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.MicInjector \(micAbstract) \
@@ -308,6 +379,7 @@ final class ScrcpyStreamEngine {
                 }
                 if micForwarding, voipReady {
                     let voipCommand = """
+                    pkill -f '[a]dbble_voip_' || true; \
                     APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
                     if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-voip.log; \
                     else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.VoipAudioSink \(voipAbstract) \
@@ -315,29 +387,44 @@ final class ScrcpyStreamEngine {
                     """
                     _ = try? await adb.shell([voipCommand], serial: serial)
                 }
-                // A UHID keyboard is attached while the mirror runs, so hide
-                // the soft keyboard: Mac keys are the keyboard. Persist the
-                // prior value before changing it so a crash or ADB drop
-                // still restores it on the next connect.
+                // Attach-time IME policy: full-display hides the soft keyboard
+                // (Mac keys own input); single-app sets `1` so the phone's soft
+                // keyboard stays available with the mirror's hardware keyboard.
+                // Only override when the prior value is known and restore it on exit.
+                guard self.isCurrent(run) else { return }
                 if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
                    let current = try? await adb.shell(
                     ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
+                    guard self.isCurrent(run) else { return }
                     let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
                         self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
                     }
                 }
-                _ = try? await adb.shell(
-                    ["settings put secure show_ime_with_hard_keyboard 0"], serial: serial)
-                self.stateLock.lock()
-                self.changedImeSetting = true
-                self.stateLock.unlock()
-                // Setting 0 only stops the IME appearing later; one already
-                // shown (app foreground before this launch) stays latched.
-                // Dismiss it once, only if shown — see helper.
-                await self.dismissSoftKeyboardIfShown(run: run)
-                // Server launched: 10s to first packet from here. Pre-launch
-                // hangs are bounded by the adb timeouts above instead.
+                if let prior = self.defaults.string(forKey: Self.imeRestoreKey), !prior.isEmpty {
+                    guard self.isCurrent(run) else { return }
+                    let imeValue = Self.targetImeValue(singleApp: singleAppPackage != nil)
+                    let applied = (try? await adb.shell(
+                        ["settings put secure show_ime_with_hard_keyboard \(imeValue)"],
+                        serial: serial)) != nil
+                    if applied {
+                        self.stateLock.lock()
+                        let stillCurrent = self.generation == run
+                        if stillCurrent { self.changedImeSetting = true }
+                        self.stateLock.unlock()
+                        guard stillCurrent else {
+                            await Self.restoreIme(
+                                prior: prior, adb: adb, serial: serial, defaults: self.defaults)
+                            return
+                        }
+                    }
+                }
+                guard self.isCurrent(run) else { return }
+                if singleAppPackage == nil {
+                    await self.dismissSoftKeyboardIfShown(run: run)
+                }
+                // Server launched: 10s to first video packet from here.
+                // Pre-launch hangs are bounded by the adb timeouts above instead.
                 guard self.isCurrent(run) else { return }
                 self.armWatchdog(run: run)
             } catch {
@@ -367,6 +454,8 @@ final class ScrcpyStreamEngine {
         let listener = self.listener
         let connections = self.connections
         let control = self.controlConnection
+        let waiters = self.controlWaiters
+        self.controlWaiters.removeAll()
         let micListener = self.micListener
         let micConnection = self.micConnection
         let voipListener = self.voipListener
@@ -388,7 +477,13 @@ final class ScrcpyStreamEngine {
         self.onMicStateChange = nil
         self.onMicLevel = nil
         self.videoSize = nil
+        let wasSingleApp = self.singleAppPackage != nil
+        let wasUhidAttached = self.uhidAttached
+        self.uhidAttached = false
+        self.singleAppPackage = nil
+        self.destroyContentOnClose = true
         stateLock.unlock()
+        waiters.forEach { $0.resume() }
         if micCapture != nil {
             micStateHandler?(false)
         }
@@ -408,19 +503,26 @@ final class ScrcpyStreamEngine {
         if let control {
             let cancelTimeout = DispatchWorkItem { control.cancel() }
             queue.asyncAfter(deadline: .now() + 0.15, execute: cancelTimeout)
-            control.send(
-                content: ScrcpyControlMessage.setDisplayPower(on: true),
-                completion: .contentProcessed { _ in })
-            control.send(
-                content: ScrcpyControlMessage.uhidDestroy(),
-                completion: .contentProcessed { _ in
-                    cancelTimeout.cancel()
-                    control.cancel()
-                })
+            if !wasSingleApp {
+                control.send(
+                    content: ScrcpyControlMessage.setDisplayPower(on: true),
+                    completion: .contentProcessed { _ in })
+            }
+            if wasUhidAttached {
+                control.send(
+                    content: ScrcpyControlMessage.uhidDestroy(),
+                    completion: .contentProcessed { _ in
+                        cancelTimeout.cancel()
+                        control.cancel()
+                    })
+            } else {
+                cancelTimeout.cancel()
+                control.cancel()
+            }
         }
         teardownDecoder()
         reportExit(message)
-        cleanUpRemote(wakeFallback: needsWakeFallback)
+        cleanUpRemote(wakeFallback: needsWakeFallback && !wasSingleApp)
     }
 
     private func reportExit(_ message: String?) {
@@ -463,11 +565,12 @@ final class ScrcpyStreamEngine {
 
     static let startupTimeout: TimeInterval = 10
 
-    /// Startup-only deadline. Once any packet has arrived the stream is
-    /// live, and packet silence is normal: scrcpy-server captures nothing
-    /// while the phone screen is static, so a live idle limit kills a
-    /// healthy mirror seconds after it starts. A dead socket still ends
-    /// the run via the connection handlers — silence alone never does.
+    /// Startup-only deadline. Once a video packet has arrived the stream
+    /// is live, and packet silence is normal: scrcpy-server captures
+    /// nothing while the phone screen is static, so a live idle limit
+    /// kills a healthy mirror seconds after it starts. A dead socket
+    /// still ends the run via the connection handlers — silence alone
+    /// never does. Audio packets never count (see `touchPacket` call site).
     static func shouldFailStartup(sawPacket: Bool, idleSeconds: TimeInterval) -> Bool {
         !sawPacket && idleSeconds >= startupTimeout
     }
@@ -525,12 +628,12 @@ final class ScrcpyStreamEngine {
             if shouldCleanupMic {
                 _ = try? await adb.removeReverse(remote: micAbstract, serial: serial)
                 _ = try? await adb.shell(
-                    ["pkill -f 'adbble_mic_\(scidHex)' || true"], serial: serial)
+                    ["pkill -f '[a]dbble_mic_' || true"], serial: serial)
             }
             if shouldCleanupVoip {
                 _ = try? await adb.removeReverse(remote: voipAbstract, serial: serial)
                 _ = try? await adb.shell(
-                    ["pkill -f 'adbble_voip_\(scidHex)' || true"], serial: serial)
+                    ["pkill -f '[a]dbble_voip_' || true"], serial: serial)
             }
             _ = try? await adb.shell(
                 ["pkill -f 'scid=\(scidHex)' || true"], serial: serial)
@@ -907,20 +1010,32 @@ final class ScrcpyStreamEngine {
             state.kind = .control
             stateLock.lock()
             controlConnection = connection
+            let waiters = controlWaiters
+            controlWaiters.removeAll()
             let shouldTurnOff = startScreenOff
             didTurnDisplayOff = shouldTurnOff
+            let targetPackage = singleAppPackage
+            let attachNow = targetPackage == nil
+            if attachNow { uhidAttached = true }
             stateLock.unlock()
-            // Hardware keyboard (native scrcpy UHID mode): keys ride this
-            // socket as HID reports so Android hides the soft keyboard.
-            connection.send(
-                content: ScrcpyControlMessage.uhidCreate(
-                    name: "AdbBle Keyboard",
-                    descriptor: MirrorKeyboard.hidReportDescriptor),
-                completion: .contentProcessed { _ in })
+            waiters.forEach { $0.resume() }
+            if attachNow {
+                connection.send(
+                    content: ScrcpyControlMessage.uhidCreate(
+                        name: "AdbBle Keyboard",
+                        descriptor: MirrorKeyboard.hidReportDescriptor),
+                    completion: .contentProcessed { _ in })
+            }
             if shouldTurnOff {
                 connection.send(
                     content: ScrcpyControlMessage.setDisplayPower(on: false),
                     completion: .contentProcessed { _ in })
+            }
+            if let targetPackage {
+                connection.send(
+                    content: ScrcpyControlMessage.startApp(package: targetPackage),
+                    completion: .contentProcessed { _ in })
+                PersistentLogStore.shared.log("mirror · single-app launch \(targetPackage)")
             }
             PersistentLogStore.shared.log("mirror · input channel ready")
         }
@@ -997,7 +1112,10 @@ final class ScrcpyStreamEngine {
             }
             return
         }
-        if !packets.isEmpty { touchPacket() }
+        // Startup proof is a video packet only: audio/config packets flow
+        // even when the video encoder stalls, and counting them disarms
+        // the watchdog while the session sits in `starting` forever.
+        if state.kind == .video, !packets.isEmpty { touchPacket() }
         switch state.kind {
         case .video:
             for packet in packets { handle(packet, run: run) }
@@ -1067,8 +1185,40 @@ final class ScrcpyStreamEngine {
         sendControl(ScrcpyControlMessage.setClipboard(text: text, paste: paste))
     }
 
+    /// Detaches the UHID keyboard in single-app mode so Android sees no
+    /// hardware keyboard when the user switches back to the physical phone.
+    func detachSingleAppKeyboard() {
+        stateLock.lock()
+        guard singleAppPackage != nil, uhidAttached, let control = controlConnection else {
+            stateLock.unlock()
+            return
+        }
+        uhidAttached = false
+        stateLock.unlock()
+        let emptyReport = MirrorKeyboard.hidReport(modifierByte: 0, usages: [])
+        control.send(
+            content: ScrcpyControlMessage.uhidInput(report: emptyReport),
+            completion: .contentProcessed { _ in })
+        control.send(
+            content: ScrcpyControlMessage.uhidDestroy(),
+            completion: .contentProcessed { _ in })
+    }
+
     /// Sends one UHID HID report (keyboard currently held keys + modifiers).
+    /// In single-app mode, attaches lazily on the first actual keystroke.
     func sendHidReport(_ report: [UInt8]) {
+        stateLock.lock()
+        let needsAttach = singleAppPackage != nil && !uhidAttached && controlConnection != nil
+        if needsAttach { uhidAttached = true }
+        let control = controlConnection
+        stateLock.unlock()
+        if needsAttach, let control {
+            control.send(
+                content: ScrcpyControlMessage.uhidCreate(
+                    name: "AdbBle Keyboard",
+                    descriptor: MirrorKeyboard.hidReportDescriptor),
+                completion: .contentProcessed { _ in })
+        }
         sendControl(ScrcpyControlMessage.uhidInput(report: report))
     }
 
@@ -1080,8 +1230,30 @@ final class ScrcpyStreamEngine {
     }
 
     /// Re-asserts or restores the phone's physical display power mode.
+    /// Single-app mode never touches the physical display the user holds.
     func setDisplayPower(on: Bool) {
+        stateLock.lock()
+        let singleApp = singleAppPackage != nil
+        stateLock.unlock()
+        guard !singleApp else { return }
         sendControl(ScrcpyControlMessage.setDisplayPower(on: on))
+    }
+
+    /// Temporarily restore or hide Android's soft keyboard while full-display
+    /// mirror stays warm (e.g. soft-releasing the phone after 15 s pocketed).
+    func setSoftKeyboardVisible(_ visible: Bool) {
+        stateLock.lock()
+        let allowed = singleAppPackage == nil && changedImeSetting && !serial.isEmpty
+        let targetSerial = serial
+        stateLock.unlock()
+        guard allowed else { return }
+        let adb = self.adb
+        let value = visible ? "1" : "0"
+        Task.detached(priority: .utility) {
+            _ = try? await adb.shell(
+                ["settings put secure show_ime_with_hard_keyboard \(value)"],
+                serial: targetSerial)
+        }
     }
 
     /// One-shot at run start: if the soft IME is already shown (latched
@@ -1093,16 +1265,22 @@ final class ScrcpyStreamEngine {
     /// Back with the IME shown is consumed by system policy to hide the
     /// IME — the app does not navigate back. Sent only while a check
     /// says shown (max 3 tries), so a hidden IME never gets a stray Back.
-    private func dismissSoftKeyboardIfShown(run: Int) async {
-        for _ in 0..<50 {
-            guard isCurrent(run) else { return }
+    private func waitForControlConnection(run: Int) async -> Bool {
+        await withCheckedContinuation { continuation in
             stateLock.lock()
-            let ready = controlConnection != nil
-            stateLock.unlock()
-            if ready { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            if generation != run || controlConnection != nil {
+                stateLock.unlock()
+                continuation.resume()
+            } else {
+                controlWaiters.append(continuation)
+                stateLock.unlock()
+            }
         }
-        guard isCurrent(run), !serial.isEmpty else { return }
+        return isCurrent(run)
+    }
+
+    private func dismissSoftKeyboardIfShown(run: Int) async {
+        guard await waitForControlConnection(run: run), !serial.isEmpty else { return }
         for _ in 0..<3 {
             guard isCurrent(run) else { return }
             guard let shown = try? await adb.shell(

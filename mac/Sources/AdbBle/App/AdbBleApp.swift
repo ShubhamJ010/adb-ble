@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
     private var popover: NSPopover?
+    private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
     /// Mirror state, built on first use so a launch without ADB does no scrcpy
@@ -31,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         },
         micForwarding: { [weak model] in
             model?.isMirrorMicForwardingEnabled ?? false
+        },
+        closeAppOnExit: { [weak model] in
+            model?.isMirrorCloseAppOnExitEnabled ?? true
         },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
@@ -67,6 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
             takeSnapshot(to: basicPath, hasAdb: false)
             takeSnapshot(to: outPath, hasAdb: true)
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-devices"), idx + 1 < CommandLine.arguments.count {
+            let switcherPath = CommandLine.arguments[idx + 1]
+            let gattPath = switcherPath.replacingOccurrences(of: ".png", with: "_gatt.png")
+            takeDeviceSwitcherSnapshot(to: switcherPath, gatt: false)
+            takeDeviceSwitcherSnapshot(to: gattPath, gatt: true)
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
@@ -128,6 +139,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         capture(window, fallback: hostingView, to: path)
+    }
+
+    /// Renders the paired-phone switcher list (right-click popover) and the
+    /// GATT popover with the Switch list expanded, using realistic fixtures.
+    private static func takeDeviceSwitcherSnapshot(to path: String, gatt: Bool) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        model.seedMockPairedDevices()
+
+        let content = Group {
+            if gatt {
+                GattInfoPopover(model: model, startsWithSwitcher: true)
+            } else {
+                DeviceSwitcherView(model: model) { _ in }
+                    .padding(12)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+        .padding(22)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(nsColor: NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.14, alpha: 1)),
+                    Color(nsColor: NSColor(calibratedRed: 0.18, green: 0.15, blue: 0.13, alpha: 1))
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+
+        let size = gatt ? NSSize(width: 318, height: 520) : NSSize(width: 318, height: 262)
+        renderSnapshot(content, size: size, delay: 0.8, to: path)
     }
 
     /// Renders the Clip tab with a seeded feed for design review.
@@ -288,6 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let drop = StatusDropView(frame: button.bounds)
             drop.autoresizingMask = [.width, .height]
             drop.onOpen = { [weak self] in self?.togglePopover(nil) }
+            drop.onSecondaryClick = { [weak self] in self?.showDeviceSwitcher() }
             drop.onFiles = { [weak self] urls in
                 guard let self else { return }
                 self.model.shareToPhone(urls)
@@ -303,11 +360,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         self.statusItem = item
 
-        // CLI `adbble mirror` opens/closes the window; the window lives here.
-        model.mirrorWindowRequest = { [weak self] open in
+        // CLI `adbble mirror` and the dock tile open/close the window; the window lives here.
+        model.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
-            if open {
-                self.showMirrorWindow()
+            if request.open {
+                self.showMirrorWindow(targetPackage: request.targetPackage)
             } else {
                 self.mirrorPanel?.hide()
             }
@@ -361,6 +418,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
+        observeMirrorPocketAlways()
+        if model.isMirrorPocketAlwaysEnabled {
+            DispatchQueue.main.async { [weak self] in
+                self?.showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
+            }
+        }
     }
 
     /// Once per install: make AdbBle the default opener for `.apk` files
@@ -462,12 +525,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var mirrorAfterAdb = false {
         didSet { syncMirrorLaunchState() }
     }
+    private var mirrorPendingTarget: String?
+    private var mirrorPendingPocketed = false
     private var mirrorAdbObservationArmed = false
+    private var mirrorPocketAlwaysObserved = false
 
-    private func showMirrorWindow() {
+    private func showMirrorWindow(
+        targetPackage: String? = nil,
+        pocketed: Bool = false,
+        idlePocket: Bool = false
+    ) {
+        let wantsPocket = pocketed
+        // Always-on pocket mode attaches the pocket wedge on launch without
+        // starting ADB or scrcpy; mirror starts only when the user opens it.
+        // Explicit CLI `adbble mirror` still opens a live mirror.
+        if idlePocket && wantsPocket && targetPackage == nil {
+            openMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
+            return
+        }
         guard model.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
             model.mirrorErrorText = nil
+            mirrorPendingTarget = targetPackage
+            mirrorPendingPocketed = wantsPocket
             mirrorAfterAdb = true
             model.enableAdb()
             observeMirrorAdb()
@@ -475,13 +555,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 try? await Task.sleep(for: .seconds(30))
                 guard let self, self.mirrorAfterAdb else { return }
                 self.mirrorAfterAdb = false
+                self.mirrorPendingTarget = nil
+                self.mirrorPendingPocketed = false
                 if !self.model.isAdbConnected {
                     self.model.mirrorErrorText = "ADB did not connect in 30s"
                 }
             }
             return
         }
-        openMirrorWindow()
+        openMirrorWindow(targetPackage: targetPackage, pocketed: wantsPocket)
+    }
+
+    /// Mirror tile action. With "Always on pocket mode" on, the tile removes
+    /// the mirror window while it is shown, and reopens it when it is gone.
+    private func handleMirrorAction(targetPackage: String?) {
+        if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
+            if mirrorPanel?.isVisible == true || model.isMirrorLive
+                || model.isMirrorLaunching || mirrorAfterAdb {
+                removePocketMirror()
+            } else {
+                showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
+            }
+            return
+        }
+        showMirrorWindow(targetPackage: targetPackage)
+    }
+
+    private func removePocketMirror() {
+        mirrorAfterAdb = false
+        mirrorPendingTarget = nil
+        mirrorPendingPocketed = false
+        mirrorPanel?.hide()
+        model.isMirrorPocketed = false
+    }
+
+    /// Live follow of "Always on pocket mode": on opens/pockets the mirror,
+    /// off restores an existing pocketed panel to normal.
+    private func observeMirrorPocketAlways() {
+        guard !mirrorPocketAlwaysObserved else { return }
+        mirrorPocketAlwaysObserved = true
+        withObservationTracking {
+            _ = model.isMirrorPocketAlwaysEnabled
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.mirrorPocketAlwaysObserved = false
+                if self.model.isMirrorPocketAlwaysEnabled {
+                    if self.mirrorPanel?.isVisible == true {
+                        self.mirrorPanel?.setPocketed(true)
+                    } else {
+                        self.showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
+                    }
+                } else {
+                    self.mirrorPanel?.setPocketed(false)
+                }
+                self.observeMirrorPocketAlways()
+            }
+        }
     }
 
     private func syncMirrorLaunchState() {
@@ -528,7 +658,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     self.mirrorSession.restorePendingDeviceState()
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false
-                        self.openMirrorWindow()
+                        let target = self.mirrorPendingTarget
+                        let pocket = self.mirrorPendingPocketed
+                        self.mirrorPendingTarget = nil
+                        self.mirrorPendingPocketed = false
+                        self.openMirrorWindow(targetPackage: target, pocketed: pocket)
                     }
                 } else {
                     if self.mirrorSession.isMirroring {
@@ -542,13 +676,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private func openMirrorWindow() {
+    private func openMirrorWindow(
+        targetPackage: String? = nil,
+        pocketed: Bool = false,
+        idlePocket: Bool = false
+    ) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
             self?.popover?.performClose(nil)
         }
         mirrorPanel = controller
-        controller.show()
+        controller.show(
+            targetPackage: targetPackage,
+            pocketOnPresent: pocketed,
+            idleOnPresent: idlePocket)
         observeMirrorAdb()
     }
 
@@ -574,19 +715,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Pills are pre-27.3 fallback UI only; on 27.3+ Live Activities own
+    /// call/transfer UI even when the system has them disabled/refused.
+    private var pillsEnabled: Bool {
+        #if NO_LIVE_ACTIVITIES
+        return true
+        #else
+        if #available(macOS 27.3, *) { return false }
+        return true
+        #endif
+    }
+
     private func refreshCallPill() {
         guard let call = model.activeCall, call.state != "ended" else {
             dismissCallPill()
             return
         }
-        // macOS 27.3+: the Live Activity owns the call UI while it is active.
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
+        guard pillsEnabled else {
             dismissCallPill()
             return
         }
-        #endif
         // The pill is the only call UI; the popover never opens during a call.
         if popover?.isShown == true {
             popover?.performClose(nil)
@@ -614,16 +762,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refreshTransferPill()
     }
 
-    /// True only when the call pill itself is on screen (not suppressed
-    /// by a Live Activity), so a transfer pill centers only then.
+    /// True only when the call pill itself is on screen, so a transfer
+    /// pill centers only then (never on 27.3+, where pills are off).
     private var isCallPillVisible: Bool {
-        guard model.activeCall != nil else { return false }
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.suppressesCallPill {
-            return false
-        }
-        #endif
+        guard pillsEnabled, model.activeCall != nil else { return false }
         return true
     }
 
@@ -661,18 +803,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if transferPill?.isShowingDropHint == true {
             transferPill?.endDropHint()
         }
-        // macOS 27.3+: the Live Activity owns the transfer UI. Suppression is
-        // decided up front (enabled + start not refused), not after the
-        // activity starts, so the pill never flashes between drop and card.
-        // The drop hint still uses the pill (no Live Activity can show
-        // before a drop).
-        #if !NO_LIVE_ACTIVITIES
-        if #available(macOS 27.3, *),
-           let manager = liveActivities as? LiveActivityManager, manager.shouldSuppressTransferPill {
+        // 27.3+: Live Activities own transfer UI unconditionally (no pill
+        // fallback when disabled/refused). Pre-27.3: pill below.
+        guard pillsEnabled else {
             dismissTransferPill()
             return
         }
-        #endif
         transferPillPanel().show(
             transfer: transfer,
             centered: isCallPillVisible,
@@ -720,6 +856,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// A Finder drag is over the status item: preview the share so the drop has
     /// a visible destination. Letting go turns this capsule into the transfer.
     private func showDropHint(_ urls: [URL]) {
+        guard pillsEnabled else { return }
         // Busy: no hint pill (the drop would be ignored), but re-show the
         // active transfer so the drop visibly lands somewhere.
         guard model.transfer?.isActive != true else { refreshTransferPill(); return }
@@ -926,7 +1063,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             rootView: MenuBarView(
                 model: model,
                 screenHeight: screen?.visibleFrame.height,
-                onMirror: { [weak self] in self?.showMirrorWindow() }
+                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) }
             )
         )
         hosting.sizingOptions = .preferredContentSize
@@ -966,9 +1103,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.performClose(nil)
     }
 
+    /// Right-click / Control-click on the menu bar icon: native paired-phone
+    /// switcher. Selecting a row tries to link that phone over BLE; a failed
+    /// lookup falls back to the normal reconnect path.
+    private func showDeviceSwitcher() {
+        guard let button = statusItem?.button else { return }
+        if let switcher = deviceSwitcherPopover, switcher.isShown {
+            switcher.performClose(nil)
+            return
+        }
+        if popover?.isShown == true {
+            closePopover()
+        }
+        let hosting = NSHostingController(
+            rootView: DeviceSwitcherPanel(model: model) { [weak self] record in
+                guard let self else { return }
+                self.model.switchToDevice(record)
+                if self.model.bluetoothOK {
+                    self.closeDeviceSwitcher()
+                }
+            }
+        )
+        hosting.sizingOptions = .preferredContentSize
+        hosting.view.layoutSubtreeIfNeeded()
+
+        let switcher = NSPopover()
+        switcher.behavior = .transient
+        switcher.animates = true
+        switcher.delegate = self
+        switcher.contentViewController = hosting
+        let size = hosting.view.fittingSize
+        if size.width > 0, size.height > 0 {
+            switcher.contentSize = size
+        }
+        deviceSwitcherPopover = switcher
+        NSApp.activate(ignoringOtherApps: true)
+        switcher.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        switcher.contentViewController?.view.window?.makeKey()
+    }
+
+    private func closeDeviceSwitcher() {
+        deviceSwitcherPopover?.performClose(nil)
+    }
+
     func popoverDidClose(_ notification: Notification) {
         // Stale close of a replaced popover must not touch the current one.
-        guard let closed = notification.object as? NSPopover, closed === popover else { return }
+        guard let closed = notification.object as? NSPopover else { return }
+        if closed === deviceSwitcherPopover {
+            closed.contentViewController = nil
+            deviceSwitcherPopover = nil
+            return
+        }
+        guard closed === popover else { return }
         lastCloseTime = Date()
         closed.contentViewController = nil
         popover = nil

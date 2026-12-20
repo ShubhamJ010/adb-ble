@@ -130,6 +130,8 @@ final class BleLink: NSObject {
     private(set) var isNotifForwardSubscribed = false
     /// Chunk reassembly buffer for CB06 frames larger than ATT MTU.
     private var notifChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data])] = [:]
+    /// Chunk reassembly buffer for CB07 telemetry larger than ATT MTU.
+    private var telemetryChunkBuffers: [UInt8: (total: Int, chunks: [Int: Data], updatedAt: Date)] = [:]
     /// Name handshake is per connection, not per characteristic discovery.
     private var didSendMacName = false
     /// Last time a stale system pairing was removed, to avoid thrashing.
@@ -147,6 +149,9 @@ final class BleLink: NSObject {
     private static let clipOverflowMarker = Data([0x00])
     /// Automatically connects to Android GATT server when discovered
     var autoGattConnect = false
+    /// Optional phone filter while switching paired devices. Nil accepts any
+    /// advertising phone (normal reconnect).
+    var advertisementFilter: ((Endpoint, String?) -> Bool)?
     /// Pair token written over ADB at setup. Sent on CB04 before any control
     /// write so a Android set up by this Mac ignores other machines.
     var pairToken: Data?
@@ -360,6 +365,7 @@ final class BleLink: NSObject {
         didSendMacName = false
         phoneL2capPsm = 0
         notifChunkBuffers.removeAll()
+        telemetryChunkBuffers.removeAll()
     }
 
     /// Tear down any dead, stale, or timed-out GATT connection cleanly so future
@@ -416,7 +422,7 @@ final class BleLink: NSObject {
         }
 
         // 1. If peripheral is already connected at system level, discover services
-        if central.state == .poweredOn {
+        if central.state == .poweredOn, advertisementFilter == nil {
             let connected = central.retrieveConnectedPeripherals(withServices: [BleProtocol.clipboardService])
             if let p = connected.first, p.state == .connected {
                 bindAndConnectPeripheral(p)
@@ -424,7 +430,7 @@ final class BleLink: NSObject {
             }
         }
 
-        if let p = activePeripheral, p.state == .connected {
+        if advertisementFilter == nil, let p = activePeripheral, p.state == .connected {
             bindAndConnectPeripheral(p)
             return
         }
@@ -1193,6 +1199,8 @@ extension BleLink: CBCentralManagerDelegate {
         let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
         guard matchedEndpoint != nil || hasResponseUuid else { return }
         let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
+        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
+        if let filter = advertisementFilter, !filter(endpoint, devName) { return }
 
         if let old = self.activePeripheral, old.identifier != peripheral.identifier {
             if old.state == .connecting || old.state == .connected {
@@ -1204,8 +1212,6 @@ extension BleLink: CBCentralManagerDelegate {
         // Retain peripheral for GATT connection
         self.activePeripheral = peripheral
         peripheral.delegate = self
-
-        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
 
         if isProbing {
             stop()
@@ -1501,10 +1507,41 @@ extension BleLink: CBPeripheralDelegate {
     }
 
     private func handleTelemetryValue(_ characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil,
-              let data = characteristic.value,
-              let telemetry = DeviceTelemetry(cborData: data)
-        else { return }
+        guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
+        let bytes = [UInt8](data)
+        // Chunked telemetry envelope: [0x80][seq:1B][idx:1B][total:1B][chunkBytes...]
+        if bytes[0] == 0x80, bytes.count >= 4 {
+            let seq = bytes[1]
+            let idx = Int(bytes[2])
+            let total = Int(bytes[3])
+            guard total > 0, idx < total else { return }
+            let now = Date()
+            telemetryChunkBuffers = telemetryChunkBuffers.filter {
+                now.timeIntervalSince($0.value.updatedAt) < 5
+            }
+            var entry = telemetryChunkBuffers[seq] ?? (total: total, chunks: [:], updatedAt: now)
+            if entry.total != total {
+                // Seq reused for a new payload before the old one finished.
+                entry = (total: total, chunks: [:], updatedAt: now)
+            }
+            entry.updatedAt = now
+            entry.chunks[idx] = Data(bytes.dropFirst(4))
+            if entry.chunks.count == total {
+                telemetryChunkBuffers.removeValue(forKey: seq)
+                var reassembled = Data()
+                for i in 0..<total {
+                    guard let part = entry.chunks[i] else { return }
+                    reassembled.append(part)
+                }
+                if let telemetry = DeviceTelemetry(cborData: reassembled) {
+                    onTelemetryReceived?(telemetry)
+                }
+            } else {
+                telemetryChunkBuffers[seq] = entry
+            }
+            return
+        }
+        guard let telemetry = DeviceTelemetry(cborData: data) else { return }
         onTelemetryReceived?(telemetry)
     }
 

@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattCharacteristic;
 import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattServer;
 import android.bluetooth.BluetoothGattServerCallback;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -111,6 +112,15 @@ public class BleClipboardServer {
 
     public void setTelemetryProvider(TelemetryProvider provider) {
         this.telemetryProvider = provider;
+    }
+
+    public interface OnTelemetrySubscriptionListener {
+        void onTelemetrySubscribed(BluetoothDevice device);
+    }
+    private OnTelemetrySubscriptionListener telemetrySubscriptionListener;
+
+    public void setTelemetrySubscriptionListener(OnTelemetrySubscriptionListener listener) {
+        this.telemetrySubscriptionListener = listener;
     }
 
     public interface OnImagePushRequestedListener {
@@ -229,6 +239,7 @@ public class BleClipboardServer {
     private final Set<BluetoothDevice> subscribedNotifDevices = new HashSet<>();
     private final Set<BluetoothDevice> subscribedTelemetryDevices = new HashSet<>();
     private final Map<BluetoothDevice, Integer> deviceMtus = new HashMap<>();
+    private int telemetryChunkSeq = 0;
     /**
      * The Mac pings CB04 every 12 s. When the Mac app dies without a disconnect,
      * macOS can keep the LE link alive; the Android then keeps advertising off and
@@ -653,18 +664,28 @@ public class BleClipboardServer {
      * Single place for the API-33 notify signature split and error handling, so
      * every characteristic notification follows the same path.
      */
-    private void notifyCharacteristic(BluetoothDevice device, BluetoothGattCharacteristic characteristic,
-                                      byte[] payload) {
-        if (device == null || characteristic == null || payload == null) return;
+    private boolean notifyCharacteristic(BluetoothDevice device, BluetoothGattCharacteristic characteristic,
+                                         byte[] payload) {
+        if (device == null || characteristic == null || payload == null) return false;
         try {
             characteristic.setValue(payload);
             if (Build.VERSION.SDK_INT >= 33) {
-                gattServer.notifyCharacteristicChanged(device, characteristic, false, payload);
-            } else {
-                gattServer.notifyCharacteristicChanged(device, characteristic, false);
+                int status = gattServer.notifyCharacteristicChanged(device, characteristic, false, payload);
+                if (status != BluetoothStatusCodes.SUCCESS) {
+                    Log.w(TAG, "Notify failed (" + status + ") " + characteristic.getUuid()
+                            + " to " + device.getAddress());
+                    return false;
+                }
+                return true;
             }
+            if (!gattServer.notifyCharacteristicChanged(device, characteristic, false)) {
+                Log.w(TAG, "Notify failed " + characteristic.getUuid() + " to " + device.getAddress());
+                return false;
+            }
+            return true;
         } catch (Exception e) {
             Log.w(TAG, "Failed notify " + characteristic.getUuid() + " to " + device.getAddress(), e);
+            return false;
         }
     }
 
@@ -680,7 +701,34 @@ public class BleClipboardServer {
         if (gattServer == null || charTelemetry == null || subscribedTelemetryDevices.isEmpty() || payload == null) {
             return;
         }
-        notifySubscribers(subscribedTelemetryDevices, charTelemetry, payload);
+        for (BluetoothDevice device : subscribedTelemetryDevices) {
+            int max = maxAttPayloadBytes(device);
+            if (payload.length <= max) {
+                notifyCharacteristic(device, charTelemetry, payload);
+                continue;
+            }
+            int chunkSize = Math.max(1, max - 4);
+            int total = (payload.length + chunkSize - 1) / chunkSize;
+            if (total > 255) {
+                Log.w(TAG, "CB07 telemetry too large (" + payload.length + " bytes, " + total + " chunks), dropping");
+                continue;
+            }
+            byte seq = (byte) (telemetryChunkSeq++ & 0xFF);
+            for (int i = 0; i < total; i++) {
+                int start = i * chunkSize;
+                int end = Math.min(payload.length, start + chunkSize);
+                byte[] pkt = new byte[4 + (end - start)];
+                pkt[0] = (byte) 0x80;
+                pkt[1] = seq;
+                pkt[2] = (byte) i;
+                pkt[3] = (byte) total;
+                System.arraycopy(payload, start, pkt, 4, end - start);
+                if (!notifyCharacteristic(device, charTelemetry, pkt)) {
+                    Log.w(TAG, "CB07 telemetry chunk " + (i + 1) + "/" + total + " rejected; dropping payload");
+                    break;
+                }
+            }
+        }
     }
 
     public synchronized void notifyAdbResult(byte status, int port, String ip) {
@@ -1044,9 +1092,13 @@ public class BleClipboardServer {
                 boolean hasNotifSubsNow = false;
                 boolean notifyImageSub = false;
                 boolean notifyClipSub = false;
+                boolean notifyTelemetrySub = false;
                 synchronized (BleClipboardServer.this) {
                     if (targetSet != null) {
-                        boolean isNotif = targetSet == subscribedNotifDevices;
+                        // Subscription kind by characteristic UUID (same mapping
+                        // as subscriptionSetFor), not Set identity.
+                        UUID parentUuid = descriptor.getCharacteristic().getUuid();
+                        boolean isNotif = CHAR_NOTIF_UUID.equals(parentUuid);
                         boolean hadNotif = isNotif && !subscribedNotifDevices.isEmpty();
                         if (enable) {
                             targetSet.add(device);
@@ -1057,11 +1109,14 @@ public class BleClipboardServer {
                             hasNotifSubsNow = !subscribedNotifDevices.isEmpty();
                             notifyNotifSub = (hadNotif != hasNotifSubsNow) || enable;
                         }
-                        if (targetSet == subscribedImageDevices && enable) {
+                        if (CHAR_IMAGE_UUID.equals(parentUuid) && enable) {
                             notifyImageSub = true;
                         }
-                        if (targetSet == subscribedClipDevices && enable) {
+                        if (CHAR_LATEST_UUID.equals(parentUuid) && enable) {
                             notifyClipSub = true;
+                        }
+                        if (CHAR_TELEMETRY_UUID.equals(parentUuid) && enable) {
+                            notifyTelemetrySub = true;
                         }
                     }
                 }
@@ -1074,6 +1129,9 @@ public class BleClipboardServer {
                 }
                 if (notifyClipSub && clipSubscriptionListener != null) {
                     handler.post(() -> clipSubscriptionListener.onClipSubscribed(device));
+                }
+                if (notifyTelemetrySub && telemetrySubscriptionListener != null) {
+                    handler.post(() -> telemetrySubscriptionListener.onTelemetrySubscribed(device));
                 }
                 if (responseNeeded) {
                     gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);

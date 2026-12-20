@@ -78,7 +78,7 @@ Connect: telemetry on, clipboard monitor Mac-connected, image servers evaluated,
 | Clipboard screen gate | 1 held clip (gate on/screen off); release screen-on/gate-off | No CB03/upload; paste impossible |
 | ADB independence | Auto ADB, manual request, on-demand task only | No idle daemon/reconnect; no half-open ADB post-BLE-drop |
 | Battery warning | Saver on, battery <=20%: 1 line added to ongoing notification | No receiver/polling/wakeup |
-| Stream offer | 1 max; untapped 2 min, tapped 5 min/GET re-arm. Mac resume cancels untapped auto. `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown (local Stop toggle, web send-link) | No listener/banner post-death |
+| Stream offer | 1 max; untapped 2 min, tapped 5 min/GET re-arm. Mac resume cancels untapped auto. `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown (local Stop toggle, web send-link). Tabs: Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab + `extraBrowsers` `UserDefaults` array (`"AppName"` or `"bundleID:AppName"`, AppleScript) | No listener/banner post-death |
 | Media mirror | MediaRemote events only; helper on iff mirror/auto-handover | No polling. Phone media unforwarded (no echo). Bridge echoes gated from mirror/handover |
 
 Costs: [PERFORMANCE.md](PERFORMANCE.md).
@@ -173,7 +173,7 @@ Files: `mac/APKQuickLook/{APKPreview,APKThumbnail}.swift`, `Core/APK/{ApkMetadat
 - Finder icon: macOS 26 QL thumbnail in card -> corner-only art. `ApkFinderIcons` stamps custom icon (`NSWorkspace.setIcon`) on all `.apk` in `~/Downloads`+`~/Desktop`; `ApkIconWatcher` (`AdbBleApp`) stamps new files. No menu/dialog. Thumbnail extension: unstamped folders only.
 - Parse bounded/read-only, names only (manifest/arsc/icon/dex/lib). No extraction/network/Android SDK. `ZipArchive` caps entry count + per-entry compressed/uncompressed sizes pre-allocation.
 - Default opener: `CFBundleDocumentTypes` (`LSHandlerRank Owner`, both `.apk` UTIs) + one-time `LSSetDefaultRoleHandlerForContentType` (`AdbBleApp`, `didClaimAPKDefaultHandler`; Get Info choice sticks). Export-only loses: Keka wins via `public.zip-archive`.
-- Install: double-click -> `application(_:open:)` URL -> `AppModel.installAPK(_:)`, transfer-only, no ADB (on-demand ADB = AdbBle self-update only). Pill `Sending %` during share-engine PUT `/Download`; CB04 `0x0B` (`[0x0B][path]`, reply `[0x0B][0x00|0x01+err]`) -> Shizuku `pm install -r -g` (`Installing…`, no cancel, phone temp deleted) -> succeeded chip/failed row. Retry reinstalls; never silent. Blocked during transfer; screen-off OK.
+- Install: double-click/Open With -> `application(_:open:)` URL -> `AppModel.installAPK(_:)`. ADB pre-check (`dumpsys package` installed `versionCode`): same-or-newer already on phone flashes the succeeded card (pill ≤27.2 / Live Activity 27.3+, auto-clears) with no Sending/Installing, then opens single-app mirror; absent/older/unknown/ADB-down runs the full flow. Pill `Sending %` during share-engine PUT `/Download`; CB04 `0x0B` (`[0x0B][path]`, reply `[0x0B][0x00|0x01+err]`) -> Shizuku `pm install -r -g` (`Installing…`, no cancel, phone temp deleted) -> succeeded chip/failed row -> app opens in single-app mirror. Retry reinstalls; never silent. Blocked during transfer; screen-off OK.
 - Confirm (Android): `installApkFromTransfer` posts `Installed`/`Updated` (handover; tap opens app). Shizuku `pm install` -> null installer; `PACKAGE_ADDED/REPLACED` accepts null/shell only. Play/manual silent; own package skipped.
 - Preflight `ApkMetadata.requiredSplitTypes`: Play base requiring `__abi` splits, no native libs -> pill fail-fast. Splits absent; no `.apks` multi-install yet.
 
@@ -213,3 +213,4 @@ Files: `Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `AppModel+Storage.sw
 - [ADR-013](decisions/0013-scrcpy-control-input-and-uhid-keyboard.md) UHID input/Enter
 - [ADR-014](decisions/0014-native-scrcpy-clipboard-while-mirroring.md) scrcpy clipboard
 - [ADR-015](decisions/0015-mirror-mic-forwarding-and-demand-gating.md) mirror mic forwarding + demand gating
+- [ADR-016](decisions/0016-single-app-mirror-on-virtual-display.md) single-app mirror on virtual display

@@ -1,20 +1,33 @@
 import SwiftUI
 
-/// Compact 26x26 header button for ADB status & info popover.
+/// Compact 26x26 header button for ADB status and its paired-device popover.
 struct AdbButton: View {
-    @Bindable var model: AppModel
+    let model: AppModel
     @State private var showInfo = false
 
     private var iconColor: Color {
         if model.isAdbConnected { return .green }
+        if model.endpoint?.hasAdb == true || model.usableCachedAdbEndpoint != nil { return .accentColor }
         return .secondary.opacity(0.65)
+    }
+
+    private var statusSummary: String {
+        if model.isAdbConnected { return "Connected" }
+        if model.isAdbFetching { return "Fetching port…" }
+        if model.isAdbConnecting { return "Connecting…" }
+        if model.isAdbRefreshing { return "Refreshing…" }
+        if model.isAdbHeldForScreenOn { return "Waiting for screen" }
+        if model.endpoint?.hasAdb == true { return "Port ready" }
+        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
+        if !model.isGattConnected { return "No Bluetooth link" }
+        return model.adbState.statusSummary
     }
 
     private var helpText: String {
         if model.isAdbConnected, let ep = model.endpoint, ep.hasAdb {
             return "ADB connected · \(ep.address)"
         }
-        return "ADB · \(model.adbState.statusSummary)"
+        return "ADB · \(statusSummary)"
     }
 
     var body: some View {
@@ -25,20 +38,25 @@ struct AdbButton: View {
             AdbIconShape()
                 .fill(iconColor, style: FillStyle(eoFill: true))
                 .frame(width: 16, height: 16)
-            .frame(width: 26, height: 26)
-            .contentShape(shape)
-            .liquidGlass(
-                tint: iconColor,
-                tintOpacity: model.isAdbConnected ? 0.34 : 0.16,
-                interactive: true,
-                in: shape
-            )
-            .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
+                .frame(width: 26, height: 26)
+                .contentShape(shape)
+                .liquidGlass(
+                    tint: iconColor,
+                    tintOpacity: model.isAdbConnected ? 0.34 : 0.16,
+                    interactive: true,
+                    in: shape
+                )
+                .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
         }
         .buttonStyle(.plain)
         .help(helpText)
+        .accessibilityLabel("ADB")
+        .accessibilityValue(statusSummary)
+        .accessibilityHint("Opens ADB controls for the paired Bluetooth phone")
         .popover(isPresented: $showInfo, arrowEdge: .bottom) {
-            infoPopover
+            AdbDevicePopover(model: model) {
+                showInfo = false
+            }
         }
         .onChange(of: showInfo) { _, isShown in
             guard isShown, !model.isAdbConnected else { return }
@@ -47,39 +65,52 @@ struct AdbButton: View {
             }
         }
     }
+}
 
-    private var infoPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("ADB")
-                    .font(.system(size: 13, weight: .bold))
-                HStack(alignment: .top, spacing: 5) {
-                    Text(subtitleText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let shizukuPortHelp {
-                        HelpTooltip(
-                            tooltip: shizukuPortHelp,
-                            title: "Port unavailable without Shizuku",
-                            tint: .red
-                        )
-                    }
-                }
-            }
+/// Minimal ADB popover focused solely on the BLE-paired phone.
+struct AdbDevicePopover: View {
+    let model: AppModel
+    var onDismiss: () -> Void = {}
 
-            VStack(alignment: .leading, spacing: 7) {
-                infoRow(label: "Address", value: addressText)
-                infoRow(label: "Transport", value: transportText)
-                infoRow(label: "State", value: stateText, valueColor: model.isAdbConnected ? .green : .primary)
-            }
+    private var pairedDevice: SetupDeviceRecord? {
+        model.activeBlePairedDevice
+    }
 
-            Divider().opacity(0.4)
+    private var deviceTitle: String {
+        if let name = pairedDevice?.name, !name.isEmpty { return name }
+        if let name = model.deviceName, !name.isEmpty { return name }
+        return "No phone linked"
+    }
 
-            actionRow
-        }
-        .padding(12)
-        .frame(width: 220)
+    private var uniqueIdentifier: String {
+        if let id = pairedDevice?.identity, !id.isEmpty { return id }
+        return "Not paired"
+    }
+
+    private var endpointText: String? {
+        if let ep = model.endpoint, ep.hasAdb { return ep.address }
+        if let cached = model.usableCachedAdbEndpoint { return "\(cached.address) (cached)" }
+        if let ip = model.endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" { return ip }
+        return nil
+    }
+
+    private var statusColor: Color {
+        if model.isAdbConnected { return .green }
+        if shizukuPortHelp != nil { return .orange }
+        if model.endpoint?.hasAdb == true || model.usableCachedAdbEndpoint != nil { return .accentColor }
+        return .secondary
+    }
+
+    private var statusText: String {
+        if model.isAdbConnected { return "Connected" }
+        if model.isAdbFetching { return "Fetching port…" }
+        if model.isAdbConnecting { return "Connecting…" }
+        if model.isAdbRefreshing { return "Refreshing…" }
+        if model.isAdbHeldForScreenOn { return "Unlock phone to continue" }
+        if model.endpoint?.hasAdb == true { return "Port ready" }
+        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
+        if !model.isGattConnected { return "Connect Bluetooth first" }
+        return model.adbState.statusSummary
     }
 
     private var shizukuPortHelp: String? {
@@ -87,121 +118,133 @@ struct AdbButton: View {
         case .noShizukuApp:
             return "No Shizuku-compatible service is active. Install and start Shizuku, or start Sui, then authorize AdbBle."
         case .shizukuStopped:
-            return "Start Shizuku on the phone, then refresh ADB state. Shizuku must stay running to fetch the wireless ADB port."
+            return "Start Shizuku on the phone, then retry. Shizuku must stay running to fetch the wireless ADB port."
         case .shizukuNoPermission:
-            return "Allow AdbBle in Shizuku on the phone, then refresh ADB state."
+            return "Allow AdbBle in Shizuku on the phone, then retry."
         default:
             return nil
         }
     }
 
-    private var subtitleText: String {
-        if model.isAdbConnected {
-            return "Connected over the wireless network."
-        }
-        if !model.isGattConnected && model.usableCachedAdbEndpoint != nil {
-            return "Cached endpoint ready — connects over Wi-Fi, no Bluetooth needed."
-        }
-        if !model.isGattConnected && model.adbState == .unknown {
-            return "Connect phone over Bluetooth first."
-        }
-        return model.adbState.statusSummary
+    private var action: AppModel.AdbNextAction {
+        model.adbNextAction
     }
 
-    private var addressText: String {
-        if let ip = model.endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" {
-            return ip
-        }
-        return "—"
-    }
-
-    private var transportText: String {
-        if let ep = model.endpoint, ep.hasAdb { return ep.address }
-        if let cached = model.usableCachedAdbEndpoint { return "\(cached.address) (cached)" }
-        return "—"
-    }
-
-    private var stateText: String {
-        if model.isAdbConnected { return "Device connected" }
-        if model.isAdbFetching { return "Fetching port…" }
-        if model.isAdbConnecting { return "Connecting…" }
-        if model.isAdbHeldForScreenOn { return "Waiting for phone screen" }
-        if model.endpoint?.hasAdb == true { return "Port ready" }
-        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
-        if case .active = model.adbState { return "Listening" }
-        if case .ready = model.adbState { return "Ready" }
-        return "Disconnected"
-    }
-
-    private func infoRow(label: String, value: String, valueColor: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(valueColor)
-                .lineLimit(1)
+    private var actionTint: Color {
+        switch action {
+        case .disconnect: return .red
+        case .refresh: return shizukuPortHelp != nil ? .orange : .secondary
+        case .cancelScan: return .secondary
+        case .scan: return model.bluetoothOK ? .accentColor : .secondary
+        case .fetchEndpoint, .connect, .waiting: return .accentColor
         }
     }
 
-    @ViewBuilder
-    private var actionRow: some View {
-        let action = model.adbNextAction
-        if model.isAdbConnected {
+    private var actionAccessibilityHint: String {
+        let target = deviceTitle
+        switch action {
+        case .disconnect: return "Disconnects ADB from \(target) without stopping other devices"
+        case .connect: return "Connects ADB to \(target)"
+        case .fetchEndpoint: return "Fetches the wireless ADB port from \(target)"
+        case .scan: return "Scans over Bluetooth for \(target)"
+        case .cancelScan: return "Stops scanning for a phone"
+        case .refresh: return "Checks ADB state for \(target)"
+        case .waiting: return "Operation in progress"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+
+            Divider().opacity(0.35)
+
+            VStack(alignment: .leading, spacing: 8) {
+                detailRow(label: "ID", value: uniqueIdentifier, isMonospaced: true)
+                if let endpointText {
+                    detailRow(label: "Host", value: endpointText, isMonospaced: true)
+                }
+            }
+
             Button {
+                let wasConnected = model.isAdbConnected
                 model.performAdbNextAction()
-                showInfo = false
+                if wasConnected {
+                    onDismiss()
+                }
             } label: {
                 Text(action.title)
             }
-            .buttonStyle(FlowActionButtonStyle(
-                tint: actionTint(action),
-                isLoading: action.isBusy
-            ))
+            .buttonStyle(FlowActionButtonStyle(tint: actionTint, isLoading: action.isBusy))
             .frame(maxWidth: .infinity)
             .disabled(action.isBusy)
-        } else {
-            HStack(spacing: 6) {
-                Button {
-                    model.performAdbNextAction()
-                } label: {
-                    Text(action.title)
-                }
-                .buttonStyle(FlowActionButtonStyle(
-                    tint: actionTint(action),
-                    isLoading: action.isBusy
-                ))
-                .frame(maxWidth: .infinity)
-                .disabled(action.isBusy)
+            .accessibilityLabel("\(action.title) ADB")
+            .accessibilityHint(actionAccessibilityHint)
+        }
+        .padding(14)
+        .frame(width: 248)
+    }
 
-                if action != .refresh && model.isGattConnected {
-                    Button {
-                        model.refreshAdb()
-                    } label: {
-                        if model.isAdbRefreshing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
+    private var header: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(statusColor.opacity(0.16))
+                    .frame(width: 30, height: 30)
+                AdbIconShape()
+                    .fill(statusColor, style: FillStyle(eoFill: true))
+                    .frame(width: 15, height: 15)
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(deviceTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                HStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(statusText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
-                    .frame(width: 28)
-                    .disabled(action.isBusy || model.isAdbRefreshing)
-                    .help("Refresh ADB state and check for an existing adb connection. This does not fetch a new port.")
-                    .accessibilityLabel("Refresh ADB state")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Status: \(statusText)")
+                    if let shizukuPortHelp {
+                        HelpTooltip(
+                            tooltip: shizukuPortHelp,
+                            title: "Port unavailable without Shizuku",
+                            tint: .orange
+                        )
+                    }
                 }
             }
+            Spacer(minLength: 0)
         }
     }
 
-    private func actionTint(_ action: AppModel.AdbNextAction) -> Color {
-        switch action {
-        case .disconnect: return .red
-        case .scan, .cancelScan, .refresh: return .secondary
-        case .fetchEndpoint, .connect, .waiting: return .accentColor
+    private func detailRow(label: String, value: String, isMonospaced: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11, weight: .medium, design: isMonospaced ? .monospaced : .default))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(label): \(value)")
     }
 }
 
