@@ -1,0 +1,650 @@
+import AppKit
+import Observation
+import SwiftUI
+
+/// Geometry shared by the SwiftUI view and the panel controller so the window
+/// always fits the two floating glass surfaces (search capsule + result card).
+enum SpotlightClipLayout {
+    static let contentWidth: CGFloat = 512
+    static let horizontalBleed: CGFloat = 44
+    static let topBleed: CGFloat = 36
+    static let bottomBleed: CGFloat = 44
+    static let headerHeight: CGFloat = 86
+    static let headerGap: CGFloat = 10
+    static let maxBodyHeight: CGFloat = 500
+    static let emptyBodyHeight: CGFloat = 160
+    static let rowHeight: CGFloat = 62
+    static var minBodyHeight: CGFloat { rowHeight + bodyPadding * 2 }
+    static let bodyPadding: CGFloat = 10
+    static let bodyCornerRadius: CGFloat = 36
+
+    static var canvasWidth: CGFloat { contentWidth + horizontalBleed * 2 }
+
+    static func bodyHeight(itemCount: Int) -> CGFloat {
+        guard itemCount > 0 else { return emptyBodyHeight }
+        let rows = CGFloat(itemCount) * rowHeight + bodyPadding * 2
+        return min(maxBodyHeight, max(minBodyHeight, rows))
+    }
+
+    static func canvasHeight(itemCount: Int) -> CGFloat {
+        topBleed + headerHeight + headerGap + bodyHeight(itemCount: itemCount) + bottomBleed
+    }
+}
+
+/// Shared, observable panel state: the controller resets/reads it on the
+/// hotkey and key events; the view binds the search field and selection to it.
+@Observable
+final class SpotlightClipboardState {
+    var query = ""
+    var selectedIndex = 0
+    /// Highlight only appears once arrow keys move the selection, so a fresh
+    /// panel matches the clean Spotlight list in the reference.
+    var isKeyboardSelected = false
+    var copiedID: String?
+    var focusToken = 0
+
+    func reset() {
+        query = ""
+        selectedIndex = 0
+        isKeyboardSelected = false
+        copiedID = nil
+        focusToken += 1
+    }
+}
+
+/// Presents one clipboard feed entry the way the macOS 26/27 Spotlight
+/// clipboard section does: a bold single-line title with a muted
+/// "Kind · Copied <time>" subtitle.
+struct SpotlightClipRowModel {
+    let item: ClipFeedItem
+    let title: String
+    let subtitle: String
+    let symbolName: String
+    let thumbnail: NSImage?
+    /// Small source-app badge shown on the leading icon, like Spotlight.
+    let badge: NSImage?
+
+    init(item: ClipFeedItem, badge: NSImage? = NSApp.applicationIconImage) {
+        self.item = item
+        self.badge = badge
+        switch item {
+        case .text(let text, let date), .link(let text, let date):
+            // Spotlight lists copied URLs as plain text with the document glyph.
+            self.title = Self.flatTitle(text)
+            self.subtitle = "Text · \(Self.copied(date))"
+            self.symbolName = "doc.text.fill"
+            self.thumbnail = nil
+        case .image(let image):
+            self.title = Self.imageTitle(image)
+            self.subtitle = "\(Self.imageKind(image)) · \(Self.copied(image.date))"
+            self.symbolName = "photo"
+            self.thumbnail = image.thumbnail
+        }
+    }
+
+    static func flatTitle(_ text: String) -> String {
+        let collapsed = text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed.isEmpty ? "(whitespace)" : collapsed
+    }
+
+    static func imageTitle(_ image: ClipFeedImage) -> String {
+        let name = image.fileURL.lastPathComponent
+        if !name.isEmpty, !name.hasPrefix("synced_clip_") { return name }
+        return dateTitle(image.date)
+    }
+
+    static func imageKind(_ image: ClipFeedImage) -> String {
+        switch image.fileURL.pathExtension.lowercased() {
+        case "png": return "PNG image"
+        case "jpg", "jpeg": return "JPEG image"
+        case "webp": return "WebP image"
+        default: return "Image"
+        }
+    }
+
+    static func time(_ date: Date) -> String {
+        timeFormatter.string(from: date)
+    }
+
+    /// "Copied 12:18 AM" today, "Copied yesterday" the day before, then a date.
+    static func copied(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return "Copied \(time(date))"
+        }
+        if Calendar.current.isDateInYesterday(date) {
+            return "Copied yesterday"
+        }
+        return "Copied \(dayFormatter.string(from: date))"
+    }
+
+    static func dateTitle(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return "Today, \(time(date))"
+        }
+        if Calendar.current.isDateInYesterday(date) {
+            return "Yesterday, \(time(date))"
+        }
+        return "\(dayFormatter.string(from: date)), \(time(date))"
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "h:mm a"
+        return formatter
+    }()
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        return formatter
+    }()
+}
+
+/// Typing in the search capsule filters the feed by text, title or subtitle.
+enum SpotlightClipFilter {
+    static func items(from feed: [ClipFeedItem], query: String) -> [ClipFeedItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return feed }
+        return feed.filter { item in
+            if item.text?.localizedCaseInsensitiveContains(trimmed) == true { return true }
+            let row = SpotlightClipRowModel(item: item)
+            return row.title.localizedCaseInsensitiveContains(trimmed)
+                || row.subtitle.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+}
+
+/// Spotlight-style clipboard history panel: a floating glass search capsule
+/// above a floating glass result card. Layout and glass layering follow the
+/// macOS 26/27 Spotlight clipboard section, with inspiration from
+/// openhoangnc/mac-lightspot and vuthelong/MacClipboard.
+struct SpotlightClipboardView: View {
+    let model: AppModel
+    @Bindable var state: SpotlightClipboardState
+    let onCopy: (ClipFeedItem, Bool) -> Void
+    let onPreferredHeightChange: (CGFloat) -> Void
+
+    @FocusState private var searchFocused: Bool
+    @State private var hoveredID: String?
+    @State private var copyResetWork: DispatchWorkItem?
+    @Namespace private var glassNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var items: [ClipFeedItem] {
+        SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
+    }
+
+    var body: some View {
+        let visible = items
+        let bodyHeight = SpotlightClipLayout.bodyHeight(itemCount: visible.count)
+        let canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: visible.count)
+        GlassGroup(spacing: SpotlightClipLayout.headerGap) {
+            VStack(spacing: SpotlightClipLayout.headerGap) {
+                header
+                resultCard(items: visible, height: bodyHeight)
+            }
+            .frame(width: SpotlightClipLayout.contentWidth, alignment: .top)
+        }
+        .padding(.top, SpotlightClipLayout.topBleed)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(height: canvasHeight, alignment: .top)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: visible.count)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: canvasHeight)
+        .onAppear {
+            onPreferredHeightChange(canvasHeight)
+            focusSearchField()
+        }
+        .onChange(of: state.focusToken) { _, _ in
+            focusSearchField()
+        }
+        .onChange(of: state.query) { _, _ in
+            if state.selectedIndex != 0 { state.selectedIndex = 0 }
+            state.isKeyboardSelected = false
+            hoveredID = nil
+        }
+        .onChange(of: visible.count) { _, _ in
+            onPreferredHeightChange(canvasHeight)
+        }
+    }
+
+    /// Top floating glass capsule: leading glyph, search/placeholder, ellipsis.
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "doc.on.doc")
+                .font(.system(size: 23, weight: .medium))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 30, height: 30)
+
+            TextField(
+                "",
+                text: $state.query,
+                prompt: Text("Clipboard").foregroundColor(.white.opacity(0.68))
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 23, weight: .regular))
+            .foregroundStyle(.white)
+            .tint(.white.opacity(0.85))
+            .focused($searchFocused)
+
+            Menu {
+                Button("Refresh from Phone") { model.refreshClipboard() }
+                Button("Push Mac Clipboard to Phone") { model.pushClipboard() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("More options")
+        }
+        .padding(.horizontal, 26)
+        .frame(width: SpotlightClipLayout.contentWidth, height: SpotlightClipLayout.headerHeight)
+        .spotlightGlass(
+            cornerRadius: SpotlightClipLayout.headerHeight / 2,
+            isHeader: true,
+            glassID: "spotlightHeader",
+            namespace: glassNamespace
+        )
+    }
+
+    /// Bottom floating glass result card, clipped at the rounded edge.
+    private func resultCard(items: [ClipFeedItem], height: CGFloat) -> some View {
+        let shape = RoundedRectangle(
+            cornerRadius: SpotlightClipLayout.bodyCornerRadius,
+            style: .continuous
+        )
+        return Group {
+            if items.isEmpty {
+                emptyState
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                SpotlightClipRow(
+                                    row: SpotlightClipRowModel(item: item),
+                                    isSelected: state.isKeyboardSelected
+                                        && index == state.selectedIndex,
+                                    isHovered: hoveredID == item.id,
+                                    isCopied: state.copiedID == item.id,
+                                    onHover: { hovering in
+                                        if hovering {
+                                            hoveredID = item.id
+                                        } else if hoveredID == item.id {
+                                            hoveredID = nil
+                                        }
+                                    },
+                                    onActivate: { onCopy(item, true) },
+                                    onCopyButton: { copyFromButton(item) }
+                                )
+                                .id(item.id)
+                            }
+                        }
+                        .padding(.vertical, SpotlightClipLayout.bodyPadding)
+                        .padding(.horizontal, SpotlightClipLayout.bodyPadding)
+                    }
+                    .clipShape(shape)
+                    .onChange(of: state.selectedIndex) { _, index in
+                        guard index >= 0, index < items.count else { return }
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.20)) {
+                            proxy.scrollTo(items[index].id)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: SpotlightClipLayout.contentWidth, height: height, alignment: .top)
+        .spotlightGlass(
+            cornerRadius: SpotlightClipLayout.bodyCornerRadius,
+            isHeader: false,
+            glassID: "spotlightBody",
+            namespace: glassNamespace
+        )
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 28, weight: .light))
+                .foregroundStyle(.white.opacity(0.55))
+            Text(state.query.isEmpty ? "No Clipboard Items" : "No Results")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+            Text(state.query.isEmpty
+                 ? "Copy text, a link, or an image on your phone."
+                 : "Try a different search.")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.55))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
+    }
+
+    private func copyFromButton(_ item: ClipFeedItem) {
+        onCopy(item, false)
+        state.copiedID = item.id
+        copyResetWork?.cancel()
+        let currentState = state
+        let copiedID = item.id
+        let work = DispatchWorkItem {
+            if currentState.copiedID == copiedID {
+                currentState.copiedID = nil
+            }
+        }
+        copyResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+    }
+
+    private func focusSearchField() {
+        DispatchQueue.main.async {
+            searchFocused = true
+        }
+    }
+}
+
+/// One result row: leading thumbnail/glyph, title + "Kind · Copied <time>"
+/// subtitle, and a circular copy button on the trailing edge.
+struct SpotlightClipRow: View {
+    let row: SpotlightClipRowModel
+    let isSelected: Bool
+    let isHovered: Bool
+    let isCopied: Bool
+    let onHover: (Bool) -> Void
+    let onActivate: () -> Void
+    let onCopyButton: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var highlightShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            leading
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: .black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+
+                Text(row.subtitle)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shadow(color: .black.opacity(0.30), radius: 1, x: 0, y: 0.5)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onCopyButton) {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.white.opacity(isHovered ? 0.26 : 0.18)))
+                    .contentShape(Circle())
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isCopied)
+            }
+            .buttonStyle(.plain)
+            .help(isCopied ? "Copied" : "Copy to clipboard")
+            .accessibilityLabel("Copy \(row.title)")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: SpotlightClipLayout.rowHeight)
+        .background(
+            highlightShape.fill(
+                Color.white.opacity(isSelected ? 0.14 : (isHovered ? 0.08 : 0))
+            )
+        )
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
+        .contentShape(highlightShape)
+        .onTapGesture(perform: onActivate)
+        .onHover(perform: onHover)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(row.title), \(row.subtitle)")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var leading: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let image = row.thumbnail {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                    )
+            } else {
+                Image(systemName: row.symbolName)
+                    .font(.system(size: 28, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .frame(width: 40, height: 40)
+            }
+
+            if let badge = row.badge {
+                Image(nsImage: badge)
+                    .resizable()
+                    .frame(width: 19, height: 19)
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.8)
+                    )
+                    .offset(x: 5, y: 4)
+            }
+        }
+        .frame(width: 40, height: 40)
+    }
+}
+
+/// Native Liquid Glass on macOS 26+ so the video behind the panel refracts and
+/// morphs through both pieces; earlier systems and Reduce Transparency use the
+/// HUD material fallback below. The header adds a black top-to-bottom fade over
+/// the glass; the result card gets a blue-tinted liquid glass edge.
+struct SpotlightGlassModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let isHeader: Bool
+    let glassID: String
+    let namespace: Namespace.ID
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(macOS 26.0, *), !reduceTransparency {
+            let glass = content
+                .background {
+                    if isHeader {
+                        shape.fill(
+                            LinearGradient(
+                                colors: fadeColors,
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                }
+                .glassEffect(.clear.tint(Color.black.opacity(0.24)), in: shape)
+                .liquidGlassID(glassID, in: namespace)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: edgeColors,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isHeader ? 0.9 : 1.1
+                    )
+                    .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.30), radius: 24, x: 0, y: 12)
+        } else {
+            content.background {
+                SpotlightGlassSurface(cornerRadius: cornerRadius, isHeader: isHeader)
+            }
+        }
+    }
+
+    private var blueEdge: Color {
+        Color(red: 0.32, green: 0.68, blue: 1.0)
+    }
+
+    private var edgeColors: [Color] {
+        isHeader
+            ? [
+                Color.white.opacity(0.48),
+                Color.white.opacity(0.10),
+                Color.white.opacity(0.22),
+            ]
+            : [
+                blueEdge.opacity(0.55),
+                Color.white.opacity(0.16),
+                blueEdge.opacity(0.42),
+            ]
+    }
+
+    /// Header fade measured to match the real Spotlight clipboard header.
+    private var fadeColors: [Color] {
+        [
+            Color.black.opacity(0.80),
+            Color.black.opacity(0.56),
+            Color.black.opacity(0.30),
+        ]
+    }
+}
+
+extension View {
+    func spotlightGlass(
+        cornerRadius: CGFloat,
+        isHeader: Bool,
+        glassID: String,
+        namespace: Namespace.ID
+    ) -> some View {
+        modifier(
+            SpotlightGlassModifier(
+                cornerRadius: cornerRadius,
+                isHeader: isHeader,
+                glassID: glassID,
+                namespace: namespace
+            )
+        )
+    }
+}
+
+/// Dark HUD glass fallback used before macOS 26 and when Reduce Transparency is
+/// on. Behind-window blur is an NSVisualEffectView with a rounded mask (SwiftUI
+/// masks do not reliably keep backdrop layers), then a black tint, a top light
+/// gradient and a rim light, following the Spotlight look of Lightspot/MacClipboard.
+struct SpotlightGlassSurface: View {
+    let cornerRadius: CGFloat
+    let isHeader: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let tintOpacity: Double = isHeader ? 0.72 : 0.38
+        ZStack {
+            shape.fill(Color.black.opacity(0.72))
+                .shadow(color: .black.opacity(0.42), radius: isHeader ? 24 : 28, x: 0, y: 14)
+
+            if reduceTransparency {
+                shape.fill(Color(white: 0.14))
+            } else {
+                SpotlightBackdropBlur(cornerRadius: cornerRadius)
+                shape.fill(Color.black.opacity(tintOpacity))
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.08),
+                            .clear,
+                            Color.black.opacity(0.12)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(contrast == .increased ? 0.60 : 0.40),
+                        Color.white.opacity(0.08),
+                        Color.white.opacity(0.20)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.9
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Blurs whatever sits behind the panel window, masked to a rounded rect.
+struct SpotlightBackdropBlur: NSViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> SpotlightBlurView {
+        let view = SpotlightBlurView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.isEmphasized = true
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.cornerRadius = cornerRadius
+        return view
+    }
+
+    func updateNSView(_ nsView: SpotlightBlurView, context: Context) {
+        nsView.cornerRadius = cornerRadius
+    }
+}
+
+final class SpotlightBlurView: NSVisualEffectView {
+    var cornerRadius: CGFloat = 0 {
+        didSet {
+            if cornerRadius != oldValue { needsLayout = true }
+        }
+    }
+
+    private var maskKey = ""
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let key = "\(bounds.width)x\(bounds.height)-\(cornerRadius)"
+        guard key != maskKey else { return }
+        maskKey = key
+        let mask = NSImage(size: bounds.size)
+        mask.lockFocus()
+        NSColor.white.setFill()
+        NSBezierPath(
+            roundedRect: NSRect(origin: .zero, size: bounds.size),
+            xRadius: cornerRadius,
+            yRadius: cornerRadius
+        ).fill()
+        mask.unlockFocus()
+        maskImage = mask
+    }
+}

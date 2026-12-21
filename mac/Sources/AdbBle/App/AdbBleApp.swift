@@ -53,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let apkIcons = ApkIconWatcher()
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
+    /// Spotlight-style clipboard history panel (⌃⌘V), allocated at launch.
+    private var spotlightClipboard: SpotlightClipboardController?
 
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
@@ -90,6 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
             takeClipSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-spotlight"), idx + 1 < CommandLine.arguments.count {
+            takeSpotlightSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
@@ -217,6 +223,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         capture(window, fallback: hostingView, to: path)
+    }
+
+    /// Renders the Spotlight-style clipboard panel with a seeded feed for design review.
+    private static func takeSpotlightSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        model.seedMockClipboardFeed()
+        let state = SpotlightClipboardState()
+        let size = NSSize(width: SpotlightClipLayout.canvasWidth, height: 760)
+        let view = SpotlightClipboardView(
+            model: model,
+            state: state,
+            onCopy: { _, _ in },
+            onPreferredHeightChange: { _ in }
+        )
+        .frame(width: size.width, height: size.height, alignment: .top)
+        renderSpotlightSnapshot(view, size: size, to: path)
+    }
+
+    /// Renders the panel over a white backdrop so the behind-window glass
+    /// composites like the reference Spotlight clipboard screenshot.
+    private static func renderSpotlightSnapshot<V: View>(_ view: V, size: NSSize, to path: String) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let frame = NSRect(
+            x: (screen.frame.midX - size.width / 2).rounded(),
+            y: (screen.frame.midY - size.height / 2).rounded(),
+            width: size.width,
+            height: size.height
+        )
+        let backdrop = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        backdrop.backgroundColor = .white
+        backdrop.isOpaque = true
+        backdrop.ignoresMouseEvents = true
+        backdrop.level = .floating
+        backdrop.orderFront(nil)
+
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        window.isMovable = false
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.9))
+        let cgRect = CGRect(
+            x: frame.minX,
+            y: screen.frame.height - frame.maxY,
+            width: frame.width,
+            height: frame.height
+        )
+        if let cgImage = CGWindowListCreateImage(
+            cgRect,
+            .optionOnScreenOnly,
+            kCGNullWindowID,
+            [.boundsIgnoreFraming, .bestResolution]
+        ) {
+            let bitmap = NSBitmapImageRep(cgImage: cgImage)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+        }
+        window.orderOut(nil)
+        backdrop.orderOut(nil)
     }
 
     /// Renders both call pill states over a wallpaper for design review.
@@ -413,6 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         setupDistributedNotifications()
+        spotlightClipboard = SpotlightClipboardController(model: model)
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
         _ = MacNotificationHub.shared

@@ -495,8 +495,23 @@ final class MirrorPanelController: NSObject {
             eventKind: UInt32(kEventHotKeyPressed))
         let handlerStatus = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, userData in
-                guard let userData else { return noErr }
+            { _, event, userData in
+                guard let userData, let event else { return noErr }
+                // Only react to our own ⌘Esc hotkey; another Carbon hotkey
+                // (e.g. ⌃⌘V clipboard) also lands on the app event target.
+                var fired = EventHotKeyID()
+                let paramStatus = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &fired
+                )
+                guard paramStatus == noErr, fired.signature == 0x4144_424C, fired.id == 1 else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let controller = Unmanaged<MirrorPanelController>
                     .fromOpaque(userData).takeUnretainedValue()
                 DispatchQueue.main.async { [weak controller] in

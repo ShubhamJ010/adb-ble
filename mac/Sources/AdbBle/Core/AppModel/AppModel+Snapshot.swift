@@ -68,6 +68,8 @@ extension AppModel {
             "Meeting moved to 4:30 — see you in the studio",
             "adb connect 192.168.1.80:41929",
             "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs.",
+            "adb-ble makes an Android phone act like a dumb peripheral over BLE",
+            "Koibuchi Momona",
         ]
         clipboardHistory = texts
         phoneClipboard = texts[0]
@@ -79,6 +81,7 @@ extension AppModel {
         clipFeedImages = [
             mockFeedImage(
                 sha: "mock-image-1",
+                fileName: "Snapzy_2026-12-21_17-57-22_532.png",
                 date: now.addingTimeInterval(-45),
                 dimensions: CGSize(width: 1440, height: 3120),
                 byteCount: 1_820_000,
@@ -86,6 +89,7 @@ extension AppModel {
             ),
             mockFeedImage(
                 sha: "mock-image-2",
+                fileName: "IMG_2041.jpg",
                 date: now.addingTimeInterval(-240),
                 dimensions: CGSize(width: 3024, height: 4032),
                 byteCount: 3_400_000,
@@ -97,6 +101,7 @@ extension AppModel {
 
     private func mockFeedImage(
         sha: String,
+        fileName: String,
         date: Date,
         dimensions: CGSize,
         byteCount: Int,
@@ -133,7 +138,7 @@ extension AppModel {
 
         return ClipFeedImage(
             id: sha,
-            fileURL: URL(fileURLWithPath: "/tmp/\(sha).png"),
+            fileURL: URL(fileURLWithPath: "/tmp/\(fileName)"),
             thumbnail: image,
             dimensions: dimensions,
             byteCount: byteCount,
