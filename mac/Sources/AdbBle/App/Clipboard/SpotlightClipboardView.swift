@@ -229,6 +229,22 @@ struct SpotlightClipboardView: View {
             .tint(.white.opacity(0.85))
             .focused($searchFocused)
 
+            if !state.query.isEmpty {
+                Button {
+                    state.query = ""
+                    focusSearchField()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
+
             Menu {
                 Button("Refresh from Phone") { model.refreshClipboard() }
                 Button("Push Mac Clipboard to Phone") { model.pushClipboard() }
@@ -372,7 +388,7 @@ struct SpotlightClipRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -380,7 +396,7 @@ struct SpotlightClipRow: View {
 
                 Text(row.subtitle)
                     .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .shadow(color: .black.opacity(0.30), radius: 1, x: 0, y: 0.5)
@@ -390,10 +406,14 @@ struct SpotlightClipRow: View {
             Button(action: onCopyButton) {
                 Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.white.opacity(0.95))
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(Color.white.opacity(isHovered ? 0.26 : 0.18)))
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(isHovered ? 0.28 : 0.20))
+                            .background(Circle().fill(Color.black.opacity(0.28)))
+                    )
                     .contentShape(Circle())
                     .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isCopied)
             }
@@ -453,10 +473,9 @@ struct SpotlightClipRow: View {
     }
 }
 
-/// Native Liquid Glass on macOS 26+ so the video behind the panel refracts and
-/// morphs through both pieces; earlier systems and Reduce Transparency use the
-/// HUD material fallback below. The header adds a black top-to-bottom fade over
-/// the glass; the result card gets a blue-tinted liquid glass edge.
+/// Native Liquid Glass on macOS 26+: the header layers a glossy black
+/// top-to-clear gradient directly over clear glass (matching real Spotlight's
+/// dark top + refracting bottom edge); the result card stays clear glass.
 struct SpotlightGlassModifier: ViewModifier {
     let cornerRadius: CGFloat
     let isHeader: Bool
@@ -464,37 +483,63 @@ struct SpotlightGlassModifier: ViewModifier {
     let namespace: Namespace.ID
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(macOS 26.0, *), !reduceTransparency {
-            let glass = content
+            content
                 .background {
                     if isHeader {
                         shape.fill(
                             LinearGradient(
-                                colors: fadeColors,
+                                stops: [
+                                    .init(color: Color.black.opacity(0.94), location: 0.0),
+                                    .init(color: Color.black.opacity(0.80), location: 0.30),
+                                    .init(color: Color.black.opacity(0.38), location: 0.62),
+                                    .init(color: Color.black.opacity(0.0), location: 1.0),
+                                ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
+                    } else {
+                        // Feathered inner frost: keeps the outer ~12pt rim and
+                        // corners pure `.clear` glass while softening text behind rows.
+                        ZStack {
+                            SpotlightBackdropBlur(cornerRadius: max(0, cornerRadius - 10))
+                                .opacity(contrast == .increased ? 0.92 : 0.68)
+                                .mask {
+                                    RoundedRectangle(
+                                        cornerRadius: max(0, cornerRadius - 12),
+                                        style: .continuous
+                                    )
+                                    .padding(12)
+                                    .blur(radius: 10)
+                                }
+                            shape.fill(Color.black.opacity(contrast == .increased ? 0.42 : 0.20))
+                        }
+                        .clipShape(shape)
+                        .allowsHitTesting(false)
                     }
                 }
-                .glassEffect(.clear.tint(Color.black.opacity(0.24)), in: shape)
+                .glassEffect(.clear, in: shape)
                 .liquidGlassID(glassID, in: namespace)
                 .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: edgeColors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: isHeader ? 0.9 : 1.1
-                    )
-                    .allowsHitTesting(false)
+                    if isHeader {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: edgeColors,
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.5
+                        )
+                        .allowsHitTesting(false)
+                    }
                 }
-                .shadow(color: .black.opacity(0.30), radius: 24, x: 0, y: 12)
+                .shadow(color: .black.opacity(isHeader ? 0.34 : 0.38), radius: 26, x: 0, y: 12)
         } else {
             content.background {
                 SpotlightGlassSurface(cornerRadius: cornerRadius, isHeader: isHeader)
@@ -502,30 +547,11 @@ struct SpotlightGlassModifier: ViewModifier {
         }
     }
 
-    private var blueEdge: Color {
-        Color(red: 0.32, green: 0.68, blue: 1.0)
-    }
-
     private var edgeColors: [Color] {
-        isHeader
-            ? [
-                Color.white.opacity(0.48),
-                Color.white.opacity(0.10),
-                Color.white.opacity(0.22),
-            ]
-            : [
-                blueEdge.opacity(0.55),
-                Color.white.opacity(0.16),
-                blueEdge.opacity(0.42),
-            ]
-    }
-
-    /// Header fade measured to match the real Spotlight clipboard header.
-    private var fadeColors: [Color] {
         [
-            Color.black.opacity(0.80),
-            Color.black.opacity(0.56),
-            Color.black.opacity(0.30),
+            Color.white.opacity(0.14),
+            Color.white.opacity(0.02),
+            Color.white.opacity(0.10),
         ]
     }
 }
@@ -561,10 +587,10 @@ struct SpotlightGlassSurface: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let tintOpacity: Double = isHeader ? 0.72 : 0.38
+        let tintOpacity: Double = isHeader ? 0.44 : 0.18
         ZStack {
-            shape.fill(Color.black.opacity(0.72))
-                .shadow(color: .black.opacity(0.42), radius: isHeader ? 24 : 28, x: 0, y: 14)
+            shape.fill(Color.black.opacity(0.30))
+                .shadow(color: .black.opacity(0.36), radius: isHeader ? 22 : 24, x: 0, y: 12)
 
             if reduceTransparency {
                 shape.fill(Color(white: 0.14))

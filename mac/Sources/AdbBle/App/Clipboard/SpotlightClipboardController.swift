@@ -36,6 +36,13 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private var hotKeyHandler: EventHandlerRef?
     private var menuTrackingCount = 0
     private var menuObservers: [NSObjectProtocol] = []
+    private var dragMonitor: Any?
+    private var dragStartScreen: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var isDraggingPanel = false
+    private var resizeDepth = 0
+    private let originXKey = "spotlightClipboard.originX"
+    private let originTopYKey = "spotlightClipboard.originTopY"
 
     init(model: AppModel) {
         self.model = model
@@ -54,10 +61,14 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         configurePanel()
         installView()
         observeMenuTracking()
+        installDragMonitor()
         registerHotKey()
     }
 
     deinit {
+        if let dragMonitor {
+            NSEvent.removeMonitor(dragMonitor)
+        }
         for observer in menuObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -105,7 +116,8 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
-        panel.isMovable = false
+        panel.isMovable = true
+        panel.isMovableByWindowBackground = false
         panel.animationBehavior = .none
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -116,6 +128,74 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         panel.onCancel = { [weak self] in
             self?.hide()
         }
+    }
+
+    /// Tracks window dragging before NSTextView's field-editor loop can swallow
+    /// `leftMouseDragged` events, and moves the panel directly via `setFrameOrigin`.
+    private func installDragMonitor() {
+        dragMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            guard let self, self.panel.isVisible else { return event }
+            switch event.type {
+            case .leftMouseDown:
+                guard event.window === self.panel,
+                      self.canStartDrag(at: event.locationInWindow) else {
+                    self.dragStartScreen = nil
+                    self.dragStartOrigin = nil
+                    self.isDraggingPanel = false
+                    return event
+                }
+                self.dragStartScreen = NSEvent.mouseLocation
+                self.dragStartOrigin = self.panel.frame.origin
+                self.isDraggingPanel = false
+                return event
+            case .leftMouseDragged:
+                guard let start = self.dragStartScreen,
+                      let origin = self.dragStartOrigin else { return event }
+                let now = NSEvent.mouseLocation
+                let dx = now.x - start.x
+                let dy = now.y - start.y
+                if self.isDraggingPanel || hypot(dx, dy) >= 4 {
+                    self.isDraggingPanel = true
+                    self.panel.setFrameOrigin(
+                        NSPoint(x: (origin.x + dx).rounded(), y: (origin.y + dy).rounded())
+                    )
+                    return nil
+                }
+                return event
+            case .leftMouseUp:
+                let wasDragging = self.isDraggingPanel
+                self.dragStartScreen = nil
+                self.dragStartOrigin = nil
+                self.isDraggingPanel = false
+                return wasDragging ? nil : event
+            default:
+                return event
+            }
+        }
+    }
+
+    private func canStartDrag(at point: NSPoint) -> Bool {
+        let headerTop = panel.frame.height - SpotlightClipLayout.topBleed
+        let headerBottom = headerTop - SpotlightClipLayout.headerHeight
+        let headerLeft = SpotlightClipLayout.horizontalBleed
+        let headerRight = headerLeft + SpotlightClipLayout.contentWidth
+
+        if point.y >= headerBottom, point.y <= headerTop,
+           point.x >= headerLeft, point.x <= headerRight {
+            // Keep trailing clear button and ellipsis menu clickable.
+            return point.x <= headerRight - 88
+        }
+
+        // Also allow dragging from the gap/bleed around the bottom card.
+        let bodyRect = NSRect(
+            x: headerLeft,
+            y: SpotlightClipLayout.bottomBleed,
+            width: SpotlightClipLayout.contentWidth,
+            height: max(0, headerBottom - SpotlightClipLayout.headerGap - SpotlightClipLayout.bottomBleed)
+        )
+        return !bodyRect.contains(point)
     }
 
     private func installView() {
@@ -209,6 +289,8 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: count)
         placePanel()
         panel.makeKeyAndOrderFront(nil)
+        // Re-fire focus after the panel is key so typing works immediately.
+        state.focusToken += 1
         // Nothing cached yet: ask the phone for its history once on open.
         if count == 0, model.bluetoothOK, !model.isClipOperating {
             model.refreshClipboard()
@@ -227,24 +309,50 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Centered horizontally, top edge at ~13.5% of the display height, like
-    /// the Spotlight clipboard section in the reference.
+    func windowDidMove(_ notification: Notification) {
+        guard resizeDepth == 0, panel.isVisible else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Double(panel.frame.minX), forKey: originXKey)
+        defaults.set(Double(panel.frame.maxY), forKey: originTopYKey)
+    }
+
+    /// Uses the user's dragged top-left anchor when it still lands on a
+    /// connected display; otherwise centers at ~13.5% from the top edge.
     private func panelFrame(for height: CGFloat) -> NSRect? {
+        let width = SpotlightClipLayout.canvasWidth
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: originXKey) != nil,
+           defaults.object(forKey: originTopYKey) != nil {
+            let savedX = CGFloat(defaults.double(forKey: originXKey))
+            let savedTopY = CGFloat(defaults.double(forKey: originTopYKey))
+            let candidate = NSRect(x: savedX, y: savedTopY - height, width: width, height: height)
+            let headerRect = NSRect(
+                x: savedX + SpotlightClipLayout.horizontalBleed,
+                y: savedTopY - SpotlightClipLayout.topBleed - SpotlightClipLayout.headerHeight,
+                width: SpotlightClipLayout.contentWidth,
+                height: SpotlightClipLayout.headerHeight
+            )
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(headerRect) }) {
+                return candidate
+            }
+        }
         let pointerScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
         guard let screen = pointerScreen ?? NSScreen.main ?? NSScreen.screens.first else { return nil }
         let frame = screen.frame
         let topOffset = (frame.height * 0.135).rounded()
         let maxY = frame.maxY - topOffset + SpotlightClipLayout.topBleed
         let origin = NSPoint(
-            x: (frame.midX - SpotlightClipLayout.canvasWidth / 2).rounded(),
+            x: (frame.midX - width / 2).rounded(),
             y: (maxY - height).rounded()
         )
-        return NSRect(origin: origin, size: CGSize(width: SpotlightClipLayout.canvasWidth, height: height))
+        return NSRect(origin: origin, size: CGSize(width: width, height: height))
     }
 
     private func placePanel() {
         guard let frame = panelFrame(for: canvasHeight) else { return }
+        resizeDepth += 1
         panel.setFrame(frame, display: true)
+        resizeDepth -= 1
     }
 
     /// Resize with the top edge pinned so the Liquid Glass body grows or
@@ -254,13 +362,19 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         canvasHeight = height
         guard panel.isVisible, let frame = panelFrame(for: height) else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            resizeDepth += 1
             panel.setFrame(frame, display: true)
+            resizeDepth -= 1
         } else {
-            NSAnimationContext.runAnimationGroup { context in
+            resizeDepth += 1
+            NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.34
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().setFrame(frame, display: true)
-            }
+            }, completionHandler: { [weak self] in
+                guard let self else { return }
+                self.resizeDepth = max(0, self.resizeDepth - 1)
+            })
         }
     }
 
