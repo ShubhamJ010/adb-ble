@@ -41,6 +41,7 @@ final class SpotlightClipboardState {
     /// panel matches the clean Spotlight list in the reference.
     var isKeyboardSelected = false
     var copiedID: String?
+    var savedID: String?
     var focusToken = 0
 
     func reset() {
@@ -48,37 +49,49 @@ final class SpotlightClipboardState {
         selectedIndex = 0
         isKeyboardSelected = false
         copiedID = nil
+        savedID = nil
         focusToken += 1
     }
 }
 
-/// Presents one clipboard feed entry the way the macOS 26/27 Spotlight
-/// clipboard section does: a bold single-line title with a muted
-/// "Kind · Copied <time>" subtitle.
+/// Presents one clipboard feed entry with macOS HIG concentric spacing:
+/// text, rich link (title/thumbnail/favicon/"Link" subtitle), or image.
 struct SpotlightClipRowModel {
     let item: ClipFeedItem
     let title: String
     let subtitle: String
     let symbolName: String
     let thumbnail: NSImage?
-    /// Small source-app badge shown on the leading icon, like Spotlight.
-    let badge: NSImage?
+    let favicon: NSImage?
+    let linkURL: URL?
 
-    init(item: ClipFeedItem, badge: NSImage? = NSApp.applicationIconImage) {
+    init(item: ClipFeedItem, preview: LinkPreview? = nil) {
         self.item = item
-        self.badge = badge
         switch item {
         case .text(let text, let date), .link(let text, let date):
-            // Spotlight lists copied URLs as plain text with the document glyph.
-            self.title = Self.flatTitle(text)
-            self.subtitle = "Text · \(Self.copied(date))"
-            self.symbolName = "doc.text.fill"
-            self.thumbnail = nil
+            let url = text.singleLinkURL
+            self.linkURL = url
+            if url != nil {
+                let previewTitle = preview?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.title = (previewTitle?.isEmpty == false) ? previewTitle! : Self.flatTitle(text)
+                self.subtitle = "Link · \(Self.copied(date))"
+                self.symbolName = "link"
+                self.thumbnail = preview?.thumbnail ?? preview?.image
+                self.favicon = preview?.icon
+            } else {
+                self.title = Self.flatTitle(text)
+                self.subtitle = "Text · \(Self.copied(date))"
+                self.symbolName = "doc.text.fill"
+                self.thumbnail = nil
+                self.favicon = nil
+            }
         case .image(let image):
             self.title = Self.imageTitle(image)
             self.subtitle = "\(Self.imageKind(image)) · \(Self.copied(image.date))"
             self.symbolName = "photo"
             self.thumbnail = image.thumbnail
+            self.favicon = nil
+            self.linkURL = nil
         }
     }
 
@@ -168,8 +181,8 @@ struct SpotlightClipboardView: View {
     let onPreferredHeightChange: (CGFloat) -> Void
 
     @FocusState private var searchFocused: Bool
-    @State private var hoveredID: String?
     @State private var copyResetWork: DispatchWorkItem?
+    @State private var saveResetWork: DispatchWorkItem?
     @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -203,28 +216,42 @@ struct SpotlightClipboardView: View {
         .onChange(of: state.query) { _, _ in
             if state.selectedIndex != 0 { state.selectedIndex = 0 }
             state.isKeyboardSelected = false
-            hoveredID = nil
         }
         .onChange(of: visible.count) { _, _ in
             onPreferredHeightChange(canvasHeight)
         }
     }
 
-    /// Top floating glass capsule: leading glyph, search/placeholder, ellipsis.
+    /// Top floating glass capsule: phone-clipboard hybrid glyph, search/placeholder, ellipsis.
     private var header: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: 23, weight: .medium))
-                .foregroundStyle(.white.opacity(0.95))
-                .frame(width: 30, height: 30)
+        let promptTitle = model.deviceName.flatMap { name in
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : "\(trimmed) Clipboard"
+        } ?? "Phone Clipboard"
+
+        return HStack(spacing: 14) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "smartphone")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.95))
+                    .frame(width: 26, height: 28, alignment: .center)
+                Image(systemName: "list.clipboard.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(2)
+                    .background(Circle().fill(Color.black.opacity(0.78)))
+                    .offset(x: 5, y: 2)
+            }
+            .frame(width: 30, height: 30)
+            .accessibilityHidden(true)
 
             TextField(
                 "",
                 text: $state.query,
-                prompt: Text("Clipboard").foregroundColor(.white.opacity(0.68))
+                prompt: Text(promptTitle).foregroundColor(.white.opacity(0.68))
             )
             .textFieldStyle(.plain)
-            .font(.system(size: 23, weight: .regular))
+            .font(.system(size: 20, weight: .regular))
             .foregroundStyle(.white)
             .tint(.white.opacity(0.85))
             .focused($searchFocused)
@@ -248,6 +275,16 @@ struct SpotlightClipboardView: View {
             Menu {
                 Button("Refresh from Phone") { model.refreshClipboard() }
                 Button("Push Mac Clipboard to Phone") { model.pushClipboard() }
+                Divider()
+                Button("Clear History", role: .destructive) {
+                    model.clipboardHistory.removeAll()
+                    model.clipTextDates.removeAll()
+                    model.clipFeedImages.removeAll()
+                    model.phoneClipboard = ""
+                    state.selectedIndex = 0
+                    state.isKeyboardSelected = false
+                }
+                .disabled(model.clipFeed.isEmpty)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
@@ -284,23 +321,36 @@ struct SpotlightClipboardView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 0) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                let linkURL = item.text?.singleLinkURL
+                                let preview = linkURL.flatMap { model.linkPreview(for: $0) }
+                                let rowImage: ClipFeedImage? = {
+                                    if case .image(let img) = item { return img }
+                                    return nil
+                                }()
                                 SpotlightClipRow(
-                                    row: SpotlightClipRowModel(item: item),
+                                    row: SpotlightClipRowModel(item: item, preview: preview),
                                     isSelected: state.isKeyboardSelected
                                         && index == state.selectedIndex,
-                                    isHovered: hoveredID == item.id,
                                     isCopied: state.copiedID == item.id,
+                                    isSaved: state.savedID == item.id,
                                     onHover: { hovering in
                                         if hovering {
-                                            hoveredID = item.id
-                                        } else if hoveredID == item.id {
-                                            hoveredID = nil
+                                            state.selectedIndex = index
+                                            state.isKeyboardSelected = true
                                         }
                                     },
                                     onActivate: { onCopy(item, true) },
-                                    onCopyButton: { copyFromButton(item) }
+                                    onCopyButton: { copyFromButton(item) },
+                                    onSaveButton: rowImage.map { image in
+                                        { saveFromButton(image, id: item.id) }
+                                    }
                                 )
                                 .id(item.id)
+                                .task(id: linkURL) {
+                                    if let linkURL {
+                                        model.ensureLinkPreview(for: linkURL)
+                                    }
+                                }
                             }
                         }
                         .padding(.vertical, SpotlightClipLayout.bodyPadding)
@@ -358,6 +408,20 @@ struct SpotlightClipboardView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
     }
 
+    private func saveFromButton(_ image: ClipFeedImage, id: String) {
+        model.saveImageToDownloads(image)
+        state.savedID = id
+        saveResetWork?.cancel()
+        let currentState = state
+        let work = DispatchWorkItem {
+            if currentState.savedID == id {
+                currentState.savedID = nil
+            }
+        }
+        saveResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: work)
+    }
+
     private func focusSearchField() {
         DispatchQueue.main.async {
             searchFocused = true
@@ -370,16 +434,21 @@ struct SpotlightClipboardView: View {
 struct SpotlightClipRow: View {
     let row: SpotlightClipRowModel
     let isSelected: Bool
-    let isHovered: Bool
     let isCopied: Bool
+    var isSaved = false
     let onHover: (Bool) -> Void
     let onActivate: () -> Void
     let onCopyButton: () -> Void
+    var onSaveButton: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var highlightShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
+        // Concentric with the result card: outer corner radius minus padding.
+        RoundedRectangle(
+            cornerRadius: SpotlightClipLayout.bodyCornerRadius - SpotlightClipLayout.bodyPadding,
+            style: .continuous
+        )
     }
 
     var body: some View {
@@ -403,32 +472,73 @@ struct SpotlightClipRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button(action: onCopyButton) {
-                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
-                    .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 32, height: 32)
-                    .background(
-                        Circle()
-                            .fill(Color.white.opacity(isHovered ? 0.28 : 0.20))
-                            .background(Circle().fill(Color.black.opacity(0.28)))
-                    )
-                    .contentShape(Circle())
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isCopied)
+            HStack(spacing: 6) {
+                if let onSaveButton {
+                    Button(action: onSaveButton) {
+                        Image(systemName: isSaved ? "checkmark" : "arrow.down.to.line")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 32, height: 32)
+                            .background(
+                                Circle()
+                                    .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
+                                    .background(Circle().fill(Color.black.opacity(0.28)))
+                            )
+                            .contentShape(Circle())
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isSaved)
+                    }
+                    .buttonStyle(.plain)
+                    .help(isSaved ? "Saved to Downloads" : "Save to Downloads (↩)")
+                    .accessibilityLabel("Save \(row.title) to Downloads")
+                }
+
+                if let linkURL = row.linkURL {
+                    Button {
+                        NSWorkspace.shared.open(linkURL)
+                    } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .frame(width: 32, height: 32)
+                            .background(
+                                Circle()
+                                    .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
+                                    .background(Circle().fill(Color.black.opacity(0.28)))
+                            )
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open in browser (↩)")
+                    .accessibilityLabel("Open \(row.title) in browser")
+                }
+
+                Button(action: onCopyButton) {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 32, height: 32)
+                        .background(
+                            Circle()
+                                .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
+                                .background(Circle().fill(Color.black.opacity(0.28)))
+                        )
+                        .contentShape(Circle())
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isCopied)
+                }
+                .buttonStyle(.plain)
+                .help(isCopied ? "Copied" : (row.linkURL != nil || onSaveButton != nil ? "Copy (⇧↩)" : "Copy (↩)"))
+                .accessibilityLabel("Copy \(row.title)")
             }
-            .buttonStyle(.plain)
-            .help(isCopied ? "Copied" : "Copy to clipboard")
-            .accessibilityLabel("Copy \(row.title)")
         }
         .padding(.horizontal, 10)
         .frame(height: SpotlightClipLayout.rowHeight)
         .background(
             highlightShape.fill(
-                Color.white.opacity(isSelected ? 0.14 : (isHovered ? 0.08 : 0))
+                Color.white.opacity(isSelected ? 0.14 : 0)
             )
         )
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovered)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
         .contentShape(highlightShape)
         .onTapGesture(perform: onActivate)
@@ -439,34 +549,51 @@ struct SpotlightClipRow: View {
     }
 
     private var leading: some View {
-        ZStack(alignment: .bottomTrailing) {
+        let thumbShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return ZStack(alignment: .bottomTrailing) {
             if let image = row.thumbnail {
                 Image(nsImage: image)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
+                    .aspectRatio(contentMode: .fill)
                     .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipped()
+                    .clipShape(thumbShape)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                        thumbShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    )
+            } else if let favicon = row.favicon {
+                Image(nsImage: favicon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 24, height: 24)
+                    .frame(width: 40, height: 40)
+                    .background(thumbShape.fill(Color.white.opacity(0.10)))
+                    .clipShape(thumbShape)
+                    .overlay(
+                        thumbShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                     )
             } else {
                 Image(systemName: row.symbolName)
-                    .font(.system(size: 28, weight: .regular))
+                    .font(.system(size: row.linkURL != nil ? 20 : 28, weight: .regular))
                     .foregroundStyle(.white.opacity(0.95))
                     .frame(width: 40, height: 40)
             }
 
-            if let badge = row.badge {
-                Image(nsImage: badge)
+            if row.thumbnail != nil, let favicon = row.favicon {
+                Image(nsImage: favicon)
                     .resizable()
-                    .frame(width: 19, height: 19)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.8)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 14, height: 14)
+                    .padding(2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.black.opacity(0.72))
                     )
-                    .offset(x: 5, y: 4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                    )
+                    .offset(x: 4, y: 4)
             }
         }
         .frame(width: 40, height: 40)

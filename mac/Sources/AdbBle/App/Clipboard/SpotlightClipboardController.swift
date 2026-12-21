@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import QuartzCore
+import QuickLookUI
 import SwiftUI
 
 private let spotlightHotKeySignature: OSType = 0x5350_4C43 // "SPLC"
@@ -37,9 +38,13 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private var menuTrackingCount = 0
     private var menuObservers: [NSObjectProtocol] = []
     private var dragMonitor: Any?
+    private var globalClickMonitor: Any?
+    private var previewKeyMonitor: Any?
     private var dragStartScreen: NSPoint?
     private var dragStartOrigin: NSPoint?
     private var isDraggingPanel = false
+    private var lastPreviewOpenAt = Date.distantPast
+    private var lastPreviewFrame: NSRect?
     private var resizeDepth = 0
     private let originXKey = "spotlightClipboard.originX"
     private let originTopYKey = "spotlightClipboard.originTopY"
@@ -68,6 +73,12 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     deinit {
         if let dragMonitor {
             NSEvent.removeMonitor(dragMonitor)
+        }
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+        }
+        if let previewKeyMonitor {
+            NSEvent.removeMonitor(previewKeyMonitor)
         }
         for observer in menuObservers {
             NotificationCenter.default.removeObserver(observer)
@@ -104,6 +115,27 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                 if self.menuTrackingCount == 0, self.panel.isVisible, !self.panel.isKeyWindow {
                     self.panel.makeKey()
                 }
+            }
+        )
+        menuObservers.append(
+            center.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let self,
+                      self.panel.isVisible,
+                      Date().timeIntervalSince(self.lastPreviewOpenAt) < 1.0,
+                      let ql = note.object as? NSWindow,
+                      ql !== self.panel,
+                      QuickLookPreview.isVisible,
+                      ql === (MainActor.assumeIsolated { QLPreviewPanel.shared() }) else { return }
+                ql.level = self.panel.level
+                if let frame = self.lastPreviewFrame {
+                    ql.setFrame(frame, display: true)
+                }
+                self.panel.makeKey()
+                self.state.focusToken += 1
             }
         )
     }
@@ -203,7 +235,12 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
             model: model,
             state: state,
             onCopy: { [weak self] item, closeAfter in
-                self?.copy(item, closeAfter: closeAfter)
+                guard let self else { return }
+                if closeAfter {
+                    self.performPrimaryAction(item)
+                } else {
+                    self.copy(item, closeAfter: false)
+                }
             },
             onPreferredHeightChange: { [weak self] height in
                 self?.applyCanvasHeight(height)
@@ -291,6 +328,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
         // Re-fire focus after the panel is key so typing works immediately.
         state.focusToken += 1
+        installGlobalClickMonitor()
         // Nothing cached yet: ask the phone for its history once on open.
         if count == 0, model.bluetoothOK, !model.isClipOperating {
             model.refreshClipboard()
@@ -298,14 +336,64 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        removeGlobalClickMonitor()
+        MainActor.assumeIsolated { QuickLookPreview.close() }
         guard panel.isVisible else { return }
         panel.orderOut(nil)
     }
 
+    private func installGlobalClickMonitor() {
+        if globalClickMonitor == nil {
+            globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown]
+            ) { [weak self] _ in
+                guard let self, self.menuTrackingCount == 0 else { return }
+                self.hide()
+            }
+        }
+        if previewKeyMonitor == nil {
+            previewKeyMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: .keyDown
+            ) { [weak self] event in
+                guard let self, self.panel.isVisible, QuickLookPreview.isVisible else { return event }
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                guard !flags.contains(.command),
+                      !flags.contains(.option),
+                      !flags.contains(.control) else { return event }
+                switch event.keyCode {
+                case 49, 53: // Space / Esc — always close Quick Look and refocus Spotlight
+                    MainActor.assumeIsolated { QuickLookPreview.close() }
+                    self.panel.makeKey()
+                    return nil
+                case 125, 126: // Down / Up — navigate even if Quick Look took focus
+                    return self.handleKeyDown(event) ? nil : event
+                default:
+                    return event
+                }
+            }
+        }
+    }
+
+    private func removeGlobalClickMonitor() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let previewKeyMonitor {
+            NSEvent.removeMonitor(previewKeyMonitor)
+            self.previewKeyMonitor = nil
+        }
+    }
+
     func windowDidResignKey(_ notification: Notification) {
-        guard menuTrackingCount == 0 else { return }
-        if panel.isVisible {
-            hide()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.menuTrackingCount == 0 else { return }
+            // Quick Look runs an XPC view service that can momentarily shift key
+            // focus; keep both open and let globalClickMonitor dismiss on click-out.
+            if QuickLookPreview.isVisible || self.panel.isKeyWindow { return }
+            if self.panel.isVisible {
+                self.hide()
+            }
         }
     }
 
@@ -380,6 +468,27 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
 
     // MARK: - Actions
 
+    /// Primary action (Return / row click): open links, save images, copy text.
+    private func performPrimaryAction(_ item: ClipFeedItem) {
+        switch item {
+        case .link(let text, _):
+            if let url = text.singleLinkURL {
+                NSWorkspace.shared.open(url)
+            } else {
+                model.copyHistoryItem(text)
+            }
+        case .text(let text, _):
+            if let url = text.singleLinkURL {
+                NSWorkspace.shared.open(url)
+            } else {
+                model.copyHistoryItem(text)
+            }
+        case .image(let image):
+            model.saveImageToDownloads(image)
+        }
+        hide()
+    }
+
     private func copy(_ item: ClipFeedItem, closeAfter: Bool) {
         switch item {
         case .text(let text, _), .link(let text, _):
@@ -392,6 +501,73 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         }
     }
 
+    private var anchorCardFrame: NSRect {
+        let f = panel.frame
+        return NSRect(
+            x: f.minX + SpotlightClipLayout.horizontalBleed,
+            y: f.minY + SpotlightClipLayout.bottomBleed,
+            width: SpotlightClipLayout.contentWidth,
+            height: f.height - SpotlightClipLayout.topBleed - SpotlightClipLayout.bottomBleed
+        )
+    }
+
+    private func previewFileName(_ raw: String, fallback: String) -> String {
+        let cleaned = raw
+            .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._- ")).inverted)
+            .joined(separator: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let clipped = String(cleaned.prefix(40)).trimmingCharacters(in: .whitespaces)
+        return clipped.isEmpty ? fallback : clipped
+    }
+
+    private func previewURL(for item: ClipFeedItem) -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("adbble-ql", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        switch item {
+        case .image(let image):
+            return image.fileURL
+        case .text(let text, _), .link(let text, _):
+            if let url = text.singleLinkURL {
+                let host = previewFileName(url.host ?? "Link", fallback: "Link")
+                let weblocURL = dir.appendingPathComponent("\(host).webloc")
+                let plist: [String: String] = ["URL": url.absoluteString]
+                guard let data = try? PropertyListSerialization.data(
+                    fromPropertyList: plist,
+                    format: .xml,
+                    options: 0
+                ) else { return nil }
+                try? data.write(to: weblocURL, options: .atomic)
+                return weblocURL
+            }
+            let name = previewFileName(text, fallback: "Clipboard Text")
+            let txtURL = dir.appendingPathComponent("\(name).txt")
+            guard (try? text.write(to: txtURL, atomically: true, encoding: .utf8)) != nil else {
+                return nil
+            }
+            return txtURL
+        }
+    }
+
+    private func showQuickLook(for item: ClipFeedItem) {
+        guard let url = previewURL(for: item) else { return }
+        let anchor = anchorCardFrame
+        let level = panel.level
+        let anchorWindow = panel
+        lastPreviewOpenAt = Date()
+        MainActor.assumeIsolated {
+            QuickLookPreview.present(
+                url,
+                beside: anchor,
+                level: level,
+                keepAnchorKey: true,
+                anchorWindow: anchorWindow
+            )
+            self.lastPreviewFrame = QLPreviewPanel.shared()?.frame
+        }
+    }
+
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !flags.contains(.command),
@@ -401,12 +577,33 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         let items = SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
         switch event.keyCode {
         case 53: // Esc
+            if QuickLookPreview.isVisible {
+                MainActor.assumeIsolated { QuickLookPreview.close() }
+                return true
+            }
             hide()
             return true
-        case 36, 76: // Return / Enter
+        case 49: // Space — native macOS Quick Look (macOS HIG Rule 5.6)
+            if QuickLookPreview.isVisible {
+                MainActor.assumeIsolated { QuickLookPreview.close() }
+                return true
+            }
+            guard !items.isEmpty, state.isKeyboardSelected || state.query.isEmpty else {
+                return false
+            }
+            let index = min(max(0, state.selectedIndex), items.count - 1)
+            state.selectedIndex = index
+            state.isKeyboardSelected = true
+            showQuickLook(for: items[index])
+            return true
+        case 36, 76: // Return = primary (open link / save image / copy text); Shift+Return = always copy
             guard !items.isEmpty else { return true }
             let index = min(max(0, state.selectedIndex), items.count - 1)
-            copy(items[index], closeAfter: true)
+            if flags.contains(.shift) {
+                copy(items[index], closeAfter: true)
+            } else {
+                performPrimaryAction(items[index])
+            }
             return true
         case 125: // Down
             guard !items.isEmpty else { return true }
@@ -414,6 +611,9 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                 state.selectedIndex = min(state.selectedIndex + 1, items.count - 1)
             }
             state.isKeyboardSelected = true
+            if QuickLookPreview.isVisible {
+                showQuickLook(for: items[state.selectedIndex])
+            }
             return true
         case 126: // Up
             guard !items.isEmpty else { return true }
@@ -421,6 +621,9 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                 state.selectedIndex = max(state.selectedIndex - 1, 0)
             }
             state.isKeyboardSelected = true
+            if QuickLookPreview.isVisible {
+                showQuickLook(for: items[state.selectedIndex])
+            }
             return true
         default:
             return false
