@@ -226,21 +226,28 @@ if [[ "$APK_SIGNER" != "$PINNED" ]]; then
   echo "       got      ${APK_SIGNER:-none}" >&2
   exit 1
 fi
-APK_VERSION="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
-APK_VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+# Read version from the APK binary itself, not the source manifest, so a stale
+# build/android/adb-ble.apk from before a version bump cannot be bundled.
+AAPT2="$(dirname "$SIGNER_TOOL")/aapt2"
+[[ -x "$AAPT2" ]] || AAPT2="$(command -v aapt2 2>/dev/null || true)"
+[[ -x "$AAPT2" ]] || { echo "error: aapt2 not found; install Android build-tools or put aapt2 on PATH" >&2; exit 1; }
+APK_BADGING="$("$AAPT2" dump badging "$APK_SRC" 2>/dev/null | head -n 1)"
+APK_VERSION="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$APK_BADGING")"
+APK_VERSION_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$APK_BADGING")"
 PINNED_VERSION="$(sed -n 's/.*bundledAppVersionCode = \([0-9]*\).*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
 PINNED_VERSION_NAME="$(sed -n 's/.*bundledAppVersionName = "\([^"]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
 MAC_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
 MAC_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
 
-[[ -n "$APK_VERSION" ]] || { echo "error: android:versionCode missing" >&2; exit 1; }
+[[ -n "$APK_VERSION" ]] || { echo "error: versionCode missing in $APK_SRC" >&2; exit 1; }
 if [[ "$APK_VERSION" != "$PINNED_VERSION" ]]; then
-  echo "error: bundled APK is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
-  echo "       update bundledAppVersionCode so the Mac only offers updates it ships" >&2
+  echo "error: built APK ($APK_SRC) is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
+  echo "       run 'make android' to rebuild the APK at version $PINNED_VERSION" >&2
   exit 1
 fi
 if [[ -z "$APK_VERSION_NAME" || "$APK_VERSION_NAME" != "$PINNED_VERSION_NAME" ]]; then
-  echo "error: Android versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  echo "error: built APK ($APK_SRC) versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  echo "       run 'make android' to rebuild the APK at version $PINNED_VERSION_NAME" >&2
   exit 1
 fi
 if [[ "$MAC_VERSION" != "$APK_VERSION_NAME" || "$MAC_BUILD" != "$APK_VERSION" ]]; then

@@ -70,9 +70,9 @@ struct AppNoticeBanner: View {
     }
 }
 
-/// One notice card in the original update-banner design for every notice
-/// kind: capsule, material, neutral stroke, status symbol (or spinner),
-/// wrapped title/detail, optional glass action, optional SF Symbol dismiss.
+/// One notice card for every notice kind: continuous rounded card, material,
+/// neutral stroke, status symbol (or spinner), clamped title/detail with full
+/// text on hover, optional glass action, optional SF Symbol dismiss.
 private struct NoticeCard: View {
     let title: String
     let detail: String?
@@ -110,7 +110,10 @@ private struct NoticeCard: View {
                     Text(detail)
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(detail)
                 }
             }
 
@@ -135,8 +138,8 @@ private struct NoticeCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.8))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.8))
         .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
         .accessibilityElement(children: .contain)
     }
