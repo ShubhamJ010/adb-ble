@@ -23,6 +23,8 @@ struct MenuBarView: View {
     let onMirror: ((String?) -> Void)?
     /// Opens the same Spotlight clipboard panel as `⌃⌘V`. Nil in snapshot builds.
     let onClipboardHistory: (() -> Void)?
+    /// Shows only the storage mount card (triggered by `⌃⌘M`).
+    let mountOnly: Bool
     /// Reports the desired popover height and the full expanded content height.
     let onHeightChange: ((CGFloat, CGFloat) -> Void)?
 
@@ -50,6 +52,7 @@ struct MenuBarView: View {
         model: AppModel,
         screenHeight: CGFloat? = nil,
         shadeState: ShadeAnimationState = ShadeAnimationState(),
+        mountOnly: Bool = false,
         onMirror: ((String?) -> Void)? = nil,
         onClipboardHistory: (() -> Void)? = nil,
         onHeightChange: ((CGFloat, CGFloat) -> Void)? = nil
@@ -57,13 +60,14 @@ struct MenuBarView: View {
         self.model = model
         self.screenHeight = screenHeight
         self.shadeState = shadeState
+        self.mountOnly = mountOnly
         self.onMirror = onMirror
         self.onClipboardHistory = onClipboardHistory
         self.onHeightChange = onHeightChange
     }
 
     private var isDeviceShadePresented: Bool {
-        !model.setup.isPresented && !model.isAlertsPresented
+        !mountOnly && !model.setup.isPresented && !model.isAlertsPresented
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -78,7 +82,9 @@ struct MenuBarView: View {
 
     var body: some View {
         Group {
-            if model.setup.isPresented {
+            if mountOnly {
+                DeviceStorageCard(model: model)
+            } else if model.setup.isPresented {
                 SetupFlowView(
                     setup: model.setup,
                     link: SetupLinkStatus(
@@ -100,7 +106,7 @@ struct MenuBarView: View {
                 menuContent
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, mountOnly ? 14 : 16)
         .padding(.top, 14)
         .padding(.bottom, 14)
         .frame(width: 360)
@@ -132,6 +138,7 @@ struct MenuBarView: View {
         }
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .onAppear {
+            guard !mountOnly else { return }
             startSwipeMonitor()
             startShadeScrollMonitor()
             Task { @MainActor in

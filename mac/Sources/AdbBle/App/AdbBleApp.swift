@@ -1,6 +1,11 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreServices
 import SwiftUI
+
+private let masterHotKeySignature: OSType = 0x4144_424D // "ADBM"
+private let alertsHotKeyNumber: UInt32 = 1
+private let mountHotKeyNumber: UInt32 = 2
 
 /// Hosts the menu bar SwiftUI view at full expanded height, pinned to the top
 /// of a flipped clipping view. The popover window's height reveals only the
@@ -129,6 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var mirrorPanel: MirrorPanelController?
     /// Spotlight-style clipboard history panel (⌃⌘V), allocated at launch.
     private var spotlightClipboard: SpotlightClipboardController?
+    /// Tracks whether the open menu bar popover is showing only the mount card.
+    private var isMountOnlyPopover = false
+    /// Global hotkeys: ⌃⌘N (Alerts) and ⌃⌘M (Mount toggle).
+    private var alertsHotKeyRef: EventHotKeyRef?
+    private var mountHotKeyRef: EventHotKeyRef?
+    private var masterHotKeyHandler: EventHandlerRef?
 
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
@@ -575,6 +586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         setupDistributedNotifications()
         spotlightClipboard = SpotlightClipboardController(model: model)
+        registerMasterHotKeys()
         // Register UNUserNotificationCenter delegate and categories on launch so
         // native banner actions work even before any clipboard alert fires.
         _ = MacNotificationHub.shared
@@ -607,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        unregisterMasterHotKeys()
         // Stop scrcpy first: a mirror process must not outlive the app.
         mirrorPanel?.shutdown()
         // Drop the GATT link so the Android stops believing the Mac is still
@@ -1214,8 +1227,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         showPopover()
     }
 
-    private func showPopover() {
+    private func showPopover(openAlerts: Bool = false, mountOnly: Bool = false) {
         guard let button = statusItem?.button else { return }
+
+        spotlightClipboard?.hide()
+        isMountOnlyPopover = mountOnly
 
         let screen = button.window?.screen
             ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
@@ -1227,6 +1243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 model: model,
                 screenHeight: screen?.visibleFrame.height,
                 shadeState: shadeState,
+                mountOnly: mountOnly,
                 onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
                 onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
                 onHeightChange: { [weak self] height, contentHeight in
@@ -1269,7 +1286,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         dismissCallPill()
-        if model.isAlertsPresented {
+        if openAlerts {
+            model.isAlertsPresented = true
+        } else if model.isAlertsPresented {
             model.clearMenuBarAlerts()
         }
         if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
@@ -1308,6 +1327,122 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         spotlightClipboard = controller
         closePopover()
         controller.show()
+    }
+
+    // MARK: - Global hotkeys: ⌃⌘N (Alerts), ⌃⌘M (Mount toggle)
+
+    private func toggleAlertsPopover() {
+        if popover?.isShown == true {
+            if isMountOnlyPopover {
+                closePopover()
+                showPopover(openAlerts: true)
+            } else if model.isAlertsPresented {
+                closePopover()
+            } else {
+                model.isAlertsPresented = true
+            }
+            return
+        }
+        showPopover(openAlerts: true)
+    }
+
+    private func toggleMountPopover() {
+        model.toggleStorageMount()
+        if popover?.isShown == true {
+            if isMountOnlyPopover {
+                // Keep open so the user sees the card morph between mount/eject.
+                return
+            }
+            closePopover()
+        }
+        showPopover(mountOnly: true)
+    }
+
+    private func masterHotKeyID(from event: EventRef) -> EventHotKeyID? {
+        var fired = EventHotKeyID()
+        let status = GetEventParameter(
+            event,
+            EventParamName(kEventParamDirectObject),
+            EventParamType(typeEventHotKeyID),
+            nil,
+            MemoryLayout<EventHotKeyID>.size,
+            nil,
+            &fired
+        )
+        return status == noErr ? fired : nil
+    }
+
+    private func registerMasterHotKeys() {
+        guard masterHotKeyHandler == nil else { return }
+        var spec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let handlerStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData in
+                guard let userData, let event else { return noErr }
+                let delegate = Unmanaged<AppDelegate>
+                    .fromOpaque(userData).takeUnretainedValue()
+                guard let firedID = delegate.masterHotKeyID(from: event),
+                      firedID.signature == masterHotKeySignature else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                DispatchQueue.main.async { [weak delegate] in
+                    switch firedID.id {
+                    case alertsHotKeyNumber:
+                        delegate?.toggleAlertsPopover()
+                    case mountHotKeyNumber:
+                        delegate?.toggleMountPopover()
+                    default:
+                        break
+                    }
+                }
+                return noErr
+            },
+            1,
+            &spec,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &masterHotKeyHandler
+        )
+        let alertsID = EventHotKeyID(signature: masterHotKeySignature, id: alertsHotKeyNumber)
+        let alertsStatus = RegisterEventHotKey(
+            UInt32(kVK_ANSI_N),
+            UInt32(cmdKey | controlKey),
+            alertsID,
+            GetApplicationEventTarget(),
+            0,
+            &alertsHotKeyRef
+        )
+        let mountID = EventHotKeyID(signature: masterHotKeySignature, id: mountHotKeyNumber)
+        let mountStatus = RegisterEventHotKey(
+            UInt32(kVK_ANSI_M),
+            UInt32(cmdKey | controlKey),
+            mountID,
+            GetApplicationEventTarget(),
+            0,
+            &mountHotKeyRef
+        )
+        if handlerStatus != noErr || alertsStatus != noErr || mountStatus != noErr {
+            PersistentLogStore.shared.log(
+                "master hotkeys failed handler=\(handlerStatus) alerts=\(alertsStatus) mount=\(mountStatus)"
+            )
+        }
+    }
+
+    private func unregisterMasterHotKeys() {
+        if let alertsHotKeyRef {
+            UnregisterEventHotKey(alertsHotKeyRef)
+            self.alertsHotKeyRef = nil
+        }
+        if let mountHotKeyRef {
+            UnregisterEventHotKey(mountHotKeyRef)
+            self.mountHotKeyRef = nil
+        }
+        if let masterHotKeyHandler {
+            RemoveEventHandler(masterHotKeyHandler)
+            self.masterHotKeyHandler = nil
+        }
     }
 
     /// Right-click / Control-click on the menu bar icon: native paired-phone
@@ -1374,6 +1509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         closed.contentViewController = nil
         popover = nil
+        isMountOnlyPopover = false
         model.isAlertsPresented = false
         model.isSettingsPresented = false
         refreshCallPill()
