@@ -86,11 +86,11 @@ struct DeviceClipboardCard: View {
             onShowHistory?()
         } label: {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.cyan)
-                .frame(width: 50, height: 52)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.82))
+                .frame(width: 44, height: model.isSmartAutoSync ? 44 : 52)
                 .contentShape(shape)
-                .liquidGlass(tint: .cyan, tintOpacity: 0.20, interactive: true, in: shape)
+                .liquidGlass(interactive: true, in: shape)
         }
         .buttonStyle(.plain)
         .help("Clipboard history (⌃⌘V)")

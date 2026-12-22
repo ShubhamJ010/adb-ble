@@ -23,15 +23,15 @@ struct ScrcpyLaunchTile: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
-    private let size: CGFloat = 38
+    private let size: CGFloat = 46
 
     var body: some View {
         Button(action: onOpen) {
-            VStack(spacing: 3) {
+            VStack(spacing: 4) {
                 tileBody()
 
                 Text(title)
-                    .font(.system(size: 8.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(maxWidth: 96)
@@ -66,12 +66,12 @@ struct ScrcpyLaunchTile: View {
 
             if isRemoveAction {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(base)
             } else {
                 // Diffused SVG color leak into the frost
                 ScrcpyMark()
-                    .frame(width: 21, height: 21)
+                    .frame(width: 24, height: 24)
                     .scaleEffect(1.18)
                     .blur(radius: 6)
                     .opacity(isHovered || isLoading ? 0.52 : 0.38)
@@ -79,7 +79,7 @@ struct ScrcpyLaunchTile: View {
 
                 // Scrcpy logo SVG below the wave
                 ScrcpyMark()
-                    .frame(width: 21, height: 21)
+                    .frame(width: 24, height: 24)
                     .offset(y: isHovered && !isLoading ? -0.5 : 0)
 
                 // Only the wave shapes animate at 30fps while loading; heavy blur/glass stays static.

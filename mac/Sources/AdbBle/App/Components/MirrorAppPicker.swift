@@ -49,17 +49,17 @@ struct MirrorAppPickerButton: View {
             isPresented.toggle()
             if isPresented { onOpen?() }
         } label: {
-            // Same 38pt circle + caption layout as ScrcpyLaunchTile so the
+            // Same 46pt circle + caption layout as ScrcpyLaunchTile so the
             // two circles (and captions) align side by side.
-            VStack(spacing: 3) {
+            VStack(spacing: 4) {
                 Image(systemName: "apps.iphone")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(
                         isEnabled ? symbolFrame : Color.secondary,
                         isEnabled ? symbolDots : Color.secondary.opacity(0.7)
                     )
-                    .frame(width: 38, height: 38)
+                    .frame(width: 46, height: 46)
                     .background {
                         Circle()
                             .fill(
@@ -71,7 +71,7 @@ struct MirrorAppPickerButton: View {
                                     ],
                                     center: .center,
                                     startRadius: 1,
-                                    endRadius: 20
+                                    endRadius: 24
                                 )
                             )
                     }
@@ -91,7 +91,7 @@ struct MirrorAppPickerButton: View {
                         color: deepPrimary.opacity(isHovered ? 0.38 : 0.16),
                         radius: isHovered ? 7 : 3, y: 1)
                 Text("Apps")
-                    .font(.system(size: 8.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }

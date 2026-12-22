@@ -9,14 +9,14 @@ final class ShadeAnimationState {
 }
 
 enum ShadeEdgeMetrics {
-    static let blurHeight: CGFloat = 62
-    static let overlayHeight: CGFloat = 62
-    static let handleBottom: CGFloat = 7
+    static let blurHeight: CGFloat = 53
+    static let overlayHeight: CGFloat = 53
+    static let handleBottom: CGFloat = 6
 }
 
 struct DeviceShadeGlassBlur: View {
     var body: some View {
-        glassLayer(tint: Color.black.opacity(0.26))
+        glassLayer(tint: Color.black.opacity(0.32))
             .frame(maxWidth: .infinity)
             .frame(height: ShadeEdgeMetrics.blurHeight)
             .mask(smoothFadeMask)
@@ -36,17 +36,17 @@ struct DeviceShadeGlassBlur: View {
         }
     }
 
-    /// Cubic ease-in ramp so opacity enters with zero slope and leaves no visible seam.
+    /// Smooth ease-in fade so the lensing visibly blurs content between the
+    /// visible edge and the bottom of the collapsed pane without a hard seam.
     private var smoothFadeMask: some View {
         LinearGradient(
             stops: [
                 .init(color: .clear, location: 0.00),
-                .init(color: .black.opacity(0.02), location: 0.16),
-                .init(color: .black.opacity(0.08), location: 0.32),
-                .init(color: .black.opacity(0.22), location: 0.48),
-                .init(color: .black.opacity(0.45), location: 0.64),
-                .init(color: .black.opacity(0.74), location: 0.80),
-                .init(color: .black.opacity(0.94), location: 0.92),
+                .init(color: .black.opacity(0.10), location: 0.14),
+                .init(color: .black.opacity(0.30), location: 0.30),
+                .init(color: .black.opacity(0.58), location: 0.48),
+                .init(color: .black.opacity(0.84), location: 0.68),
+                .init(color: .black.opacity(0.96), location: 0.84),
                 .init(color: .black, location: 1.00),
             ],
             startPoint: .top,

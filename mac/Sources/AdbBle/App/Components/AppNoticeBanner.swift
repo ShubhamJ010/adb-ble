@@ -8,6 +8,12 @@ import SwiftUI
 struct AppNoticeBanner: View {
     @Bindable var model: AppModel
 
+    static func hasContent(for model: AppModel) -> Bool {
+        if model.errorPresentation != nil { return true }
+        if case .idle = model.phoneUpdateState { return false }
+        return true
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let presentation = model.errorPresentation {

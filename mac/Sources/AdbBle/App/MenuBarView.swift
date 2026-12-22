@@ -68,7 +68,7 @@ struct MenuBarView: View {
 
     private var shadeCollapsedHeight: CGFloat {
         guard shadeTopY > 0, let clipCardTop, clipCardTop > 0 else { return 0 }
-        return shadeTopY + clipCardTop + 47
+        return shadeTopY + clipCardTop + 62
     }
 
     /// Keep the wizard inside the display, leaving room for the header and rail.
@@ -100,7 +100,9 @@ struct MenuBarView: View {
                 menuContent
             }
         }
-        .padding(14)
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 14)
         .frame(width: 360)
         .coordinateSpace(name: "menuRoot")
         .fixedSize(horizontal: false, vertical: true)
@@ -162,7 +164,9 @@ struct MenuBarView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            AppNoticeBanner(model: model)
+            if AppNoticeBanner.hasContent(for: model) {
+                AppNoticeBanner(model: model)
+            }
         }
     }
 
@@ -458,7 +462,7 @@ struct MenuBarView: View {
     }
 
     private var deviceShadeStack: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 18) {
             telemetryCard
             deviceClipboardCard
             DeviceStorageCard(model: model)
@@ -487,13 +491,14 @@ struct MenuBarView: View {
     var header: some View {
         HStack(alignment: .center, spacing: 10) {
             Text(model.deviceName ?? "ADB BLE")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 18, weight: .heavy))
                 .foregroundStyle(.white.opacity(0.96))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 6)
             HeaderStatusControls(model: model)
         }
+        .frame(height: 28)
     }
 
 }

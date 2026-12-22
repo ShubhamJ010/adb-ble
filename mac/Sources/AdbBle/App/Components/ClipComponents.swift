@@ -35,17 +35,6 @@ struct ClipStatusCard: View {
         }
     }
 
-    private var statusText: String {
-        if isHolding { return "Holding" }
-        guard model.isSmartAutoSync else { return "Off" }
-        switch model.smartLinkPhase {
-        case .connected:    return "Syncing"
-        case .reconnecting: return "Connecting…"
-        case .sleeping:     return "Standby"
-        case .off:          return "Off"
-        }
-    }
-
     var body: some View {
         Group {
             if model.isSmartAutoSync {
@@ -69,64 +58,55 @@ struct ClipStatusCard: View {
 
     private var autoSyncCard: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
                 Text("Clipboard")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
 
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 5, height: 5)
-                        .shadow(color: tint.opacity(0.55), radius: 3)
-
-                    Text(statusText)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isHolding ? Color.orange : tint)
-                        .lineLimit(1)
-
-                    if isHolding && !showManualPullInAutoSync {
-                        StatusHelpBadge(
-                            systemImage: "iphone.gen3",
-                            tint: .orange,
-                            tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync.",
-                            size: 20,
-                            symbolSize: 9,
-                            tintOpacity: 0.36,
-                            trigger: model.isPhoneScreenOn
-                        )
-                    }
-                    if showManualPullInAutoSync {
-                        HelpTooltip(
-                            tooltip: shizukuClipboardHelp,
-                            title: "Clipboard without Shizuku",
-                            tint: .red
-                        )
-                    }
+                if isHolding && !showManualPullInAutoSync {
+                    StatusHelpBadge(
+                        systemImage: "iphone.gen3",
+                        tint: .orange,
+                        tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync.",
+                        size: 20,
+                        symbolSize: 9,
+                        tintOpacity: 0.36,
+                        trigger: model.isPhoneScreenOn
+                    )
+                }
+                if showManualPullInAutoSync {
+                    HelpTooltip(
+                        tooltip: shizukuClipboardHelp,
+                        title: "Clipboard without Shizuku",
+                        tint: .red
+                    )
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: isHolding)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHolding)
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Image(systemName: "laptopcomputer")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
                     .help("This Mac")
 
                 SyncFlowLane(
-                    tint: isHolding ? Color.orange : .green,
+                    tint: isHolding ? Color.orange : tint,
                     isLive: !isHolding && model.isGattConnected,
                     isFlashing: flash,
                     isHolding: isHolding
                 )
 
                 Image(systemName: "iphone.gen3")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(isHolding ? Color.orange : tint)
                     .help(model.deviceName ?? "Phone")
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isHolding ? "Clipboard holding until phone screen turns on" : "Clipboard sync bridge")
 
             if showManualPullInAutoSync {
                 ClipCardIconButton(
@@ -143,7 +123,7 @@ struct ClipStatusCard: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
-        .frame(height: 52)
+        .frame(height: 44)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showManualPullInAutoSync)
         .background(
             Color.primary.opacity(0.04),
@@ -151,7 +131,7 @@ struct ClipStatusCard: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.8)
+                .strokeBorder(Color.primary.opacity(0.065), lineWidth: 0.8)
         )
     }
 

@@ -28,18 +28,18 @@ extension MenuBarView {
     var telemetryCard: some View {
         if model.isGattConnected {
             GlassGroup(spacing: 10) {
-                VStack(spacing: 10) {
+                VStack(spacing: 16) {
                     HStack(alignment: .center, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline, spacing: 1) {
                                 Text(model.batteryPct.map(String.init) ?? "—")
-                                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                                    .font(.system(size: 58, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .contentTransition(.numericText())
                                     .animation(.snappy(duration: 0.3), value: model.batteryPct)
                                     .foregroundStyle(batteryTextTint)
                                 Text("%")
-                                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                                    .font(.system(size: 23, weight: .semibold, design: .rounded))
                                     .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
                             }
 
@@ -77,7 +77,7 @@ extension MenuBarView {
                                     value: batteryStatusLine
                                 )
                             }
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(batteryStatusTint)
                             .help(batteryHelpText)
                             .accessibilityLabel(batteryHelpText)
@@ -85,7 +85,7 @@ extension MenuBarView {
 
                         Spacer(minLength: 0)
 
-                        HStack(alignment: .center, spacing: 8) {
+                        HStack(alignment: .center, spacing: 10) {
                             MirrorAppPickerButton(
                                 pinnedPackage: model.mirrorTargetPackage,
                                 pinnedLabel: model.mirrorTargetLabel,
@@ -114,8 +114,10 @@ extension MenuBarView {
 
                     notificationRow
                 }
-                .padding(12)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 16)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .onAppear {
                 model.refreshTopApps()
@@ -542,7 +544,7 @@ extension MenuBarView {
 
 
     private var notificationRow: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             notificationCountBox
             SoundProfileBadge(ringerMode: model.ringerMode, isDnd: model.isPhoneDndOn)
             if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
@@ -565,7 +567,7 @@ extension MenuBarView {
     var notificationCountBox: some View {
         let content = HStack(spacing: 7) {
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
-                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .font(.system(size: 16, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .animation(
@@ -575,7 +577,7 @@ extension MenuBarView {
                 .foregroundStyle(.primary)
 
             Text("NOTIFICATIONS")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
 
             Spacer(minLength: 4)
@@ -600,9 +602,9 @@ extension MenuBarView {
                 .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 36)
+        .frame(height: 42)
 
         let pill = Group {
             if #available(macOS 26.0, *) {
@@ -659,18 +661,18 @@ extension MenuBarView {
         notifOverflow > 0 ? 18 : 20
     }
 
-    /// Red glass clear button: dismisses every notification on the phone.
+    /// Contextual red glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
         Button { model.clearNotifications() } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .bold))
                 .symbolEffect(.bounce, value: reduceMotion ? false : model.isClearingNotifications)
                 .foregroundStyle(Color.red)
-                .frame(width: 32, height: 32)
+                .frame(width: 38, height: 38)
                 .contentShape(notificationPillShape)
                 .liquidGlass(
                     tint: .red,
-                    tintOpacity: 0.36,
+                    tintOpacity: 0.24,
                     interactive: true,
                     in: notificationPillShape
                 )
@@ -707,14 +709,14 @@ extension MenuBarView {
             }
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .streamSymbolTransition()
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.80),
                     value: symbol
                 )
                 .foregroundStyle(stoppable ? Color.white : Color.blue)
-                .frame(width: 32, height: 32)
+                .frame(width: 38, height: 38)
                 .contentShape(notificationPillShape)
                 .liquidGlass(
                     tint: stoppable ? .red : .blue,

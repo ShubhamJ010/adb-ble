@@ -2,11 +2,9 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Sound-profile badge (Ring/Vibrate/Silent + tint), icon-only at 32pt to
-/// match the clear/stream buttons it sits between in the notification row.
-/// Do Not Disturb overrides the ringer profile: the phone reports Silent
-/// under DND, and the moon glyph reads as the stronger state. The mode
-/// name is the tooltip/accessibility label.
+/// Compact inline sound-profile badge (Ring/Vibrate/Silent/DND). Styled
+/// neutrally so it reads as metadata beside the primary notification pill
+/// rather than competing as a saturated orb.
 struct SoundProfileBadge: View {
     let ringerMode: RingerMode?
     var isDnd: Bool = false
@@ -45,13 +43,15 @@ struct SoundProfileBadge: View {
         LiquidGlassCircleSymbolBadge(
             systemImage: icon,
             tint: tint,
-            size: 32,
-            symbolSize: 15.5,
+            size: 38,
+            symbolSize: 17.5,
             tintOpacity: 0.46,
             trigger: label
         )
         .help(label)
-        .accessibilityLabel(label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sound profile")
+        .accessibilityValue(label)
     }
 }
 

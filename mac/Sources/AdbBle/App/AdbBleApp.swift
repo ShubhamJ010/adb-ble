@@ -1353,6 +1353,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         deviceSwitcherPopover?.performClose(nil)
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        if popover?.isShown == true {
+            closePopover()
+        }
+        if deviceSwitcherPopover?.isShown == true {
+            closeDeviceSwitcher()
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
         // Stale close of a replaced popover must not touch the current one.
         guard let closed = notification.object as? NSPopover else { return }

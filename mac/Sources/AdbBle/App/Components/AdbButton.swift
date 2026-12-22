@@ -3,7 +3,21 @@ import SwiftUI
 /// Compact 26x26 header button for ADB status and its paired-device popover.
 struct AdbButton: View {
     let model: AppModel
-    @State private var showInfo = false
+    @Binding var isPopoverPresented: Bool
+    var isExpanded: Bool = true
+    var size: CGFloat = 26
+
+    init(
+        model: AppModel,
+        isPopoverPresented: Binding<Bool> = .constant(false),
+        isExpanded: Bool = true,
+        size: CGFloat = 26
+    ) {
+        self.model = model
+        self._isPopoverPresented = isPopoverPresented
+        self.isExpanded = isExpanded
+        self.size = size
+    }
 
     private var iconColor: Color {
         if model.isAdbConnected { return .green }
@@ -31,34 +45,47 @@ struct AdbButton: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: isExpanded ? 8 : size / 2, style: .continuous)
         Button {
-            showInfo.toggle()
+            isPopoverPresented.toggle()
         } label: {
-            AdbIconShape()
-                .fill(iconColor, style: FillStyle(eoFill: true))
-                .frame(width: 16, height: 16)
-                .frame(width: 26, height: 26)
-                .contentShape(shape)
-                .liquidGlass(
-                    tint: iconColor,
-                    tintOpacity: model.isAdbConnected ? 0.34 : 0.16,
-                    interactive: true,
-                    in: shape
-                )
-                .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
+            ZStack {
+                if isExpanded {
+                    AdbIconShape()
+                        .fill(iconColor, style: FillStyle(eoFill: true))
+                        .frame(width: 16, height: 16)
+                        .transition(.opacity)
+                } else {
+                    Circle()
+                        .fill(iconColor.opacity(model.isAdbConnected || model.endpoint?.hasAdb == true ? 0.92 : 0.45))
+                        .overlay(
+                            Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+                        )
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: size, height: size)
+            .contentShape(shape)
+            .liquidGlass(
+                tint: iconColor,
+                tintOpacity: isExpanded ? (model.isAdbConnected ? 0.22 : 0.14) : 0.0,
+                interactive: isExpanded,
+                in: shape
+            )
+            .animation(.spring(response: 0.36, dampingFraction: 0.74), value: model.isAdbConnected)
         }
         .buttonStyle(.plain)
         .help(helpText)
         .accessibilityLabel("ADB")
         .accessibilityValue(statusSummary)
         .accessibilityHint("Opens ADB controls for the paired Bluetooth phone")
-        .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+        .accessibilityHidden(!isExpanded)
+        .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
             AdbDevicePopover(model: model) {
-                showInfo = false
+                isPopoverPresented = false
             }
         }
-        .onChange(of: showInfo) { _, isShown in
+        .onChange(of: isPopoverPresented) { _, isShown in
             guard isShown, !model.isAdbConnected else { return }
             Task { @MainActor in
                 _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
