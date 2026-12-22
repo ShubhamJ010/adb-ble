@@ -60,7 +60,7 @@ extension AppModel {
         ])
     }
 
-    /// Snapshot-only feed data so the Clip tab can be rendered without a Android.
+    /// Snapshot-only feed data so the Device tab clipboard card can be rendered without Android.
     func seedMockClipboardFeed() {
         let now = Date()
         let texts = [

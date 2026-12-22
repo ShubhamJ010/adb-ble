@@ -1,111 +1,16 @@
 import AppKit
-import Observation
 import SwiftUI
 
+/// Two-finger pull-down on the Alerts history refreshes the forwarded app list.
 extension MenuBarView {
-
-    // MARK: - Tab 2: Clipboard
-
-    var clipboardTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ClipStatusCard(model: model)
-            clipFeed
-        }
-    }
-
-    /// One feed for every clipboard source. The cards grow with the content and
-    /// the list scrolls once it would push the popover past the screen; the
-    /// status card above it never moves.
-    var clipFeed: some View {
-        AdaptiveScrollView(maxHeight: feedMaxHeight, isScrollDisabled: model.clipFeed.isEmpty) {
-            VStack(spacing: 8) {
-                if model.clipFeed.isEmpty {
-                    clipFeedEmptyState
-                } else {
-                    ForEach(model.clipFeed) { item in
-                        ClipFeedCard(
-                            item: item,
-                            isNewest: item.id == model.clipFeed.first?.id,
-                            model: model
-                        )
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .top)
-                                    .combined(with: .opacity)
-                                    .combined(with: .scale(scale: 0.96, anchor: .top)),
-                                removal: .opacity
-                                    .combined(with: .scale(scale: 0.97, anchor: .top))
-                            )
-                        )
-                    }
-                }
-            }
-            .padding(.vertical, 4)
-            .background(ScrollViewLocator { historyScroll = $0 })
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),
-                value: model.clipFeed.map(\.id)
-            )
-        }
-        .onHover { isOverHistory = $0 }
-        .overlay(alignment: .top) { refreshBanner }
-    }
-
-    private var feedMaxHeight: CGFloat {
-        let visible = screenHeight ?? NSScreen.main?.visibleFrame.height ?? 900
-        return max(220, min(400, visible - 300))
-    }
-
-    var clipFeedEmptyState: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "rectangle.stack.badge.plus")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("Nothing copied yet")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("Copy text, a link, or an image on your phone.")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 38)
-        .frame(maxWidth: .infinity, minHeight: min(300, feedMaxHeight - 8))
-        .background(
-            Color.primary.opacity(0.03),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    Color.primary.opacity(0.05),
-                    style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
-                )
-        )
-    }
-
-    /// Same pull pill as the Alerts tab: one shared indicator, no bespoke stages.
-    var refreshBanner: some View {
-        PullRefreshIndicator(progress: swipe.pullProgress, isRefreshing: model.isRefreshing)
-    }
-
-    // MARK: - Two-finger pull down → release to refresh
 
     func startSwipeMonitor() {
         guard swipe.monitor == nil else { return }
         swipe.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            if model.selectedTab == .clipboard,
-               isOverHistory,
-               abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
-               abs(event.scrollingDeltaX) > 0.5 {
-                return nil
-            }
             handleScrollEvent(event)
             return event
         }
     }
-
 
     func stopSwipeMonitor() {
         if let monitor = swipe.monitor {
@@ -115,9 +20,8 @@ extension MenuBarView {
         swipe.reset()
     }
 
-
     func handleScrollEvent(_ event: NSEvent) {
-        guard model.selectedTab == .clipboard || model.selectedTab == .alerts else { return }
+        guard model.selectedTab == .alerts else { return }
 
         // Momentum events are inertia from a previous flick, never an active pull.
         // Ignoring them prevents scrolling up to the top from triggering a refresh.
@@ -129,8 +33,7 @@ extension MenuBarView {
             return
         }
 
-        let isOverActiveHistory = model.selectedTab == .clipboard ? isOverHistory : isOverAlertsHistory
-        let atTop = !isOverActiveHistory || isAtHistoryTop()
+        let atTop = !isOverAlertsHistory || isAtHistoryTop()
 
         if event.phase == .mayBegin || event.phase == .began {
             swipe.canPullFromTop = atTop
@@ -147,7 +50,7 @@ extension MenuBarView {
 
         // Inside the scrolling history, the pull only counts if the gesture started
         // at the top and the list is still at the top.
-        if isOverActiveHistory && (!atTop || !swipe.canPullFromTop) {
+        if isOverAlertsHistory && (!atTop || !swipe.canPullFromTop) {
             swipe.reset()
             return
         }
@@ -186,7 +89,6 @@ extension MenuBarView {
         }
     }
 
-
     /// Waits for the fingers to lift (or the gesture to go quiet). A pull that never
     /// reached the threshold springs back; an armed one refreshes on release.
     func scheduleReleaseCheck() {
@@ -207,10 +109,9 @@ extension MenuBarView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
     }
 
-
-    /// True when the history list cannot scroll (empty or short) or is at its top.
+    /// True when the alerts history list cannot scroll (empty or short) or is at its top.
     func isAtHistoryTop() -> Bool {
-        let scroll = model.selectedTab == .clipboard ? historyScroll : alertsHistoryScroll
+        let scroll = alertsHistoryScroll
         guard let scroll, let doc = scroll.documentView else { return true }
         let clip = scroll.contentView
         let scrollable = doc.frame.height > clip.frame.height + 0.5
@@ -220,7 +121,6 @@ extension MenuBarView {
         }
         return clip.bounds.origin.y >= doc.frame.height - clip.frame.height - 0.5
     }
-
 
     /// Refreshes on release, provided the pull reached the threshold.
     func releasePull() {
@@ -232,14 +132,9 @@ extension MenuBarView {
         swipe.reset()
         haptic(.levelChange)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-            if model.selectedTab == .clipboard {
-                model.refreshClipboard()
-            } else {
-                model.refreshTopApps()
-            }
+            model.refreshTopApps()
         }
     }
-
 
     /// Light trackpad tick; the pull gesture feels mechanical without any
     /// visible change to the animation.

@@ -9,8 +9,21 @@ extension MenuBarView {
     var deviceTab: some View {
         VStack(spacing: 10) {
             telemetryCard
+            deviceClipboardCard
             DeviceStorageCard(model: model)
         }
+    }
+
+    var deviceClipboardCard: some View {
+        DeviceClipboardCard(model: model, onShowHistory: onClipboardHistory)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: DeviceClipTopKey.self,
+                        value: proxy.frame(in: .named("deviceShade")).minY
+                    )
+                }
+            )
     }
 
 

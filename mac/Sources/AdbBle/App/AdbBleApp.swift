@@ -2,6 +2,80 @@ import AppKit
 import CoreServices
 import SwiftUI
 
+/// Hosts the menu bar SwiftUI view at full expanded height, pinned to the top
+/// of a flipped clipping view. The popover window's height reveals only the
+/// visible slice while the SwiftUI layout stays stable.
+private final class PopoverHostContainer: NSViewController {
+    private let hosting: NSHostingController<MenuBarView>
+    private let edgeHosting: PassThroughHostingView<DeviceShadeEdgeOverlay>
+    private let clipView = PopoverClipView(frame: NSRect(x: 0, y: 0, width: 360, height: 600))
+    private var contentHeight: CGFloat = 0
+
+    init(hosting: NSHostingController<MenuBarView>, shadeState: ShadeAnimationState) {
+        self.hosting = hosting
+        self.edgeHosting = PassThroughHostingView(rootView: DeviceShadeEdgeOverlay(state: shadeState))
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        view = clipView
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(hosting)
+        hosting.view.translatesAutoresizingMaskIntoConstraints = true
+        hosting.view.autoresizingMask = []
+        clipView.wantsLayer = true
+        clipView.layer?.masksToBounds = true
+        clipView.addSubview(hosting.view)
+
+        edgeHosting.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(edgeHosting)
+        NSLayoutConstraint.activate([
+            edgeHosting.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            edgeHosting.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            edgeHosting.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+            edgeHosting.heightAnchor.constraint(equalToConstant: ShadeEdgeMetrics.overlayHeight),
+        ])
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        layoutHostingView()
+    }
+
+    func setContentHeight(_ height: CGFloat) {
+        guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+        contentHeight = height
+        layoutHostingView()
+    }
+
+    private func layoutHostingView() {
+        let width = clipView.bounds.width > 0 ? clipView.bounds.width : 360
+        let fitting = hosting.preferredContentSize.height > 0
+            ? hosting.preferredContentSize.height
+            : hosting.view.fittingSize.height
+        let height = contentHeight > 0 ? contentHeight : max(fitting, clipView.bounds.height)
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        guard hosting.view.frame != frame else { return }
+        hosting.view.frame = frame
+    }
+}
+
+private final class PopoverClipView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static var instance: AppDelegate?
@@ -192,7 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         renderSnapshot(content, size: size, delay: 0.8, to: path)
     }
 
-    /// Renders the Clip tab with a seeded feed for design review.
+    /// Renders the Device tab with a seeded clipboard feed for design review.
     private static func takeClipSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -202,7 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
-        model.selectedTab = .clipboard
+        model.selectedTab = .device
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
         let hostingView = NSHostingView(rootView: view)
@@ -1149,27 +1223,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
             ?? NSScreen.main
 
+        let shadeState = ShadeAnimationState()
         let hosting = NSHostingController(
             rootView: MenuBarView(
                 model: model,
                 screenHeight: screen?.visibleFrame.height,
-                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) }
+                shadeState: shadeState,
+                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
+                onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
+                onHeightChange: { [weak self] height, contentHeight in
+                    guard let self else { return }
+                    if Thread.isMainThread {
+                        self.resizePopover(toHeight: height, contentHeight: contentHeight)
+                    } else {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.resizePopover(toHeight: height, contentHeight: contentHeight)
+                        }
+                    }
+                }
             )
         )
         hosting.sizingOptions = .preferredContentSize
-        hosting.view.layoutSubtreeIfNeeded()
+        // Keep the full SwiftUI layout pinned to the top of a clipping
+        // container so only the popover window height reveals or hides it.
+        let container = PopoverHostContainer(hosting: hosting, shadeState: shadeState)
 
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
-        popover.contentViewController = hosting
-        let initialSize = hosting.view.fittingSize
-        if initialSize.width > 0, initialSize.height > 0 {
-            popover.contentSize = initialSize
+        popover.contentViewController = container
+        self.popover = popover
+        container.view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        container.view.layoutSubtreeIfNeeded()
+        let preferred = hosting.preferredContentSize.width > 0
+            ? hosting.preferredContentSize
+            : hosting.view.fittingSize
+        let measuredHeight = popover.contentSize.height
+        let initialHeight = measuredHeight > 0 && measuredHeight < preferred.height
+            ? measuredHeight
+            : preferred.height
+        if preferred.width > 0, initialHeight > 0 {
+            popover.contentSize = NSSize(width: preferred.width, height: initialHeight)
+        } else {
+            popover.contentSize = NSSize(width: 360, height: max(measuredHeight, 1))
         }
 
-        self.popover = popover
         dismissCallPill()
         if model.selectedTab == .alerts {
             model.clearMenuBarAlerts()
@@ -1184,6 +1284,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    private func resizePopover(toHeight height: CGFloat, contentHeight: CGFloat) {
+        guard let popover = self.popover, height > 0 else { return }
+        if let container = popover.contentViewController as? PopoverHostContainer {
+            container.setContentHeight(contentHeight)
+        }
+        let width = popover.contentSize.width > 0 ? popover.contentSize.width : 360
+        let target = NSSize(width: width, height: ceil(height))
+        guard abs(popover.contentSize.height - target.height) > 0.5 else { return }
+        popover.contentSize = target
+    }
+
     private func closePopover() {
         // Debounce from close start, not didClose: rapid reopen must not race
         // the pending popoverDidClose (it would clobber the new popover).
@@ -1191,6 +1302,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // Content nilled in popoverDidClose only; nil-ing here blanks the
         // closing animation and orphans the window if reopened fast.
         popover?.performClose(nil)
+    }
+
+    /// Opens the same Spotlight clipboard panel as the global `⌃⌘V` hotkey.
+    private func openSpotlightClipboard() {
+        let controller = spotlightClipboard ?? SpotlightClipboardController(model: model)
+        spotlightClipboard = controller
+        closePopover()
+        controller.show()
     }
 
     /// Right-click / Control-click on the menu bar icon: native paired-phone

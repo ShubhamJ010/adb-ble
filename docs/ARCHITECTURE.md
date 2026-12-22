@@ -113,7 +113,7 @@ android/src/main/java/in/sj010/adbble/
 mac/Sources/AdbBle/
 ├── App/
 │   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
-│   ├── Tabs/        DeviceTab, ClipboardTab, SettingsTab
+│   ├── Tabs/        DeviceTab, SwipeRefreshSupport, SettingsTab
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
 │   │                AppNoticeBanner, SettingsControls, shared glass,

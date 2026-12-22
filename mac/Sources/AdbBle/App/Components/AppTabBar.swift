@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Four equal, compact targets. Icon and label sit side by side so the bar stays
+/// Three equal, compact targets. Icon and label sit side by side so the bar stays
 /// short. On macOS 26+ this uses `GlassEffectContainer` + `glassEffectID` so
 /// the selected Liquid Glass capsule morphs natively between tabs.
 struct AppTabBar: View {
@@ -13,8 +13,8 @@ struct AppTabBar: View {
     private let barShape = Capsule(style: .continuous)
     private let pillShape = Capsule(style: .continuous)
 
-    /// Alerts and Clip need the live BLE link, so they only join the bar once
-    /// the phone is connected.
+    /// Alerts need the live BLE link, so it only joins the bar once the phone
+    /// is connected.
     private var visibleTabs: [AppTab] {
         isConnected ? AppTab.allCases : [.device, .settings]
     }
