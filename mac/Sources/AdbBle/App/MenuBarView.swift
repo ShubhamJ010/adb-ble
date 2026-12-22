@@ -2,7 +2,8 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Popover menu bar UI: header, tab bar, tab content.
+/// Popover menu bar UI: header and single-page device content, with the
+/// notification pill morphing into the alerts panel.
 struct MenuBarView: View {
     @Bindable var model: AppModel
     let screenHeight: CGFloat?
@@ -15,6 +16,7 @@ struct MenuBarView: View {
     /// mode, where a tap changes no state (and nothing toggles).
     @State var streamTapCount = 0
     @Namespace var notifRowGlass
+    @Namespace var alertsMorph
     let shadeState: ShadeAnimationState
     /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
     /// The package selects single-app mode; nil opens classic full mirror.
@@ -24,13 +26,6 @@ struct MenuBarView: View {
     /// Reports the desired popover height and the full expanded content height.
     let onHeightChange: ((CGFloat, CGFloat) -> Void)?
 
-    /// The tab whose content is mounted. Lags `selectedTab` by one frame so the
-    /// swap happens while the content is invisible.
-    @State private var displayedTab: AppTab
-    @State private var contentOpacity: Double = 1
-    @State private var contentOffset: CGFloat = 0
-    @State private var contentBlur: CGFloat = 0
-    @State private var contentScale: CGFloat = 1
     @State private var shadeSnapTimer: Timer?
     @State private var shadeSnapStartProgress: CGFloat = 0
     @State private var shadeSnapTargetProgress: CGFloat = 0
@@ -65,16 +60,10 @@ struct MenuBarView: View {
         self.onMirror = onMirror
         self.onClipboardHistory = onClipboardHistory
         self.onHeightChange = onHeightChange
-        let initialTab: AppTab = (model.isGattConnected || model.selectedTab == .settings)
-            ? model.selectedTab
-            : .device
-        _displayedTab = State(initialValue: initialTab)
     }
 
-    private var activeTab: AppTab { displayedTab }
-
     private var isDeviceShadePresented: Bool {
-        !model.setup.isPresented && activeTab == .device
+        !model.setup.isPresented && !model.isAlertsPresented
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -158,21 +147,12 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
 
-            AppTabBar(selection: $model.selectedTab, isConnected: model.isGattConnected)
-
-            if activeTab == .device {
-                deviceShadeContent
-                    .opacity(contentOpacity)
-                    .offset(y: contentOffset)
-                    .blur(radius: contentBlur)
-                    .scaleEffect(contentScale, anchor: .top)
+            if model.isAlertsPresented {
+                alertsPanel
+                    .transition(.opacity)
             } else {
-                tabContent
-                    .id(activeTab)
-                    .opacity(contentOpacity)
-                    .offset(y: contentOffset)
-                    .blur(radius: contentBlur)
-                    .scaleEffect(contentScale, anchor: .top)
+                deviceShadeContent
+                    .transition(.opacity)
             }
 
             if let expiresAt = model.caffeinateExpiresAt {
@@ -184,39 +164,63 @@ struct MenuBarView: View {
 
             AppNoticeBanner(model: model)
         }
-        .onChange(of: model.selectedTab) { _, newTab in
-            if newTab != .device {
-                cancelShadeSnap()
-                cancelShadeSettle()
-                didHapticFullOpen = false
-                didHapticFullClose = true
-                didHapticDetent = false
-                isShadeDragging = false
-                shadeState.progress = 0
-                shadeState.isVisible = false
-            }
-            guard newTab != displayedTab else { return }
-            var snap = Transaction()
-            snap.disablesAnimations = true
-            withTransaction(snap) {
-                contentOpacity = 0
-                contentOffset = reduceMotion ? 0 : 7
-                contentBlur = reduceMotion ? 0 : 4
-                contentScale = reduceMotion ? 1 : 0.985
-                displayedTab = newTab
-            }
-            DispatchQueue.main.async {
-                guard model.selectedTab == newTab else { return }
-                if reduceMotion {
-                    contentOpacity = 1
-                } else {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
-                        contentOpacity = 1
-                        contentOffset = 0
-                        contentBlur = 0
-                        contentScale = 1
-                    }
-                }
+    }
+
+    private var alertsPanel: some View {
+        AlertsTabView(
+            model: model,
+            swipe: swipe,
+            isOverHistory: $isOverAlertsHistory,
+            historyScroll: $alertsHistoryScroll,
+            onCollapse: { setAlertsPresented(false) }
+        )
+        .padding(12)
+        .background {
+            alertsPanelBackground
+                .matchedGeometryEffect(id: "alertsSurface", in: alertsMorph)
+        }
+    }
+
+    @ViewBuilder
+    private var alertsPanelBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        if #available(macOS 26.0, *) {
+            Rectangle()
+                .fill(.clear)
+                .glassEffect(.regular, in: shape)
+        } else {
+            shape
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.18), Color.white.opacity(0.04)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+                )
+                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+        }
+    }
+
+    func setAlertsPresented(_ presented: Bool) {
+        if presented {
+            cancelShadeSnap()
+            cancelShadeSettle()
+            didHapticFullOpen = false
+            didHapticFullClose = true
+            didHapticDetent = false
+            isShadeDragging = false
+            shadeState.progress = 0
+            shadeState.isVisible = false
+        }
+        if reduceMotion {
+            model.isAlertsPresented = presented
+        } else {
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
+                model.isAlertsPresented = presented
             }
         }
     }
@@ -492,24 +496,6 @@ struct MenuBarView: View {
         }
     }
 
-    // MARK: - Tabs
-
-    @ViewBuilder
-    var tabContent: some View {
-        switch activeTab {
-        case .device:
-            deviceTab
-        case .alerts:
-            AlertsTabView(
-                model: model,
-                swipe: swipe,
-                isOverHistory: $isOverAlertsHistory,
-                historyScroll: $alertsHistoryScroll
-            )
-        case .settings:
-            settingsTab
-        }
-    }
 }
 
 private struct CaffeinateActiveBanner: View {

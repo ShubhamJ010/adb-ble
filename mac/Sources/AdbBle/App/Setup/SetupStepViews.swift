@@ -770,7 +770,7 @@ struct SetupDoneStep: View {
             }
 
             SetupNote(
-                text: "Manage phones and settings from the Settings tab. The wizard stays available for another phone.",
+                text: "Manage phones and settings from the Settings button. The wizard stays available for another phone.",
                 symbol: "gearshape",
                 tint: .secondary
             )

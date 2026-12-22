@@ -163,7 +163,7 @@ extension AppModel {
     }
 
     func bumpMenuBarAlert() {
-        guard selectedTab != .alerts, !isInQuietHours else { return }
+        guard !isAlertsPresented, !isInQuietHours else { return }
         menuBarAlertCount += 1
         menuBarAlertTask?.cancel()
         menuBarAlertTask = Task { @MainActor [weak self] in

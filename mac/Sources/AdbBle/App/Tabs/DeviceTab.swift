@@ -4,15 +4,7 @@ import SwiftUI
 
 extension MenuBarView {
 
-    // MARK: - Tab 1: Device
-
-    var deviceTab: some View {
-        VStack(spacing: 10) {
-            telemetryCard
-            deviceClipboardCard
-            DeviceStorageCard(model: model)
-        }
-    }
+    // MARK: - Device
 
     var deviceClipboardCard: some View {
         DeviceClipboardCard(model: model, onShowHistory: onClipboardHistory)
@@ -568,7 +560,8 @@ extension MenuBarView {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
     }
 
-    /// Glass-styled notification counter with stacked marble app icons.
+    /// Glass-styled notification counter with stacked marble app icons. Tapping
+    /// it morphs the pill into the alerts panel.
     var notificationCountBox: some View {
         let content = HStack(spacing: 7) {
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
@@ -611,7 +604,7 @@ extension MenuBarView {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 36)
 
-        return Group {
+        let pill = Group {
             if #available(macOS 26.0, *) {
                 content
                     .glassEffect(.regular, in: notificationPillShape)
@@ -632,6 +625,17 @@ extension MenuBarView {
                     .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
             }
         }
+        return Button {
+            setAlertsPresented(true)
+        } label: {
+            pill
+                .matchedGeometryEffect(id: "alertsSurface", in: alertsMorph)
+                .contentShape(notificationPillShape)
+        }
+        .buttonStyle(.plain)
+        .help("Open notifications and alerts")
+        .accessibilityLabel("Notifications")
+        .accessibilityHint("Expands the alerts panel")
     }
 
     /// One entry per app with a live notification, newest first. Top-app icons

@@ -2,11 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
-extension MenuBarView {
+/// Settings content shown in the header gear popover.
+struct SettingsView: View {
+    @Bindable var model: AppModel
 
-    // MARK: - Tab 3: Settings
-
-    var settingsTab: some View {
+    var body: some View {
         AdaptiveScrollView(maxHeight: settingsMaxHeight) {
             VStack(alignment: .leading, spacing: 16) {
                 AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
@@ -23,14 +23,16 @@ extension MenuBarView {
                 systemCategory
             }
             .toggleStyle(.switch)
+            .padding(14)
         }
+        .frame(width: 332)
     }
 
-    /// Leave room for the menu bar, header and tab bar so the popover never
-    /// runs past the bottom of the display.
+    /// Leave room for the menu bar and popover arrow so the settings popover
+    /// never runs past the bottom of the display.
     private var settingsMaxHeight: CGFloat {
-        let visible = screenHeight ?? NSScreen.main?.visibleFrame.height ?? 900
-        return min(540, max(300, visible - 220))
+        let visible = NSScreen.main?.visibleFrame.height ?? 900
+        return min(532, max(300, visible - 240))
     }
 
 

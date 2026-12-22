@@ -2,20 +2,43 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The three compact header controls: ADB, GATT/phone connection, and Quit.
+/// The four compact header controls: Settings, ADB, GATT/phone connection, and Quit.
 struct HeaderStatusControls: View {
     @Bindable var model: AppModel
     @State private var showGattInfo = false
     @State private var showQuitConfirmation = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private let settingsTint = Color(red: 0.76, green: 0.78, blue: 0.82)
+
     var body: some View {
         GlassGroup(spacing: 7) {
             HStack(spacing: 7) {
+                settingsControl
                 AdbButton(model: model)
                 gattControl
                 quitControl
             }
+        }
+    }
+
+    private var settingsControl: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button {
+            model.isSettingsPresented.toggle()
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(settingsTint)
+                .frame(width: 26, height: 26)
+                .contentShape(shape)
+                .liquidGlass(tint: settingsTint, tintOpacity: 0.30, interactive: true, in: shape)
+        }
+        .buttonStyle(.plain)
+        .help("Settings")
+        .accessibilityLabel("Settings")
+        .popover(isPresented: $model.isSettingsPresented, arrowEdge: .bottom) {
+            SettingsView(model: model)
         }
     }
 

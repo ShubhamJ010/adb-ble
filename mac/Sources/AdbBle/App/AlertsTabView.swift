@@ -1,19 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// Alerts tab inside the menu bar popover: media widget, Top-5 app filter chips
+/// Alerts panel inside the menu bar popover: media widget, Top-5 app filter chips
 /// with cached Android icons, inline reply, and alert history.
 struct AlertsTabView: View {
     @Bindable var model: AppModel
     @Bindable var swipe: SwipeRefreshGate
     @Binding var isOverHistory: Bool
     @Binding var historyScroll: NSScrollView?
+    var onCollapse: (() -> Void)? = nil
     @State private var replyingKey: String? = nil
     @State private var replyDraft: String = ""
     @State private var historyFadeState = ScrollEdgeFadeState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let onCollapse {
+                collapseHeader(onCollapse)
+            }
+
             if let media = model.mediaState {
                 mediaBar(media)
             }
@@ -31,6 +36,28 @@ struct AlertsTabView: View {
         }
         .overlay(alignment: .top) {
             pullRefreshBanner
+        }
+    }
+
+    private func collapseHeader(_ action: @escaping () -> Void) -> some View {
+        HStack(spacing: 7) {
+            Button(action: action) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+                    .liquidGlass(interactive: true, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Back to device")
+            .accessibilityLabel("Back to device")
+
+            Text("Alerts")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+
+            Spacer(minLength: 0)
         }
     }
 

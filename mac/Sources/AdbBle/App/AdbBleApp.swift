@@ -195,7 +195,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
-        model.selectedTab = .settings
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
             .frame(width: 340)
@@ -276,7 +275,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
-        model.selectedTab = .device
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
         let hostingView = NSHostingView(rootView: view)
@@ -467,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.orderOut(nil)
     }
 
-    /// App menu giving ⌘, its standard job: jump straight to the Settings tab.
+    /// App menu giving ⌘, its standard job: jump straight to Settings.
     static func makeMainMenu() -> NSMenu {
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "AdbBle"
         let appMenu = NSMenu(title: appName)
@@ -490,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func openSettingsTab() {
-        model.selectedTab = .settings
+        model.isSettingsPresented = true
         if popover?.isShown != true {
             showPopover()
         }
@@ -1271,7 +1269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         dismissCallPill()
-        if model.selectedTab == .alerts {
+        if model.isAlertsPresented {
             model.clearMenuBarAlerts()
         }
         if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
@@ -1367,6 +1365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         closed.contentViewController = nil
         popover = nil
+        model.isAlertsPresented = false
+        model.isSettingsPresented = false
         refreshCallPill()
     }
 }

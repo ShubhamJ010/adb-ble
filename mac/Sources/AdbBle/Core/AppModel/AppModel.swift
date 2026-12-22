@@ -89,13 +89,16 @@ final class AppModel {
 
     // MARK: - Navigation
 
-    var selectedTab: AppTab = .device {
+    /// Notifications panel expanded from the device notification pill.
+    var isAlertsPresented = false {
         didSet {
-            if selectedTab == .alerts {
+            if isAlertsPresented {
                 clearMenuBarAlerts()
             }
         }
     }
+    /// Settings popover presented from the header gear button.
+    var isSettingsPresented = false
 
     // MARK: - Published state: ADB
 
@@ -709,7 +712,7 @@ final class AppModel {
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0
-    /// Temporary menubar badge count; auto-clears after 20s or when opening Alerts tab.
+    /// Temporary menubar badge count; auto-clears after 20s or when opening the alerts panel.
     var menuBarAlertCount = 0
     var menuBarAlertTask: Task<Void, Never>?
     var appSounds: [String: String] = [:]

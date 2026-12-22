@@ -21,7 +21,7 @@ extension MenuBarView {
     }
 
     func handleScrollEvent(_ event: NSEvent) {
-        guard model.selectedTab == .alerts else { return }
+        guard model.isAlertsPresented else { return }
 
         // Momentum events are inertia from a previous flick, never an active pull.
         // Ignoring them prevents scrolling up to the top from triggering a refresh.
