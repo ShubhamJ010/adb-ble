@@ -50,14 +50,9 @@ private final class PopoverHostContainer: NSViewController {
         clipView.layer?.masksToBounds = true
         clipView.addSubview(hosting.view)
 
-        edgeHosting.translatesAutoresizingMaskIntoConstraints = false
+        edgeHosting.translatesAutoresizingMaskIntoConstraints = true
+        edgeHosting.autoresizingMask = []
         clipView.addSubview(edgeHosting)
-        NSLayoutConstraint.activate([
-            edgeHosting.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
-            edgeHosting.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
-            edgeHosting.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-            edgeHosting.heightAnchor.constraint(equalToConstant: ShadeEdgeMetrics.overlayHeight),
-        ])
     }
 
     override func viewDidLayout() {
@@ -78,8 +73,18 @@ private final class PopoverHostContainer: NSViewController {
             : hosting.view.fittingSize.height
         let height = contentHeight > 0 ? contentHeight : max(fitting, clipView.bounds.height)
         let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        guard hosting.view.frame != frame else { return }
-        hosting.view.frame = frame
+        if hosting.view.frame != frame {
+            hosting.view.frame = frame
+        }
+        // Extend past the clipped left/right so the side glass rims stay hidden,
+        // while the bottom edge sits on the popover edge to keep native lensing.
+        let bleed = ShadeEdgeMetrics.horizontalBleed
+        edgeHosting.frame = NSRect(
+            x: -bleed,
+            y: clipView.bounds.height - ShadeEdgeMetrics.blurHeight,
+            width: width + bleed * 2,
+            height: ShadeEdgeMetrics.overlayHeight
+        )
     }
 }
 
