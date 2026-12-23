@@ -130,6 +130,14 @@ final class MirrorPanelController: NSObject {
     private var quickSettingsOpen = false
 
     var isVisible: Bool { panel.isVisible }
+    /// True while the mirror panel itself is the key window (its ⌃⌘S is the
+    /// phone screenshot shortcut, not the global stream hotkey).
+    var isPanelKeyWindow: Bool { panel.isKeyWindow }
+    /// True while the settings window must not drop the app back to accessory:
+    /// single-app mirror with its Dock icon enabled owns the regular policy.
+    var keepsRegularActivation: Bool {
+        panel.isVisible && session.singleAppPackage != nil && model.isMirrorDockIconEnabled
+    }
 
     enum SnapSide: Equatable {
         case left
@@ -347,7 +355,10 @@ final class MirrorPanelController: NSObject {
         let pocketOnPresent = pendingPocketOnPresent
         pendingPocketOnPresent = false
         if pocketOnPresent {
-            panel.orderFront(nil)
+            // orderFrontRegardless: an accessory app is not active at launch,
+            // and a plain orderFront can leave the pocket wedge unseen until
+            // the user removes and reopens it.
+            panel.orderFrontRegardless()
         } else {
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -358,6 +369,13 @@ final class MirrorPanelController: NSObject {
         installMediaKeyMonitor()
         if pocketOnPresent {
             setPocketed(true, animated: false)
+            // Re-assert once the run loop has settled: the launch-time wedge
+            // must be on screen without a Remove → Mirror round trip.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPocketed, self.panel.isVisible else { return }
+                self.panel.orderFrontRegardless()
+                self.pocketAppsPanel?.orderFrontRegardless()
+            }
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1326,7 +1344,8 @@ final class MirrorPanelController: NSObject {
         pocketAnimationGeneration &+= 1
         panel.minSize = NSSize(width: 120, height: 120)
         panel.maxSize = NSSize(width: 4000, height: 4000)
-        let frame = NSRect(origin: panel.frame.origin, size: phoneSize)
+        let origin = activeScreen().map { defaultOrigin(for: phoneSize, on: $0) } ?? panel.frame.origin
+        let frame = NSRect(origin: origin, size: phoneSize)
         panel.setFrame(frame, display: false, animate: false)
         hosting?.frame = NSRect(origin: .zero, size: phoneSize)
         setHostingRotation(0, animated: false)
@@ -1408,7 +1427,7 @@ final class MirrorPanelController: NSObject {
         let origin = Self.pocketAppsOrigin(
             phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, panelSize: size)
         buttonPanel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: true)
-        buttonPanel.orderFront(nil)
+        buttonPanel.orderFrontRegardless()
         installPocketMouseMonitor()
     }
 
@@ -1740,7 +1759,11 @@ final class MirrorPanelController: NSObject {
     /// Menu-bar only: drop the Dock icon first, then reset the (now
     /// invisible) application icon so no mirrored-app icon lingers.
     private func hideDockIcon() {
-        if NSApp.activationPolicy() != .accessory {
+        // Do not drop the Dock icon while another titled window (Settings) is open.
+        let hasOtherTitledWindow = NSApp.windows.contains {
+            $0.isVisible && $0 !== panel && $0.styleMask.contains(.titled)
+        }
+        if NSApp.activationPolicy() != .accessory, !hasOtherTitledWindow {
             NSApp.setActivationPolicy(.accessory)
         }
         if let defaultAppIcon {

@@ -34,7 +34,7 @@ struct HeaderStatusControls: View {
     private let settingsTint = Color(red: 0.72, green: 0.75, blue: 0.80)
 
     private var anyPopoverOpen: Bool {
-        model.isSettingsPresented || showAdbInfo || showGattInfo || showQuitConfirmation
+        showAdbInfo || showGattInfo || showQuitConfirmation
     }
 
     private var shouldStayExpanded: Bool {
@@ -159,7 +159,7 @@ struct HeaderStatusControls: View {
     private func settingsControl(size: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: isExpanded ? 8 : size / 2, style: .continuous)
         return Button {
-            model.isSettingsPresented.toggle()
+            model.onOpenSettings?()
         } label: {
             ZStack {
                 if isExpanded {
@@ -186,9 +186,6 @@ struct HeaderStatusControls: View {
         .help("Settings")
         .accessibilityLabel("Settings")
         .accessibilityHidden(!isExpanded)
-        .popover(isPresented: $model.isSettingsPresented, arrowEdge: .bottom) {
-            SettingsView(model: model)
-        }
     }
 
     private var gattIcon: String {

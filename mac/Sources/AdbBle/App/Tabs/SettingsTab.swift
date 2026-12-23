@@ -2,41 +2,305 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Settings content shown in the header gear popover.
-struct SettingsView: View {
-    @Bindable var model: AppModel
+/// Settings panes shown in the Loop-style sidebar.
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general
+    case shortcuts
+    case about
+    case mirror
+    case notifications
+    case clipboard
+    case adb
+
+    var id: String { rawValue }
+
+    enum Section: String, CaseIterable, Identifiable {
+        case app = "App"
+        case phone = "Phone"
+        case connection = "Connection"
+
+        var id: String { rawValue }
+
+        var panes: [SettingsPane] {
+            switch self {
+            case .app: return [.general, .shortcuts, .about]
+            case .phone: return [.mirror, .notifications, .clipboard]
+            case .connection: return [.adb]
+            }
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .shortcuts: return "Shortcuts"
+        case .about: return "About"
+        case .mirror: return "Mirror"
+        case .notifications: return "Notifications"
+        case .clipboard: return "Clipboard"
+        case .adb: return "ADB & Transfer"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .shortcuts: return "keyboard.fill"
+        case .about: return "info.circle.fill"
+        case .mirror: return "iphone.gen3"
+        case .notifications: return "bell.badge.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .adb: return "arrow.up.arrow.down"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .general: return Color(red: 0.36, green: 0.68, blue: 0.30)
+        case .shortcuts: return Color(red: 0.62, green: 0.42, blue: 0.25)
+        case .about: return Color(red: 0.48, green: 0.50, blue: 0.54)
+        case .mirror: return Color(red: 0.24, green: 0.62, blue: 0.72)
+        case .notifications: return Color(red: 0.86, green: 0.34, blue: 0.32)
+        case .clipboard: return Color(red: 0.44, green: 0.38, blue: 0.82)
+        case .adb: return Color(red: 0.28, green: 0.48, blue: 0.84)
+        }
+    }
+}
+
+/// Loop-style settings badge: rounded square with a gradient fill and a white
+/// SF Symbol.
+struct SettingsPaneBadge: View {
+    let pane: SettingsPane
+    var size: CGFloat = 22
 
     var body: some View {
-        AdaptiveScrollView(maxHeight: settingsMaxHeight) {
-            VStack(alignment: .leading, spacing: 16) {
-                AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
-                phonesCategory
-                connectionCategory
-                transfersCategory
-                alertsCategory
-                #if DEBUG
-                callPreviewCategory
-                #endif
-                notificationAppsCategory
-                clipboardCategory
-                mirrorCategory
-                systemCategory
-            }
-            .toggleStyle(.switch)
-            .padding(14)
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(pane.color.gradient)
+            .overlay(
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .strokeBorder(.white.opacity(0.20), lineWidth: 0.5)
+            )
+            .overlay(
+                Image(systemName: pane.icon)
+                    .font(.system(size: size * 0.52, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 0.8, y: 0.5)
+            )
+            .frame(width: size, height: size)
+    }
+}
+
+/// Settings window: translucent split-view sidebar on the left, grouped card
+/// pane on the right. Only the selected pane is built; closing the window
+/// releases the whole view tree.
+struct SettingsWindowView: View {
+    @Bindable var model: AppModel
+    @State private var selection: SettingsPane
+
+    init(model: AppModel, initialPane: SettingsPane = .general) {
+        self.model = model
+        _selection = State(initialValue: initialPane)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            paneArea
         }
-        .frame(width: 332)
+        .frame(minWidth: 740, minHeight: 540)
+        .ignoresSafeArea()
+        .toggleStyle(.switch)
     }
 
-    /// Leave room for the menu bar and popover arrow so the settings popover
-    /// never runs past the bottom of the display.
-    private var settingsMaxHeight: CGFloat {
-        let visible = NSScreen.main?.visibleFrame.height ?? 900
-        return min(532, max(300, visible - 240))
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Room for the traffic lights over the translucent sidebar.
+            Color.clear.frame(height: 38)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 20) {
+                    ForEach(SettingsPane.Section.allCases) { section in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(section.rawValue)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 10)
+                                .padding(.bottom, 2)
+                            ForEach(section.panes) { pane in
+                                SettingsSidebarRow(
+                                    pane: pane,
+                                    isSelected: selection == pane,
+                                    onSelect: { selection = pane }
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 18)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(width: 216)
+        .background(
+            VisualEffectBackdrop(material: .sidebar, blending: .behindWindow)
+                .ignoresSafeArea()
+        )
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 1)
+        }
     }
 
+    // MARK: - Pane
+
+    private var paneArea: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                SettingsPaneBadge(pane: selection, size: 24)
+                Text(selection.title)
+                    .font(.system(size: 17, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 22)
+            .frame(height: 54)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.07))
+                    .frame(height: 1)
+            }
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 20) {
+                    paneContent
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 16)
+                .padding(.bottom, 26)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            VisualEffectBackdrop(material: .underWindowBackground, blending: .behindWindow)
+                .ignoresSafeArea()
+        )
+    }
+
+    @ViewBuilder
+    private var paneContent: some View {
+        switch selection {
+        case .general:
+            AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
+            phonesCategory
+            systemCategory
+        case .shortcuts:
+            shortcutsCategory
+        case .about:
+            aboutCategory
+        case .mirror:
+            mirrorCategory
+        case .notifications:
+            notificationsCategory
+            notificationAppsCategory
+            #if DEBUG
+            callPreviewCategory
+            #endif
+        case .clipboard:
+            clipboardCategory
+        case .adb:
+            connectionCategory
+            transfersCategory
+        }
+    }
 
     // MARK: - Settings Categories
+
+    /// Shortcut recorder list: every global hotkey the menu bar process owns.
+    var shortcutsCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
+            Text("Click a shortcut, then press a key combination with ⌃ ⌥ ⇧ or ⌘. Esc cancels. Changes apply immediately.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
+
+            SettingCard {
+                ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                    if index > 0 {
+                        SettingDivider()
+                    }
+                    ShortcutSettingRow(store: model.shortcuts, action: action)
+                }
+                SettingDivider()
+                SettingRow(
+                    title: "Reset All",
+                    subtitle: "Restore every shortcut to its default"
+                ) {
+                    Button("Reset") {
+                        model.shortcuts.resetAll()
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 68)
+                    .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
+                }
+            }
+        }
+    }
+
+    /// About pane: app identity and version, parsed from the bundle.
+    var aboutCategory: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 10) {
+                if let icon = NSApp.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 64, height: 64)
+                }
+                Text(appDisplayName)
+                    .font(.system(size: 17, weight: .semibold))
+                Text("Phone bridge over Bluetooth and Wi-Fi ADB.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+
+            SettingCard {
+                SettingRow(title: "Version", subtitle: appVersion) {
+                    EmptyView()
+                }
+                SettingDivider()
+                SettingRow(
+                    title: "Background process",
+                    subtitle: "Runs in the menu bar. Settings opens only when you ask and frees its memory when closed."
+                ) {
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    private var appDisplayName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "ADB BLE"
+    }
+
+    private var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        switch (short, build) {
+        case let (short?, build?) where !short.isEmpty && !build.isEmpty:
+            return "\(short) (\(build))"
+        case let (short?, _) where !short.isEmpty:
+            return short
+        default:
+            return "development"
+        }
+    }
 
     /// Registered phones plus the entry point for adding another one.
     var phonesCategory: some View {
@@ -123,7 +387,6 @@ struct SettingsView: View {
             }
         }
     }
-
 
     /// Receive, send, and mount choices for the phone's file bridge.
     var transfersCategory: some View {
@@ -275,7 +538,7 @@ struct SettingsView: View {
         }
     }
 
-    var alertsCategory: some View {
+    var notificationsCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Notification and Media", icon: "bell.badge")
             SettingCard {
@@ -365,7 +628,6 @@ struct SettingsView: View {
                     .padding(.horizontal, 2)
                 }
 
-
                 SettingDivider()
 
                 StreamHandoverSettingsRow(model: model)
@@ -426,7 +688,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Notification Apps & Sounds", icon: "app.badge")
             Text("Choose which Android apps can send notifications and set each app’s sound.")
-                .font(.system(size: 11))
+                .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 2)
                 .padding(.bottom, 2)
@@ -479,7 +741,6 @@ struct SettingsView: View {
             }
         }
     }
-
 
     var clipboardCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -635,7 +896,6 @@ struct SettingsView: View {
         }
     }
 
-
     var mirrorCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Mirror", icon: "iphone")
@@ -782,12 +1042,40 @@ struct SettingsView: View {
                     .labelsHidden()
                     .controlSize(.small)
                 }
-
-                // Phone storage lives on the Device tab now, next to its capacity.
             }
         }
     }
+}
 
+/// Sidebar row: color-coded icon badge, title, rounded selection/hover fill.
+private struct SettingsSidebarRow: View {
+    let pane: SettingsPane
+    let isSelected: Bool
+    let onSelect: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 10) {
+                SettingsPaneBadge(pane: pane, size: 22)
+                Text(pane.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary.opacity(isSelected ? 0.98 : 0.88))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 36)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(isSelected ? 0.10 : (isHovered ? 0.055 : 0)))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
 }
 
 /// Isolated so stream state reads stay in this subtree, not the whole tab.

@@ -1,11 +1,7 @@
 import AppKit
-import Carbon.HIToolbox
 import QuartzCore
 import QuickLookUI
 import SwiftUI
-
-private let spotlightHotKeySignature: OSType = 0x5350_4C43 // "SPLC"
-private let spotlightHotKeyID: UInt32 = 1
 
 /// Borderless, non-activating panel that can still become key so the search
 /// capsule takes typing. Key navigation (Esc, Return, Up/Down) is intercepted
@@ -27,14 +23,13 @@ final class SpotlightClipPanel: NSPanel {
     }
 }
 
-/// Owns the Spotlight-style clipboard panel and its ⌃⌘V global hotkey.
+/// Owns the Spotlight-style clipboard panel. The global hotkey and menu bar
+/// entry live in the app delegate, which creates this controller on demand.
 final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let state = SpotlightClipboardState()
     private let panel: SpotlightClipPanel
     private var canvasHeight: CGFloat = 700
-    private var hotKeyRef: EventHotKeyRef?
-    private var hotKeyHandler: EventHandlerRef?
     private var menuTrackingCount = 0
     private var menuObservers: [NSObjectProtocol] = []
     private var dragMonitor: Any?
@@ -42,12 +37,14 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private var previewKeyMonitor: Any?
     private var dragStartScreen: NSPoint?
     private var dragStartOrigin: NSPoint?
-    private var isDraggingPanel = false
+    private     var isDraggingPanel = false
     private var lastPreviewOpenAt = Date.distantPast
     private var lastPreviewFrame: NSRect?
     private var resizeDepth = 0
     private let originXKey = "spotlightClipboard.originX"
     private let originTopYKey = "spotlightClipboard.originTopY"
+
+    var isVisible: Bool { panel.isVisible }
 
     init(model: AppModel) {
         self.model = model
@@ -67,7 +64,6 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         installView()
         observeMenuTracking()
         installDragMonitor()
-        registerHotKey()
     }
 
     deinit {
@@ -82,12 +78,6 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         }
         for observer in menuObservers {
             NotificationCenter.default.removeObserver(observer)
-        }
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-        }
-        if let hotKeyHandler {
-            RemoveEventHandler(hotKeyHandler)
         }
     }
 
@@ -252,73 +242,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         panel.contentView = hosting
     }
 
-    // MARK: - Global hotkey: ⌃⌘V
-
-    private func hotKeyID(from event: EventRef) -> EventHotKeyID? {
-        var fired = EventHotKeyID()
-        let status = GetEventParameter(
-            event,
-            EventParamName(kEventParamDirectObject),
-            EventParamType(typeEventHotKeyID),
-            nil,
-            MemoryLayout<EventHotKeyID>.size,
-            nil,
-            &fired
-        )
-        return status == noErr ? fired : nil
-    }
-
-    private func registerHotKey() {
-        var spec = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-        let handlerStatus = InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, event, userData in
-                guard let userData, let event else { return noErr }
-                let controller = Unmanaged<SpotlightClipboardController>
-                    .fromOpaque(userData).takeUnretainedValue()
-                guard let firedID = controller.hotKeyID(from: event),
-                      firedID.signature == spotlightHotKeySignature,
-                      firedID.id == spotlightHotKeyID else {
-                    return OSStatus(eventNotHandledErr)
-                }
-                DispatchQueue.main.async { [weak controller] in
-                    controller?.toggle()
-                }
-                return noErr
-            },
-            1,
-            &spec,
-            Unmanaged.passUnretained(self).toOpaque(),
-            &hotKeyHandler
-        )
-        let hotKeyID = EventHotKeyID(signature: spotlightHotKeySignature, id: spotlightHotKeyID)
-        let registerStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_V),
-            UInt32(cmdKey | controlKey),
-            hotKeyID,
-            GetApplicationEventTarget(),
-            0,
-            &hotKeyRef
-        )
-        if handlerStatus != noErr || registerStatus != noErr {
-            PersistentLogStore.shared.log(
-                "clipboard panel · ctrl-cmd-v hotkey failed handler=\(handlerStatus) register=\(registerStatus)"
-            )
-        }
-    }
-
     // MARK: - Show / hide
-
-    func toggle() {
-        if panel.isVisible {
-            hide()
-        } else {
-            show()
-        }
-    }
 
     func show() {
         state.reset()

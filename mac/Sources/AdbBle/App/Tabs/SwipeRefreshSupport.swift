@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Two-finger pull-down on the Alerts history refreshes the forwarded app list.
+/// Two-finger pull-down on the Notifications history refreshes the forwarded app list.
 extension MenuBarView {
 
     func startSwipeMonitor() {
@@ -21,7 +21,7 @@ extension MenuBarView {
     }
 
     func handleScrollEvent(_ event: NSEvent) {
-        guard model.isAlertsPresented else { return }
+        guard model.isNotificationsPresented else { return }
 
         // Momentum events are inertia from a previous flick, never an active pull.
         // Ignoring them prevents scrolling up to the top from triggering a refresh.
@@ -33,7 +33,7 @@ extension MenuBarView {
             return
         }
 
-        let atTop = !isOverAlertsHistory || isAtHistoryTop()
+        let atTop = !isOverNotificationsHistory || isAtHistoryTop()
 
         if event.phase == .mayBegin || event.phase == .began {
             swipe.canPullFromTop = atTop
@@ -50,7 +50,7 @@ extension MenuBarView {
 
         // Inside the scrolling history, the pull only counts if the gesture started
         // at the top and the list is still at the top.
-        if isOverAlertsHistory && (!atTop || !swipe.canPullFromTop) {
+        if isOverNotificationsHistory && (!atTop || !swipe.canPullFromTop) {
             swipe.reset()
             return
         }
@@ -109,9 +109,9 @@ extension MenuBarView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
     }
 
-    /// True when the alerts history list cannot scroll (empty or short) or is at its top.
+    /// True when the notifications history list cannot scroll (empty or short) or is at its top.
     func isAtHistoryTop() -> Bool {
-        let scroll = alertsHistoryScroll
+        let scroll = notificationsHistoryScroll
         guard let scroll, let doc = scroll.documentView else { return true }
         let clip = scroll.contentView
         let scrollable = doc.frame.height > clip.frame.height + 0.5

@@ -114,14 +114,39 @@ Later: `Settings > Phones` (add/update/reinstall). Update keeps data/token; rein
 
 ## Use
 
-Header: ADB button, Bluetooth popover (Android version, missing permissions, manual `Update`), Quit.
+Header: Settings gear, ADB button, Bluetooth popover (Android version, missing permissions, manual `Update`), Quit.
 
 | Tab | What is there |
 |-----|---------------|
-| Device | Battery/charging/ringer, notification count (clear/stream), 3-stage status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`) |
+| Device | Battery/charging/ringer, notification count (clear/stream), 3-stage status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`), newest clipboard card with pull/push controls and history button, storage mount |
 | Alerts | Notifications (reply/mark-read/dismiss), media widget, call pill, history |
-| Clip | Feed, pull refresh (`CB02`), push, auto-sync, image cards (preview/save/copy), link cards, held-clip popover |
-| Settings | `Phones`; `ADB` (`Auto-connect ADB`, auto-update); `Notification & Media` (forwarding, screen gate, DND sync, quiet hours, `Smart Stream`, `Mirror Mac Media`); `Notification Apps & Sounds`; `Clipboard Sync`; `Mac Drive for Phone`; `AI Agentic` (`adbble` socket); `System` |
+
+### Settings window
+
+Settings is not a tab or popover. It opens in its own window with `⌘,` or the header gear, and closes with the window button or `⌘W`. Closing it frees the window and its views, so the app stays menu-bar-only. The sidebar has these panes:
+
+| Pane | What is there |
+|------|---------------|
+| General | `AI Agentic` (`adbble` socket), `Phones`, `System` |
+| Shortcuts | Global shortcut list, per-row Reset, `Reset All` |
+| About | App name and version |
+| Mirror | Focus on hover, screen off, always on top, pocket mode, mic forwarding, Dock icon, quality, window size |
+| Notifications | `Notification & Media` (forwarding, screen gate, DND sync, quiet hours, `Smart Stream`, `Mirror Mac Media`); `Notification Apps & Sounds` |
+| Clipboard | `Clipboard Sync` |
+| ADB & Transfer | `ADB` (`Auto-connect ADB`, auto-update); `Transfer and Mount` (shares, auto-mount, APKs, Quick Look, `Mac WebDAV Server`) |
+
+### Global shortcuts
+
+All shortcuts can be changed in Settings → Shortcuts. Click a shortcut and press the new key combination (`⌃`, `⌥`, `⇧` or `⌘` plus a key). `Esc` cancels. Changes apply immediately. A modifier alone does not save, and a conflicting assigned key shows a warning.
+
+| Shortcut | Default | Action |
+|----------|---------|--------|
+| Open menu bar | `⌃⌘B` | Show or hide the menu bar pane |
+| Mirror / Pocket | `⌃⌘C` | Open the mirror, or toggle Remove/Mirror when Always on pocket mode is on |
+| Stream Video | `⌃⌘S` | Start or stop the Mac video stream. A focused mirror window keeps `⌃⌘S` for the phone screenshot |
+| Alerts | `⌃⌘N` | Open notifications and alerts |
+| Mount Storage | `⌃⌘M` | Mount or eject phone storage |
+| Clipboard History | `⌃⌘V` | Open the Spotlight clipboard panel |
 
 ### Clipboard
 

@@ -2,59 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Compact inline sound-profile badge (Ring/Vibrate/Silent/DND). Styled
-/// neutrally so it reads as metadata beside the primary notification pill
-/// rather than competing as a saturated orb.
-struct SoundProfileBadge: View {
-    let ringerMode: RingerMode?
-    var isDnd: Bool = false
-
-    private var icon: String {
-        if isDnd { return "moon.fill" }
-        switch ringerMode {
-        case .normal:  return "speaker.wave.2.fill"
-        case .vibrate: return "iphone.radiowaves.left.and.right"
-        case .silent:  return "speaker.slash.fill"
-        case .none:    return "speaker.wave.2"
-        }
-    }
-
-    private var label: String {
-        if isDnd { return "Do Not Disturb" }
-        switch ringerMode {
-        case .normal:  return "Ring"
-        case .vibrate: return "Vibrate"
-        case .silent:  return "Silent"
-        case .none:    return "Sound"
-        }
-    }
-
-    private var tint: Color {
-        if isDnd { return .purple }
-        switch ringerMode {
-        case .normal:  return .green
-        case .vibrate: return .indigo
-        case .silent:  return .orange
-        case .none:    return .secondary
-        }
-    }
-
-    var body: some View {
-        LiquidGlassCircleSymbolBadge(
-            systemImage: icon,
-            tint: tint,
-            size: 38,
-            symbolSize: 17.5,
-            tintOpacity: 0.46,
-            trigger: label
-        )
-        .help(label)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Sound profile")
-        .accessibilityValue(label)
-    }
-}
-
 /// Smooth capsule button used in the disconnected/reconnecting link card.
 struct LinkActionButtonStyle: ButtonStyle {
     var prominent: Bool = true

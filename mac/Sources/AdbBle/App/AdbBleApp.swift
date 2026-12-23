@@ -4,8 +4,18 @@ import CoreServices
 import SwiftUI
 
 private let masterHotKeySignature: OSType = 0x4144_424D // "ADBM"
-private let alertsHotKeyNumber: UInt32 = 1
-private let mountHotKeyNumber: UInt32 = 2
+
+/// Stable Carbon hotkey ID per configurable action.
+private func hotKeyNumber(for action: ShortcutAction) -> UInt32 {
+    switch action {
+    case .menuBarPane: return 1
+    case .notifications: return 2
+    case .mount: return 3
+    case .mirror: return 4
+    case .stream: return 5
+    case .clipboard: return 6
+    }
+}
 
 /// Hosts the menu bar SwiftUI view at full expanded height, pinned to the top
 /// of a flipped clipping view. The popover window's height reveals only the
@@ -132,15 +142,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let apkIcons = ApkIconWatcher()
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
-    /// Spotlight-style clipboard history panel (⌃⌘V), allocated at launch.
+    /// Spotlight-style clipboard history panel (⌃⌘V), allocated on first use.
     private var spotlightClipboard: SpotlightClipboardController?
     /// Tracks whether the open menu bar popover is showing only the mount card.
     private var isMountOnlyPopover = false
-    /// Global hotkeys: ⌃⌘N (Alerts) and ⌃⌘M (Mount toggle).
-    private var alertsHotKeyRef: EventHotKeyRef?
-    private var mountHotKeyRef: EventHotKeyRef?
+    /// Global hotkeys registered from `model.shortcuts`.
+    private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var masterHotKeyHandler: EventHandlerRef?
-
+    private var shortcutsObserved = false
+    /// On-demand Settings window; nil until opened and freed when closed.
+    private var settingsWindow: SettingsWindowController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -149,8 +160,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var animationFrameIndex = 0
     private var animationKey: String?
     private var frameCache: [String: [NSImage]] = [:]
-    /// Yellow DND crescent overlaid on the battery glyph's top-right corner.
+    /// Purple DND crescent overlaid on the battery glyph's top-right corner.
     private var dndMoonView: PassthroughImageView?
+    /// Transient sound-profile notification shown in the menu bar on change.
+    private var lastObservedRingerMode: RingerMode?
+    private var lastObservedDndOn: Bool?
+    private var activeSoundNotice: MenuBarIconStyle.SoundNotice?
+    private var soundNoticeWork: DispatchWorkItem?
 
     static func main() {
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
@@ -181,6 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-spotlight"), idx + 1 < CommandLine.arguments.count {
             takeSpotlightSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), idx + 1 < CommandLine.arguments.count {
+            let generalPath = CommandLine.arguments[idx + 1]
+            let shortcutsPath = generalPath.replacingOccurrences(of: ".png", with: "_shortcuts.png")
+            takeSettingsSnapshot(to: generalPath, pane: .general)
+            takeSettingsSnapshot(to: shortcutsPath, pane: .shortcuts)
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
@@ -328,6 +351,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         .frame(width: size.width, height: size.height, alignment: .top)
         renderSpotlightSnapshot(view, size: size, to: path)
+    }
+
+    /// Renders two Settings panes over a dark backdrop for layout review.
+    private static func takeSettingsSnapshot(to path: String, pane: SettingsPane) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        let size = NSSize(width: 820, height: 640)
+        let view = SettingsWindowView(model: model, initialPane: pane)
+            .frame(width: size.width, height: size.height)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(nsColor: NSColor(calibratedRed: 0.13, green: 0.14, blue: 0.17, alpha: 1)),
+                        Color(nsColor: NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.10, alpha: 1))
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        renderSnapshot(view, size: size, delay: 0.7, to: path)
     }
 
     /// Renders the panel over a white backdrop so the behind-window glass
@@ -481,6 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "AdbBle"
         let appMenu = NSMenu(title: appName)
         appMenu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettingsTab), keyEquivalent: ","))
+        appMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         let appMenuItem = NSMenuItem()
@@ -499,9 +549,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func openSettingsTab() {
-        model.isSettingsPresented = true
-        if popover?.isShown != true {
-            showPopover()
+        showSettingsWindow()
+    }
+
+    /// Opens the on-demand Settings window. The window and its SwiftUI tree
+    /// are built only on first open; closing it frees them (`settingsWindow`
+    /// returns to nil and the app goes back to menu-bar-only).
+    private func showSettingsWindow() {
+        if popover?.isShown == true {
+            closePopover()
+        }
+        spotlightClipboard?.hide()
+        let controller = settingsWindow ?? SettingsWindowController(model: model) { [weak self] closed in
+            self?.settingsWindowDidClose(closed)
+        }
+        settingsWindow = controller
+        controller.show()
+    }
+
+    private func settingsWindowDidClose(_ controller: SettingsWindowController) {
+        // Ignore a stale close callback: Settings may have been reopened first.
+        guard settingsWindow === controller, !controller.isVisible else { return }
+        settingsWindow = nil
+        if mirrorPanel?.keepsRegularActivation != true {
+            NSApp.setActivationPolicy(.accessory)
         }
     }
 
@@ -533,6 +604,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         self.statusItem = item
 
         // CLI `adbble mirror` and the dock tile open/close the window; the window lives here.
+        model.onOpenSettings = { [weak self] in
+            self?.showSettingsWindow()
+        }
         model.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
             if request.open {
@@ -585,10 +659,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         setupDistributedNotifications()
-        spotlightClipboard = SpotlightClipboardController(model: model)
         registerMasterHotKeys()
         // Register UNUserNotificationCenter delegate and categories on launch so
-        // native banner actions work even before any clipboard alert fires.
+        // native banner actions work even before any clipboard notification fires.
         _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
@@ -1056,12 +1129,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Menu bar treatment:
-    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE alerts > 0);
-    ///   with phone DND on, a yellow moon overlaps the glyph's top-right corner
-    /// - Basic BLE without battery telemetry + unread BLE alerts: bell.badge + unread count
+    /// - transient sound-profile notification when ringer/DND changes
+    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE notifications > 0);
+    ///   with phone DND on, a purple moon overlaps the glyph's top-right corner
+    /// - Basic BLE without battery telemetry + unread BLE notifications: bell.badge + unread count
     /// - no telemetry yet: the connection glyph only
     private func applyStatusItem() {
         guard let button = statusItem?.button else { return }
+        updateSoundProfileNotice()
+
+        if let notice = activeSoundNotice {
+            stopSymbolAnimation()
+            let config = NSImage.SymbolConfiguration(paletteColors: [notice.tint])
+            let image = NSImage(
+                systemSymbolName: notice.symbol,
+                accessibilityDescription: notice.title
+            )?.withSymbolConfiguration(config)
+            image?.isTemplate = false
+            button.image = image
+            button.appearsDisabled = false
+            button.imagePosition = .imageLeading
+            button.attributedTitle = NSAttributedString(
+                string: notice.title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                    .foregroundColor: notice.tint,
+                ]
+            )
+            updateDndMoonOverlay(on: button, show: false)
+            return
+        }
+
         let style = MenuBarIconStyle.resolve(for: model)
         let image = staticImage(for: style)
 
@@ -1104,9 +1203,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Yellow crescent overlapping the battery glyph's top-right corner
+    private func updateSoundProfileNotice() {
+        guard model.isGattConnected else {
+            soundNoticeWork?.cancel()
+            soundNoticeWork = nil
+            activeSoundNotice = nil
+            lastObservedRingerMode = nil
+            lastObservedDndOn = nil
+            return
+        }
+
+        let dnd = model.isPhoneDndOn
+        let ringer = model.ringerMode
+
+        var pending: MenuBarIconStyle.SoundNotice?
+        if let prevDnd = lastObservedDndOn, prevDnd != dnd {
+            if dnd {
+                pending = .dnd
+            } else if let ringer {
+                pending = MenuBarIconStyle.SoundNotice.forRinger(ringer)
+            }
+        }
+        lastObservedDndOn = dnd
+
+        if let ringer {
+            if let prevRinger = lastObservedRingerMode, prevRinger != ringer, !dnd {
+                pending = MenuBarIconStyle.SoundNotice.forRinger(ringer)
+            }
+            lastObservedRingerMode = ringer
+        }
+
+        if let pending {
+            showSoundNotice(pending)
+        }
+    }
+
+    private func showSoundNotice(_ notice: MenuBarIconStyle.SoundNotice) {
+        soundNoticeWork?.cancel()
+        activeSoundNotice = notice
+        let work = DispatchWorkItem { [weak self] in
+            self?.soundNoticeWork = nil
+            self?.activeSoundNotice = nil
+            self?.applyStatusItem()
+        }
+        soundNoticeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+    }
+
+    /// Purple crescent overlapping the battery glyph's top-right corner
     /// while phone DND is on. An overlay subview, so the glyph keeps its
-    /// template tint and the moon stays yellow on top of it.
+    /// template tint and the moon stays purple on top of it.
     private func updateDndMoonOverlay(on button: NSStatusBarButton?, show: Bool) {
         guard let button else { return }
         guard show else {
@@ -1143,7 +1289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private static func dndMoonImage() -> NSImage {
         let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemYellow]))
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemPurple]))
         let image = NSImage(
             systemSymbolName: "moon.fill",
             accessibilityDescription: "Do Not Disturb on phone"
@@ -1216,6 +1362,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
+        toggleMenuBarPane()
+    }
+
+    /// Same as clicking the menu bar icon: show the pane, or close it when open.
+    private func toggleMenuBarPane() {
         if let popover = self.popover, popover.isShown {
             closePopover()
             return
@@ -1227,7 +1378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         showPopover()
     }
 
-    private func showPopover(openAlerts: Bool = false, mountOnly: Bool = false) {
+    private func showPopover(openNotifications: Bool = false, mountOnly: Bool = false) {
         guard let button = statusItem?.button else { return }
 
         spotlightClipboard?.hide()
@@ -1286,10 +1437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         dismissCallPill()
-        if openAlerts {
-            model.isAlertsPresented = true
-        } else if model.isAlertsPresented {
-            model.clearMenuBarAlerts()
+        if openNotifications {
+            model.isNotificationsPresented = true
+        } else if model.isNotificationsPresented {
+            model.clearMenuBarNotifications()
         }
         if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
             Task { @MainActor [model] in
@@ -1321,7 +1472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover?.performClose(nil)
     }
 
-    /// Opens the same Spotlight clipboard panel as the global `⌃⌘V` hotkey.
+    /// Opens the same Spotlight clipboard panel as the global clipboard hotkey.
     private func openSpotlightClipboard() {
         let controller = spotlightClipboard ?? SpotlightClipboardController(model: model)
         spotlightClipboard = controller
@@ -1329,21 +1480,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         controller.show()
     }
 
-    // MARK: - Global hotkeys: ⌃⌘N (Alerts), ⌃⌘M (Mount toggle)
+    private func toggleSpotlightClipboard() {
+        let controller = spotlightClipboard ?? SpotlightClipboardController(model: model)
+        spotlightClipboard = controller
+        if controller.isVisible {
+            controller.hide()
+        } else {
+            closePopoverIfShown()
+            controller.show()
+        }
+    }
 
-    private func toggleAlertsPopover() {
+    private func closePopoverIfShown() {
+        guard popover?.isShown == true else { return }
+        closePopover()
+    }
+
+    // MARK: - Global hotkeys (configurable in Settings → Shortcuts)
+
+    private func toggleNotificationsPopover() {
         if popover?.isShown == true {
             if isMountOnlyPopover {
                 closePopover()
-                showPopover(openAlerts: true)
-            } else if model.isAlertsPresented {
+                showPopover(openNotifications: true)
+            } else if model.isNotificationsPresented {
                 closePopover()
             } else {
-                model.isAlertsPresented = true
+                model.isNotificationsPresented = true
             }
             return
         }
-        showPopover(openAlerts: true)
+        showPopover(openNotifications: true)
     }
 
     private func toggleMountPopover() {
@@ -1389,13 +1556,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     return OSStatus(eventNotHandledErr)
                 }
                 DispatchQueue.main.async { [weak delegate] in
-                    switch firedID.id {
-                    case alertsHotKeyNumber:
-                        delegate?.toggleAlertsPopover()
-                    case mountHotKeyNumber:
-                        delegate?.toggleMountPopover()
-                    default:
-                        break
+                    guard let delegate, !delegate.model.shortcuts.isRecording else { return }
+                    if let action = ShortcutAction.allCases.first(where: { hotKeyNumber(for: $0) == firedID.id }) {
+                        delegate.handleHotKey(action)
                     }
                 }
                 return noErr
@@ -1405,40 +1568,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             Unmanaged.passUnretained(self).toOpaque(),
             &masterHotKeyHandler
         )
-        let alertsID = EventHotKeyID(signature: masterHotKeySignature, id: alertsHotKeyNumber)
-        let alertsStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_N),
-            UInt32(cmdKey | controlKey),
-            alertsID,
-            GetApplicationEventTarget(),
-            0,
-            &alertsHotKeyRef
-        )
-        let mountID = EventHotKeyID(signature: masterHotKeySignature, id: mountHotKeyNumber)
-        let mountStatus = RegisterEventHotKey(
-            UInt32(kVK_ANSI_M),
-            UInt32(cmdKey | controlKey),
-            mountID,
-            GetApplicationEventTarget(),
-            0,
-            &mountHotKeyRef
-        )
-        if handlerStatus != noErr || alertsStatus != noErr || mountStatus != noErr {
-            PersistentLogStore.shared.log(
-                "master hotkeys failed handler=\(handlerStatus) alerts=\(alertsStatus) mount=\(mountStatus)"
+        if handlerStatus != noErr {
+            PersistentLogStore.shared.log("master hotkey handler failed \(handlerStatus)")
+        }
+        refreshMasterHotKeys()
+        observeShortcuts()
+    }
+
+    /// (Re)registers every configured shortcut. Called at launch and whenever
+    /// the shared ShortcutStore changes; paused while a recorder captures keys.
+    private func refreshMasterHotKeys() {
+        for (_, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        guard !model.shortcuts.isRecording else { return }
+        var used = Set<ShortcutChord>()
+        for action in ShortcutAction.allCases {
+            let chord = model.shortcuts.chord(for: action)
+            // Duplicate chords: only the first action registers; Settings shows a warning.
+            guard used.insert(chord).inserted else { continue }
+            let id = hotKeyNumber(for: action)
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                chord.keyCode,
+                chord.modifiers,
+                EventHotKeyID(signature: masterHotKeySignature, id: id),
+                GetApplicationEventTarget(),
+                0,
+                &ref
             )
+            if status == noErr, let ref {
+                hotKeyRefs[id] = ref
+            } else {
+                PersistentLogStore.shared.log(
+                    "hotkey \(action.rawValue) failed register=\(status) chord=\(chord.display)"
+                )
+            }
+        }
+    }
+
+    /// Immediate, event-driven sync: any ShortcutStore change re-registers
+    /// Carbon hotkeys on the next main-actor turn (no polling).
+    private func observeShortcuts() {
+        guard !shortcutsObserved else { return }
+        shortcutsObserved = true
+        withObservationTracking {
+            _ = model.shortcuts.revision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.shortcutsObserved = false
+                self.refreshMasterHotKeys()
+                self.observeShortcuts()
+            }
+        }
+    }
+
+    private func handleHotKey(_ action: ShortcutAction) {
+        switch action {
+        case .menuBarPane:
+            toggleMenuBarPane()
+        case .notifications:
+            toggleNotificationsPopover()
+        case .mount:
+            toggleMountPopover()
+        case .mirror:
+            // Same as the Device tab mirror tile: opens the mirror, or toggles
+            // the pocket (Mirror / Remove) when Always on pocket mode is on.
+            handleMirrorAction(targetPackage: nil)
+        case .stream:
+            toggleStreamHotkey()
+        case .clipboard:
+            toggleSpotlightClipboard()
+        }
+    }
+
+    /// Same as the Device tab stream button: Stop while a local stream runs,
+    /// else offer the Mac's current video. While the mirror window is key,
+    /// ⌃⌘S stays the mirror's phone-screenshot shortcut.
+    private func toggleStreamHotkey() {
+        if mirrorPanel?.isPanelKeyWindow == true { return }
+        if model.isLocalStreamActive {
+            model.stopStream()
+        } else {
+            model.streamCurrentVideo()
         }
     }
 
     private func unregisterMasterHotKeys() {
-        if let alertsHotKeyRef {
-            UnregisterEventHotKey(alertsHotKeyRef)
-            self.alertsHotKeyRef = nil
+        for (_, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
         }
-        if let mountHotKeyRef {
-            UnregisterEventHotKey(mountHotKeyRef)
-            self.mountHotKeyRef = nil
-        }
+        hotKeyRefs.removeAll()
         if let masterHotKeyHandler {
             RemoveEventHandler(masterHotKeyHandler)
             self.masterHotKeyHandler = nil
@@ -1510,8 +1732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         closed.contentViewController = nil
         popover = nil
         isMountOnlyPopover = false
-        model.isAlertsPresented = false
-        model.isSettingsPresented = false
+        model.isNotificationsPresented = false
         refreshCallPill()
     }
 }
@@ -1526,6 +1747,25 @@ private final class PassthroughImageView: NSImageView {
 
 /// Maps telemetry to the status-item glyph and optional title.
 private enum MenuBarIconStyle {
+    struct SoundNotice: Equatable {
+        let symbol: String
+        let title: String
+        let tint: NSColor
+
+        static let dnd = SoundNotice(symbol: "moon.fill", title: "DND", tint: .systemPurple)
+
+        static func forRinger(_ mode: RingerMode) -> SoundNotice {
+            switch mode {
+            case .normal:
+                return SoundNotice(symbol: "speaker.wave.2.fill", title: "Ring", tint: .systemGreen)
+            case .vibrate:
+                return SoundNotice(symbol: "iphone.radiowaves.left.and.right", title: "Vibrate", tint: .systemIndigo)
+            case .silent:
+                return SoundNotice(symbol: "speaker.slash.fill", title: "Silent", tint: .systemOrange)
+            }
+        }
+    }
+
     struct Style {
         let symbol: String
         let title: String?
@@ -1533,7 +1773,7 @@ private enum MenuBarIconStyle {
         /// Native dimmed look (button.appearsDisabled) for waiting states —
         /// macOS menu-bar convention, no custom tint/animation needed.
         let dimmed: Bool
-        /// Yellow DND crescent overlapping the battery glyph's top-right.
+        /// Purple DND crescent overlapping the battery glyph's top-right.
         /// Only set when the glyph is the battery itself.
         let showsDndMoon: Bool
 
@@ -1601,7 +1841,7 @@ private enum MenuBarIconStyle {
             )
         }
 
-        let unread = model.isNotifForwardEnabled ? model.menuBarAlertCount : 0
+        let unread = model.isNotifForwardEnabled ? model.menuBarNotificationCount : 0
 
         guard model.isGattConnected else {
             return unread > 0

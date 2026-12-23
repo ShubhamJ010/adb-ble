@@ -90,15 +90,16 @@ final class AppModel {
     // MARK: - Navigation
 
     /// Notifications panel expanded from the device notification pill.
-    var isAlertsPresented = false {
+    var isNotificationsPresented = false {
         didSet {
-            if isAlertsPresented {
-                clearMenuBarAlerts()
+            if isNotificationsPresented {
+                clearMenuBarNotifications()
             }
         }
     }
-    /// Settings popover presented from the header gear button.
-    var isSettingsPresented = false
+    /// Opens the on-demand Settings window. Set once by the app delegate; nil
+    /// in snapshot builds and tests.
+    @ObservationIgnored var onOpenSettings: (() -> Void)?
 
     // MARK: - Published state: ADB
 
@@ -514,7 +515,7 @@ final class AppModel {
     var isClipboardNotifyEnabled: Bool {
         didSet {
             defaults.set(isClipboardNotifyEnabled, forKey: Keys.clipboardNotify)
-            ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
+            ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
         }
     }
 
@@ -712,9 +713,9 @@ final class AppModel {
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0
-    /// Temporary menubar badge count; auto-clears after 20s or when opening the alerts panel.
-    var menuBarAlertCount = 0
-    var menuBarAlertTask: Task<Void, Never>?
+    /// Temporary menubar badge count; auto-clears after 20s or when opening the notifications panel.
+    var menuBarNotificationCount = 0
+    var menuBarNotificationTask: Task<Void, Never>?
     var appSounds: [String: String] = [:]
 
     // MARK: - Published state: Device telemetry
@@ -924,6 +925,9 @@ final class AppModel {
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
+    /// Global shortcut bindings, shared by the background process and the
+    /// on-demand Settings window.
+    let shortcuts: ShortcutStore
     let adbEndpointCacheURL: URL
     /// Last phone-reported ADB endpoint, loaded from `adbEndpointCacheURL` at
     /// launch so Connect/Auto ADB can try it before asking the phone again.
@@ -938,6 +942,7 @@ final class AppModel {
     ) {
         self.adb = adb
         self.defaults = defaults
+        self.shortcuts = ShortcutStore(defaults: defaults)
         self.adbEndpointCacheURL = adbEndpointCacheURL
         cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
         phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
@@ -1088,7 +1093,7 @@ final class AppModel {
         ble.onMacClipCopied = { [weak self] text in
             guard let self, text != self.lastNotifiedClip else { return }
             self.lastNotifiedClip = text
-            self.notifyClipAlert(text, source: "Mac")
+            self.notifyClipNotification(text, source: "Mac")
         }
         ble.onMacClipWhileMirrorLive = { [weak self] text in
             self?.onMirrorMacClip?(text)
@@ -1140,9 +1145,9 @@ final class AppModel {
         ble.onPhoneScreenState = { [weak self] on in
             self?.updatePhoneScreenState(on)
         }
-        ble.onPhoneBatteryAlert = { [weak self] pct, charging in
+        ble.onPhoneBatteryNotification = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
-            PhoneNotificationBanners.shared.showLowBatteryAlert(pct: pct)
+            PhoneNotificationBanners.shared.showLowBatteryNotification(pct: pct)
             self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
@@ -1237,7 +1242,7 @@ final class AppModel {
 
         observeSystemWake()
         observeMacSharePath()
-        ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
+        ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.
         if startsControlServer {
@@ -1414,10 +1419,10 @@ final class AppModel {
         phoneClipboard = text
         recordHistoryEntry(text)
 
-        // Alert on incoming Android clipboard changes if enabled.
+        // Notify on incoming Android clipboard changes if enabled.
         if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
             lastNotifiedClip = text
-            notifyClipAlert(text, source: "Android")
+            notifyClipNotification(text, source: "Android")
         }
         guard isSmartAutoSync else { return }
 

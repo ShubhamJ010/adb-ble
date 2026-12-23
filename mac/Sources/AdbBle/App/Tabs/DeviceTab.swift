@@ -22,8 +22,7 @@ extension MenuBarView {
     // MARK: - Device telemetry
 
     /// Big battery readout on the left, mirror tile on the right,
-    /// then a notification count with the sound-profile badge and clear
-    /// controls beside it.
+    /// then a notification count with stream and clear controls beside it.
     @ViewBuilder
     var telemetryCard: some View {
         if model.isGattConnected {
@@ -43,8 +42,10 @@ extension MenuBarView {
                                     .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
                             }
 
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 Image(systemName: batteryStatusLine.leaderSymbol(fallback: batteryIcon))
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(batteryStatusTint.opacity(0.75))
                                     .symbolReplaceTransition()
                                     .animation(
                                         reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.72),
@@ -53,19 +54,19 @@ extension MenuBarView {
                                 Group {
                                     if let charge = batteryStatusLine.chargeText {
                                         Text(charge)
-                                            .foregroundStyle(batteryStatusTint)
+                                            .foregroundStyle(batteryStatusTint.opacity(0.78))
                                         if let state = batteryStatusLine.stateText {
                                             Text("\u{00B7}")
-                                                .foregroundStyle(Color.secondary)
+                                                .foregroundStyle(Color.secondary.opacity(0.6))
                                             Text(state)
-                                                .foregroundStyle(Color.secondary)
+                                                .foregroundStyle(Color.secondary.opacity(0.78))
                                         }
                                     } else if let state = batteryStatusLine.stateText {
                                         Text(state)
-                                            .foregroundStyle(batteryStatusTint)
+                                            .foregroundStyle(batteryStatusTint.opacity(0.78))
                                     } else {
                                         Text("On battery")
-                                            .foregroundStyle(batteryStatusTint)
+                                            .foregroundStyle(batteryStatusTint.opacity(0.78))
                                     }
                                 }
                                 .monospacedDigit()
@@ -77,8 +78,7 @@ extension MenuBarView {
                                     value: batteryStatusLine
                                 )
                             }
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(batteryStatusTint)
+                            .font(.system(size: 10.5, weight: .regular))
                             .help(batteryHelpText)
                             .accessibilityLabel(batteryHelpText)
                         }
@@ -546,7 +546,6 @@ extension MenuBarView {
     private var notificationRow: some View {
         HStack(spacing: 8) {
             notificationCountBox
-            SoundProfileBadge(ringerMode: model.ringerMode, isDnd: model.isPhoneDndOn)
             if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
                 streamButton
                     .liquidGlassMatchedTransition()
@@ -563,7 +562,7 @@ extension MenuBarView {
     }
 
     /// Glass-styled notification counter with stacked marble app icons. Tapping
-    /// it morphs the pill into the alerts panel.
+    /// it morphs the pill into the notifications panel.
     var notificationCountBox: some View {
         let content = HStack(spacing: 7) {
             Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
@@ -628,16 +627,16 @@ extension MenuBarView {
             }
         }
         return Button {
-            setAlertsPresented(true)
+            setNotificationsPresented(true)
         } label: {
             pill
-                .matchedGeometryEffect(id: "alertsSurface", in: alertsMorph)
+                .matchedGeometryEffect(id: "notificationsSurface", in: notificationsMorph)
                 .contentShape(notificationPillShape)
         }
         .buttonStyle(.plain)
-        .help("Open notifications and alerts")
+        .help("Open notifications")
         .accessibilityLabel("Notifications")
-        .accessibilityHint("Expands the alerts panel")
+        .accessibilityHint("Expands the notifications panel")
     }
 
     /// One entry per app with a live notification, newest first. Top-app icons

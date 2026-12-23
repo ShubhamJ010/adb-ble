@@ -16,7 +16,7 @@ Mac always connects. Phone advertises `0xADB0` until attach.
 ```mermaid
 graph TD
     subgraph macOS
-        UI["MenuBarView, 4 tabs"]
+        UI["MenuBarView popover, on-demand Settings window"]
         Model["AppModel, SmartLink, Clipboard, Images, Notifs, Device, OnDemand"]
         BLE_Mac["BleLink, central, keepalive, 1-slot retry"]
         L2_Mac["L2capSession, HTTP over L2CAP"]
@@ -113,11 +113,12 @@ android/src/main/java/in/sj010/adbble/
 mac/Sources/AdbBle/
 ├── App/
 │   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
-│   ├── Tabs/        DeviceTab, SwipeRefreshSupport, SettingsTab
+│   ├── SettingsWindowController.swift  (on-demand Settings window; nil'd on close)
+│   ├── Tabs/        DeviceTab, SwipeRefreshSupport, SettingsTab (SettingsWindowView)
 │   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
-│   │                AppNoticeBanner, SettingsControls, shared glass,
-│   │                scroll, tooltip and symbol helpers
+│   │                AppNoticeBanner, SettingsControls, ShortcutRecorderView,
+│   │                shared glass, scroll, tooltip and symbol helpers
 │   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
 │                    NotifHistoryControls, NotifHistoryRow
 └── Core/
@@ -134,7 +135,7 @@ mac/Sources/AdbBle/
     ├── Setup/       ApkSigner, SetupConfig, SetupCoordinator, SetupLinkStatus
     ├── Storage/     LocalMacFs, LocalMediaWatcher, MacStreamServer, PhoneFs,
     │                StorageMount, WebDavServer
-    ├── Support/     LaunchAtLogin, Log
+    ├── Support/     LaunchAtLogin, Log, ShortcutStore
     └── Transfer/    IconCache, LinkPreviewCache, PhoneHttp
 ```
 
@@ -143,12 +144,20 @@ mac/Sources/AdbBle/
 | State | Lives in | Lifetime |
 |-------|----------|----------|
 | Pair token, phone registry, settings | Mac `UserDefaults`; phone `pair_token_v1` | Removal/reset |
+| Global shortcut bindings | `ShortcutStore` in Mac `UserDefaults` (`shortcuts.v1`) | Live; each change re-registers Carbon hotkeys |
 | Held Mac clip | `AppModel.heldPhoneClip` (1 slot) | Screen on, gate off, quit |
 | Parked failed op | `AppModel.pendingReconnectRetry`, one slot | One replay after reconnect |
 | Clipboard ring | Android `ClipboardHistory`; Mac feed mirror | Service life; kill/reboot clears |
 | Offline tile/share item | `pendingOfflineClip`, `pendingOfflineImage` (newest wins; image `cache/clip_images`) | Reconnect/service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Cache-pruned |
 | Log | `LogStore.swift`; logcat `AdbBleService` | Per session |
+
+## Settings window and global hotkeys
+
+- Settings is not in the menu bar popover. `AppDelegate` creates `SettingsWindowController` on first open (`⌘,` or the header gear) and drops it on close: the hosting view and window are nilled, the app returns to `.accessory` unless a single-app mirror with its Dock icon is visible. No Settings view tree exists at launch.
+- `SettingsWindowView` is a sidebar split view: only the selected pane is built. `SettingsWindowController.show()` sets `.regular`; `windowWillClose` clears `isRecording` and calls back with its own identity so a stale close cannot drop a reopened window.
+- All six global hotkeys live in `AppDelegate` and read from the shared `ShortcutStore`. `revision` changes trigger an immediate unregister/register pass (no polling); while a recorder is listening (`isRecording`), all hotkeys are unregistered so the pressed chord reaches the recorder. The Spotlight clipboard controller has no hotkey of its own.
+- The mirror's `⌃⌘S` phone screenshot stays local to the mirror panel; the global Stream hotkey is ignored while the mirror panel is key.
 
 ## Live Activities (macOS 27.3+)
 

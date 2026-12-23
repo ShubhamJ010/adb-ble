@@ -75,7 +75,7 @@ final class BleLink: NSObject {
     /// Phone ack: stream offer opened (false) or dismissed via Copy (true).
     var onStreamOpened: ((Bool) -> Void)?
     var onPhoneScreenState: ((Bool) -> Void)?
-    var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
+    var onPhoneBatteryNotification: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
     var onAdbState: ((AdbState, String?) -> Void)?
 
@@ -107,7 +107,7 @@ final class BleLink: NSObject {
     private var isLinkProbe = false
 
     private(set) var isLiveSyncing = false
-    private(set) var isPasteboardAlertEnabled = false
+    private(set) var isPasteboardNotificationEnabled = false
     /// Mirror live: native scrcpy clipboard owns sync (ADR-0014). The
     /// pasteboard watcher keeps running but routes Mac copies to the
     /// mirror instead of BLE; CB01-notify phone clips are not dispatched.
@@ -122,7 +122,7 @@ final class BleLink: NSObject {
     }
     /// Gates whether Mac pasteboard image changes are read & pushed.
     var syncClipboardImagesEnabled = true
-    /// `CB01` is watched for alerts even when the two-way bridge is off.
+    /// `CB01` is watched for notifications even when the two-way bridge is off.
     private(set) var isClipboardNotifySubscribed = false
     /// Android's pending Share Sheet count, pushed on `CB04` 0x0A (ADR-008).
     var onShareManifest: ((Int) -> Void)?
@@ -925,8 +925,8 @@ final class BleLink: NSObject {
         }
     }
 
-    func setPasteboardAlertEnabled(_ enabled: Bool) {
-        isPasteboardAlertEnabled = enabled
+    func setPasteboardNotificationEnabled(_ enabled: Bool) {
+        isPasteboardNotificationEnabled = enabled
         syncPasteboardWatcher()
     }
 
@@ -1076,7 +1076,7 @@ final class BleLink: NSObject {
     }
 
     private var wantsPasteboardWatcher: Bool {
-        isLiveSyncing || isPasteboardAlertEnabled || isMirrorClipboardPaused
+        isLiveSyncing || isPasteboardNotificationEnabled || isMirrorClipboardPaused
     }
 
     private func syncPasteboardWatcher() {
@@ -1124,7 +1124,7 @@ final class BleLink: NSObject {
               !text.isEmpty
         else { return }
 
-        if isPasteboardAlertEnabled {
+        if isPasteboardNotificationEnabled {
             onMacClipCopied?(text)
         }
 
@@ -1218,7 +1218,7 @@ extension BleLink: CBCentralManagerDelegate {
             onEndpoint?(endpoint, RSSI.intValue, devName)
         }
 
-        // If any GATT requests are waiting, live sync or clip alerts,
+        // If any GATT requests are waiting, live sync or clip notifications,
         // notif forwarding, or auto GATT connect need us, connect!
         if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             if peripheral.state == .connected {
@@ -1643,7 +1643,7 @@ extension BleLink: CBPeripheralDelegate {
             if let dict = decoded as? [String: Any] {
                 let pct = (dict["pct"] as? Int64).map(Int.init) ?? 0
                 let charging = (dict["charging"] as? Bool) ?? false
-                onPhoneBatteryAlert?(pct, charging)
+                onPhoneBatteryNotification?(pct, charging)
             }
         case 0x20:
             if let dict = decoded as? [String: Any] {

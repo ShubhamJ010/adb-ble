@@ -115,7 +115,7 @@ extension AppModel {
     }
 
     /// Native mirror phone -> Mac clip (ADR-0014): same apply as the BLE
-    /// notify path, minus the alert — the mirror is on screen. Echoes of
+    /// notify path, minus the notification — the mirror is on screen. Echoes of
     /// our own Mac -> phone sets are dropped by the session before here.
     func applyMirrorPhoneClipboard(_ text: String) {
         guard isMirrorLive else { return }
@@ -221,9 +221,9 @@ extension AppModel {
         }
     }
 
-    // MARK: - Smart Auto Sync & Clipboard Alerts
+    // MARK: - Smart Auto Sync & Clipboard Notifications
 
-    /// Toggles clipboard-change alerts and, when on, brings up the link they
+    /// Toggles clipboard-change notifications and, when on, brings up the link they
     /// need (the phone only notifies `CB01` while a GATT link exists).
     func setClipboardNotify(_ enabled: Bool) {
         guard enabled != isClipboardNotifyEnabled else { return }

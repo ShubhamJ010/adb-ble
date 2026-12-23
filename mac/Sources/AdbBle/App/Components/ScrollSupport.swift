@@ -34,7 +34,7 @@ struct ScrollViewLocator: NSViewRepresentable {
     }
 }
 
-/// Shared pull-to-refresh pill for the Alerts and Clipboard lists: the ring
+/// Shared pull-to-refresh pill for the Notifications and Clipboard lists: the ring
 /// fills with the pull, the arrow turns, and the pill becomes a spinner while
 /// the list reloads. Both tabs use this one view so the gesture looks the same.
 struct PullRefreshIndicator: View {

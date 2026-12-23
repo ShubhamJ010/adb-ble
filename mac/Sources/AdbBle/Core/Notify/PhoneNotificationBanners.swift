@@ -101,7 +101,7 @@ struct PhoneMediaState: Equatable {
 
 /// Delivers rich macOS banners for forwarded Android notifications with
 /// cached app icons, contact photos, notification images, inline replies,
-/// conversation grouping, per-app sounds, quiet hours batching, and call alerts.
+/// conversation grouping, per-app sounds, quiet hours batching, and call notifications.
 final class PhoneNotificationBanners {
     static let shared = PhoneNotificationBanners()
 
@@ -308,7 +308,7 @@ final class PhoneNotificationBanners {
         MacNotificationHub.shared.removeDeliveredNotifications(withIdentifiers: [Self.identifier(for: notifKey)])
     }
 
-    func showLowBatteryAlert(pct: Int) {
+    func showLowBatteryNotification(pct: Int) {
         let content = UNMutableNotificationContent()
         content.title = "Phone Battery Low (\(pct)%)"
         content.body = "Plug in your phone soon to keep BLE & ADB sync active."

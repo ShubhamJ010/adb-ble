@@ -3,20 +3,20 @@ import Observation
 import SwiftUI
 
 /// Popover menu bar UI: header and single-page device content, with the
-/// notification pill morphing into the alerts panel.
+/// notification pill morphing into the notifications panel.
 struct MenuBarView: View {
     @Bindable var model: AppModel
     let screenHeight: CGFloat?
     @State var swipe = SwipeRefreshGate()
-    @State var isOverAlertsHistory = false
-    @State var alertsHistoryScroll: NSScrollView?
+    @State var isOverNotificationsHistory = false
+    @State var notificationsHistoryScroll: NSScrollView?
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State var syncFlash = false
     /// Bumps on every stream-button tap so the symbol morphs even in web
     /// mode, where a tap changes no state (and nothing toggles).
     @State var streamTapCount = 0
     @Namespace var notifRowGlass
-    @Namespace var alertsMorph
+    @Namespace var notificationsMorph
     let shadeState: ShadeAnimationState
     /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
     /// The package selects single-app mode; nil opens classic full mirror.
@@ -67,7 +67,7 @@ struct MenuBarView: View {
     }
 
     private var isDeviceShadePresented: Bool {
-        !mountOnly && !model.setup.isPresented && !model.isAlertsPresented
+        !mountOnly && !model.setup.isPresented && !model.isNotificationsPresented
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -106,10 +106,10 @@ struct MenuBarView: View {
                 menuContent
             }
         }
-        .padding(.horizontal, mountOnly ? 14 : 16)
+        .padding(.horizontal, 14)
         .padding(.top, 14)
         .padding(.bottom, 14)
-        .frame(width: 360)
+        .frame(width: 360, alignment: .top)
         .coordinateSpace(name: "menuRoot")
         .fixedSize(horizontal: false, vertical: true)
         .background(.ultraThinMaterial)
@@ -137,6 +137,7 @@ struct MenuBarView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
+        .frame(maxHeight: .infinity, alignment: .top)
         .onAppear {
             guard !mountOnly else { return }
             startSwipeMonitor()
@@ -155,13 +156,16 @@ struct MenuBarView: View {
     private var menuContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+                .transaction { $0.animation = nil }
 
-            if model.isAlertsPresented {
-                alertsPanel
-                    .transition(.opacity)
-            } else {
-                deviceShadeContent
-                    .transition(.opacity)
+            ZStack(alignment: .top) {
+                if model.isNotificationsPresented {
+                    notificationsPanel
+                        .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+                } else {
+                    deviceShadeContent
+                        .transition(.opacity.combined(with: .scale(scale: 0.99, anchor: .top)))
+                }
             }
 
             if let expiresAt = model.caffeinateExpiresAt {
@@ -175,25 +179,26 @@ struct MenuBarView: View {
                 AppNoticeBanner(model: model)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
-    private var alertsPanel: some View {
-        AlertsTabView(
+    private var notificationsPanel: some View {
+        NotificationsTabView(
             model: model,
             swipe: swipe,
-            isOverHistory: $isOverAlertsHistory,
-            historyScroll: $alertsHistoryScroll,
-            onCollapse: { setAlertsPresented(false) }
+            isOverHistory: $isOverNotificationsHistory,
+            historyScroll: $notificationsHistoryScroll,
+            onCollapse: { setNotificationsPresented(false) }
         )
         .padding(12)
         .background {
-            alertsPanelBackground
-                .matchedGeometryEffect(id: "alertsSurface", in: alertsMorph)
+            notificationsPanelBackground
+                .matchedGeometryEffect(id: "notificationsSurface", in: notificationsMorph)
         }
     }
 
     @ViewBuilder
-    private var alertsPanelBackground: some View {
+    private var notificationsPanelBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         if #available(macOS 26.0, *) {
             Rectangle()
@@ -216,7 +221,7 @@ struct MenuBarView: View {
         }
     }
 
-    func setAlertsPresented(_ presented: Bool) {
+    func setNotificationsPresented(_ presented: Bool) {
         if presented {
             cancelShadeSnap()
             cancelShadeSettle()
@@ -228,10 +233,10 @@ struct MenuBarView: View {
             shadeState.isVisible = false
         }
         if reduceMotion {
-            model.isAlertsPresented = presented
+            model.isNotificationsPresented = presented
         } else {
-            withAnimation(.spring(response: 0.44, dampingFraction: 0.86)) {
-                model.isAlertsPresented = presented
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
+                model.isNotificationsPresented = presented
             }
         }
     }

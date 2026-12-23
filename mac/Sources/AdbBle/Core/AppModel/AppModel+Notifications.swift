@@ -113,7 +113,7 @@ extension AppModel {
         if notifHistory.count != before {
             persistNotifHistory()
         }
-        decrementMenuBarAlert()
+        decrementMenuBarNotification()
         PhoneNotificationBanners.shared.removeDelivered(notifKey: notifKey)
     }
 
@@ -153,31 +153,31 @@ extension AppModel {
     func clearNotifHistory() {
         notifHistory.removeAll()
         persistNotifHistory()
-        clearMenuBarAlerts()
+        clearMenuBarNotifications()
     }
 
-    func clearMenuBarAlerts() {
-        menuBarAlertTask?.cancel()
-        menuBarAlertTask = nil
-        menuBarAlertCount = 0
+    func clearMenuBarNotifications() {
+        menuBarNotificationTask?.cancel()
+        menuBarNotificationTask = nil
+        menuBarNotificationCount = 0
     }
 
-    func bumpMenuBarAlert() {
-        guard !isAlertsPresented, !isInQuietHours else { return }
-        menuBarAlertCount += 1
-        menuBarAlertTask?.cancel()
-        menuBarAlertTask = Task { @MainActor [weak self] in
+    func bumpMenuBarNotification() {
+        guard !isNotificationsPresented, !isInQuietHours else { return }
+        menuBarNotificationCount += 1
+        menuBarNotificationTask?.cancel()
+        menuBarNotificationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             guard !Task.isCancelled else { return }
-            self?.menuBarAlertCount = 0
+            self?.menuBarNotificationCount = 0
         }
     }
 
-    func decrementMenuBarAlert() {
-        if menuBarAlertCount > 1 {
-            menuBarAlertCount -= 1
+    func decrementMenuBarNotification() {
+        if menuBarNotificationCount > 1 {
+            menuBarNotificationCount -= 1
         } else {
-            clearMenuBarAlerts()
+            clearMenuBarNotifications()
         }
     }
 
@@ -322,7 +322,7 @@ extension AppModel {
             notifHistory = Array(notifHistory.prefix(100))
         }
         persistNotifHistory()
-        bumpMenuBarAlert()
+        bumpMenuBarNotification()
 
         presentPhoneNotif(entry, sound: sound(forPkg: pkg), versionCode: ver)
     }
@@ -629,7 +629,7 @@ extension AppModel {
             self.recordHistoryEntry(trimmed)
             self.copyToMacPasteboard(trimmed)
             self.lastSync = Date()
-            self.notifyClipAlert(trimmed, source: "Phone")
+            self.notifyClipNotification(trimmed, source: "Phone")
             let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
             self.appendLog("synced from phone on wake: \"\(preview)\"")
         }

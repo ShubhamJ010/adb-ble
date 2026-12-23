@@ -340,10 +340,10 @@ final class LiveActivityManager {
                 && lastTransferContent?.statusText == content.statusText
                 && lastTransferContent?.hasInstall == content.hasInstall
             if lastTransferContent != content && !isProgressOnlyChange {
-                // Alert once when the phase lands on APK-ready/failed so
+                // Notify once when the phase lands on APK-ready/failed so
                 // the card auto-opens expanded; plain updates stay quiet.
                 let alert = lastTransferContent?.phase != content.phase
-                    ? Self.transferAlert(for: content, displayName: activity.attributes.displayName)
+                    ? Self.transferNotification(for: content, displayName: activity.attributes.displayName)
                     : nil
                 let activityContent = ActivityContent(state: content, staleDate: nil)
                 if let alert {
@@ -362,7 +362,7 @@ final class LiveActivityManager {
                 isIncoming: transfer.isIncoming,
                 isFolder: transfer.isFolder
             )
-            let alert = Self.transferAlert(for: content, displayName: transfer.displayName, isStart: true)
+            let alert = Self.transferNotification(for: content, displayName: transfer.displayName, isStart: true)
             do {
                 let activity = try await requestActivity(
                     make: { try Self.request(attributes, content: content, alert: alert) },
@@ -427,7 +427,7 @@ final class LiveActivityManager {
 
     /// Moments that should pop the card open unsolicited: an APK landed
     /// and is ready to install, or a transfer failed.
-    private static func transferAlert(
+    private static func transferNotification(
         for content: TransferActivityAttributes.ContentState,
         displayName: String,
         isStart: Bool = false

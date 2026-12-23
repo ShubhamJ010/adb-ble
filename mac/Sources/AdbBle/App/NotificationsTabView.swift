@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Alerts panel inside the menu bar popover: media widget, Top-5 app filter chips
-/// with cached Android icons, inline reply, and alert history.
-struct AlertsTabView: View {
+/// Notifications panel inside the menu bar popover: media widget, Top-5 app filter chips
+/// with cached Android icons, inline reply, and notification history.
+struct NotificationsTabView: View {
     @Bindable var model: AppModel
     @Bindable var swipe: SwipeRefreshGate
     @Binding var isOverHistory: Bool
@@ -53,7 +53,7 @@ struct AlertsTabView: View {
             .help("Back to device")
             .accessibilityLabel("Back to device")
 
-            Text("Alerts")
+            Text("Notifications")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.92))
 
@@ -183,7 +183,7 @@ struct AlertsTabView: View {
         }
     }
 
-    private var alertsGateBadge: (icon: String, tint: Color, help: String)? {
+    private var notificationsGateBadge: (icon: String, tint: Color, help: String)? {
         if model.isPhoneScreenOn && model.isScreenGateEnabled {
             return ("iphone.gen3", .orange, "Notifications are paused while the phone screen is ON.")
         }
@@ -201,7 +201,7 @@ struct AlertsTabView: View {
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
-            if let badge = alertsGateBadge {
+            if let badge = notificationsGateBadge {
                 StatusHelpBadge(
                     systemImage: badge.icon,
                     tint: badge.tint,
