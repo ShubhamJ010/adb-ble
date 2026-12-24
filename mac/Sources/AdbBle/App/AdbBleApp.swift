@@ -172,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var shortcutsObserved = false
     /// On-demand Settings window; nil until opened and freed when closed.
     private var settingsWindow: SettingsWindowController?
+    /// On-demand borderless setup wizard; nil until presented and freed on close.
+    private var setupWindow: SetupWindowController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -224,6 +226,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let shortcutsPath = generalPath.replacingOccurrences(of: ".png", with: "_shortcuts.png")
             takeSettingsSnapshot(to: generalPath, pane: .general)
             takeSettingsSnapshot(to: shortcutsPath, pane: .shortcuts)
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), idx + 1 < CommandLine.arguments.count {
+            takeSetupSnapshots(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
@@ -503,6 +509,126 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     #endif
 
+    /// Renders every setup wizard step over a colorful backdrop for design review.
+    private static func takeSetupSnapshots(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "KB2001", ip: "192.168.1.80", hasAdb: true)
+        let setup = model.setup
+        setup.isPresented = true
+        setup.apkPath = FileManager.default.currentDirectoryPath + "/build/android/adb-ble.apk"
+        let record = SetupDeviceRecord(
+            identity: "KB2001",
+            serial: "192.168.1.80:42539",
+            name: "KB2001",
+            model: "OnePlus 8T",
+            pairedAt: Date()
+        )
+        let device = AdbDevice(
+            serial: "192.168.1.80:42539",
+            model: "KB2001",
+            state: "device",
+            hardwareId: "KB2001"
+        )
+        let pad: CGFloat = 30
+
+        func render(_ name: String, dark: Bool = true) {
+            let view = SetupWizardView(model: model)
+                .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+                .padding(pad)
+                .background {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(nsColor: NSColor(calibratedRed: 0.16, green: 0.27, blue: 0.40, alpha: 1)),
+                                Color(nsColor: NSColor(calibratedRed: 0.34, green: 0.20, blue: 0.40, alpha: 1)),
+                                Color(nsColor: NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.16, alpha: 1))
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Circle()
+                            .fill(Color.cyan.opacity(0.35))
+                            .frame(width: 260, height: 260)
+                            .blur(radius: 60)
+                            .offset(x: 150, y: -180)
+                        Circle()
+                            .fill(Color.orange.opacity(0.30))
+                            .frame(width: 220, height: 220)
+                            .blur(radius: 60)
+                            .offset(x: -150, y: 170)
+                    }
+                    .clipped()
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let out = path.replacingOccurrences(of: ".png", with: "_\(name).png")
+            renderSetupSnapshot(view, dark: dark, to: out)
+        }
+
+        // Welcome: first launch, no phones yet.
+        setup.step = .welcome
+        render("welcome")
+        render("welcome_light", dark: false)
+
+        // Connect: phone attached over ADB, already registered.
+        setup.step = .connect
+        setup.intent = .addPhone
+        setup.devices = [device]
+        render("connect")
+
+        // Install: release APK ready, app already on the phone.
+        setup.seedSnapshotDevices([record])
+        setup.step = .install
+        setup.isInstalled = true
+        setup.hasShizukuManagerInstalled = true
+        setup.signerMatches = true
+        setup.signerDigest = String(repeating: "ab", count: 32)
+        render("install")
+
+        // Options: phone settings checklist.
+        setup.step = .preferences
+        setup.pairResult = .success("Linked to this Mac")
+        render("preferences")
+
+        // Done: linked and ready.
+        setup.step = .done
+        setup.lastSetup = record
+        render("done")
+    }
+
+    /// Snapshot window for the setup wizard over a light or dark appearance.
+    private static func renderSetupSnapshot<V: View>(_ view: V, dark: Bool, to path: String) {
+        let hostingView = NSHostingView(rootView: view)
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        hostingView.appearance = appearance
+        hostingView.layoutSubtreeIfNeeded()
+        let fitting = hostingView.fittingSize
+        let size = NSSize(
+            width: max(SetupWizardLayout.width, fitting.width),
+            height: max(SetupWizardLayout.minHeight, fitting.height)
+        )
+        hostingView.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = appearance
+        window.backgroundColor = .black
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        capture(window, fallback: hostingView, to: path)
+    }
+
     /// Borderless dark snapshot window shared by the design-review renders.
     private static func renderSnapshot<V: View>(_ view: V, size: NSSize, delay: TimeInterval, to path: String) {
         let hostingView = NSHostingView(rootView: view)
@@ -597,6 +723,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Opens the borderless floating setup wizard. The window and its SwiftUI
+    /// tree are built only when setup is presented (first launch with no phone,
+    /// or a Settings action) and freed when it closes.
+    private func showSetupWindow() {
+        if popover?.isShown == true {
+            closePopover()
+        }
+        spotlightClipboard?.hide()
+        let controller = setupWindow ?? SetupWindowController(model: model) { [weak self] closed in
+            self?.setupWindowDidClose(closed)
+        }
+        setupWindow = controller
+        controller.show()
+    }
+
+    private func hideSetupWindow() {
+        setupWindow?.hide()
+    }
+
+    private func setupWindowDidClose(_ controller: SetupWindowController) {
+        // Ignore a stale close callback: setup may have been reopened first.
+        guard setupWindow === controller, !controller.isVisible else { return }
+        setupWindow = nil
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.makeMainMenu()
@@ -627,6 +778,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // CLI `adbble mirror` and the dock tile open/close the window; the window lives here.
         model.onOpenSettings = { [weak self] in
             self?.showSettingsWindow()
+        }
+        model.setup.onPresent = { [weak self] in
+            self?.showSetupWindow()
+        }
+        model.setup.onDismiss = { [weak self] in
+            self?.hideSetupWindow()
         }
         model.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
@@ -686,6 +843,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
+        // First launch with no registered phone opens onboarding in the floating wizard.
+        model.setup.startIfNeeded()
         observeMirrorPocketAlways()
         if model.isMirrorPocketAlwaysEnabled {
             DispatchQueue.main.async { [weak self] in

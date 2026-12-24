@@ -67,7 +67,7 @@ struct MenuBarView: View {
     }
 
     private var isDeviceShadePresented: Bool {
-        !mountOnly && !model.setup.isPresented && !model.isNotificationsPresented
+        !mountOnly && !model.isNotificationsPresented
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -75,33 +75,10 @@ struct MenuBarView: View {
         return shadeTopY + clipCardTop + 62
     }
 
-    /// Keep the wizard inside the display, leaving room for the header and rail.
-    private var setupContentHeight: CGFloat {
-        min(372, max(220, (screenHeight ?? 900) - 260))
-    }
-
     var body: some View {
         Group {
             if mountOnly {
                 DeviceStorageCard(model: model)
-            } else if model.setup.isPresented {
-                SetupFlowView(
-                    setup: model.setup,
-                    link: SetupLinkStatus(
-                        bluetoothOn: model.bluetoothOK,
-                        gattConnected: model.isGattConnected,
-                        reconnecting: model.smartLinkPhase == .reconnecting,
-                        adbReady: model.isAdbConnected,
-                        shizukuReady: model.phonePermissions["shizuku"],
-                        endpoint: model.endpoint,
-                        phoneName: model.deviceName
-                    ),
-                    error: model.errorPresentation,
-                    onEnableADB: { model.enableAdb() },
-                    onReconnectLink: { model.forceReconnectSmartLink() },
-                    maxContentHeight: setupContentHeight
-                )
-                .transition(.opacity)
             } else {
                 menuContent
             }
@@ -136,16 +113,11 @@ struct MenuBarView: View {
                 }
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.setup.isPresented)
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear {
             guard !mountOnly else { return }
             startSwipeMonitor()
             startShadeScrollMonitor()
-            Task { @MainActor in
-                model.setup.startIfNeeded()
-                model.setup.resumeScanIfNeeded()
-            }
         }
         .onDisappear {
             stopSwipeMonitor()

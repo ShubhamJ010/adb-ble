@@ -115,7 +115,7 @@ mac/Sources/AdbBle/
 │   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
 │   ├── SettingsWindowController.swift  (on-demand Settings window; nil'd on close)
 │   ├── Tabs/        DeviceTab, SwipeRefreshSupport, SettingsTab (SettingsWindowView)
-│   ├── Setup/       SetupFlowView, SetupStepViews, SetupComponents
+│   ├── Setup/       SetupWindowController, SetupWizardView, SetupWizardSteps, SetupWizardComponents
 │   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
 │   │                AppNoticeBanner, SettingsControls, ShortcutRecorderView,
 │   │                shared glass, scroll, tooltip and symbol helpers

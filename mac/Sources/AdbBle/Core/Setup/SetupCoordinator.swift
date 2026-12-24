@@ -186,7 +186,7 @@ enum PhoneOption: String, CaseIterable, Identifiable {
 
 // MARK: - Coordinator
 
-/// Owns the menu bar setup wizard: device discovery over ADB, the pinned APK
+/// Owns the floating setup wizard: device discovery over ADB, the pinned APK
 /// install, the phone settings, and the registered phone list.
 @Observable
 final class SetupCoordinator {
@@ -277,6 +277,10 @@ final class SetupCoordinator {
     var onPairTokenWritten: (() -> Void)?
     /// Fired whenever setup invokes `adb`, so quit knows to clean up the daemon.
     var onAdbUsed: (() -> Void)?
+    /// Fired when the floating setup window should appear.
+    @ObservationIgnored var onPresent: (() -> Void)?
+    /// Fired when the floating setup window should close.
+    @ObservationIgnored var onDismiss: (() -> Void)?
 
     var isAdbAvailable: Bool { adb.hasExecutable }
 
@@ -369,6 +373,7 @@ final class SetupCoordinator {
         guard registry.isEmpty, !isPresented else { return }
         guard !defaults.bool(forKey: SetupConfig.onboardingDismissedKey) else { return }
         isPresented = true
+        onPresent?()
     }
 
     var currentStepTitle: String {
@@ -403,6 +408,7 @@ final class SetupCoordinator {
         isPresented = true
         defaults.set(false, forKey: SetupConfig.onboardingDismissedKey)
         beginScan()
+        onPresent?()
     }
 
     func dismiss() {
@@ -414,6 +420,7 @@ final class SetupCoordinator {
         if !activity.isWorking {
             activity = .idle
         }
+        onDismiss?()
     }
 
     /// Stops polling without losing the page. The popover calls this when it
