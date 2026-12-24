@@ -48,7 +48,6 @@ final class AppModel {
         static let clipScreenGate = "clipScreenGate"
         static let clipRetentionHours = "clipRetentionHours"
         static let autoSyncScreenshots = "autoSyncScreenshots"
-        static let filterMacPushes = "filterMacPushes"
         static let phoneTheme = "phoneTheme"
         static let mirrorHoverFocus = "mirrorHoverFocus"
         static let mirrorScreenOff = "mirrorScreenOff"
@@ -974,16 +973,6 @@ final class AppModel {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
     }
 
-    /// Exclude clips pushed from Mac from appearing in Android clipboard history and pull.
-    /// Defaults to true (defaults-on). Can be changed in Settings or via CLI:
-    /// `defaults write in.sj010.adbble.mac filterMacPushes -bool false`
-    var filterMacPushes: Bool {
-        didSet {
-            defaults.set(filterMacPushes, forKey: Keys.filterMacPushes)
-            appendLog("filter mac pushes \(filterMacPushes ? "on" : "off")")
-        }
-    }
-
     // MARK: - Dependencies
 
     let ble = BleLink()
@@ -1028,7 +1017,6 @@ final class AppModel {
         phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
-            Keys.filterMacPushes: true,
             Keys.linkNotify: true,
             Keys.linkPreviews: true,
             Keys.syncClipboardImages: true,
@@ -1113,7 +1101,6 @@ final class AppModel {
         isAutoSyncScreenshotsEnabled = syncImagesEnabled
             && defaults.bool(forKey: Keys.autoSyncScreenshots)
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
-        filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
@@ -1139,14 +1126,6 @@ final class AppModel {
         ble.autoGattConnect = storedAutoGatt
         ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
         ble.setNotifForwarding(isNotifForwardEnabled)
-
-        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            let val = self.defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
-            if val != self.filterMacPushes {
-                self.filterMacPushes = val
-            }
-        }
 
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)

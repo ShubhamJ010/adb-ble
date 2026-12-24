@@ -80,7 +80,7 @@ extension AppModel {
         if envelope.seq > 0, clipStore.recordQuickSeq(deviceID: deviceID, seq: envelope.seq) {
             refreshClipHistory()
         }
-        if filterMacPushes, result.record?.origin == ClipOrigin.macPush {
+        if result.record?.origin == ClipOrigin.macPush {
             appendLog("phone clip is from Mac push (skipped)")
             return
         }
@@ -491,7 +491,7 @@ extension AppModel {
         publishClipboardState()
         let text = record.trimmedText
         guard !text.isEmpty else { return }
-        if record.origin == ClipOrigin.macPush, filterMacPushes {
+        if record.origin == ClipOrigin.macPush {
             return
         }
         let currentMacClip = NSPasteboard.general.string(forType: .string)?
@@ -561,7 +561,7 @@ extension AppModel {
         let deviceID = activeClipDeviceID
         return clipRecords.filter { record in
             guard record.sourceDeviceID == deviceID else { return false }
-            if filterMacPushes, record.origin == ClipOrigin.macPush { return false }
+            if record.origin == ClipOrigin.macPush { return false }
             return true
         }
     }

@@ -247,21 +247,18 @@ struct SettingsWindowView: View {
                             title: record.name,
                             subtitle: phoneSubtitle(for: record)
                         ) {
-                            Menu {
+                            HStack(spacing: 6) {
                                 Button("Update app") { model.setup.presentUpdate() }
+                                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                                    .frame(width: 74)
                                 Button("Re-set up") { model.setup.presentReinstall() }
-                                Divider()
-                                Button("Forget", role: .destructive) { model.setup.forget(record) }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                                    .frame(width: 74)
+                                Button("Forget") { model.setup.forget(record) }
+                                    .buttonStyle(FlowActionButtonStyle(tint: Color(red: 0.86, green: 0.34, blue: 0.32)))
+                                    .frame(width: 64)
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
                             .disabled(model.setup.isPresented)
-                            .help("Update, re-set up, or forget this phone")
                         }
                         SettingDivider()
                     }
@@ -838,14 +835,6 @@ struct SettingsWindowView: View {
                     .frame(width: 96)
                     .accessibilityLabel("Clipboard history retention")
                 }
-
-                SettingDivider()
-
-                SettingToggle(
-                    title: "Hide Mac sends on phone",
-                    subtitle: "Keep Mac pushes out of phone history",
-                    isOn: $model.filterMacPushes
-                )
 
                 SettingDivider()
 

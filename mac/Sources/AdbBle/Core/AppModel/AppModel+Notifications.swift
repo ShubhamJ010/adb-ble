@@ -637,7 +637,7 @@ extension AppModel {
             guard upsert.changed, let record = upsert.record else { return }
             let trimmed = record.trimmedText
             guard !trimmed.isEmpty else { return }
-            if record.origin == ClipOrigin.macPush, self.filterMacPushes { return }
+            if record.origin == ClipOrigin.macPush { return }
 
             // Skip echo: phone clip already matches Mac pasteboard
             let currentMacClip = NSPasteboard.general.string(forType: .string)?

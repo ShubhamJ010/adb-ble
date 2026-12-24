@@ -48,4 +48,5 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 ## Verify
 
 - `./scripts/check-version.sh` + scoped tests. Must-hold: [CONTRIBUTING.md](CONTRIBUTING.md#verify-must-hold).
+- After any Mac UI/logic change, run `make install` so the user can test: it builds, installs to /Applications, quits the old instance, and relaunches the app.
 - Mirror live (gated): `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.
