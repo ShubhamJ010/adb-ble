@@ -23,13 +23,15 @@ final class SpotlightClipPanel: NSPanel {
     }
 }
 
-/// Owns the Spotlight-style clipboard panel. The global hotkey and menu bar
-/// entry live in the app delegate, which creates this controller on demand.
+/// Owns the Spotlight-style clipboard panel. Both the header capsule and result
+/// card share one `NSPanel` and `GlassEffectContainer` so Liquid Glass refraction
+/// and rims stay intact, while `isHeaderPresented` and `isBodyPresented` drive
+/// staggered mirrored open/close animations.
 final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let state = SpotlightClipboardState()
     private let panel: SpotlightClipPanel
-    private var canvasHeight: CGFloat = 700
+    private let canvasHeight: CGFloat = SpotlightClipLayout.maxCanvasHeight
     private var menuTrackingCount = 0
     private var menuObservers: [NSObjectProtocol] = []
     private var dragMonitor: Any?
@@ -37,11 +39,12 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private var previewKeyMonitor: Any?
     private var dragStartScreen: NSPoint?
     private var dragStartOrigin: NSPoint?
-    private     var isDraggingPanel = false
+    private var isDraggingPanel = false
     private var lastPreviewOpenAt = Date.distantPast
     private var lastPreviewFrame: NSRect?
     private var resizeDepth = 0
-    private var hideWork: DispatchWorkItem?
+    private var presentationID = 0
+    private var isHiding = false
     private let originXKey = "spotlightClipboard.originX"
     private let originTopYKey = "spotlightClipboard.originTopY"
 
@@ -162,17 +165,30 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
             guard let self, self.panel.isVisible else { return event }
             switch event.type {
             case .leftMouseDown:
-                guard event.window === self.panel,
-                      self.canStartDrag(at: event.locationInWindow) else {
+                guard event.window === self.panel else {
                     self.dragStartScreen = nil
                     self.dragStartOrigin = nil
                     self.isDraggingPanel = false
                     return event
                 }
-                self.dragStartScreen = NSEvent.mouseLocation
-                self.dragStartOrigin = self.panel.frame.origin
-                self.isDraggingPanel = false
-                return event
+                let point = event.locationInWindow
+                if self.isInsideVisibleCards(point) {
+                    if self.canStartDrag(at: point) {
+                        self.dragStartScreen = NSEvent.mouseLocation
+                        self.dragStartOrigin = self.panel.frame.origin
+                        self.isDraggingPanel = false
+                    } else {
+                        self.dragStartScreen = nil
+                        self.dragStartOrigin = nil
+                        self.isDraggingPanel = false
+                    }
+                    return event
+                }
+                // Click landed in the transparent region below/beside a short card.
+                if self.menuTrackingCount == 0 {
+                    self.hide()
+                }
+                return nil
             case .leftMouseDragged:
                 guard let start = self.dragStartScreen,
                       let origin = self.dragStartOrigin else { return event }
@@ -199,6 +215,21 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func isInsideVisibleCards(_ point: NSPoint) -> Bool {
+        let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
+        let visibleBodyHeight = SpotlightClipLayout.bodyHeight(itemCount: count)
+        let left = SpotlightClipLayout.horizontalBleed
+        let right = left + SpotlightClipLayout.contentWidth
+        let headerTop = panel.frame.height - SpotlightClipLayout.topBleed
+        let headerBottom = headerTop - SpotlightClipLayout.headerHeight
+        let bodyTop = headerBottom - SpotlightClipLayout.headerGap
+        let bodyBottom = bodyTop - visibleBodyHeight
+
+        let headerRect = NSRect(x: left, y: headerBottom, width: right - left, height: SpotlightClipLayout.headerHeight)
+        let bodyRect = NSRect(x: left, y: bodyBottom, width: right - left, height: visibleBodyHeight)
+        return headerRect.contains(point) || bodyRect.contains(point)
+    }
+
     private func canStartDrag(at point: NSPoint) -> Bool {
         let headerTop = panel.frame.height - SpotlightClipLayout.topBleed
         let headerBottom = headerTop - SpotlightClipLayout.headerHeight
@@ -210,15 +241,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
             // Keep trailing clear button and ellipsis menu clickable.
             return point.x <= headerRight - 88
         }
-
-        // Also allow dragging from the gap/bleed around the bottom card.
-        let bodyRect = NSRect(
-            x: headerLeft,
-            y: SpotlightClipLayout.bottomBleed,
-            width: SpotlightClipLayout.contentWidth,
-            height: max(0, headerBottom - SpotlightClipLayout.headerGap - SpotlightClipLayout.bottomBleed)
-        )
-        return !bodyRect.contains(point)
+        return false
     }
 
     private func installView() {
@@ -233,9 +256,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                     self.copy(item, closeAfter: false)
                 }
             },
-            onPreferredHeightChange: { [weak self] height in
-                self?.applyCanvasHeight(height)
-            }
+            onPreferredHeightChange: { _ in }
         )
         let hosting = NSHostingView(rootView: view)
         hosting.appearance = NSAppearance(named: .darkAqua)
@@ -246,16 +267,56 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     // MARK: - Show / hide
 
     func show() {
-        hideWork?.cancel()
-        hideWork = nil
+        presentationID += 1
+        let currentID = presentationID
+        let wasVisible = panel.isVisible
+        isHiding = false
         state.reset()
         let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
-        canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: count)
         placePanel()
-        panel.makeKeyAndOrderFront(nil)
-        state.isPresented = true
-        // Re-fire focus after the panel is key so typing works immediately.
-        state.focusToken += 1
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = 1
+        if reduceMotion {
+            state.isHeaderPresented = true
+            state.isBodyPresented = true
+            panel.makeKeyAndOrderFront(nil)
+            state.focusToken += 1
+        } else if wasVisible {
+            panel.makeKeyAndOrderFront(nil)
+            state.focusToken += 1
+            withAnimation(.smooth(duration: SpotlightClipLayout.headerOpenDuration)) {
+                state.isHeaderPresented = true
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
+                guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
+                withAnimation(.smooth(duration: SpotlightClipLayout.bodyOpenDuration)) {
+                    self.state.isBodyPresented = true
+                }
+            }
+        } else {
+            // Order in with both surfaces absent, then conditionally insert
+            // header and body inside GlassEffectContainer so native
+            // `.glassEffectTransition(.materialize)` runs cleanly with zero
+            // opacity/scale fighting the backdrop layer.
+            state.isHeaderPresented = false
+            state.isBodyPresented = false
+            panel.makeKeyAndOrderFront(nil)
+            state.focusToken += 1
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
+                withAnimation(.smooth(duration: SpotlightClipLayout.headerOpenDuration)) {
+                    self.state.isHeaderPresented = true
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
+                guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
+                withAnimation(.smooth(duration: SpotlightClipLayout.bodyOpenDuration)) {
+                    self.state.isBodyPresented = true
+                }
+            }
+        }
+
         installGlobalClickMonitor()
         // Nothing cached yet: ask the phone for its history once on open.
         if count == 0, model.bluetoothOK, !model.isClipOperating {
@@ -266,25 +327,35 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     func hide() {
         removeGlobalClickMonitor()
         MainActor.assumeIsolated { QuickLookPreview.close() }
-        guard panel.isVisible else { return }
-        state.isPresented = false
-        hideWork?.cancel()
+        // Ignore duplicate hide calls (e.g. global click monitor + resignKey).
+        guard panel.isVisible, !isHiding else { return }
+        isHiding = true
+        presentationID += 1
+        let currentID = presentationID
+
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            isHiding = false
+            state.isHeaderPresented = false
+            state.isBodyPresented = false
             panel.orderOut(nil)
             return
         }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.hideWork = nil
-            if !self.state.isPresented {
-                self.panel.orderOut(nil)
+
+        // Exact mirror of open: body dematerializes first, then header 50ms later.
+        withAnimation(.smooth(duration: SpotlightClipLayout.bodyCloseDuration)) {
+            state.isBodyPresented = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.headerCloseDelay) { [weak self] in
+            guard let self, self.presentationID == currentID else { return }
+            withAnimation(.smooth(duration: SpotlightClipLayout.headerCloseDuration)) {
+                self.state.isHeaderPresented = false
             }
         }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + SpotlightClipLayout.revealDuration,
-            execute: work
-        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.totalCloseDuration) { [weak self] in
+            guard let self, self.presentationID == currentID else { return }
+            self.isHiding = false
+            self.panel.orderOut(nil)
+        }
     }
 
     private func installGlobalClickMonitor() {
@@ -388,34 +459,6 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         resizeDepth -= 1
     }
 
-    /// Resize with the top edge pinned so the Liquid Glass body grows or
-    /// shrinks smoothly as filtering or a history load changes the row count.
-    private func applyCanvasHeight(_ height: CGFloat) {
-        guard height > 0, abs(height - canvasHeight) > 0.5 else { return }
-        canvasHeight = height
-        guard panel.isVisible, let frame = panelFrame(for: height) else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            resizeDepth += 1
-            panel.setFrame(frame, display: true)
-            resizeDepth -= 1
-        } else {
-            resizeDepth += 1
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = SpotlightClipLayout.resizeDuration
-                context.timingFunction = CAMediaTimingFunction(
-                    controlPoints: Float(SpotlightClipLayout.motionCurve.0),
-                    Float(SpotlightClipLayout.motionCurve.1),
-                    Float(SpotlightClipLayout.motionCurve.2),
-                    Float(SpotlightClipLayout.motionCurve.3)
-                )
-                panel.animator().setFrame(frame, display: true)
-            }, completionHandler: { [weak self] in
-                guard let self else { return }
-                self.resizeDepth = max(0, self.resizeDepth - 1)
-            })
-        }
-    }
-
     // MARK: - Actions
 
     /// Primary action (Return / row click): open links, save images, copy text.
@@ -453,11 +496,16 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
 
     private var anchorCardFrame: NSRect {
         let f = panel.frame
+        let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
+        let visibleHeight = SpotlightClipLayout.headerHeight
+            + SpotlightClipLayout.headerGap
+            + SpotlightClipLayout.bodyHeight(itemCount: count)
+        let maxY = f.maxY - SpotlightClipLayout.topBleed
         return NSRect(
             x: f.minX + SpotlightClipLayout.horizontalBleed,
-            y: f.minY + SpotlightClipLayout.bottomBleed,
+            y: maxY - visibleHeight,
             width: SpotlightClipLayout.contentWidth,
-            height: f.height - SpotlightClipLayout.topBleed - SpotlightClipLayout.bottomBleed
+            height: visibleHeight
         )
     }
 

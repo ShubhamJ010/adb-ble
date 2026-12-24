@@ -17,9 +17,20 @@ enum SpotlightClipLayout {
     static var minBodyHeight: CGFloat { rowHeight + bodyPadding * 2 }
     static let bodyPadding: CGFloat = 10
     static let bodyCornerRadius: CGFloat = 36
-    static let revealDuration: TimeInterval = 0.20
-    static let resizeDuration: TimeInterval = 0.30
-    static let motionCurve = (0.22, 1.0, 0.36, 1.0)
+
+    // Staggered mirror choreography using native Liquid Glass `.materialize`:
+    // Open:  header materializes first -> body materializes 60ms later.
+    // Close: body dematerializes first -> header dematerializes 50ms later.
+    static let headerOpenDuration: TimeInterval = 0.24
+    static let headerCloseDuration: TimeInterval = 0.18
+    static let bodyOpenDelay: TimeInterval = 0.06
+    static let bodyOpenDuration: TimeInterval = 0.30
+    static let bodyCloseDuration: TimeInterval = 0.20
+    static let headerCloseDelay: TimeInterval = 0.05
+    static let totalCloseDuration: TimeInterval = headerCloseDelay + headerCloseDuration + 0.04
+    static let resizeDuration: TimeInterval = 0.24
+    static let openCurve: (Double, Double, Double, Double) = (0.16, 1.0, 0.30, 1.0)
+    static let closeCurve: (Double, Double, Double, Double) = (0.40, 0.0, 0.85, 1.0)
 
     static var canvasWidth: CGFloat { contentWidth + horizontalBleed * 2 }
 
@@ -31,6 +42,10 @@ enum SpotlightClipLayout {
 
     static func canvasHeight(itemCount: Int) -> CGFloat {
         topBleed + headerHeight + headerGap + bodyHeight(itemCount: itemCount) + bottomBleed
+    }
+
+    static var maxCanvasHeight: CGFloat {
+        topBleed + headerHeight + headerGap + maxBodyHeight + bottomBleed
     }
 }
 
@@ -46,7 +61,16 @@ final class SpotlightClipboardState {
     var copiedID: String?
     var savedID: String?
     var focusToken = 0
-    var isPresented = false
+    var isHeaderPresented = false
+    var isBodyPresented = false
+
+    var isPresented: Bool {
+        get { isHeaderPresented || isBodyPresented }
+        set {
+            isHeaderPresented = newValue
+            isBodyPresented = newValue
+        }
+    }
 
     func reset() {
         query = ""
@@ -190,10 +214,32 @@ enum SpotlightClipFilter {
     }
 }
 
+/// Shared animation helpers for the split header capsule and result card.
+private enum SpotlightClipMotion {
+    static func headerAnimation(presented: Bool, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        let curve = presented ? SpotlightClipLayout.openCurve : SpotlightClipLayout.closeCurve
+        let duration = presented ? SpotlightClipLayout.headerOpenDuration : SpotlightClipLayout.headerCloseDuration
+        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: duration)
+    }
+
+    static func bodyAnimation(presented: Bool, reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        let curve = presented ? SpotlightClipLayout.openCurve : SpotlightClipLayout.closeCurve
+        let duration = presented ? SpotlightClipLayout.bodyOpenDuration : SpotlightClipLayout.bodyCloseDuration
+        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: duration)
+    }
+
+    static func resizeAnimation(reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        let curve = SpotlightClipLayout.openCurve
+        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: SpotlightClipLayout.resizeDuration)
+    }
+}
+
 /// Spotlight-style clipboard history panel: a floating glass search capsule
-/// above a floating glass result card. Layout and glass layering follow the
-/// macOS 26/27 Spotlight clipboard section, with inspiration from
-/// openhoangnc/mac-lightspot and vuthelong/MacClipboard.
+/// above a floating glass result card inside a single `GlassEffectContainer`
+/// so both surfaces share the native Liquid Glass sampling region and rim.
 struct SpotlightClipboardView: View {
     let model: AppModel
     @Bindable var state: SpotlightClipboardState
@@ -210,49 +256,32 @@ struct SpotlightClipboardView: View {
         SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
     }
 
-    private var revealAnimation: Animation? {
-        reduceMotion ? nil : .timingCurve(
-            SpotlightClipLayout.motionCurve.0,
-            SpotlightClipLayout.motionCurve.1,
-            SpotlightClipLayout.motionCurve.2,
-            SpotlightClipLayout.motionCurve.3,
-            duration: SpotlightClipLayout.revealDuration
-        )
-    }
-
-    private var resizeAnimation: Animation? {
-        reduceMotion ? nil : .timingCurve(
-            SpotlightClipLayout.motionCurve.0,
-            SpotlightClipLayout.motionCurve.1,
-            SpotlightClipLayout.motionCurve.2,
-            SpotlightClipLayout.motionCurve.3,
-            duration: SpotlightClipLayout.resizeDuration
-        )
-    }
-
     var body: some View {
         let visible = items
         let bodyHeight = SpotlightClipLayout.bodyHeight(itemCount: visible.count)
-        let canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: visible.count)
-        let presented = state.isPresented
+        let headerShown = state.isHeaderPresented
+        let bodyShown = state.isBodyPresented
+        let listAnimation: Animation? = (bodyShown && !reduceMotion) ? .smooth(duration: 0.24) : nil
+
         GlassGroup(spacing: SpotlightClipLayout.headerGap) {
             VStack(spacing: SpotlightClipLayout.headerGap) {
-                header
-                    .opacity(presented ? 1 : 0)
-                    .scaleEffect(presented ? 1 : 0.98, anchor: .top)
-                resultCard(items: visible, height: bodyHeight)
-                    .opacity(presented ? 1 : 0)
+                if headerShown {
+                    header
+                        .spotlightGlassMaterialize()
+                        .onAppear { focusSearchField() }
+                }
+                if bodyShown {
+                    resultCard(items: visible, height: bodyHeight)
+                        .spotlightGlassMaterialize()
+                }
             }
             .frame(width: SpotlightClipLayout.contentWidth, alignment: .top)
         }
         .padding(.top, SpotlightClipLayout.topBleed)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .frame(height: canvasHeight, alignment: .top)
-        .animation(revealAnimation, value: presented)
-        .animation(presented ? resizeAnimation : nil, value: visible.count)
-        .animation(presented ? resizeAnimation : nil, value: canvasHeight)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(listAnimation, value: visible.map(\.id))
+        .animation(listAnimation, value: bodyHeight)
         .onAppear {
-            onPreferredHeightChange(canvasHeight)
             focusSearchField()
         }
         .onChange(of: state.focusToken) { _, _ in
@@ -262,12 +291,8 @@ struct SpotlightClipboardView: View {
             if state.selectedIndex != 0 { state.selectedIndex = 0 }
             state.isKeyboardSelected = false
         }
-        .onChange(of: visible.count) { _, _ in
-            onPreferredHeightChange(canvasHeight)
-        }
     }
 
-    /// Top floating glass capsule: phone-clipboard hybrid glyph, search/placeholder, ellipsis.
     private var header: some View {
         let promptTitle = model.deviceName.flatMap { name in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,7 +374,6 @@ struct SpotlightClipboardView: View {
         )
     }
 
-    /// Bottom floating glass result card, clipped at the rounded edge.
     private func resultCard(items: [ClipFeedItem], height: CGFloat) -> some View {
         let shape = RoundedRectangle(
             cornerRadius: SpotlightClipLayout.bodyCornerRadius,
@@ -358,6 +382,7 @@ struct SpotlightClipboardView: View {
         return Group {
             if items.isEmpty {
                 emptyState
+                    .transition(.opacity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
@@ -388,6 +413,7 @@ struct SpotlightClipboardView: View {
                                     }
                                 )
                                 .id(item.id)
+                                .transition(.opacity)
                                 .task(id: item.id) {
                                     if let linkURL {
                                         model.ensureLinkPreview(for: linkURL)
@@ -401,6 +427,7 @@ struct SpotlightClipboardView: View {
                         .padding(.horizontal, SpotlightClipLayout.bodyPadding)
                     }
                     .clipShape(shape)
+                    .transition(.opacity)
                     .onChange(of: state.selectedIndex) { _, index in
                         guard index >= 0, index < items.count else { return }
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.20)) {
@@ -728,6 +755,15 @@ struct SpotlightGlassModifier: ViewModifier {
 }
 
 extension View {
+    @ViewBuilder
+    fileprivate func spotlightGlassMaterialize() -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffectTransition(.materialize)
+        } else {
+            self.transition(.opacity)
+        }
+    }
+
     func spotlightGlass(
         cornerRadius: CGFloat,
         isHeader: Bool,
