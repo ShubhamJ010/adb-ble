@@ -521,13 +521,14 @@ public class ClipboardSyncActivity extends Activity {
             toast(emptyToast);
             return;
         }
+        int origin = isShare ? ClipItem.ORIGIN_SHARE : ClipItem.ORIGIN_TILE;
         AdbBleService service = AdbBleService.getInstance();
         if (service == null || !service.isMacConnected()) {
-            AdbBleService.queueOfflineClip(this, clean);
+            AdbBleService.queueOfflineClip(this, clean, origin);
             toast("Saved for Mac");
             return;
         }
-        if (!service.pushClipToMac(clean)) {
+        if (!service.pushClipToMac(clean, origin)) {
             toast("Enable clipboard sync on Mac");
             return;
         }

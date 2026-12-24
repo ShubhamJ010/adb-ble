@@ -21,7 +21,7 @@ Mac: GATT client. Phone: GATT server.
 |------|-----|-----------|---------|-------|
 | Beacon | Phone→Mac | `0xADB0` | 6B `[IPv4 4B][port 2B BE]` | `LOW_POWER` sends `0.0.0.0:0` disconnected, stops-on-connect. Short `BALANCED`/`TX_POWER_HIGH` burst (live-endpoint) post-install/update/setup (`fast_advertise`), Bluetooth-on. Quick-Settings tile: display-only, never bursts |
 | Latest clip | Phone→Mac | CB01 | UTF-8 | Read/notify on phone-copy. Clamp 16 KiB + ellipsis. >512 B read or >ATT-notify copy: phone sends 1-byte `0x00` once L2CAP-ready; Mac fetches `/clip/latest`. Else GATT-by-offset |
-| History | Phone→Mac | CB02 | `0x1E` delimited UTF-8 | Ring-of-5-to-50-items (default-10), 16 KiB each; `0x1E` preserves multiline |
+| History | Phone→Mac | CB02 | CBOR page | SQLite-backed history (1–7 day TTL, default 24 h); delta sync uses `GET /clip/history` over HTTP/L2CAP |
 | Write clip | Mac→Phone | CB03 | UTF-8 | Write-with-response; disconnected: handover-banner staged |
 | ADB control | Both | CB04 | Command byte, 7B status | Ops below. Read/notify `[status 1B][port 2B BE][ip 4B]` |
 | Image sync | Both | CB05 | Binary frame | Notify `0x01` `[port 2B][size 4B][sha256 32B][psm 2B]`. `0x03` `[port 2B][psm 2B][token UTF-8]` |
@@ -87,7 +87,7 @@ Mac rejects `0.0.0.0`/port `0` pre-`adb connect`.
 
 | Opcode | Direction | Payload | Action |
 |--------|-----------|---------|--------|
-| `0x01` | Phone→Mac | `[0x01][port 2B][size 4B][sha256 32B][psm 2B]` | Image-ready; Mac fetches HTTP/L2CAP |
+| `0x01` | Phone→Mac | `[0x01][port 2B][size 4B][sha256 32B][psm 2B][seq 8B][last_copied_at_ms 8B]` | Image-ready; Mac fetches HTTP/L2CAP |
 | `0x02` | Mac→phone | `[0x02]` | Ask port/PSM/token |
 | `0x03` | Phone→Mac | `[0x03][port 2B][psm 2B][token UTF-8]` | Server ready |
 | `0x04` | Mac→phone | `[0x04][0 or 1]` | Screenshot-sync on/off |
@@ -102,7 +102,7 @@ Mac to phone:
 | `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
 | `0x05` | Pin/unpin one app |
-| `0x06` | Update-config flags incl. `forwarding`/`clipLimit` |
+| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
@@ -136,8 +136,8 @@ LAN/L2CAP share route table (`TransferRoutes`).
 | Route | Method | Result |
 |-------|--------|--------|
 | `/clip/latest` | GET | Latest-clipboard text |
-| `/clip/history` | GET | Delimited history |
-| `/clip/image` | GET | Current-clipboard image |
+| `/clip/history` | GET | CBOR delta history page (`sinceSeq`, `sinceTs`, `limit`, optional `beforeTs`/`beforeSeq`) |
+| `/clip/image` | GET | Clipboard image (`?sha=<sha256>` lookup, or latest if omitted) |
 | `/clip/image` | POST | Image from Mac |
 | `/app/*` | GET | App-icon/notification-image/contact-photo/album-art/link-preview |
 | `/fs/*` | GET/PUT/POST/DELETE | Mac WebDAV-mount storage verbs (ADR-007). `PUT /fs/raw`+`X-AdbBle-Share: 1`=app-to-app-send; phone: `Receiving · N%` ongoing-card, finished-files banner |

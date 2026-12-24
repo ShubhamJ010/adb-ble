@@ -1,6 +1,7 @@
 package in.sj010.adbble.ble;
 
 import in.sj010.adbble.adb.AdbWifi;
+import in.sj010.adbble.clipboard.ClipItem;
 import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.transfer.HttpAuth;
 
@@ -441,7 +442,7 @@ public class BleClipboardServer {
      * Large clips collapse to the 1-byte marker when L2CAP can serve the rest.
      */
     private byte[] clipReadSlice(int offset) {
-        byte[] fullData = history.getTop().getBytes(StandardCharsets.UTF_8);
+        byte[] fullData = history.getLatestEnvelope();
         if (offset == 0 && fullData.length > MAX_GATT_READ_BYTES && isL2capReady()) {
             fullData = CLIP_OVERFLOW_MARKER;
         }
@@ -821,12 +822,13 @@ public class BleClipboardServer {
         return Math.max(20, (mtu != null ? mtu : 185) - 3);
     }
 
-    public synchronized void notifyNewClip(String clip) {
+    public synchronized void notifyNewClip(ClipItem item) {
+        if (item == null) return;
         if (gattServer == null || charLatest == null || subscribedClipDevices.isEmpty()) {
             return;
         }
 
-        byte[] payload = clip.getBytes(StandardCharsets.UTF_8);
+        byte[] payload = ClipboardHistory.encodeEnvelope(item.seq, item.lastCopiedAtMs, item.textBody);
         boolean l2capReady = isL2capReady();
         for (BluetoothDevice device : subscribedClipDevices) {
             byte[] wire = (l2capReady && payload.length > maxAttPayloadBytes(device))
@@ -836,9 +838,10 @@ public class BleClipboardServer {
         }
     }
 
-    public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes, int psm) {
-        // [Action: 0x01][Port (2B BE)][Size (4B BE)][SHA256 (32B)][PSM (2B BE)]
-        byte[] payload = new byte[1 + 2 + 4 + 32 + 2];
+    public synchronized void notifyImageAvailable(int port, int size, byte[] sha256Bytes, int psm,
+                                                  long seq, long lastCopiedAtMs) {
+        // [0x01][port 2B][size 4B][sha256 32B][psm 2B][seq 8B][last_copied_at_ms 8B]
+        byte[] payload = new byte[1 + 2 + 4 + 32 + 2 + 8 + 8];
         payload[0] = 0x01;
         payload[1] = (byte) ((port >> 8) & 0xFF);
         payload[2] = (byte) (port & 0xFF);
@@ -851,6 +854,10 @@ public class BleClipboardServer {
         }
         payload[39] = (byte) ((psm >> 8) & 0xFF);
         payload[40] = (byte) (psm & 0xFF);
+        for (int i = 0; i < 8; i++) {
+            payload[41 + i] = (byte) ((seq >>> (56 - i * 8)) & 0xFF);
+            payload[49 + i] = (byte) ((lastCopiedAtMs >>> (56 - i * 8)) & 0xFF);
+        }
         lastImagePayload = payload;
 
         if (gattServer == null || charImage == null || subscribedImageDevices.isEmpty()) {
@@ -858,7 +865,8 @@ public class BleClipboardServer {
         }
 
         notifySubscribers(subscribedImageDevices, charImage, payload);
-        Log.i(TAG, "Notified image available (port=" + port + ", psm=" + psm + ", size=" + size + ")");
+        Log.i(TAG, "Notified image available (port=" + port + ", psm=" + psm + ", size=" + size
+                + ", seq=" + seq + ")");
     }
 
     public synchronized void notifyImageServerReady(BluetoothDevice targetDevice, int port, int psm) {
@@ -939,7 +947,7 @@ public class BleClipboardServer {
                 }
                 return;
             } else if (CHAR_HISTORY_UUID.equals(uuid)) {
-                fullData = history.getFormattedHistory().getBytes(StandardCharsets.UTF_8);
+                fullData = history.getPageCbor(0L, 0L, 0, Long.MAX_VALUE, Long.MAX_VALUE);
             } else if (CHAR_CONTROL_UUID.equals(uuid)) {
                 fullData = buildAdbControlPayload(lastAdbStatus, lastAdbPort, lastAdbIp);
             } else if (CHAR_IMAGE_UUID.equals(uuid)) {

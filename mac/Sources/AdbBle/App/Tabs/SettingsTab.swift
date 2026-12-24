@@ -870,27 +870,25 @@ struct SettingsWindowView: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "History Size",
-                    subtitle: "Cards kept on the phone and in the feed",
-                    tooltip: "The phone keeps this many clipboard items even while the Mac is disconnected. The Clip feed shows the same number of cards."
+                    title: "History Retention",
+                    subtitle: "Keep clipboard items for 1–7 days",
+                    tooltip: "Clipboard items older than this are pruned on the phone and on this Mac. Pinned items stay."
                 ) {
-                    HStack(spacing: 6) {
-                        Text("\(model.clipHistoryLimit)")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .frame(minWidth: 18, alignment: .trailing)
-
-                        Stepper(
-                            "",
-                            value: Binding(
-                                get: { model.clipHistoryLimit },
-                                set: { model.setClipHistoryLimit($0) }
-                            ),
-                            in: 5...50
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { min(7, max(1, model.clipRetentionHours / 24)) },
+                            set: { model.setClipRetentionHours($0 * 24) }
                         )
-                        .labelsHidden()
-                        .controlSize(.small)
+                    ) {
+                        ForEach(1...7, id: \.self) { day in
+                            Text(day == 1 ? "1 day" : "\(day) days").tag(day)
+                        }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 96)
+                    .accessibilityLabel("Clipboard history retention")
                 }
             }
         }

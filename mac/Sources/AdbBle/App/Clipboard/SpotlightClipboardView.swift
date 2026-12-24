@@ -17,6 +17,9 @@ enum SpotlightClipLayout {
     static var minBodyHeight: CGFloat { rowHeight + bodyPadding * 2 }
     static let bodyPadding: CGFloat = 10
     static let bodyCornerRadius: CGFloat = 36
+    static let revealDuration: TimeInterval = 0.20
+    static let resizeDuration: TimeInterval = 0.30
+    static let motionCurve = (0.22, 1.0, 0.36, 1.0)
 
     static var canvasWidth: CGFloat { contentWidth + horizontalBleed * 2 }
 
@@ -43,6 +46,7 @@ final class SpotlightClipboardState {
     var copiedID: String?
     var savedID: String?
     var focusToken = 0
+    var isPresented = false
 
     func reset() {
         query = ""
@@ -104,8 +108,19 @@ struct SpotlightClipRowModel {
     }
 
     static func imageTitle(_ image: ClipFeedImage) -> String {
+        if let display = image.displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !display.isEmpty {
+            if display.lowercased().hasPrefix("screenshot_") { return "Screenshot" }
+            let stem = (display as NSString).deletingPathExtension
+            if !ClipImagePath.isValidSHA(stem), !display.hasPrefix("synced_clip_") {
+                return display
+            }
+        }
         let name = image.fileURL.lastPathComponent
-        if !name.isEmpty, !name.hasPrefix("synced_clip_") { return name }
+        let stem = image.fileURL.deletingPathExtension().lastPathComponent
+        if !name.isEmpty, !name.hasPrefix("synced_clip_"), !ClipImagePath.isValidSHA(stem) {
+            return name
+        }
         return dateTitle(image.date)
     }
 
@@ -190,22 +205,47 @@ struct SpotlightClipboardView: View {
         SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
     }
 
+    private var revealAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(
+            SpotlightClipLayout.motionCurve.0,
+            SpotlightClipLayout.motionCurve.1,
+            SpotlightClipLayout.motionCurve.2,
+            SpotlightClipLayout.motionCurve.3,
+            duration: SpotlightClipLayout.revealDuration
+        )
+    }
+
+    private var resizeAnimation: Animation? {
+        reduceMotion ? nil : .timingCurve(
+            SpotlightClipLayout.motionCurve.0,
+            SpotlightClipLayout.motionCurve.1,
+            SpotlightClipLayout.motionCurve.2,
+            SpotlightClipLayout.motionCurve.3,
+            duration: SpotlightClipLayout.resizeDuration
+        )
+    }
+
     var body: some View {
         let visible = items
         let bodyHeight = SpotlightClipLayout.bodyHeight(itemCount: visible.count)
         let canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: visible.count)
+        let presented = state.isPresented
         GlassGroup(spacing: SpotlightClipLayout.headerGap) {
             VStack(spacing: SpotlightClipLayout.headerGap) {
                 header
+                    .opacity(presented ? 1 : 0)
+                    .scaleEffect(presented ? 1 : 0.98, anchor: .top)
                 resultCard(items: visible, height: bodyHeight)
+                    .opacity(presented ? 1 : 0)
             }
             .frame(width: SpotlightClipLayout.contentWidth, alignment: .top)
         }
         .padding(.top, SpotlightClipLayout.topBleed)
         .frame(maxWidth: .infinity, alignment: .center)
         .frame(height: canvasHeight, alignment: .top)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: visible.count)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.34), value: canvasHeight)
+        .animation(revealAnimation, value: presented)
+        .animation(presented ? resizeAnimation : nil, value: visible.count)
+        .animation(presented ? resizeAnimation : nil, value: canvasHeight)
         .onAppear {
             onPreferredHeightChange(canvasHeight)
             focusSearchField()
@@ -277,10 +317,7 @@ struct SpotlightClipboardView: View {
                 Button("Push Mac Clipboard to Phone") { model.pushClipboard() }
                 Divider()
                 Button("Clear History", role: .destructive) {
-                    model.clipboardHistory.removeAll()
-                    model.clipTextDates.removeAll()
-                    model.clipFeedImages.removeAll()
-                    model.phoneClipboard = ""
+                    model.clearClipHistory()
                     state.selectedIndex = 0
                     state.isKeyboardSelected = false
                 }

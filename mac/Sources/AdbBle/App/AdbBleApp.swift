@@ -48,11 +48,23 @@ private final class PopoverHostContainer: NSViewController {
         hosting.view.autoresizingMask = []
         clipView.wantsLayer = true
         clipView.layer?.masksToBounds = true
+        clipView.clipsToBounds = true
         clipView.addSubview(hosting.view)
 
-        edgeHosting.translatesAutoresizingMaskIntoConstraints = true
-        edgeHosting.autoresizingMask = []
+        edgeHosting.translatesAutoresizingMaskIntoConstraints = false
         clipView.addSubview(edgeHosting)
+        NSLayoutConstraint.activate([
+            edgeHosting.leadingAnchor.constraint(
+                equalTo: clipView.leadingAnchor,
+                constant: -ShadeEdgeMetrics.horizontalBleed
+            ),
+            edgeHosting.trailingAnchor.constraint(
+                equalTo: clipView.trailingAnchor,
+                constant: ShadeEdgeMetrics.horizontalBleed
+            ),
+            edgeHosting.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+            edgeHosting.heightAnchor.constraint(equalToConstant: ShadeEdgeMetrics.overlayHeight),
+        ])
     }
 
     override func viewDidLayout() {
@@ -66,6 +78,18 @@ private final class PopoverHostContainer: NSViewController {
         layoutHostingView()
     }
 
+    /// Keep the clipping root view exactly on the popover's visual height for
+    /// this frame; AppKit can otherwise update the window frame before the
+    /// controller view, leaving the bottom edge/content briefly exposed.
+    func syncClipSize(_ size: NSSize) {
+        guard size.height > 0 else { return }
+        if abs(view.frame.width - size.width) > 0.5 || abs(view.frame.height - size.height) > 0.5 {
+            view.frame = NSRect(origin: view.frame.origin, size: size)
+        }
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+    }
+
     private func layoutHostingView() {
         let width = clipView.bounds.width > 0 ? clipView.bounds.width : 360
         let fitting = hosting.preferredContentSize.height > 0
@@ -73,18 +97,8 @@ private final class PopoverHostContainer: NSViewController {
             : hosting.view.fittingSize.height
         let height = contentHeight > 0 ? contentHeight : max(fitting, clipView.bounds.height)
         let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        if hosting.view.frame != frame {
-            hosting.view.frame = frame
-        }
-        // Extend past the clipped left/right so the side glass rims stay hidden,
-        // while the bottom edge sits on the popover edge to keep native lensing.
-        let bleed = ShadeEdgeMetrics.horizontalBleed
-        edgeHosting.frame = NSRect(
-            x: -bleed,
-            y: clipView.bounds.height - ShadeEdgeMetrics.blurHeight,
-            width: width + bleed * 2,
-            height: ShadeEdgeMetrics.overlayHeight
-        )
+        guard hosting.view.frame != frame else { return }
+        hosting.view.frame = frame
     }
 }
 
@@ -107,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
     private var popover: NSPopover?
+    private var noticeToast: DetachedNoticeToastController?
     private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
@@ -347,6 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
         let state = SpotlightClipboardState()
+        state.isPresented = true
         let size = NSSize(width: SpotlightClipLayout.canvasWidth, height: 760)
         let view = SpotlightClipboardView(
             model: model,
@@ -1435,11 +1451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let initialHeight = measuredHeight > 0 && measuredHeight < preferred.height
             ? measuredHeight
             : preferred.height
+        let initialSize: NSSize
         if preferred.width > 0, initialHeight > 0 {
-            popover.contentSize = NSSize(width: preferred.width, height: initialHeight)
+            initialSize = NSSize(width: preferred.width, height: initialHeight)
         } else {
-            popover.contentSize = NSSize(width: 360, height: max(measuredHeight, 1))
+            initialSize = NSSize(width: 360, height: max(measuredHeight, 1))
         }
+        popover.contentSize = initialSize
+        container.syncClipSize(initialSize)
 
         dismissCallPill()
         if openNotifications {
@@ -1455,6 +1474,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        if !mountOnly, let popoverWindow = popover.contentViewController?.view.window {
+            let toast = DetachedNoticeToastController(model: model)
+            toast.attach(to: popoverWindow)
+            noticeToast = toast
+        }
     }
 
     private func resizePopover(toHeight height: CGFloat, contentHeight: CGFloat) {
@@ -1466,6 +1490,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let target = NSSize(width: width, height: ceil(height))
         guard abs(popover.contentSize.height - target.height) > 0.5 else { return }
         popover.contentSize = target
+        if let container = popover.contentViewController as? PopoverHostContainer {
+            container.syncClipSize(target)
+        }
     }
 
     private func closePopover() {
@@ -1734,6 +1761,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         guard closed === popover else { return }
         lastCloseTime = Date()
+        noticeToast?.dismiss()
+        noticeToast = nil
         closed.contentViewController = nil
         popover = nil
         isMountOnlyPopover = false

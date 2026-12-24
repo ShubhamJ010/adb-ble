@@ -7,9 +7,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Arrays;
-import java.util.Comparator;
+import java.util.Locale;
 
 /**
  * Clipboard-image transfer over the shared {@link TransferRoutes} table.
@@ -30,12 +30,9 @@ public class ClipImageServer {
 
     private final Context context;
     private final MiniHttpServer server;
-    private final Object imageLock = new Object();
 
     /** Wi-Fi address the listener is bound to; null when only loopback is bound. */
     private volatile String bindWifiIp;
-    private File latestImageFile;
-    private String latestImageMime = "image/png";
     private OnImageReceivedListener onImageReceivedListener;
 
     /**
@@ -50,7 +47,7 @@ public class ClipImageServer {
     }
 
     private void registerRoutes(TransferRoutes routes) {
-        routes.route("GET", "/clip/image", (req, res) -> serveImage(res));
+        routes.route("GET", "/clip/image", this::serveImage);
         routes.route("POST", "/clip/image", this::receiveImage);
     }
 
@@ -86,23 +83,40 @@ public class ClipImageServer {
         return server.isRunning();
     }
 
-    private void serveImage(TransferRoutes.Response res) throws Exception {
-        final File file;
-        final String mime;
-        synchronized (imageLock) {
-            file = latestImageFile;
-            mime = latestImageMime;
+    private void serveImage(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
+        String sha = req.query("sha");
+        if (sha == null || !sha.matches("[0-9a-f]{64}")) {
+            res.send(400, "Bad Request", "text/plain",
+                    "Missing or invalid sha\n".getBytes(StandardCharsets.UTF_8));
+            return;
         }
+        File file = findContentAddressedFile(context, sha);
         if (file == null || !file.exists()) {
             res.send(404, "Not Found", "text/plain",
-                    "No image available\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    "No image available\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
         long len = file.length();
         try (InputStream is = new FileInputStream(file)) {
-            res.sendStream(mime, len, is);
+            res.sendStream(mimeForFileName(file.getName()), len, is);
         }
-        Log.i(TAG, "Streamed image (" + len + " bytes) to client");
+        Log.i(TAG, "Streamed image " + sha.substring(0, 8) + " (" + len + " bytes) to client");
+    }
+
+    private static String mimeForFileName(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        return "image/png";
+    }
+
+    private static File findContentAddressedFile(Context context, String sha) {
+        File dir = imageDir(context);
+        for (String ext : new String[]{".png", ".jpg", ".webp"}) {
+            File f = new File(dir, sha + ext);
+            if (f.exists()) return f;
+        }
+        return null;
     }
 
     private void receiveImage(TransferRoutes.Request req, TransferRoutes.Response res)
@@ -125,37 +139,79 @@ public class ClipImageServer {
             //noinspection ResultOfMethodCallIgnored
             outFile.delete();
             res.send(400, "Bad Request", "text/plain",
-                    "Failed receiving image\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    "Failed receiving image\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
 
-        acceptUploadedImage(outFile, mime, sha256Hex);
+        File canonical = adoptContentAddressed(context, outFile, mime, sha256Hex);
+        if (canonical == null) {
+            res.send(500, "Internal Server Error", "text/plain",
+                    "Failed storing image\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        acceptUploadedImage(canonical, mime, sha256Hex);
 
         // Both transports answer with the SHA-256 hex in the body, so callers
         // need one response parser.
         res.send(200, "OK", "text/plain",
-                sha256Hex.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                sha256Hex.getBytes(StandardCharsets.UTF_8));
 
-        Log.i(TAG, "Received image from Mac (" + outFile.length() + " bytes, sha="
+        Log.i(TAG, "Received image from Mac (" + canonical.length() + " bytes, sha="
                 + sha256Hex.substring(0, Math.min(8, sha256Hex.length())) + ")");
     }
 
-    /** Records an uploaded image from HTTP or L2CAP and notifies the clipboard listener. */
-    private void acceptUploadedImage(File outFile, String mime, String sha256Hex) {
-        synchronized (imageLock) {
-            this.latestImageFile = outFile;
-            this.latestImageMime = mime;
+    /** Adopts a staged file into the content-addressed cache, deleting duplicates. */
+    public static File adoptContentAddressed(Context context, File staged, String mime, String sha256Hex) {
+        if (staged == null || !staged.exists() || sha256Hex == null || sha256Hex.isEmpty()) return null;
+        String resolvedMime = (mime != null && mime.startsWith("image/")) ? mime : "image/png";
+        File canonical = contentAddressedFile(context, sha256Hex, resolvedMime);
+        if (!canonical.getAbsolutePath().equals(staged.getAbsolutePath())) {
+            if (canonical.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                staged.delete();
+            } else if (!staged.renameTo(canonical)) {
+                boolean copied = false;
+                try (InputStream in = new FileInputStream(staged);
+                     FileOutputStream out = new FileOutputStream(canonical)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    copied = true;
+                } catch (Throwable t) {
+                    //noinspection ResultOfMethodCallIgnored
+                    canonical.delete();
+                }
+                if (!copied) return null;
+                //noinspection ResultOfMethodCallIgnored
+                staged.delete();
+            }
         }
-        pruneCacheDir(outFile.getParentFile(), outFile);
+        //noinspection ResultOfMethodCallIgnored
+        canonical.setLastModified(System.currentTimeMillis());
+        return canonical;
+    }
+
+    /** Records an uploaded image from HTTP or L2CAP and notifies the clipboard listener. */
+    private void acceptUploadedImage(File canonical, String mime, String sha256Hex) {
         if (onImageReceivedListener != null) {
-            onImageReceivedListener.onImageReceived(outFile, mime, sha256Hex);
+            onImageReceivedListener.onImageReceived(canonical, mime, sha256Hex);
         }
     }
 
-    public static File newClipImageFile(Context context, String prefix, String mimeType) {
+    /** Content-addressed image directory: {@code cache/clip_images}. */
+    public static File imageDir(Context context) {
         File dir = new File(context.getCacheDir(), "clip_images");
         if (!dir.exists()) dir.mkdirs();
-        return new File(dir, prefix + System.currentTimeMillis() + extensionFor(mimeType));
+        return dir;
+    }
+
+    /** Canonical content-addressed image path: {@code <sha256>.<ext>}. */
+    public static File contentAddressedFile(Context context, String sha256, String mimeType) {
+        return new File(imageDir(context), sha256 + extensionFor(mimeType));
+    }
+
+    public static File newClipImageFile(Context context, String prefix, String mimeType) {
+        return new File(imageDir(context), prefix + System.currentTimeMillis() + extensionFor(mimeType));
     }
 
     /** File extension for an image MIME type; the Mac's `fileExtension(for:)` twin. */
@@ -201,32 +257,6 @@ public class ClipImageServer {
             //noinspection ResultOfMethodCallIgnored
             destFile.delete();
             return null;
-        }
-    }
-
-    public void setLatestImageFile(File file, String mimeType) {
-        if (file == null || !file.exists()) return;
-        synchronized (imageLock) {
-            this.latestImageFile = file;
-            this.latestImageMime = mimeType;
-        }
-        pruneCacheDir(file.getParentFile(), file);
-        Log.i(TAG, "Latest phone image updated: " + file.getName() + " (" + file.length() + " bytes)");
-    }
-
-    private static void pruneCacheDir(File dir, File keep) {
-        try {
-            File[] files = dir.listFiles();
-            if (files == null || files.length <= 6) return;
-            Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
-            for (int i = 6; i < files.length; i++) {
-                File f = files[i];
-                if (keep == null || !f.getAbsolutePath().equals(keep.getAbsolutePath())) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                }
-            }
-        } catch (Throwable ignored) {
         }
     }
 

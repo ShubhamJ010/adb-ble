@@ -227,7 +227,7 @@ extension AppModel {
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
             "maxApps": topAppLimit,
-            "clipLimit": clipHistoryLimit,
+            "clipRetentionHours": clipRetentionHours,
         ])
     }
 
@@ -248,6 +248,15 @@ extension AppModel {
         if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
         if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
         if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
+        if let rawRetention = (dict["clipRetentionHours"] as? Int64).map(Int.init) {
+            let hours = MacClipStore.clampRetention(rawRetention)
+            if hours != clipRetentionHours {
+                clipRetentionHours = hours
+                defaults.set(hours, forKey: Keys.clipRetentionHours)
+                clipStore.setRetentionHours(hours)
+                publishClipboardState()
+            }
+        }
 
         if let rawApps = dict["apps"] as? [[String: Any]] {
             let parsed: [TopAppInfo] = rawApps.compactMap { m in
@@ -613,20 +622,28 @@ extension AppModel {
     /// Only copies to Mac pasteboard if it is a genuinely new clip from the phone.
     func pullLatestPhoneClipOnReconnect() {
         ble.readLatestClip { [weak self] result in
-            guard let self, case .success(let text) = result else { return }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed != "[Empty]" else { return }
+            guard let self, case .success(let envelope) = result else { return }
+            let deviceID = self.activeClipDeviceID
+            let upsert = self.clipStore.upsertRemoteQuickText(
+                deviceID: deviceID,
+                seq: envelope.seq,
+                lastCopiedAtMs: envelope.lastCopiedAtMs,
+                text: envelope.text
+            )
+            if upsert.changed { self.publishClipboardState() }
+            if envelope.seq > 0, self.clipStore.recordQuickSeq(deviceID: deviceID, seq: envelope.seq) {
+                self.refreshClipHistory()
+            }
+            guard upsert.changed, let record = upsert.record else { return }
+            let trimmed = record.trimmedText
+            guard !trimmed.isEmpty else { return }
+            if record.origin == ClipOrigin.macPush, self.filterMacPushes { return }
 
             // Skip echo: phone clip already matches Mac pasteboard
             let currentMacClip = NSPasteboard.general.string(forType: .string)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != currentMacClip else { return }
 
-            // Skip echo: phone clip originated from a Mac push
-            guard !self.isMacPushed(trimmed) else { return }
-
-            self.phoneClipboard = trimmed
-            self.recordHistoryEntry(trimmed)
             self.copyToMacPasteboard(trimmed)
             self.lastSync = Date()
             self.notifyClipNotification(trimmed, source: "Phone")

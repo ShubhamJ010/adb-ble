@@ -147,7 +147,7 @@ mac/Sources/AdbBle/
 | Global shortcut bindings | `ShortcutStore` in Mac `UserDefaults` (`shortcuts.v1`) | Live; each change re-registers Carbon hotkeys |
 | Held Mac clip | `AppModel.heldPhoneClip` (1 slot) | Screen on, gate off, quit |
 | Parked failed op | `AppModel.pendingReconnectRetry`, one slot | One replay after reconnect |
-| Clipboard ring | Android `ClipboardHistory`; Mac feed mirror | Service life; kill/reboot clears |
+| Clipboard history | Android SQLite `ClipboardHistory` (`clip_items`); Mac SQLite `MacClipStore` (`clip_items`, `sync_cursors`) | 1–7 d TTL (default 24 h), pinned exempt, survives kill/reboot |
 | Offline tile/share item | `pendingOfflineClip`, `pendingOfflineImage` (newest wins; image `cache/clip_images`) | Reconnect/service death |
 | Received images | Mac `~/Library/Caches`, thumbnails downscaled | Cache-pruned |
 | Log | `LogStore.swift`; logcat `AdbBleService` | Per session |

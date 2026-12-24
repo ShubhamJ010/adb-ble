@@ -17,7 +17,11 @@ let package = Package(
             name: "AdbBle",
             dependencies: ["AdbBleControl"],
             path: "Sources/AdbBle",
-            linkerSettings: [.linkedFramework("NetFS"), .linkedFramework("QuickLookUI")]
+            linkerSettings: [
+                .linkedFramework("NetFS"),
+                .linkedFramework("QuickLookUI"),
+                .linkedLibrary("sqlite3"),
+            ]
         ),
         .executableTarget(
             name: "AdbBleCLI",

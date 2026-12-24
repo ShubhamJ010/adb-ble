@@ -41,6 +41,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     private var lastPreviewOpenAt = Date.distantPast
     private var lastPreviewFrame: NSRect?
     private var resizeDepth = 0
+    private var hideWork: DispatchWorkItem?
     private let originXKey = "spotlightClipboard.originX"
     private let originTopYKey = "spotlightClipboard.originTopY"
 
@@ -245,11 +246,14 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     // MARK: - Show / hide
 
     func show() {
+        hideWork?.cancel()
+        hideWork = nil
         state.reset()
         let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
         canvasHeight = SpotlightClipLayout.canvasHeight(itemCount: count)
         placePanel()
         panel.makeKeyAndOrderFront(nil)
+        state.isPresented = true
         // Re-fire focus after the panel is key so typing works immediately.
         state.focusToken += 1
         installGlobalClickMonitor()
@@ -263,7 +267,24 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         removeGlobalClickMonitor()
         MainActor.assumeIsolated { QuickLookPreview.close() }
         guard panel.isVisible else { return }
-        panel.orderOut(nil)
+        state.isPresented = false
+        hideWork?.cancel()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.orderOut(nil)
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hideWork = nil
+            if !self.state.isPresented {
+                self.panel.orderOut(nil)
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + SpotlightClipLayout.revealDuration,
+            execute: work
+        )
     }
 
     private func installGlobalClickMonitor() {
@@ -380,8 +401,13 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         } else {
             resizeDepth += 1
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.34
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.duration = SpotlightClipLayout.resizeDuration
+                context.timingFunction = CAMediaTimingFunction(
+                    controlPoints: Float(SpotlightClipLayout.motionCurve.0),
+                    Float(SpotlightClipLayout.motionCurve.1),
+                    Float(SpotlightClipLayout.motionCurve.2),
+                    Float(SpotlightClipLayout.motionCurve.3)
+                )
                 panel.animator().setFrame(frame, display: true)
             }, completionHandler: { [weak self] in
                 guard let self else { return }
@@ -453,7 +479,8 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         case .image(let image):
             return image.fileURL
         case .text(let text, _), .link(let text, _):
-            if let url = text.singleLinkURL {
+            let resolved = model.resolveClipText(text)
+            if let url = resolved.singleLinkURL {
                 let host = previewFileName(url.host ?? "Link", fallback: "Link")
                 let weblocURL = dir.appendingPathComponent("\(host).webloc")
                 let plist: [String: String] = ["URL": url.absoluteString]
@@ -465,9 +492,9 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                 try? data.write(to: weblocURL, options: .atomic)
                 return weblocURL
             }
-            let name = previewFileName(text, fallback: "Clipboard Text")
+            let name = previewFileName(resolved, fallback: "Clipboard Text")
             let txtURL = dir.appendingPathComponent("\(name).txt")
-            guard (try? text.write(to: txtURL, atomically: true, encoding: .utf8)) != nil else {
+            guard (try? resolved.write(to: txtURL, atomically: true, encoding: .utf8)) != nil else {
                 return nil
             }
             return txtURL
@@ -475,7 +502,18 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
     }
 
     private func showQuickLook(for item: ClipFeedItem) {
+        if case .image(let image) = item, !FileManager.default.fileExists(atPath: image.fileURL.path) {
+            Task { @MainActor [weak self] in
+                guard let self, let url = await self.model.ensureImageFile(for: image) else { return }
+                self.presentQuickLook(url: url)
+            }
+            return
+        }
         guard let url = previewURL(for: item) else { return }
+        presentQuickLook(url: url)
+    }
+
+    private func presentQuickLook(url: URL) {
         let anchor = anchorCardFrame
         let level = panel.level
         let anchorWindow = panel

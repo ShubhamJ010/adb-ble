@@ -101,7 +101,7 @@ sequenceDiagram
         M->>G: Write CB03, Mac copy to phone (handover if link down)
     end
     G-->>M: CB07 scr=true, Mac sends the held clip
-    M->>G: Read CB02, history ring, RS 0x1E delimited
+    M->>H: GET /clip/history?sinceSeq&sinceTs&limit (CBOR delta page, L2CAP fallback)
 
     Note over M,L: Images and notification assets
     G-->>M: Notify CB05 [0x01, port, size, sha256, psm]

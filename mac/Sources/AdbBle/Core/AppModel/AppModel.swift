@@ -46,7 +46,7 @@ final class AppModel {
         static let linkPreviews = "linkPreviews"
         static let syncClipboardImages = "syncClipboardImages"
         static let clipScreenGate = "clipScreenGate"
-        static let clipHistoryLimit = "clipHistoryLimit"
+        static let clipRetentionHours = "clipRetentionHours"
         static let autoSyncScreenshots = "autoSyncScreenshots"
         static let filterMacPushes = "filterMacPushes"
         static let phoneTheme = "phoneTheme"
@@ -61,7 +61,6 @@ final class AppModel {
         static let mirrorAutoPocket = "mirrorAutoPocket"
         static let mirrorPocketAlways = "mirrorPocketAlways"
         static let mirrorUsageSeen = "mirrorUsageSeen"
-        static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
         static let dndSyncEnabled = "dndSyncEnabled"
@@ -476,12 +475,16 @@ final class AppModel {
     var clipSyncCount = 0
     var isGattConnected = false
 
-    /// How many cards the feed keeps. Mirrors the Android's clipboard ring size,
-    /// which the Android maintains even while the Mac is disconnected.
-    var clipHistoryLimit = 10
+    /// How long the phone and Mac keep clipboard items (24...168 hours).
+    var clipRetentionHours: Int = ClipConstants.defaultRetentionHours
 
-    /// Images received from the Android, newest first. Text and links come from
-    /// `clipboardEntries`; `clipFeed` merges both into one ordered list.
+    /// Unified store rows backing the clip feed, newest first.
+    var clipRecords: [MacClipRecord] = []
+
+    /// Feed item id -> record, used to resolve masked sensitive clips on copy.
+    var clipRecordLookupByFeedID: [String: MacClipRecord] = [:]
+
+    /// Images in the feed (metadata + thumbnail cache over `clipRecords`).
     var clipFeedImages: [ClipFeedImage] = []
 
     /// When each text clip entered the feed, so text and images merge in order.
@@ -489,6 +492,9 @@ final class AppModel {
 
     /// Anchor for history entries the Mac has not seen arrive live.
     var clipHistoryStamp = Date()
+
+    @ObservationIgnored var clipDeltaInFlight = false
+    @ObservationIgnored var clipImageFetchTasks: [String: Task<Void, Never>] = [:]
 
     // MARK: - Published state: Image Clipboard
 
@@ -884,38 +890,6 @@ final class AppModel {
         }
     }
 
-    var pushedClipsList: [String] = []
-    var pushedClips: Set<String> = []
-
-    func recordPushedClip(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        pushedClips.insert(trimmed)
-        if pushedClipsList.contains(trimmed) {
-            pushedClipsList.removeAll { $0 == trimmed }
-        }
-        pushedClipsList.insert(trimmed, at: 0)
-        if pushedClipsList.count > 50 {
-            let removed = pushedClipsList.removeLast()
-            pushedClips.remove(removed)
-        }
-        defaults.set(pushedClipsList, forKey: Keys.pushedClips)
-    }
-
-    func isMacPushed(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if pushedClips.contains(trimmed) { return true }
-
-        // A push can come back clamped by the Android's byte cap. Only then is a
-        // prefix/contains match meaningful, and only for long enough text.
-        guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
-        // Strip only the trailing ellipsis, so ellipses inside the clip survive.
-        let unclipped = trimmed.hasSuffix("…") ? String(trimmed.dropLast()) : String(trimmed.dropLast(3))
-        let clean = unclipped.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 20 else { return false }
-        return pushedClips.contains { $0.hasPrefix(clean) || $0.contains(clean) }
-    }
-
     // MARK: - Dependencies
 
     let ble = BleLink()
@@ -925,6 +899,7 @@ final class AppModel {
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
+    @ObservationIgnored let clipStore: MacClipStore
     /// Global shortcut bindings, shared by the background process and the
     /// on-demand Settings window.
     let shortcuts: ShortcutStore
@@ -938,8 +913,19 @@ final class AppModel {
         adb: AdbRunning = AdbRunner(),
         defaults: UserDefaults = .standard,
         startsControlServer: Bool = true,
-        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL
+        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL,
+        clipStore: MacClipStore? = nil
     ) {
+        let storedRetention = defaults.object(forKey: Keys.clipRetentionHours) as? Int
+            ?? ClipConstants.defaultRetentionHours
+        let initialRetention = MacClipStore.clampRetention(storedRetention)
+        let runningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        let usePersistentStore = startsControlServer && !runningTests
+        self.clipStore = clipStore ?? MacClipStore(
+            inMemory: !usePersistentStore,
+            retentionHours: initialRetention
+        )
         self.adb = adb
         self.defaults = defaults
         self.shortcuts = ShortcutStore(defaults: defaults)
@@ -1036,16 +1022,13 @@ final class AppModel {
         quietEndHour = qe ?? 7
         let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
         topAppLimit = min(12, max(1, storedLimit ?? 5))
-        let storedClipLimit = defaults.object(forKey: Keys.clipHistoryLimit) as? Int
-        clipHistoryLimit = min(50, max(5, storedClipLimit ?? 10))
+        clipRetentionHours = initialRetention
+        self.clipStore.setRetentionHours(initialRetention)
         appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
             notifHistory = decoded
         }
-
-        pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
-        pushedClips = Set(pushedClipsList)
 
         ble.autoGattConnect = storedAutoGatt
         ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
@@ -1068,11 +1051,18 @@ final class AppModel {
         ble.onStateChange = { [weak self] state in
             self?.handleBluetoothStateChange(state)
         }
-        ble.onPhoneClipReceived = { [weak self] text in
-            self?.handlePhoneClipNotify(text)
+        ble.onPhoneClipReceived = { [weak self] envelope in
+            self?.handlePhoneClipNotify(envelope)
         }
-        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm in
-            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256, psm: psm)
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm, seq, ts in
+            self?.handlePhoneImageAvailable(
+                port: port,
+                size: size,
+                sha256: sha256,
+                psm: psm,
+                seq: seq,
+                lastCopiedAtMs: ts
+            )
         }
         ble.onShareManifest = { [weak self] count in
             self?.handleShareManifest(count)
@@ -1091,7 +1081,9 @@ final class AppModel {
             self?.holdPhoneClip(text)
         }
         ble.onMacClipCopied = { [weak self] text in
-            guard let self, text != self.lastNotifiedClip else { return }
+            guard let self else { return }
+            self.recordLocalMacText(text)
+            guard text != self.lastNotifiedClip else { return }
             self.lastNotifiedClip = text
             self.notifyClipNotification(text, source: "Mac")
         }
@@ -1099,7 +1091,7 @@ final class AppModel {
             self?.onMirrorMacClip?(text)
         }
         ble.onClipPushed = { [weak self] text in
-            self?.recordPushedClip(text)
+            self?.recordLocalMacText(text)
         }
         ble.onAutoWriteFailed = { [weak self] text, err in
             self?.handleAutoWriteFailed(text: text, error: err)
@@ -1242,6 +1234,8 @@ final class AppModel {
 
         observeSystemWake()
         observeMacSharePath()
+        self.clipStore.prune()
+        publishClipboardState()
         ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.
@@ -1412,26 +1406,6 @@ final class AppModel {
         appendLog("timeout · no reply")
     }
 
-    func handlePhoneClipNotify(_ text: String) {
-        // Mirror live: native scrcpy clipboard is the only phone -> Mac
-        // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
-        guard !text.isEmpty, !isMirrorLive else { return }
-        phoneClipboard = text
-        recordHistoryEntry(text)
-
-        // Notify on incoming Android clipboard changes if enabled.
-        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
-            lastNotifiedClip = text
-            notifyClipNotification(text, source: "Android")
-        }
-        guard isSmartAutoSync else { return }
-
-        copyToMacPasteboard(text)
-        clipSyncCount += 1
-        lastSync = Date()
-        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
-        appendLog("auto-synced from Android: \"\(preview)\"")
-    }
 
     func stopProbing() {
         isProbing = false

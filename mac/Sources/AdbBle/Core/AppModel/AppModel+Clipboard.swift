@@ -3,6 +3,15 @@ import Foundation
 import SwiftUI
 
 extension AppModel {
+    // MARK: - Clip identity
+
+    /// Paired phone identity used for cursors and remote records.
+    var activeClipDeviceID: String {
+        if let switching = switchingDeviceRecord?.identity { return switching }
+        if let active = activeBlePairedDevice?.identity { return active }
+        return "phone"
+    }
+
     // MARK: - Clipboard Commands
 
     func withClipWatchdog(actionName: String, execute: @escaping (@escaping () -> Void) -> Void) {
@@ -34,22 +43,9 @@ extension AppModel {
             self.ble.readLatestClip { [weak self] result in
                 guard let self else { finish(); return }
                 switch result {
-                case .success(let text):
+                case .success(let envelope):
                     finish()
-                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        self.phoneClipboard = ""
-                        self.appendLog("phone clipboard is empty")
-                    } else if self.filterMacPushes && self.isMacPushed(trimmed) {
-                        self.appendLog("phone clip is from Mac push (skipped)")
-                    } else {
-                        self.phoneClipboard = trimmed
-                        self.recordHistoryEntry(trimmed)
-                        self.copyToMacPasteboard(trimmed)
-                        self.lastSync = Date()
-                        let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
-                        self.appendLog("copied from phone: \"\(preview)\"")
-                    }
+                    self.applyPulledEnvelope(envelope, isRetry: isRetry)
                 case .failure(let err):
                     finish()
                     if !isRetry {
@@ -64,6 +60,41 @@ extension AppModel {
                 }
             }
         }
+    }
+
+    private func applyPulledEnvelope(_ envelope: ClipTextEnvelope, isRetry: Bool) {
+        let trimmed = envelope.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            phoneClipboard = ""
+            appendLog("phone clipboard is empty")
+            return
+        }
+        let deviceID = activeClipDeviceID
+        let result = clipStore.upsertRemoteQuickText(
+            deviceID: deviceID,
+            seq: envelope.seq,
+            lastCopiedAtMs: envelope.lastCopiedAtMs,
+            text: envelope.text
+        )
+        if result.changed { publishClipboardState() }
+        if envelope.seq > 0, clipStore.recordQuickSeq(deviceID: deviceID, seq: envelope.seq) {
+            refreshClipHistory()
+        }
+        if filterMacPushes, result.record?.origin == ClipOrigin.macPush {
+            appendLog("phone clip is from Mac push (skipped)")
+            return
+        }
+        let currentMacClip = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != currentMacClip else {
+            appendLog("phone clip already on Mac clipboard (skipped)")
+            return
+        }
+        phoneClipboard = trimmed
+        copyToMacPasteboard(trimmed)
+        lastSync = Date()
+        let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
+        appendLog("copied from phone: \"\(preview)\"")
     }
 
     func pushClipboard(isRetry: Bool = false) {
@@ -95,7 +126,6 @@ extension AppModel {
                 switch result {
                 case .success:
                     finish()
-                    self.recordPushedClip(text)
                     self.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
@@ -121,8 +151,8 @@ extension AppModel {
         guard isMirrorLive else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        recordLocalMacText(trimmed)
         phoneClipboard = trimmed
-        recordHistoryEntry(trimmed)
         copyToMacPasteboard(trimmed)
         lastSync = Date()
         let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
@@ -211,7 +241,6 @@ extension AppModel {
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.recordPushedClip(text)
                     self.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
@@ -275,37 +304,18 @@ extension AppModel {
         }
         withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
             guard let self else { finish(); return }
-            self.ble.readHistory { [weak self] result in
-                guard let self else { finish(); return }
-                switch result {
-                case .success(let items):
-                    finish()
-                    self.isRefreshing = false
-                    let limit = self.clipHistoryLimit
-                    self.clipboardHistory = Array(items.prefix(limit))
-                    self.clipHistoryStamp = Date()
-                    // The phone's newest entry is authoritative: keep the top card
-                    // in step with the refreshed list instead of leaving it stale.
-                    let visible = self.filterMacPushes ? items.filter { !self.isMacPushed($0) } : items
-                    self.phoneClipboard = visible.first ?? ""
-                    // History arrives newest-first without timestamps. Anchor the
-                    // entries we have not seen live so text and images stay merged.
-                    for (index, text) in self.clipboardHistory.enumerated()
-                    where self.clipTextDates[text] == nil {
-                        self.clipTextDates[text] = self.clipHistoryStamp
-                            .addingTimeInterval(-Double(index + 1) * 0.05)
-                    }
-                    self.trimFeedCaches()
-                    let visibleCount = visible.count
-                    self.appendLog(visibleCount == 0 ? "phone history is empty" : "loaded \(visibleCount) history items")
+            self.performDeltaRefresh(isRetry: isRetry, replayAfterReset: true) { [weak self] outcome in
+                finish()
+                guard let self else { return }
+                self.isRefreshing = false
+                switch outcome {
+                case .success(let count):
+                    self.appendLog(count == 0 ? "phone history is up to date" : "synced \(count) history items")
                 case .failure(let err):
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
-                        finish()
                         self.refreshClipboard(isRetry: true)
                     } else {
-                        finish()
-                        self.isRefreshing = false
                         self.errorText = err.localizedDescription
                         self.appendLog("refresh error: \(err.localizedDescription)")
                     }
@@ -314,94 +324,382 @@ extension AppModel {
         }
     }
 
-    func copyHistoryItem(_ item: String) {
-        copyToMacPasteboard(item)
-        appendLog("copied item to clipboard")
+    /// Background gap backfill from quick-lane sequences.
+    func refreshClipHistory() {
+        guard bluetoothOK, !clipDeltaInFlight, !isRefreshing else { return }
+        clipDeltaInFlight = true
+        performDeltaRefresh(isRetry: false, replayAfterReset: true) { [weak self] outcome in
+            guard let self else { return }
+            self.clipDeltaInFlight = false
+            if case .success(let count) = outcome, count > 0 {
+                self.appendLog("backfilled \(count) phone clips")
+            }
+        }
     }
 
-    // MARK: - Feed & Pasteboard Helpers
+    enum DeltaRefreshOutcome {
+        case success(Int)
+        case failure(Error)
+    }
 
-    /// Clipboard list: freshest Android clip first, then de-duplicated history.
+    private func performDeltaRefresh(
+        isRetry: Bool,
+        replayAfterReset: Bool,
+        completion: @escaping (DeltaRefreshOutcome) -> Void
+    ) {
+        let deviceID = activeClipDeviceID
+        let cursor = clipStore.cursor(deviceID: deviceID)
+        fetchDeltaPage(
+            deviceID: deviceID,
+            initialCursor: cursor,
+            beforeTs: nil,
+            beforeSeq: nil,
+            seqs: [],
+            upserted: 0,
+            pageIndex: 0,
+            replayAfterReset: replayAfterReset,
+            completion: completion
+        )
+    }
+
+    /// Fetches delta pages oldest-first-by-keyset from a newest-first endpoint:
+    /// each full page hands the next request its oldest key as the upper bound.
+    private func fetchDeltaPage(
+        deviceID: String,
+        initialCursor: ClipSyncCursor,
+        beforeTs: Int64?,
+        beforeSeq: Int64?,
+        seqs: [Int64],
+        upserted: Int,
+        pageIndex: Int,
+        replayAfterReset: Bool,
+        completion: @escaping (DeltaRefreshOutcome) -> Void
+    ) {
+        let limit = ClipConstants.defaultPageLimit
+        let path = ClipImagePath.path(
+            sinceSeq: initialCursor.contiguousSeq,
+            sinceTs: initialCursor.lastSyncAtMs,
+            limit: limit,
+            beforeTs: beforeTs,
+            beforeSeq: beforeSeq
+        )
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let data = await self.fetchPhoneData(path: path) else {
+                completion(.failure(BleError.timeout("reading clipboard history")))
+                return
+            }
+            guard let page = ClipHistoryPage.parse(data) else {
+                completion(.failure(BleError.invalidPayload("clip history")))
+                return
+            }
+            if initialCursor.contiguousSeq > 0, page.latestSeq < initialCursor.contiguousSeq {
+                _ = self.clipStore.applyDeltaCursor(
+                    deviceID: deviceID,
+                    seqs: [],
+                    latestSeq: page.latestSeq,
+                    pageComplete: true,
+                    nowMs: Int64(Date().timeIntervalSince1970 * 1000)
+                )
+                self.publishClipboardState()
+                if replayAfterReset {
+                    self.performDeltaRefresh(
+                        isRetry: true,
+                        replayAfterReset: false,
+                        completion: completion
+                    )
+                } else {
+                    completion(.success(0))
+                }
+                return
+            }
+            var totalUpserted = upserted
+            for item in page.items where self.clipStore.upsertRemoteWireItem(
+                deviceID: deviceID,
+                item: item
+            ) != nil {
+                totalUpserted += 1
+            }
+            let allSeqs = seqs + page.items.map(\.seq)
+            if page.items.count == limit, let last = page.items.last, pageIndex < 15 {
+                self.fetchDeltaPage(
+                    deviceID: deviceID,
+                    initialCursor: initialCursor,
+                    beforeTs: last.lastCopiedAtMs,
+                    beforeSeq: last.seq,
+                    seqs: allSeqs,
+                    upserted: totalUpserted,
+                    pageIndex: pageIndex + 1,
+                    replayAfterReset: replayAfterReset,
+                    completion: completion
+                )
+                return
+            }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let applyResult = self.clipStore.applyDeltaCursor(
+                deviceID: deviceID,
+                seqs: allSeqs,
+                latestSeq: page.latestSeq,
+                pageComplete: page.items.count < limit,
+                nowMs: nowMs
+            )
+            switch applyResult {
+            case .reset:
+                self.publishClipboardState()
+                if replayAfterReset {
+                    self.performDeltaRefresh(
+                        isRetry: true,
+                        replayAfterReset: false,
+                        completion: completion
+                    )
+                } else {
+                    completion(.success(0))
+                }
+            case .applied:
+                self.publishClipboardState()
+                completion(.success(totalUpserted))
+            }
+        }
+    }
+
+    // MARK: - Live phone clips & local Mac copies
+
+    /// Live CB01 envelope from Android: upsert the quick text row, track the
+    /// cursor gap, and backfill missed rows through the delta page.
+    func handlePhoneClipNotify(_ envelope: ClipTextEnvelope) {
+        // Mirror live: native scrcpy clipboard is the only phone -> Mac
+        // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
+        guard !isMirrorLive else { return }
+        let deviceID = activeClipDeviceID
+        let trimmed = envelope.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var record: MacClipRecord?
+        var changed = false
+        if envelope.seq > 0, !trimmed.isEmpty {
+            let result = clipStore.upsertRemoteQuickText(
+                deviceID: deviceID,
+                seq: envelope.seq,
+                lastCopiedAtMs: envelope.lastCopiedAtMs,
+                text: envelope.text
+            )
+            record = result.record
+            changed = result.changed
+        }
+        if envelope.seq > 0 {
+            if clipStore.recordQuickSeq(deviceID: deviceID, seq: envelope.seq) {
+                refreshClipHistory()
+            }
+        }
+        guard changed, let record else { return }
+        publishClipboardState()
+        let text = record.trimmedText
+        guard !text.isEmpty else { return }
+        if record.origin == ClipOrigin.macPush, filterMacPushes {
+            return
+        }
+        let currentMacClip = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text != currentMacClip else { return }
+
+        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
+            lastNotifiedClip = text
+            notifyClipNotification(text, source: "Android")
+        }
+        guard isSmartAutoSync else { return }
+
+        copyToMacPasteboard(text)
+        clipSyncCount += 1
+        lastSync = Date()
+        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
+        appendLog("auto-synced from Android: \"\(preview)\"")
+    }
+
+    /// One Mac-local record path shared by pasteboard detection and pushes.
+    @discardableResult
+    func recordLocalMacText(_ text: String) -> MacClipRecord? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let app = NSWorkspace.shared.frontmostApplication?.localizedName
+        guard let record = clipStore.recordLocalText(trimmed, sourceApp: app) else { return nil }
+        publishClipboardState()
+        prefetchLinkPreviewIfNeeded(for: record.trimmedText)
+        return record
+    }
+
+    func clearClipHistory() {
+        clipStore.clearAll()
+        publishClipboardState()
+    }
+
+    func setClipRetentionHours(_ hours: Int) {
+        let clamped = MacClipStore.clampRetention(hours)
+        guard clamped != clipRetentionHours else { return }
+        clipRetentionHours = clamped
+        defaults.set(clamped, forKey: Keys.clipRetentionHours)
+        clipStore.setRetentionHours(clamped)
+        publishClipboardState()
+        if isNotifForwardEnabled {
+            syncPhoneNotifSettings()
+        } else {
+            ble.writeNotifCommand(opcode: 0x06, body: ["clipRetentionHours": clamped])
+        }
+        appendLog("clip retention \(clamped / 24) day(s)")
+    }
+
+    // MARK: - Feed state
+
+    /// Records visible in the connected device's clipboard feed.
+    var visibleClipRecords: [MacClipRecord] {
+        let deviceID = activeClipDeviceID
+        return clipRecords.filter { record in
+            guard record.sourceDeviceID == deviceID else { return false }
+            if filterMacPushes, record.origin == ClipOrigin.macPush { return false }
+            return true
+        }
+    }
+
+    /// Rebuilds derived feed/cache state after store mutations.
+    func publishClipboardState() {
+        let all = clipStore.allRecords()
+        clipRecords = all
+        let cachedImages = Dictionary(
+            clipFeedImages.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var lookup: [String: MacClipRecord] = [:]
+        var images: [ClipFeedImage] = []
+        var texts: [String] = []
+        var dates: [String: Date] = [:]
+
+        for record in visibleClipRecords {
+            if record.isImage {
+                guard let sha = record.sha256 ?? record.fileName else { continue }
+                let image = makeFeedImage(record, sha: sha, cached: cachedImages[sha])
+                images.append(image)
+                lookup["image:\(sha)"] = record
+            } else {
+                let trimmed = record.trimmedText
+                guard !trimmed.isEmpty else { continue }
+                let display = record.isSensitive ? record.maskedText : trimmed
+                lookup["text:\(display)"] = record
+                texts.append(trimmed)
+                if dates[trimmed] == nil {
+                    dates[trimmed] = record.date
+                }
+            }
+        }
+        clipRecordLookupByFeedID = lookup
+        clipFeedImages = images
+        clipboardHistory = texts
+        clipTextDates = dates
+        clipHistoryStamp = Date()
+        phoneClipboard = texts.first ?? ""
+    }
+
+    private func makeFeedImage(_ record: MacClipRecord, sha: String, cached: ClipFeedImage?) -> ClipFeedImage {
+        let fileURL = resolvedImageURL(for: record, sha: sha)
+        let width = record.width > 0 ? record.width : cached?.width
+        let height = record.height > 0 ? record.height : cached?.height
+        let dimensions: CGSize? = {
+            if let width, let height, width > 0, height > 0 {
+                return CGSize(width: width, height: height)
+            }
+            return cached?.dimensions
+        }()
+        return ClipFeedImage(
+            id: sha,
+            fileURL: fileURL,
+            thumbnail: cached?.thumbnail,
+            dimensions: dimensions,
+            byteCount: Int(record.byteSize),
+            date: record.date,
+            displayName: record.displayName,
+            mimeType: record.mimeType,
+            width: width,
+            height: height,
+            origin: record.origin,
+            recordID: record.id,
+            sourceApp: record.sourceApp,
+            isSensitive: record.isSensitive,
+            isPinned: record.isPinned
+        )
+    }
+
+    private func resolvedImageURL(for record: MacClipRecord, sha: String) -> URL {
+        if let path = record.localImagePath, FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        if let cached = clipStore.existingImageURL(sha: sha) {
+            return cached
+        }
+        if let path = record.localImagePath {
+            return URL(fileURLWithPath: path)
+        }
+        let ext = Self.imageExtension(mimeType: record.mimeType, fileName: record.fileName)
+        return clipStore.imageDirectory.appendingPathComponent("\(sha).\(ext)")
+    }
+
+    static func imageExtension(mimeType: String?, fileName: String?) -> String {
+        if let mimeType, !mimeType.isEmpty {
+            return ImageFormat(mimeType: mimeType).fileExtension
+        }
+        if let fileName {
+            let ext = URL(fileURLWithPath: fileName).pathExtension.lowercased()
+            if ["png", "jpg", "jpeg", "webp"].contains(ext) {
+                return ext == "jpeg" ? "jpg" : ext
+            }
+        }
+        return "png"
+    }
+
+    /// Resolves a masked sensitive feed label back to its real text.
+    func resolveClipText(_ displayText: String) -> String {
+        clipRecordLookupByFeedID["text:\(displayText)"]?.textBody ?? displayText
+    }
+
+    /// Clipboard list: freshest clip first, de-duplicated.
     var clipboardEntries: [ClipEntry] {
         var seen = Set<String>()
         var texts: [String] = []
-
-        let candidates = ([phoneClipboard] + clipboardHistory)
-        for raw in candidates {
+        for raw in clipboardHistory {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            if filterMacPushes && isMacPushed(text) {
-                continue
-            }
-            guard seen.insert(text).inserted else { continue }
+            guard !text.isEmpty, seen.insert(text).inserted else { continue }
             texts.append(text)
         }
-
         return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
     }
 
-    /// One chronological feed: text, links, and images share the same list and
-    /// the same limit. The newest card is always first.
+    /// One chronological feed derived from store-backed records + image cache.
     var clipFeed: [ClipFeedItem] {
+        let imagesBySHA = Dictionary(
+            clipFeedImages.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var items: [ClipFeedItem] = []
-        items.reserveCapacity(clipboardEntries.count + clipFeedImages.count)
-
-        for (index, entry) in clipboardEntries.enumerated() {
-            let date = clipTextDates[entry.text]
-                ?? clipHistoryStamp.addingTimeInterval(-Double(index + 1) * 0.05)
-            items.append(.clip(entry.text, date: date))
+        items.reserveCapacity(visibleClipRecords.count)
+        for record in visibleClipRecords {
+            if record.isImage {
+                guard let sha = record.sha256 ?? record.fileName, let image = imagesBySHA[sha] else { continue }
+                items.append(.image(image))
+            } else {
+                let trimmed = record.trimmedText
+                guard !trimmed.isEmpty else { continue }
+                let display = record.isSensitive ? record.maskedText : trimmed
+                items.append(.clip(display, date: record.date))
+            }
         }
-        items.append(contentsOf: clipFeedImages.map(ClipFeedItem.image))
-
         items.sort { lhs, rhs in
             if lhs.date == rhs.date { return lhs.id < rhs.id }
             return lhs.date > rhs.date
         }
-        return Array(items.prefix(clipHistoryLimit))
+        return items
     }
 
     // MARK: - Pasteboard Helpers
 
-    func recordHistoryEntry(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        var items = clipboardHistory.filter { $0 != trimmed }
-        items.insert(trimmed, at: 0)
-        clipboardHistory = Array(items.prefix(clipHistoryLimit))
-        clipTextDates[trimmed] = Date()
-        prefetchLinkPreviewIfNeeded(for: trimmed)
-        trimFeedCaches()
-    }
-
-    /// Changes the feed size and tells the Android how many clips to keep. The
-    /// Android persists the number, so its history survives a disconnected Mac.
-    func setClipHistoryLimit(_ value: Int) {
-        let clamped = min(50, max(5, value))
-        guard clamped != clipHistoryLimit else { return }
-        clipHistoryLimit = clamped
-        defaults.set(clamped, forKey: Keys.clipHistoryLimit)
-        clipboardHistory = Array(clipboardHistory.prefix(clamped))
-        trimFeedCaches()
-        if isNotifForwardEnabled {
-            syncPhoneNotifSettings()
-        } else {
-            ble.writeNotifCommand(opcode: 0x06, body: ["clipLimit": clamped])
-        }
-        appendLog("clip history size \(clamped)")
-    }
-
-    /// Drops dates and image files that fell out of the feed's window.
-    func trimFeedCaches() {
-        let keep = Set(clipboardEntries.map(\.text))
-        if clipTextDates.count > clipHistoryLimit * 2 {
-            clipTextDates = clipTextDates.filter { keep.contains($0.key) }
-        }
-        guard clipFeedImages.count > clipHistoryLimit else { return }
-        let removed = clipFeedImages.suffix(from: clipHistoryLimit)
-        clipFeedImages = Array(clipFeedImages.prefix(clipHistoryLimit))
-        for image in removed {
-            try? FileManager.default.removeItem(at: image.fileURL)
-        }
+    func copyHistoryItem(_ item: String) {
+        let real = resolveClipText(item)
+        copyToMacPasteboard(real)
+        appendLog("copied item to clipboard")
     }
 
     func copyToMacPasteboard(_ text: String) {

@@ -225,6 +225,9 @@ extension AppModel {
         if connected, isSmartAutoSync {
             pullLatestPhoneClipOnReconnect()
         }
+        if connected {
+            refreshClipHistory()
+        }
         // Phone→Mac WebDAV share exists only while this BLE link is live.
         syncMacShare()
         if connected {
@@ -243,9 +246,12 @@ extension AppModel {
             if isNotifForwardEnabled {
                 syncPhoneNotifSettings()
             } else {
-                // The clip ring size shares the config channel; keep it in step
+                // Clip retention shares the config channel; keep it in step
                 // even when notification forwarding is off.
-                ble.writeNotifCommand(opcode: 0x06, body: ["forwarding": false, "clipLimit": clipHistoryLimit])
+                ble.writeNotifCommand(opcode: 0x06, body: [
+                    "forwarding": false,
+                    "clipRetentionHours": clipRetentionHours,
+                ])
             }
         } else {
             if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {

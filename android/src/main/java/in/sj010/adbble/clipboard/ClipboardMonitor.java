@@ -56,11 +56,12 @@ public class ClipboardMonitor {
     private static final int MAX_SEEN_IDS = 100;
 
     public interface OnClipboardChangeListener {
-        void onClipboardChanged(String topItem);
+        void onClipboardChanged(ClipItem item);
     }
 
     public interface OnImageChangeListener {
-        void onImageChanged(File imageFile, long sizeBytes, String mimeType, String sha256);
+        void onImageChanged(File imageFile, long sizeBytes, String mimeType, String sha256,
+                            int origin, String displayName);
     }
 
     private final Context context;
@@ -515,7 +516,8 @@ public class ClipboardMonitor {
             Log.i(TAG, "New OEM screenshot captured (" + cand.displayName + ", " + staged.sizeBytes
                     + " bytes, sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
             if (imageListener != null) {
-                imageListener.onImageChanged(staged.file, staged.sizeBytes, cand.mimeType, staged.sha256);
+                imageListener.onImageChanged(staged.file, staged.sizeBytes, cand.mimeType,
+                        staged.sha256, ClipItem.ORIGIN_SCREENSHOT, cand.displayName);
             }
         }
     }
@@ -653,7 +655,8 @@ public class ClipboardMonitor {
                     Log.i(TAG, "New image captured via Shizuku (" + staged.sizeBytes + " bytes, mime=" + mimeType +
                             ", sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
                     if (imageListener != null) {
-                        imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType, staged.sha256);
+                        imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType,
+                                staged.sha256, ClipItem.ORIGIN_PHONE_COPY, null);
                     }
                     return true;
                 }
@@ -667,11 +670,12 @@ public class ClipboardMonitor {
                     Log.i(TAG, "Skipping echo of clip pushed from Mac");
                     return true;
                 }
-                if (history.push(str)) {
+                ClipItem pushed = history.pushText(str, ClipItem.ORIGIN_PHONE_COPY, null);
+                if (pushed != null) {
                     Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
                             (str.length() > 30 ? str.substring(0, 30) + "..." : str));
                     if (!force && listener != null) {
-                        listener.onClipboardChanged(history.getTop());
+                        listener.onClipboardChanged(pushed);
                     }
                 }
             }
@@ -804,8 +808,7 @@ public class ClipboardMonitor {
     public void setClipboardFileOrUri(java.io.File file, String mimeType) {
         if (file == null || !file.exists()) return;
         try {
-            java.io.File dir = new java.io.File(context.getCacheDir(), "clip_images");
-            if (!dir.exists()) dir.mkdirs();
+            java.io.File dir = ClipImageServer.imageDir(context);
             java.io.File dest = new java.io.File(dir, file.getName());
             if (!file.getAbsolutePath().equals(dest.getAbsolutePath())) {
                 java.nio.file.Files.copy(file.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
