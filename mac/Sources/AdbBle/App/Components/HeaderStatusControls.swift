@@ -71,21 +71,21 @@ struct HeaderStatusControls: View {
 
             // First tap/click on the collapsed dots only reveals the controls
             // without triggering whichever button sits underneath.
-            if !isExpanded {
-                Button {
-                    isTouchRevealed = true
-                    setExpanded(true)
-                } label: {
-                    Color.clear
-                        .frame(width: 78, height: 28)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Show status controls")
-                .accessibilityLabel("Status controls")
-                .accessibilityValue(collapsedAccessibilityValue)
-                .accessibilityHint("Expands Settings, ADB, Bluetooth, and Quit controls")
+            Button {
+                isTouchRevealed = true
+                setExpanded(true)
+            } label: {
+                Color.clear
+                    .frame(width: 78, height: 28)
+                    .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .allowsHitTesting(!isExpanded)
+            .accessibilityHidden(isExpanded)
+            .help("Show status controls")
+            .accessibilityLabel("Status controls")
+            .accessibilityValue(collapsedAccessibilityValue)
+            .accessibilityHint("Expands Settings, ADB, Bluetooth, and Quit controls")
         }
         .frame(width: 122, height: 26, alignment: .trailing)
         .onHover { hovering in
@@ -126,6 +126,9 @@ struct HeaderStatusControls: View {
 
     private func setExpanded(_ expanded: Bool) {
         guard isExpanded != expanded else { return }
+        if !expanded {
+            isQuitHovered = false
+        }
         if let anim = expandAnimation {
             withAnimation(anim) {
                 isExpanded = expanded
@@ -289,7 +292,9 @@ struct HeaderStatusControls: View {
         }
         .buttonStyle(.plain)
         .focused($focusedControl, equals: .quit)
-        .onHover { isQuitHovered = $0 }
+        .onHover { hovering in
+            isQuitHovered = isExpanded && hovering
+        }
         .keyboardShortcut("q", modifiers: .command)
         .help("Quit")
         .accessibilityLabel("Quit")

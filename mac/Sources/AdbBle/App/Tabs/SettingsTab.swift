@@ -10,14 +10,15 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case mirror
     case notifications
     case clipboard
-    case adb
+    case connections
+    case files
 
     var id: String { rawValue }
 
     enum Section: String, CaseIterable, Identifiable {
         case app = "App"
         case phone = "Phone"
-        case connection = "Connection"
+        case linkAndFiles = "Link & Files"
 
         var id: String { rawValue }
 
@@ -25,7 +26,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             switch self {
             case .app: return [.general, .shortcuts, .about]
             case .phone: return [.mirror, .notifications, .clipboard]
-            case .connection: return [.adb]
+            case .linkAndFiles: return [.connections, .files]
             }
         }
     }
@@ -38,7 +39,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .mirror: return "Mirror"
         case .notifications: return "Notifications"
         case .clipboard: return "Clipboard"
-        case .adb: return "ADB & Transfer"
+        case .connections: return "Connections"
+        case .files: return "Files"
         }
     }
 
@@ -50,7 +52,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .mirror: return "iphone.gen3"
         case .notifications: return "bell.badge.fill"
         case .clipboard: return "doc.on.clipboard.fill"
-        case .adb: return "arrow.up.arrow.down"
+        case .connections: return "antenna.radiowaves.left.and.right"
+        case .files: return "folder.fill"
         }
     }
 
@@ -62,7 +65,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .mirror: return Color(red: 0.24, green: 0.62, blue: 0.72)
         case .notifications: return Color(red: 0.86, green: 0.34, blue: 0.32)
         case .clipboard: return Color(red: 0.44, green: 0.38, blue: 0.82)
-        case .adb: return Color(red: 0.28, green: 0.48, blue: 0.84)
+        case .connections: return Color(red: 0.28, green: 0.48, blue: 0.84)
+        case .files: return Color(red: 0.20, green: 0.64, blue: 0.60)
         }
     }
 }
@@ -193,114 +197,37 @@ struct SettingsWindowView: View {
     private var paneContent: some View {
         switch selection {
         case .general:
-            AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
             phonesCategory
             systemCategory
+            AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
         case .shortcuts:
             shortcutsCategory
         case .about:
             aboutCategory
         case .mirror:
-            mirrorCategory
+            mirrorWindowCategory
+            mirrorBehaviorCategory
+            mirrorScreenshotCategory
         case .notifications:
-            notificationsCategory
+            notificationForwardingCategory
+            streamMediaCategory
             notificationAppsCategory
             #if DEBUG
             callPreviewCategory
             #endif
         case .clipboard:
-            clipboardCategory
-        case .adb:
-            connectionCategory
-            transfersCategory
+            clipboardSyncCategory
+            clipboardAlertsCategory
+            clipboardHistoryCategory
+        case .connections:
+            connectionsCategory
+        case .files:
+            incomingSharesCategory
+            storageCategory
         }
     }
 
-    // MARK: - Settings Categories
-
-    /// Shortcut recorder list: every global hotkey the menu bar process owns.
-    var shortcutsCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
-            Text("Click a shortcut, then press a key combination with ⌃ ⌥ ⇧ or ⌘. Esc cancels. Changes apply immediately.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 2)
-                .padding(.bottom, 2)
-
-            SettingCard {
-                ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
-                    if index > 0 {
-                        SettingDivider()
-                    }
-                    ShortcutSettingRow(store: model.shortcuts, action: action)
-                }
-                SettingDivider()
-                SettingRow(
-                    title: "Reset All",
-                    subtitle: "Restore every shortcut to its default"
-                ) {
-                    Button("Reset") {
-                        model.shortcuts.resetAll()
-                    }
-                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
-                    .frame(width: 68)
-                    .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
-                }
-            }
-        }
-    }
-
-    /// About pane: app identity and version, parsed from the bundle.
-    var aboutCategory: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(spacing: 10) {
-                if let icon = NSApp.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 64, height: 64)
-                }
-                Text(appDisplayName)
-                    .font(.system(size: 17, weight: .semibold))
-                Text("Phone bridge over Bluetooth and Wi-Fi ADB.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-
-            SettingCard {
-                SettingRow(title: "Version", subtitle: appVersion) {
-                    EmptyView()
-                }
-                SettingDivider()
-                SettingRow(
-                    title: "Background process",
-                    subtitle: "Runs in the menu bar. Settings opens only when you ask and frees its memory when closed."
-                ) {
-                    EmptyView()
-                }
-            }
-        }
-    }
-
-    private var appDisplayName: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "ADB BLE"
-    }
-
-    private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        switch (short, build) {
-        case let (short?, build?) where !short.isEmpty && !build.isEmpty:
-            return "\(short) (\(build))"
-        case let (short?, _) where !short.isEmpty:
-            return short
-        default:
-            return "development"
-        }
-    }
+    // MARK: - General
 
     /// Registered phones plus the entry point for adding another one.
     var phonesCategory: some View {
@@ -308,7 +235,7 @@ struct SettingsWindowView: View {
             SettingSectionHeader(title: "Phones", icon: "iphone.gen3")
             SettingCard {
                 if model.setup.registry.isEmpty {
-                    Text("No phone set up yet. The wizard installs the phone app over ADB and pairs it with this Mac.")
+                    Text("No phone set up yet. Setup installs the phone app over ADB and pairs it.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -342,7 +269,7 @@ struct SettingsWindowView: View {
 
                 SettingRow(
                     title: "Add another phone",
-                    subtitle: "Needs a phone attached over ADB that is not registered"
+                    subtitle: "Needs an ADB-connected phone"
                 ) {
                     Button("Set up") {
                         model.setup.presentAddPhone()
@@ -359,257 +286,319 @@ struct SettingsWindowView: View {
         return "\(record.identity) · set up \(relative)"
     }
 
-    var connectionCategory: some View {
+    var systemCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "ADB", icon: "antenna.radiowaves.left.and.right")
+            SettingSectionHeader(title: "System", icon: "gearshape")
             SettingCard {
-                SettingRow(
-                    title: "Auto-connect ADB",
-                    subtitle: "Connect automatically when your phone is ready",
-                    tooltip: "Automatically run adb connect when your phone's ADB endpoint is ready."
-                ) {
-                    Toggle("", isOn: $model.autoConnect)
-                        .labelsHidden()
-                        .controlSize(.small)
+                SettingToggle(
+                    title: "Launch at Login",
+                    subtitle: "Start in the menu bar when you log in",
+                    isOn: Binding(
+                        get: { model.launchAtLogin },
+                        set: { model.setLaunchAtLogin($0) }
+                    )
+                )
+            }
+        }
+    }
+
+    // MARK: - Shortcuts
+
+    /// Shortcut recorder list: every global hotkey the menu bar process owns.
+    var shortcutsCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
+                Spacer(minLength: 0)
+                Button("Reset All") {
+                    model.shortcuts.resetAll()
                 }
+                .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                .frame(width: 86)
+                .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
+            }
 
-                SettingDivider()
+            Text("Click a shortcut, then press new keys. Esc cancels.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
 
-                SettingRow(
-                    title: "Automatically update Android app",
-                    subtitle: "Install this Mac’s bundled version over a temporary ADB connection",
-                    tooltip: "When your phone reports an older Android app version, install the version bundled with this Mac over On-Demand ADB, then close the temporary ADB connection."
-                ) {
-                    Toggle("", isOn: $model.autoUpdatePhoneApp)
-                        .labelsHidden()
-                        .controlSize(.small)
+            SettingCard {
+                ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                    if index > 0 {
+                        SettingDivider()
+                    }
+                    ShortcutSettingRow(store: model.shortcuts, action: action)
                 }
             }
         }
     }
 
-    /// Receive, send, and mount choices for the phone's file bridge.
-    var transfersCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Transfer and Mount", icon: "arrow.up.arrow.down")
+    // MARK: - About
+
+    /// About pane: app identity and version, parsed from the bundle.
+    var aboutCategory: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 10) {
+                if let icon = NSApp.applicationIconImage ?? NSImage(named: NSImage.applicationIconName) {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 64, height: 64)
+                }
+                Text(appDisplayName)
+                    .font(.system(size: 17, weight: .semibold))
+                Text("Phone bridge over Bluetooth and Wi-Fi.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+
             SettingCard {
-                SettingRow(
-                    title: "Auto-accept Incoming Shares",
-                    subtitle: "Download files shared while connected without asking first",
-                    tooltip: "When off, every incoming share waits for Accept or Reject in the transfer indicator before saving to Downloads."
-                ) {
-                    Toggle("", isOn: $model.isAutoAcceptSharesEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
+                SettingRow(title: "Version", subtitle: appVersion) {
+                    EmptyView()
                 }
-
                 SettingDivider()
-
                 SettingRow(
-                    title: "Auto-mount Phone Storage",
-                    subtitle: "Mount /sdcard in Finder automatically when your phone connects",
-                    tooltip: "Opens the WebDAV mount on GATT connect so your phone appears in Finder right away."
+                    title: "Background process",
+                    subtitle: "Menu bar only. Closing Settings frees its memory."
                 ) {
-                    Toggle("", isOn: $model.isAutoMountStorageEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
+                    EmptyView()
                 }
+            }
+        }
+    }
 
+    private var appDisplayName: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "ADB BLE"
+    }
+
+    private var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        switch (short, build) {
+        case let (short?, build?) where !short.isEmpty && !build.isEmpty:
+            return "\(short) (\(build))"
+        case let (short?, _) where !short.isEmpty:
+            return short
+        default:
+            return "development"
+        }
+    }
+
+    // MARK: - Mirror
+
+    var mirrorWindowCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Window", icon: "macwindow")
+            SettingCard {
+                SettingToggle(
+                    title: "Focus on hover",
+                    subtitle: "Hover focuses and wakes. Off: click to focus.",
+                    isOn: $model.isMirrorHoverFocusEnabled
+                )
                 SettingDivider()
-
-                SettingRow(
-                    title: "Install Shared APKs",
-                    subtitle: "Offer a one-tap install after sending an .apk",
-                    tooltip: "A sent .apk ends with an Install button in the transfer indicator. The install runs over one temporary ADB session."
-                ) {
-                    Toggle("", isOn: $model.isInstallSharedApksEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
+                SettingToggle(
+                    title: "Always on top",
+                    isOn: $model.isMirrorAlwaysOnTop
+                )
                 SettingDivider()
-
                 SettingRow(
-                    title: "Preview Received Images & PDFs",
-                    subtitle: "Open a shared image or PDF in Quick Look",
-                    tooltip: "A single image or PDF shared from the phone opens in Quick Look as soon as it lands. The file still lands in Downloads."
+                    title: "Window size",
+                    subtitle: "Mirror panel height"
                 ) {
-                    Toggle("", isOn: $model.isPreviewReceivedFilesEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
+                    Picker("", selection: $model.mirrorSizeRaw) {
+                        Text("S").tag("s")
+                        Text("M").tag("m")
+                        Text("L").tag("l")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 112)
                 }
-
                 SettingDivider()
-
                 SettingRow(
-                    title: "Mac WebDAV Server",
-                    subtitle: "Expose Mac folders to Android file apps over WebDAV",
-                    tooltip: "Runs a local WebDAV server while Android is connected. Stops on disconnect or Mac sleep."
+                    title: "Stream quality",
+                    subtitle: "Auto drops to 30 fps on low battery"
                 ) {
-                    Toggle("", isOn: $model.macShareEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .accessibilityLabel("Mac WebDAV Server")
+                    Picker("", selection: $model.mirrorQualityRaw) {
+                        Text("Auto").tag("auto")
+                        Text("60 fps").tag("high")
+                        Text("Saver").tag("saver")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 156)
                 }
+            }
+        }
+    }
 
-                if model.macShareEnabled {
+    var mirrorBehaviorCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Behavior", icon: "slider.horizontal.3")
+            SettingCard {
+                SettingToggle(
+                    title: "Keep screen off",
+                    subtitle: "While mirroring",
+                    isOn: $model.isMirrorScreenOffEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Auto pocket",
+                    subtitle: "When phone sleeps",
+                    isOn: $model.isMirrorAutoPocketEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Pocket at launch",
+                    subtitle: "Open as corner wedge",
+                    isOn: $model.isMirrorPocketAlwaysEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Close app on exit",
+                    subtitle: "Single-app mirror",
+                    isOn: $model.isMirrorCloseAppOnExitEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Show app in Dock",
+                    subtitle: "Single-app mirror",
+                    isOn: $model.isMirrorDockIconEnabled
+                )
+                if model.isMirrorAutoPocketEnabled {
                     SettingDivider()
-
                     SettingRow(
-                        title: "Folders",
-                        subtitle: macShareFoldersSubtitle,
-                        tooltip: "Home shares everything in your home folder except hidden dotfiles. Custom shares one folder you pick."
+                        title: "Auto pocket after",
+                        subtitle: "Time asleep before pocketing"
                     ) {
-                        Picker("", selection: $model.macShareScopeRaw) {
-                            Text("Curated").tag(LocalMacFs.Scope.curated.rawValue)
-                            Text("Home").tag(LocalMacFs.Scope.home.rawValue)
-                            Text("Custom").tag(LocalMacFs.Scope.custom.rawValue)
+                        Picker("", selection: $model.mirrorAutoPocketDelay) {
+                            ForEach(AppModel.mirrorAutoPocketDelayOptions, id: \.self) { seconds in
+                                Text(seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) s")
+                                    .tag(seconds)
+                            }
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(width: 112)
-                        .accessibilityLabel("Shared folders")
+                        .frame(width: 96)
+                        .accessibilityLabel("Auto pocket delay")
                     }
-
-                    if model.macShareScopeRaw == LocalMacFs.Scope.custom.rawValue {
-                        SettingRow(title: "Folder", subtitle: model.macShareCustomPath ?? "Not picked yet") {
-                            Button("Pick") { pickMacShareFolder() }
-                                .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
-                                .frame(width: 64)
-                        }
-                    }
-
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Read only",
-                        subtitle: "Allow browsing and streaming, block writes",
-                        tooltip: "Rejects uploads, deletes, and renames from Android."
-                    ) {
-                        Toggle("", isOn: $model.macShareReadOnly)
-                            .labelsHidden()
-                            .controlSize(.small)
-                    }
-
-                    SettingDivider()
-
-                    SettingRow(
-                        title: "Block when Mac is locked",
-                        tooltip: "Denies all WebDAV access while the Mac screen is locked."
-                    ) {
-                        Toggle("", isOn: $model.macShareRequireUnlocked)
-                            .labelsHidden()
-                            .controlSize(.small)
-                    }
-
-                    SettingDivider()
-
-                    MacShareEndpointRow(
-                        endpointURL: model.macSharePublicURL,
-                        hostIP: model.macShareBindIP,
-                        errorText: model.macShareLastError,
-                        password: model.macShareToken,
-                        isGattConnected: model.isGattConnected,
-                        onSendToPhone: { model.sendMacShareToPhone() })
                 }
+                SettingDivider()
+                SettingToggle(
+                    title: "Forward Mac microphone",
+                    subtitle: "Calls and voice notes. VoIP audio plays on the Mac.",
+                    tooltip: "Uses a separate ADB reverse tunnel while the mirror runs. Android 13 or later. Applies when a mirror starts.",
+                    isOn: $model.isMirrorMicForwardingEnabled
+                )
             }
         }
     }
 
-    private var macShareFoldersSubtitle: String {
-        switch model.macShareScopeRaw {
-        case LocalMacFs.Scope.home.rawValue:
-            return "Everything in your home folder. Hidden files stay hidden."
-        case LocalMacFs.Scope.custom.rawValue:
-            return "One folder you pick."
-        default:
-            return "Downloads, Desktop, Documents and Pictures"
+    var mirrorScreenshotCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Screenshot", icon: "camera")
+            Text("⌃⌘S saves a PNG of the phone screen while the mirror is focused.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .padding(.bottom, 2)
+            SettingCard {
+                SettingRow(
+                    title: "Save to",
+                    subtitle: model.mirrorScreenshotFolder == .custom
+                        ? nil
+                        : model.mirrorScreenshotDirectory.path
+                ) {
+                    Picker("", selection: $model.mirrorScreenshotFolderRaw) {
+                        ForEach(AppModel.MirrorScreenshotFolder.allCases) { folder in
+                            Text(folder.title).tag(folder.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 150)
+                    .accessibilityLabel("Screenshot save location")
+                }
+                if model.mirrorScreenshotFolder == .custom {
+                    SettingDivider()
+                    SettingRow(
+                        title: "Folder",
+                        subtitle: model.mirrorScreenshotCustomPath ?? "Not picked yet"
+                    ) {
+                        Button("Pick") { pickMirrorScreenshotFolder() }
+                            .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                            .frame(width: 64)
+                    }
+                }
+                SettingDivider()
+                SettingToggle(
+                    title: "Reveal in Finder",
+                    subtitle: "Show the file after saving",
+                    isOn: $model.isMirrorScreenshotRevealEnabled
+                )
+            }
         }
     }
 
-    private func pickMacShareFolder() {
+    private func pickMirrorScreenshotFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Share"
+        panel.prompt = "Save here"
         if panel.runModal() == .OK, let url = panel.url {
-            model.macShareCustomPath = url.path
+            model.mirrorScreenshotCustomPath = url.path
+            model.mirrorScreenshotFolderRaw = AppModel.MirrorScreenshotFolder.custom.rawValue
         }
     }
 
-    var notificationsCategory: some View {
+    // MARK: - Notifications
+
+    var notificationForwardingCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Notification and Media", icon: "bell.badge")
+            SettingSectionHeader(title: "Phone Notifications", icon: "bell.badge")
             SettingCard {
-                SettingRow(
+                SettingToggle(
                     title: "Notification Forwarding",
-                    subtitle: "Send notifications from selected Android apps",
-                    tooltip: "Forward notifications from your top \(model.topAppLimit) most-interacted Android apps over BLE CB06 with cached app icons."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isNotifForwardEnabled },
-                            set: { model.setNotifForwardEnabled($0) }
-                        )
+                    subtitle: "Send notifications from selected apps",
+                    isOn: Binding(
+                        get: { model.isNotifForwardEnabled },
+                        set: { model.setNotifForwardEnabled($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
+                )
                 SettingDivider()
-
-                SettingRow(
-                    title: "Screen-State Gate",
-                    tooltip: "Skip forwarding notifications while your phone screen is ON."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isScreenGateEnabled },
-                            set: { model.setScreenGateEnabled($0) }
-                        )
+                SettingToggle(
+                    title: "Skip when screen on",
+                    isOn: Binding(
+                        get: { model.isScreenGateEnabled },
+                        set: { model.setScreenGateEnabled($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
+                )
                 SettingDivider()
-
-                SettingRow(
-                    title: "Sync Phone DND",
-                    tooltip: "Respect Android Do Not Disturb filter before forwarding notifications."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isDndSyncEnabled },
-                            set: { model.setDndSyncEnabled($0) }
-                        )
+                SettingToggle(
+                    title: "Respect phone DND",
+                    isOn: Binding(
+                        get: { model.isDndSyncEnabled },
+                        set: { model.setDndSyncEnabled($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
+                )
                 SettingDivider()
-
-                SettingRow(
-                    title: "Quiet Hours",
-                    tooltip: "Batch non-urgent notifications silently during configured night hours."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isQuietHoursEnabled },
-                            set: { model.setQuietHoursEnabled($0) }
-                        )
+                SettingToggle(
+                    title: "Quiet hours",
+                    subtitle: "Hold non-urgent alerts at night",
+                    isOn: Binding(
+                        get: { model.isQuietHoursEnabled },
+                        set: { model.setQuietHoursEnabled($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
+                )
                 if model.isQuietHoursEnabled {
+                    SettingDivider()
                     HStack(spacing: 12) {
                         Stepper(value: $model.quietStartHour, in: 0...23) {
                             Text("From \(model.quietStartHour):00")
@@ -624,12 +613,18 @@ struct SettingsWindowView: View {
                         }
                         .controlSize(.small)
                     }
-                    .padding(.vertical, 8)
                     .padding(.horizontal, 2)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+        }
+    }
 
-                SettingDivider()
-
+    var streamMediaCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Media & Stream", icon: "play.rectangle")
+            SettingCard {
                 StreamHandoverSettingsRow(model: model)
             }
         }
@@ -637,7 +632,7 @@ struct SettingsWindowView: View {
 
     #if DEBUG
     /// Fake call through the real `activeCall` path (pill + Live Activity).
-    /// Accept morphs ringing → ongoing and the red button ends both, locally.
+    /// Accept morphs ringing -> ongoing and the red button ends both, locally.
     /// Debug builds only; compiled out of release.
     var callPreviewCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -645,8 +640,7 @@ struct SettingsWindowView: View {
             SettingCard {
                 SettingRow(
                     title: "Incoming call",
-                    subtitle: "Ringing pill — answer to morph to the ongoing call",
-                    tooltip: "Shows the real call pill (or Live Activity on macOS 27.3+) exactly as a phone call does. Green answers, red declines. Nothing is sent to your phone."
+                    subtitle: "Ringing pill. Answer turns it into an ongoing call."
                 ) {
                     Button("Simulate") { model.simulateCall(state: "ringing") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
@@ -658,8 +652,7 @@ struct SettingsWindowView: View {
 
                 SettingRow(
                     title: "Ongoing call",
-                    subtitle: "Collapsed pill with the red hang-up button",
-                    tooltip: "Shows the in-call pill directly, as after answering. Red ends the preview."
+                    subtitle: "Collapsed pill with the red hang-up button"
                 ) {
                     Button("Simulate") { model.simulateCall(state: "active") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
@@ -686,18 +679,11 @@ struct SettingsWindowView: View {
 
     var notificationAppsCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Notification Apps & Sounds", icon: "app.badge")
-            Text("Choose which Android apps can send notifications and set each app’s sound.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 2)
-                .padding(.bottom, 2)
-
+            SettingSectionHeader(title: "Apps & Sounds", icon: "app.badge")
             SettingCard {
                 SettingRow(
-                    title: "Apps to forward",
-                    subtitle: "Ranked by phone activity",
-                    tooltip: "Choose how many of your most-used Android apps are included."
+                    title: "Top apps",
+                    subtitle: "Most-used Android apps included"
                 ) {
                     Stepper(
                         value: Binding(
@@ -717,7 +703,7 @@ struct SettingsWindowView: View {
 
                 if !model.topApps.isEmpty {
                     HStack {
-                        Text("Top \(model.topAppLimit) apps")
+                        Text("Forwarded apps")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -726,7 +712,8 @@ struct SettingsWindowView: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(.blue)
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
 
                     ForwardedAppsList(model: model)
                 } else {
@@ -742,137 +729,98 @@ struct SettingsWindowView: View {
         }
     }
 
-    var clipboardCategory: some View {
+    // MARK: - Clipboard
+
+    var clipboardSyncCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Clipboard Sync", icon: "doc.on.clipboard")
+            SettingSectionHeader(title: "Sync", icon: "arrow.triangle.2.circlepath")
             SettingCard {
-                SettingRow(
+                SettingToggle(
                     title: "Smart Auto Sync",
-                    subtitle: "Keep Mac and phone clipboards in sync",
-                    tooltip: "Instant two-way clipboard sync with automatic handover on sleep and wake."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isSmartAutoSync },
-                            set: { model.setSmartAutoSync($0) }
-                        )
+                    subtitle: "Two-way sync with sleep and wake handover",
+                    isOn: Binding(
+                        get: { model.isSmartAutoSync },
+                        set: { model.setSmartAutoSync($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
+                )
 
                 SettingDivider()
 
-                SettingRow(
+                SettingToggle(
                     title: "Copy Only When Screen On",
-                    tooltip: "Do not send this Mac's clipboard to the phone while its screen is off. The newest clip is sent when the screen wakes, keeping the phone clipboard clean. Off by default."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isClipScreenGateEnabled },
-                            set: { model.setClipScreenGate($0) }
-                        )
+                    subtitle: "Hold Mac clips while the phone screen is off",
+                    isOn: Binding(
+                        get: { model.isClipScreenGateEnabled },
+                        set: { model.setClipScreenGate($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
+                )
 
                 SettingDivider()
 
-                SettingRow(
-                    title: "Notify on Changes",
-                    tooltip: "Show macOS notification banner whenever clipboard contents change on Mac or phone."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isClipboardNotifyEnabled },
-                            set: { model.setClipboardNotify($0) }
-                        )
-                    )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Notify on Links",
-                    tooltip: "Show domain title and Open Link button whenever a link is copied. Replaces previous link notification."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isLinkNotifyEnabled },
-                            set: { model.setLinkNotify($0) }
-                        )
-                    )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Link Previews",
-                    subtitle: "Show page details and images in clipboard cards and link notifications",
-                    tooltip: "Fetches and caches link titles, descriptions, icons, and preview images on this Mac. Used in clipboard cards and link notifications. Turn off to avoid preview network requests."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isLinkPreviewsEnabled },
-                            set: { model.setLinkPreviews($0) }
-                        )
-                    )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
+                SettingToggle(
                     title: "Sync Clipboard Images",
-                    tooltip: "Automatically sync images copied to the clipboard between Mac and phone. On by default."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.isSyncClipboardImagesEnabled },
-                            set: { model.setSyncClipboardImages($0) }
-                        )
+                    subtitle: "Send images copied on either side",
+                    isOn: Binding(
+                        get: { model.isSyncClipboardImagesEnabled },
+                        set: { model.setSyncClipboardImages($0) }
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
+                )
 
                 if model.isSyncClipboardImagesEnabled {
                     SettingDivider()
 
-                    SettingRow(
+                    SettingToggle(
                         title: "Auto-Sync Screenshots",
-                        tooltip: "Automatically sync new phone screenshots to Mac using OEM folder detection (Samsung, OnePlus, Pixel, Xiaomi). Requires Sync Clipboard Images."
-                    ) {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { model.isAutoSyncScreenshotsEnabled },
-                                set: { model.setAutoSyncScreenshots($0) }
-                            )
+                        subtitle: "Import new phone screenshots automatically",
+                        isOn: Binding(
+                            get: { model.isAutoSyncScreenshotsEnabled },
+                            set: { model.setAutoSyncScreenshots($0) }
                         )
-                        .labelsHidden()
-                        .controlSize(.small)
-                    }
+                    )
                 }
+            }
+        }
+    }
 
+    var clipboardAlertsCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Alerts", icon: "bell")
+            SettingCard {
+                SettingToggle(
+                    title: "Notify on Changes",
+                    isOn: Binding(
+                        get: { model.isClipboardNotifyEnabled },
+                        set: { model.setClipboardNotify($0) }
+                    )
+                )
                 SettingDivider()
+                SettingToggle(
+                    title: "Notify on Links",
+                    isOn: Binding(
+                        get: { model.isLinkNotifyEnabled },
+                        set: { model.setLinkNotify($0) }
+                    )
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Link Previews",
+                    subtitle: "Titles and images",
+                    isOn: Binding(
+                        get: { model.isLinkPreviewsEnabled },
+                        set: { model.setLinkPreviews($0) }
+                    )
+                )
+            }
+        }
+    }
 
+    var clipboardHistoryCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "History", icon: "clock.arrow.circlepath")
+            SettingCard {
                 SettingRow(
-                    title: "History Retention",
-                    subtitle: "Keep clipboard items for 1–7 days",
-                    tooltip: "Clipboard items older than this are pruned on the phone and on this Mac. Pinned items stay."
+                    title: "Retention",
+                    subtitle: "Keep items 1 to 7 days. Pinned items stay."
                 ) {
                     Picker(
                         "",
@@ -890,157 +838,185 @@ struct SettingsWindowView: View {
                     .frame(width: 96)
                     .accessibilityLabel("Clipboard history retention")
                 }
-            }
-        }
-    }
 
-    var mirrorCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Mirror", icon: "iphone")
-            SettingCard {
-                SettingRow(
-                    title: "Focus mirror on hover",
-                    subtitle: "Hover to focus and wake; move away to unfocus. Off = click to focus."
-                ) {
-                    Toggle("", isOn: $model.isMirrorHoverFocusEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
+                SettingDivider()
+
+                SettingToggle(
+                    title: "Hide Mac sends on phone",
+                    subtitle: "Keep Mac pushes out of phone history",
+                    isOn: $model.filterMacPushes
+                )
 
                 SettingDivider()
 
                 SettingRow(
-                    title: "Keep phone screen off",
-                    subtitle: "Turns off the physical display while mirroring."
+                    title: "Clear History",
+                    subtitle: "Remove all items on this Mac and the phone"
                 ) {
-                    Toggle("", isOn: $model.isMirrorScreenOffEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Always on top",
-                    subtitle: "Keep the mirror window above other apps."
-                ) {
-                    Toggle("", isOn: $model.isMirrorAlwaysOnTop)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Auto pocket when phone sleeps",
-                    subtitle: "Pocket after 15 s asleep; unpocketing wakes it."
-                ) {
-                    Toggle("", isOn: $model.isMirrorAutoPocketEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Always on pocket mode",
-                    subtitle: "Open the mirror pocketed at launch. Click Remove to close it."
-                ) {
-                    Toggle("", isOn: $model.isMirrorPocketAlwaysEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Forward Mac microphone",
-                    subtitle: "Send Mac mic to phone for calls and voice notes, and hear VoIP call audio (e.g. WhatsApp) from the phone on the Mac too. Android 13+, applies when a mirror starts.",
-                    tooltip: "Runs a shell-run microphone injector on the phone over a separate ADB reverse tunnel while the mirror is live. The phone's microphone input receives your Mac microphone."
-                ) {
-                    Toggle("", isOn: $model.isMirrorMicForwardingEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Close app when mirror closes",
-                    subtitle: "Single-app mirror closes the app instead of moving it back to the phone screen."
-                ) {
-                    Toggle("", isOn: $model.isMirrorCloseAppOnExitEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Show mirrored app in Dock",
-                    subtitle: "Single-app mirror shows the phone app's icon in the Dock. Off = menu-bar only, no Dock icon."
-                ) {
-                    Toggle("", isOn: $model.isMirrorDockIconEnabled)
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Stream quality",
-                    subtitle: "Auto drops to 30 fps on low phone battery."
-                ) {
-                    Picker("", selection: $model.mirrorQualityRaw) {
-                        Text("Auto").tag("auto")
-                        Text("60 fps").tag("high")
-                        Text("Saver").tag("saver")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 156)
-                }
-
-                SettingDivider()
-
-                SettingRow(
-                    title: "Window size",
-                    subtitle: "Mirror panel height in points."
-                ) {
-                    Picker("", selection: $model.mirrorSizeRaw) {
-                        Text("S").tag("s")
-                        Text("M").tag("m")
-                        Text("L").tag("l")
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 112)
+                    Button("Clear") { model.clearClipHistory() }
+                        .buttonStyle(FlowActionButtonStyle(tint: .red))
+                        .frame(width: 64)
+                        .disabled(model.clipFeed.isEmpty)
+                        .opacity(model.clipFeed.isEmpty ? 0.4 : 1)
                 }
             }
         }
     }
 
-    var systemCategory: some View {
+    // MARK: - Link & Files
+
+    var connectionsCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "System", icon: "gearshape")
+            SettingSectionHeader(title: "Bluetooth & ADB", icon: "antenna.radiowaves.left.and.right")
             SettingCard {
-                SettingRow(
-                    title: "Launch at Login",
-                    tooltip: "Automatically start ADB BLE in your menu bar when you log into your Mac."
-                ) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { model.launchAtLogin },
-                            set: { model.setLaunchAtLogin($0) }
-                        )
+                SettingToggle(
+                    title: "Auto-connect Bluetooth",
+                    subtitle: "Connect when the phone is discovered",
+                    isOn: $model.autoGattConnect
+                )
+
+                SettingDivider()
+
+                SettingToggle(
+                    title: "Auto-connect ADB",
+                    subtitle: "Connect when the phone ADB port is ready",
+                    isOn: $model.autoConnect
+                )
+
+                SettingDivider()
+
+                SettingToggle(
+                    title: "Update Android app",
+                    subtitle: "Install this Mac's bundled app over temporary ADB",
+                    isOn: $model.autoUpdatePhoneApp
+                )
+            }
+        }
+    }
+
+    var incomingSharesCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Incoming Shares", icon: "arrow.down.doc")
+            SettingCard {
+                SettingToggle(
+                    title: "Auto-accept shares",
+                    subtitle: "Save without asking",
+                    isOn: $model.isAutoAcceptSharesEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Install shared APKs",
+                    subtitle: "Offer install after sending",
+                    isOn: $model.isInstallSharedApksEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Preview received files",
+                    subtitle: "Quick Look after save",
+                    isOn: $model.isPreviewReceivedFilesEnabled
+                )
+            }
+        }
+    }
+
+    var storageCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Storage", icon: "externaldrive")
+            SettingCard {
+                SettingToggle(
+                    title: "Auto-mount Phone Storage",
+                    subtitle: "Mount /sdcard in Finder when the phone connects",
+                    isOn: $model.isAutoMountStorageEnabled
+                )
+
+                SettingDivider()
+
+                SettingToggle(
+                    title: "Mac WebDAV Server",
+                    subtitle: "Share Mac folders with Android file apps",
+                    isOn: $model.macShareEnabled
+                )
+
+                if model.macShareEnabled {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Folders",
+                        subtitle: macShareFoldersSubtitle
+                    ) {
+                        Picker("", selection: $model.macShareScopeRaw) {
+                            Text("Curated").tag(LocalMacFs.Scope.curated.rawValue)
+                            Text("Home").tag(LocalMacFs.Scope.home.rawValue)
+                            Text("Custom").tag(LocalMacFs.Scope.custom.rawValue)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 112)
+                        .accessibilityLabel("Shared folders")
+                    }
+
+                    if model.macShareScopeRaw == LocalMacFs.Scope.custom.rawValue {
+                        SettingDivider()
+
+                        SettingRow(
+                            title: "Folder",
+                            subtitle: model.macShareCustomPath ?? "Not picked yet"
+                        ) {
+                            Button("Pick") { pickMacShareFolder() }
+                                .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                                .frame(width: 64)
+                        }
+                    }
+
+                    SettingDivider()
+
+                    SettingToggle(
+                        title: "Read only",
+                        subtitle: "Block uploads, deletes, and renames",
+                        isOn: $model.macShareReadOnly
                     )
-                    .labelsHidden()
-                    .controlSize(.small)
+
+                    SettingDivider()
+
+                    SettingToggle(
+                        title: "Block when Mac is locked",
+                        subtitle: "Deny access while the screen is locked",
+                        isOn: $model.macShareRequireUnlocked
+                    )
+
+                    SettingDivider()
+
+                    MacShareEndpointRow(
+                        endpointURL: model.macSharePublicURL,
+                        hostIP: model.macShareBindIP,
+                        errorText: model.macShareLastError,
+                        password: model.macShareToken,
+                        isGattConnected: model.isGattConnected,
+                        onSendToPhone: { model.sendMacShareToPhone() })
                 }
             }
+        }
+    }
+
+    private var macShareFoldersSubtitle: String {
+        switch model.macShareScopeRaw {
+        case LocalMacFs.Scope.home.rawValue:
+            return "Home folder. Hidden files stay hidden."
+        case LocalMacFs.Scope.custom.rawValue:
+            return "One folder you pick."
+        default:
+            return "Downloads, Desktop, Documents, Pictures"
+        }
+    }
+
+    private func pickMacShareFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Share"
+        if panel.runModal() == .OK, let url = panel.url {
+            model.macShareCustomPath = url.path
         }
     }
 }
@@ -1081,25 +1057,20 @@ private struct StreamHandoverSettingsRow: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingRow(
+        VStack(alignment: .leading, spacing: 0) {
+            SettingToggle(
                 title: "Smart Stream",
-                subtitle: "Pause a video on Mac — continue watching on your phone",
-                tooltip: "How it works: pause a video on your Mac and your phone will ask if you want to watch it there instead. Press play on the Mac again and the phone notification goes away on its own. Nothing runs in the background while you watch — your Mac only checks at the moment playback pauses."
-            ) {
-                Toggle("", isOn: $model.isAutoVideoHandoverEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
-            SettingRow(
+                subtitle: "Pause a Mac video, continue on your phone",
+                tooltip: "When Mac playback pauses, your phone offers to continue. Play on the Mac again and the offer clears. Nothing runs in the background.",
+                isOn: $model.isAutoVideoHandoverEnabled
+            )
+            SettingDivider()
+            SettingToggle(
                 title: "Mirror Mac Media",
-                subtitle: model.macMediaState.map { "Now: \($0.track)" } ?? "Show what's playing on your Mac, on your phone",
-                tooltip: "What's playing on your Mac shows up on your phone, with play, pause and skip buttons that control the Mac. The sound stays on your Mac — only the controls move."
-            ) {
-                Toggle("", isOn: $model.isMacMediaMirrorEnabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-            }
+                subtitle: model.macMediaState.map { "Playing: \($0.track)" }
+                    ?? "Show Mac playback controls on the phone",
+                isOn: $model.isMacMediaMirrorEnabled
+            )
         }
     }
 }

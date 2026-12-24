@@ -38,12 +38,14 @@ public class ClipboardHistory {
     public static final long MAX_IMAGE_CACHE_BYTES = 150L * 1024L * 1024L;
     private static final long DUPLICATE_DEBOUNCE_MS = 1200L;
     private static final long STAGING_GRACE_MS = 5L * 60L * 1000L;
+    private static final long PRUNE_INTERVAL_MS = 5L * 60L * 1000L;
     private static final int DEFAULT_PAGE_LIMIT = 100;
     private static final int MAX_PAGE_LIMIT = 200;
 
     private final Context context;
     private final DbHelper helper;
     private volatile int retentionHours = DEFAULT_RETENTION_HOURS;
+    private volatile long lastPruneMs = 0L;
 
     private static final class DbHelper extends SQLiteOpenHelper {
         private static final String NAME = "adbble_clips.db";
@@ -293,7 +295,7 @@ public class ClipboardHistory {
     }
 
     public synchronized ClipItem getLatest() {
-        prune();
+        pruneIfDue();
         SQLiteDatabase db = helper.getReadableDatabase();
         Cursor c = db.query("clip_items", null, null, null, null, null,
                 "last_copied_at_ms DESC, seq DESC", "1");
@@ -338,7 +340,7 @@ public class ClipboardHistory {
 
     public List<ClipItem> getPage(
             long sinceSeq, long sinceTs, int limit, long beforeTs, long beforeSeq) {
-        prune();
+        pruneIfDue();
         int clamped = limit > 0 ? Math.min(MAX_PAGE_LIMIT, limit) : DEFAULT_PAGE_LIMIT;
         SQLiteDatabase db = helper.getReadableDatabase();
         List<ClipItem> out = new ArrayList<>();
@@ -404,6 +406,27 @@ public class ClipboardHistory {
         pruneLocked(db);
     }
 
+    /** Deletes all history rows and cached clip images. */
+    public void clearAll() {
+        synchronized (this) {
+            try {
+                SQLiteDatabase db = helper.getWritableDatabase();
+                db.delete("clip_items", null, null);
+                lastPruneMs = System.currentTimeMillis();
+            } catch (Throwable ignored) {
+            }
+        }
+        File dir = ClipImageServer.imageDir(context);
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+
     /** Lazy prune: TTL (pinned exempt), row cap, and content-addressed image LRU. */
     public synchronized void prune() {
         try {
@@ -413,8 +436,14 @@ public class ClipboardHistory {
         }
     }
 
+    private void pruneIfDue() {
+        if (System.currentTimeMillis() - lastPruneMs < PRUNE_INTERVAL_MS) return;
+        prune();
+    }
+
     private void pruneLocked(SQLiteDatabase db) {
-        long cutoff = System.currentTimeMillis() - retentionHours * 3600_000L;
+        lastPruneMs = System.currentTimeMillis();
+        long cutoff = lastPruneMs - retentionHours * 3600_000L;
         db.delete("clip_items", "is_pinned=0 AND last_copied_at_ms < ?",
                 new String[]{String.valueOf(cutoff)});
 
@@ -453,25 +482,23 @@ public class ClipboardHistory {
             if (files == null || files.length == 0) return;
             long now = System.currentTimeMillis();
             long total = 0L;
-            List<File> all = new ArrayList<>();
+            List<File> kept = new ArrayList<>(files.length);
             for (File f : files) {
                 if (!f.isFile()) continue;
-                all.add(f);
-                total += f.length();
+                long len = f.length();
                 String name = f.getName();
                 boolean contentAddressed = isContentAddressedName(name);
                 boolean unreferenced = !referenced.contains(name);
                 if (unreferenced && (contentAddressed || now - f.lastModified() > STAGING_GRACE_MS)) {
-                    if (f.delete()) total -= f.length();
+                    if (f.delete()) continue;
                 }
+                kept.add(f);
+                total += len;
             }
             if (total <= MAX_IMAGE_CACHE_BYTES) return;
-            File[] remaining = dir.listFiles();
-            if (remaining == null) return;
-            Arrays.sort(remaining, Comparator.comparingLong(File::lastModified));
-            for (File f : remaining) {
+            kept.sort(Comparator.comparingLong(File::lastModified));
+            for (File f : kept) {
                 if (total <= MAX_IMAGE_CACHE_BYTES) break;
-                if (!f.isFile()) continue;
                 long len = f.length();
                 if (f.delete()) total -= len;
             }

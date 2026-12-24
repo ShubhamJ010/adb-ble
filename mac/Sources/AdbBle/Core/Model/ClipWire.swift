@@ -297,6 +297,10 @@ enum ClipImagePath {
         "/clip/image?sha=\(sha)"
     }
 
+    static func thumbPath(sha: String) -> String {
+        "/clip/image?sha=\(sha)&thumb=1"
+    }
+
     static func isValidSHA(_ sha: String) -> Bool {
         guard sha.count == 64 else { return false }
         return sha.unicodeScalars.allSatisfy { scalar in

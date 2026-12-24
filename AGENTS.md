@@ -19,6 +19,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 - Android cheap: no polling/wake-locks/extra threads/BLE-callback work. Mac owns retry+liveness; phone answers.
 - Version must match everywhere: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift`, `schemaVersion` in `mac/Sources/AdbBleControl/ControlProtocol.swift`, and the extension plists (`mac/APKQuickLook/*.plist`, `mac/ShareExtension/Info.plist`). Normal PRs add entries under `## [Unreleased]` in `CHANGELOG.md` without bumping the version; version bumps + promoting `[Unreleased]` happen once at release time (`release.yml` + `scripts/check-version.sh <tag>`).
 - ADB independent of BLE: GATT connect/drop never opens/closes ADB. Launch starts no `adb` daemon.
+- Android app updates are pushed by the Mac app, never installed by agents via `adb`.
 - Never block main thread: `NetFSMountURLSync`, unbounded `umount`, `waitUntilExit`. Never scratch-mount WebDAV without `trap` cleanup, or dead mount freezes Finder. Fix: `scripts/mount-doctor.sh --fix`.
 
 ## Subsystems — read linked doc before touching

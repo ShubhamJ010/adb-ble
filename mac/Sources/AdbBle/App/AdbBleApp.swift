@@ -145,6 +145,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         closeAppOnExit: { [weak model] in
             model?.isMirrorCloseAppOnExitEnabled ?? true
         },
+        screenshotDirectory: { [weak model] in
+            model?.mirrorScreenshotDirectory ?? MirrorSession.macScreenshotDirectory()
+        },
+        screenshotReveal: { [weak model] in
+            model?.isMirrorScreenshotRevealEnabled ?? false
+        },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
         },
@@ -222,10 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), idx + 1 < CommandLine.arguments.count {
-            let generalPath = CommandLine.arguments[idx + 1]
-            let shortcutsPath = generalPath.replacingOccurrences(of: ".png", with: "_shortcuts.png")
-            takeSettingsSnapshot(to: generalPath, pane: .general)
-            takeSettingsSnapshot(to: shortcutsPath, pane: .shortcuts)
+            let basePath = CommandLine.arguments[idx + 1]
+            for pane in SettingsPane.allCases {
+                let panePath = basePath.replacingOccurrences(of: ".png", with: "_\(pane.rawValue).png")
+                takeSettingsSnapshot(to: panePath, pane: pane)
+            }
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), idx + 1 < CommandLine.arguments.count {
@@ -366,9 +373,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
-        model.seedMockClipboardFeed()
+        let env = ProcessInfo.processInfo.environment
+        if env["ADDBLE_SPOT_EMPTY"] != "1" {
+            model.seedMockClipboardFeed()
+        }
         let state = SpotlightClipboardState()
         state.isPresented = true
+        if env["ADDBLE_SPOT_SELECTED"] == "1" {
+            state.isKeyboardSelected = true
+            state.selectedIndex = 1
+        }
+        if let query = env["ADDBLE_SPOT_QUERY"] {
+            state.query = query
+        }
         let size = NSSize(width: SpotlightClipLayout.canvasWidth, height: 760)
         let view = SpotlightClipboardView(
             model: model,
@@ -380,16 +397,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         renderSpotlightSnapshot(view, size: size, to: path)
     }
 
-    /// Renders two Settings panes over a dark backdrop for layout review.
+    /// Renders one Settings pane over a dark backdrop for layout review.
+    /// Uses a throwaway defaults suite so expanded states can be rendered
+    /// without touching the user's real settings.
     private static func takeSettingsSnapshot(to path: String, pane: SettingsPane) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        let suiteName = "AdbBleSettingsSnapshot"
+        guard let defaults = UserDefaults(suiteName: suiteName) else { return }
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(true, forKey: AppModel.Keys.macShareEnabled)
+        defaults.set(true, forKey: AppModel.Keys.quietHoursEnabled)
+        defaults.set(true, forKey: AppModel.Keys.mirrorScreenshotReveal)
+        defaults.set(AppModel.MirrorScreenshotFolder.custom.rawValue, forKey: AppModel.Keys.mirrorScreenshotFolder)
+        defaults.set(NSHomeDirectory() + "/Desktop", forKey: AppModel.Keys.mirrorScreenshotCustomPath)
         let model = AppModel(
+            defaults: defaults,
             startsControlServer: false,
             adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
-        let size = NSSize(width: 820, height: 640)
+        model.setup.seedSnapshotDevices([
+            SetupDeviceRecord(
+                identity: "KB2001",
+                serial: "192.168.1.80:42539",
+                name: "KB2001",
+                model: "OnePlus 8T",
+                pairedAt: Date().addingTimeInterval(-10800)
+            )
+        ])
+        let size = NSSize(width: 820, height: 920)
         let view = SettingsWindowView(model: model, initialPane: pane)
             .frame(width: size.width, height: size.height)
             .background(
@@ -404,6 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         renderSnapshot(view, size: size, delay: 0.7, to: path)
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
     /// Renders the panel over a white backdrop so the behind-window glass
@@ -440,6 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
+        window.ignoresMouseEvents = true
         window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         window.isMovable = false
         window.contentView = hostingView

@@ -1,8 +1,11 @@
 package in.sj010.adbble.transfer;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -21,6 +24,8 @@ import java.util.Locale;
 public class ClipImageServer {
     private static final String TAG = "ClipImageServer";
     public static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+    private static final int THUMB_MAX_PX = 160;
+    private static final int THUMB_JPEG_QUALITY = 70;
 
     public interface OnImageReceivedListener {
         void onImageReceived(File imageFile, String mimeType, String sha256);
@@ -96,11 +101,68 @@ public class ClipImageServer {
                     "No image available\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if ("1".equals(req.query("thumb"))) {
+            byte[] thumb = encodeThumbnail(file);
+            if (thumb == null || thumb.length == 0) {
+                res.send(404, "Not Found", "text/plain",
+                        "Thumbnail unavailable\n".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            res.send(200, "OK", "image/jpeg", thumb);
+            Log.i(TAG, "Served thumb " + sha.substring(0, 8) + " (" + thumb.length + " bytes)");
+            return;
+        }
         long len = file.length();
         try (InputStream is = new FileInputStream(file)) {
             res.sendStream(mimeForFileName(file.getName()), len, is);
         }
         Log.i(TAG, "Streamed image " + sha.substring(0, 8) + " (" + len + " bytes) to client");
+    }
+
+    /** Decodes a low-def JPEG thumbnail with subsampling + RGB_565 to keep RAM minimal. */
+    private static byte[] encodeThumbnail(File file) {
+        Bitmap decoded = null;
+        Bitmap scaled = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || maxDim <= 0) return null;
+
+            int sample = 1;
+            while (maxDim / (sample * 2) >= THUMB_MAX_PX) sample *= 2;
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            decoded = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (decoded == null) return null;
+
+            Bitmap target = decoded;
+            int w = decoded.getWidth();
+            int h = decoded.getHeight();
+            int decodedMax = Math.max(w, h);
+            if (decodedMax > THUMB_MAX_PX) {
+                float scale = (float) THUMB_MAX_PX / decodedMax;
+                int tw = Math.max(1, Math.round(w * scale));
+                int th = Math.max(1, Math.round(h * scale));
+                scaled = Bitmap.createScaledBitmap(decoded, tw, th, true);
+                target = scaled;
+            }
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
+            if (!target.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, out)) {
+                return null;
+            }
+            return out.toByteArray();
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed encoding thumbnail", t);
+            return null;
+        } finally {
+            if (scaled != null && scaled != decoded) scaled.recycle();
+            if (decoded != null) decoded.recycle();
+        }
     }
 
     private static String mimeForFileName(String name) {

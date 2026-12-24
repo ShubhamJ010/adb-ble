@@ -24,6 +24,7 @@ struct AppNoticeBanner: View {
                         detail: presentation.detail,
                         symbol: "exclamationmark.triangle.fill",
                         tint: .orange,
+                        autoDismissAfter: 8,
                         onDismiss: {
                             model.errorText = nil
                         }
@@ -67,7 +68,11 @@ struct AppNoticeBanner: View {
                 tint: .green,
                 action: ("Done", {
                     model.phoneUpdateState = .idle
-                })
+                }),
+                autoDismissAfter: 5,
+                onAutoDismiss: {
+                    model.phoneUpdateState = .idle
+                }
             )
             .transition(.move(edge: .top).combined(with: .opacity))
         case .failed(let message):
@@ -79,6 +84,7 @@ struct AppNoticeBanner: View {
                 action: ("Retry", {
                     Task { await model.updatePhoneApp() }
                 }),
+                autoDismissAfter: 8,
                 onDismiss: {
                     model.phoneUpdateState = .idle
                 }
@@ -88,7 +94,8 @@ struct AppNoticeBanner: View {
     }
 }
 
-/// Liquid Glass lensing card with subtle dark scrim + specular edge rim.
+/// Editorial clear Liquid Glass card: crisp header row, untruncated detail
+/// copy, bottom action row, and hover-pausing auto-dismiss.
 private struct NoticeCard: View {
     let title: String
     let detail: String?
@@ -96,76 +103,138 @@ private struct NoticeCard: View {
     let tint: Color
     var showsSpinner = false
     var action: (title: String, handler: () -> Void)?
+    var autoDismissAfter: TimeInterval?
+    var onAutoDismiss: (() -> Void)?
     var onDismiss: (() -> Void)?
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var isHovered = false
+
+    private struct AutoDismissKey: Equatable {
+        let title: String
+        let detail: String?
+        let isHovered: Bool
+        let delay: TimeInterval?
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        HStack(alignment: detail == nil ? .center : .top, spacing: 9) {
-            ZStack {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
                 if showsSpinner {
                     ProgressView()
                         .controlSize(.small)
                         .tint(tint)
+                        .frame(width: 16, height: 16)
                         .accessibilityLabel("Updating")
                 } else if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tint)
+                        .symbolReplaceTransition()
                         .accessibilityHidden(true)
                 }
-            }
-            .frame(width: 20, height: 20)
 
-            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.96))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                if let detail {
-                    Text(detail)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(3)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(detail)
+
+                Spacer(minLength: 4)
+
+                if detail != nil {
+                    if let onDismiss, action == nil {
+                        NoticeDismissButton(action: onDismiss)
+                    }
+                } else {
+                    if let action {
+                        NoticeActionButton(title: action.title, tint: tint, action: action.handler)
+                    }
+                    if let onDismiss {
+                        NoticeDismissButton(action: onDismiss)
+                    }
                 }
             }
 
-            Spacer(minLength: 4)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(detail)
 
-            if let action {
-                GlassCapsuleButton(title: action.title, tint: tint, action: action.handler)
-            }
-            if let onDismiss {
-                GlassDismissButton(action: onDismiss)
+                if let action {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        if let onDismiss {
+                            NoticeSecondaryButton(title: "Dismiss", action: onDismiss)
+                        }
+                        NoticeActionButton(title: action.title, tint: tint, action: action.handler)
+                    }
+                    .padding(.top, 2)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, detail == nil ? 10 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            shape.fill(Color.black.opacity(0.24))
-                .allowsHitTesting(false)
-        }
-        .liquidGlass(tint: tint, tintOpacity: 0.14, clear: true, in: shape, fallbackMaterial: .ultraThinMaterial)
-        .overlay {
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(0.32),
-                        tint.opacity(0.22),
-                        Color.white.opacity(0.08),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.85
-            )
-            .allowsHitTesting(false)
+        .modifier(NoticeGlassSurface(shape: shape, reduceTransparency: reduceTransparency))
+        .onHover { isHovered = $0 }
+        .task(id: AutoDismissKey(title: title, detail: detail, isHovered: isHovered, delay: autoDismissAfter)) {
+            guard let delay = autoDismissAfter, !isHovered else { return }
+            let dismiss = onAutoDismiss ?? onDismiss
+            guard let dismiss else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            dismiss()
         }
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// Subtle neutral capsule button for secondary toast actions (e.g. Dismiss).
+private struct NoticeSecondaryButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(isHovered ? 0.14 : 0.08), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+/// One clean clear Liquid Glass layer per toast — no dark scrim, no gradient.
+private struct NoticeGlassSurface: ViewModifier {
+    let shape: RoundedRectangle
+    let reduceTransparency: Bool
+
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(Color(nsColor: .windowBackgroundColor), in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8))
+        } else if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.clear, in: shape)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        }
     }
 }
 
@@ -187,51 +256,48 @@ private struct CaffeinateNoticeCard: View {
     }
 }
 
-/// Interactive Liquid Glass capsule button for notice actions (Done / Retry / Stop).
-private struct GlassCapsuleButton: View {
+/// Subtle tinted capsule action button without nested glass.
+private struct NoticeActionButton: View {
     let title: String
     let tint: Color
     let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white.opacity(0.95))
-                .padding(.horizontal, 12)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 5)
-                .frame(minWidth: 50)
+                .frame(minWidth: 46)
+                .background(tint.opacity(isHovered ? 0.24 : 0.16), in: Capsule())
+                .overlay(Capsule().strokeBorder(tint.opacity(isHovered ? 0.45 : 0.28), lineWidth: 0.8))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .liquidGlass(
-            tint: tint,
-            tintOpacity: 0.42,
-            interactive: true,
-            in: Capsule()
-        )
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 
-/// Interactive circular Liquid Glass dismiss button.
-private struct GlassDismissButton: View {
+/// Subtle circular dismiss button without nested glass.
+private struct NoticeDismissButton: View {
     let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
                 .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.white.opacity(0.88))
+                .foregroundStyle(isHovered ? .primary : .secondary)
                 .frame(width: 22, height: 22)
+                .background(Color.primary.opacity(isHovered ? 0.14 : 0.08), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .liquidGlass(
-            tint: .white,
-            tintOpacity: 0.14,
-            interactive: true,
-            in: Circle()
-        )
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
         .accessibilityLabel("Dismiss")
         .help("Dismiss")
     }

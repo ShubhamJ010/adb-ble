@@ -60,6 +60,10 @@ final class AppModel {
         static let mirrorSize = "mirrorSize"
         static let mirrorAutoPocket = "mirrorAutoPocket"
         static let mirrorPocketAlways = "mirrorPocketAlways"
+        static let mirrorAutoPocketDelay = "mirrorAutoPocketDelay"
+        static let mirrorScreenshotFolder = "mirrorScreenshotFolder"
+        static let mirrorScreenshotCustomPath = "mirrorScreenshotCustomPath"
+        static let mirrorScreenshotReveal = "mirrorScreenshotReveal"
         static let mirrorUsageSeen = "mirrorUsageSeen"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
@@ -364,6 +368,92 @@ final class AppModel {
         }
     }
 
+    /// Seconds asleep before auto pocket starts. Default 15.
+    var mirrorAutoPocketDelay: Int {
+        didSet {
+            defaults.set(mirrorAutoPocketDelay, forKey: Keys.mirrorAutoPocketDelay)
+        }
+    }
+    static let mirrorAutoPocketDelayOptions = [15, 30, 60, 120]
+
+    /// Save location for `⌃⌘S` mirror screenshots.
+    enum MirrorScreenshotFolder: String, CaseIterable, Identifiable {
+        case system
+        case desktop
+        case downloads
+        case custom
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .system: return "Screenshot folder"
+            case .desktop: return "Desktop"
+            case .downloads: return "Downloads"
+            case .custom: return "Custom"
+            }
+        }
+    }
+
+    var mirrorScreenshotFolderRaw: String {
+        didSet {
+            defaults.set(mirrorScreenshotFolderRaw, forKey: Keys.mirrorScreenshotFolder)
+        }
+    }
+
+    var mirrorScreenshotCustomPath: String? {
+        didSet {
+            if let path = mirrorScreenshotCustomPath {
+                defaults.set(path, forKey: Keys.mirrorScreenshotCustomPath)
+            } else {
+                defaults.removeObject(forKey: Keys.mirrorScreenshotCustomPath)
+            }
+        }
+    }
+
+    /// Reveal a saved screenshot in Finder after capture.
+    var isMirrorScreenshotRevealEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorScreenshotRevealEnabled, forKey: Keys.mirrorScreenshotReveal)
+        }
+    }
+
+    var mirrorScreenshotFolder: MirrorScreenshotFolder {
+        MirrorScreenshotFolder(rawValue: mirrorScreenshotFolderRaw) ?? .system
+    }
+
+    /// Resolved screenshot folder. Missing custom folders fall back to macOS.
+    var mirrorScreenshotDirectory: URL {
+        switch mirrorScreenshotFolder {
+        case .system:
+            return MirrorSession.macScreenshotDirectory()
+        case .desktop:
+            return Self.existingDirectory(
+                FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first)
+                ?? MirrorSession.macScreenshotDirectory()
+        case .downloads:
+            return Self.existingDirectory(
+                FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+                ?? MirrorSession.macScreenshotDirectory()
+        case .custom:
+            if let raw = mirrorScreenshotCustomPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                let expanded = (raw as NSString).expandingTildeInPath
+                return Self.existingDirectory(URL(fileURLWithPath: expanded, isDirectory: true))
+                    ?? MirrorSession.macScreenshotDirectory()
+            }
+            return MirrorSession.macScreenshotDirectory()
+        }
+    }
+
+    private static func existingDirectory(_ url: URL?) -> URL? {
+        guard let url else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+              isDir.boolValue else { return nil }
+        return url
+    }
+
     /// One step through the window size presets (-1 smaller, +1 larger).
     static func resizedMirrorSizeRaw(_ raw: String, direction: Int) -> String {
         let order = ["s", "m", "l"]
@@ -495,6 +585,10 @@ final class AppModel {
 
     @ObservationIgnored var clipDeltaInFlight = false
     @ObservationIgnored var clipImageFetchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var clipThumbFetchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var clipThumbFailedShas: Set<String> = []
+    @ObservationIgnored var clipThumbPendingShas: [(sha: String, recordID: Int64?)] = []
+    @ObservationIgnored var clipThumbNetworkInFlight = 0
 
     // MARK: - Published state: Image Clipboard
 
@@ -958,6 +1052,9 @@ final class AppModel {
             Keys.mirrorSize: "m",
             Keys.mirrorAutoPocket: true,
             Keys.mirrorPocketAlways: false,
+            Keys.mirrorAutoPocketDelay: 15,
+            Keys.mirrorScreenshotFolder: MirrorScreenshotFolder.system.rawValue,
+            Keys.mirrorScreenshotReveal: false,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
@@ -977,6 +1074,15 @@ final class AppModel {
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
         isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
+        let storedPocketDelay = defaults.object(forKey: Keys.mirrorAutoPocketDelay) as? Int ?? 15
+        mirrorAutoPocketDelay = Self.mirrorAutoPocketDelayOptions.contains(storedPocketDelay)
+            ? storedPocketDelay
+            : 15
+        let storedShotFolder = defaults.string(forKey: Keys.mirrorScreenshotFolder) ?? ""
+        mirrorScreenshotFolderRaw = MirrorScreenshotFolder(rawValue: storedShotFolder)?.rawValue
+            ?? MirrorScreenshotFolder.system.rawValue
+        mirrorScreenshotCustomPath = defaults.string(forKey: Keys.mirrorScreenshotCustomPath)
+        isMirrorScreenshotRevealEnabled = defaults.bool(forKey: Keys.mirrorScreenshotReveal)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)

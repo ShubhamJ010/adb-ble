@@ -2036,6 +2036,9 @@ public class AdbBleService extends Service {
                     .putInt(KEY_CLIP_RETENTION_HOURS, clipboardHistory.getRetentionHours())
                     .apply();
         }
+        if (Boolean.TRUE.equals(map.get("clearClipHistory")) && clipboardHistory != null) {
+            handoverExecutor.execute(() -> clipboardHistory.clearAll());
+        }
     }
 
     private void grantNotifAndUsagePermissions() {

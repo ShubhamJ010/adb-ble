@@ -327,6 +327,7 @@ extension AppModel {
     /// Background gap backfill from quick-lane sequences.
     func refreshClipHistory() {
         guard bluetoothOK, !clipDeltaInFlight, !isRefreshing else { return }
+        clipThumbFailedShas.removeAll()
         clipDeltaInFlight = true
         performDeltaRefresh(isRetry: false, replayAfterReset: true) { [weak self] outcome in
             guard let self else { return }
@@ -413,13 +414,10 @@ extension AppModel {
                 }
                 return
             }
-            var totalUpserted = upserted
-            for item in page.items where self.clipStore.upsertRemoteWireItem(
+            let totalUpserted = upserted + self.clipStore.upsertRemoteWireItems(
                 deviceID: deviceID,
-                item: item
-            ) != nil {
-                totalUpserted += 1
-            }
+                items: page.items
+            )
             let allSeqs = seqs + page.items.map(\.seq)
             if page.items.count == limit, let last = page.items.last, pageIndex < 15 {
                 self.fetchDeltaPage(
@@ -526,8 +524,19 @@ extension AppModel {
     }
 
     func clearClipHistory() {
+        inFlightImageTask?.cancel()
+        inFlightImageSha256 = nil
+        clipThumbFetchTasks.values.forEach { $0.cancel() }
+        clipThumbFetchTasks.removeAll()
+        clipThumbPendingShas.removeAll()
+        clipThumbFailedShas.removeAll()
+        phoneClipboardImageURL = nil
+        lastSyncedImageSha256 = nil
+        lastNotifiedClip = ""
         clipStore.clearAll()
         publishClipboardState()
+        ble.writeNotifCommand(opcode: 0x06, body: ["clearClipHistory": true])
+        appendLog("cleared clipboard history")
     }
 
     func setClipRetentionHours(_ hours: Int) {
@@ -625,13 +634,7 @@ extension AppModel {
     }
 
     private func resolvedImageURL(for record: MacClipRecord, sha: String) -> URL {
-        if let path = record.localImagePath, FileManager.default.fileExists(atPath: path) {
-            return URL(fileURLWithPath: path)
-        }
-        if let cached = clipStore.existingImageURL(sha: sha) {
-            return cached
-        }
-        if let path = record.localImagePath {
+        if let path = record.localImagePath, !path.isEmpty {
             return URL(fileURLWithPath: path)
         }
         let ext = Self.imageExtension(mimeType: record.mimeType, fileName: record.fileName)

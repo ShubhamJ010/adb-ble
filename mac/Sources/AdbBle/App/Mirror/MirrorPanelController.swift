@@ -1855,6 +1855,7 @@ final class MirrorPanelController: NSObject {
             _ = model.phoneScreenStateKnown
             _ = model.isPhoneScreenOn
             _ = model.isMirrorAutoPocketEnabled
+            _ = model.mirrorAutoPocketDelay
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1904,13 +1905,14 @@ final class MirrorPanelController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pocketHardReleaseDelay, execute: work)
     }
 
-    // Flow: asleep 15 s -> pocket (soft release immediate) -> 15 s -> hard
-    // release. Wake never pockets: waking is the user wanting the phone.
+    // Flow: asleep for the auto-pocket delay (15 s default) -> pocket (soft
+    // release immediate) -> 15 s -> hard release. Wake never pockets.
     private func scheduleAutoPocketIfNeeded() {
         cancelAutoPocketWork()
         guard panel.isVisible, !isPocketed, model.isMirrorAutoPocketEnabled,
               model.isGattConnected, model.phoneScreenStateKnown,
               !model.isPhoneScreenOn else { return }
+        let delay = TimeInterval(model.mirrorAutoPocketDelay)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.autoPocketWork = nil
@@ -1919,10 +1921,10 @@ final class MirrorPanelController: NSObject {
                   self.model.phoneScreenStateKnown, !self.model.isPhoneScreenOn else { return }
             self.setPocketed(true)
             PersistentLogStore.shared.log(
-                "mirror · auto pocket after \(Int(Self.autoPocketDelay))s asleep")
+                "mirror · auto pocket after \(Int(delay))s asleep")
         }
         autoPocketWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoPocketDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func observeMirrorSettings() {

@@ -177,10 +177,15 @@ enum SpotlightClipFilter {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return feed }
         return feed.filter { item in
-            if item.text?.localizedCaseInsensitiveContains(trimmed) == true { return true }
-            let row = SpotlightClipRowModel(item: item)
-            return row.title.localizedCaseInsensitiveContains(trimmed)
-                || row.subtitle.localizedCaseInsensitiveContains(trimmed)
+            switch item {
+            case .text(let text, _), .link(let text, _):
+                return text.localizedCaseInsensitiveContains(trimmed)
+            case .image(let image):
+                if SpotlightClipRowModel.imageKind(image).localizedCaseInsensitiveContains(trimmed) {
+                    return true
+                }
+                return SpotlightClipRowModel.imageTitle(image).localizedCaseInsensitiveContains(trimmed)
+            }
         }
     }
 }
@@ -383,9 +388,11 @@ struct SpotlightClipboardView: View {
                                     }
                                 )
                                 .id(item.id)
-                                .task(id: linkURL) {
+                                .task(id: item.id) {
                                     if let linkURL {
                                         model.ensureLinkPreview(for: linkURL)
+                                    } else if let rowImage {
+                                        model.ensureThumbnail(for: rowImage)
                                     }
                                 }
                             }

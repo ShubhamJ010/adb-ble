@@ -18,8 +18,8 @@ struct AIAgenticSection: View {
 
             VStack(spacing: 0) {
                 SettingRow(
-                    title: "Local Agent Control",
-                    subtitle: "Expose typed CLI over 0600 Unix socket"
+                    title: "Local agent control",
+                    subtitle: "CLI over a private Unix socket"
                 ) {
                     Toggle("", isOn: $isEnabled)
                         .labelsHidden()
@@ -30,8 +30,8 @@ struct AIAgenticSection: View {
                 SettingDivider()
 
                 SettingRow(
-                    title: "Agent Prompt",
-                    subtitle: "Paste to an agent to link CLI & install skill"
+                    title: "Agent prompt",
+                    subtitle: "Copy a prompt to connect an agent"
                 ) {
                     Button(action: copyCavemanPrompt) {
                         HStack(spacing: 4) {
@@ -43,6 +43,7 @@ struct AIAgenticSection: View {
                         .frame(width: 68)
                     }
                     .buttonStyle(FlowActionButtonStyle(tint: copied ? .green : .secondary))
+                    .frame(width: 84)
                     .accessibilityLabel("Copy AI agent setup and usage prompt")
                 }
             }
@@ -62,9 +63,9 @@ struct AIAgenticSection: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            Text("AI Agentic")
+            Text("AI agent")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(.primary.opacity(0.9))
 
             Spacer()
 
@@ -72,9 +73,9 @@ struct AIAgenticSection: View {
                 Circle()
                     .fill(isEnabled ? Color.green : Color.secondary.opacity(0.5))
                     .frame(width: 5.5, height: 5.5)
-                Text(isEnabled ? "0600" : "Off")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(isEnabled ? .white.opacity(0.75) : .secondary)
+                Text(isEnabled ? "On" : "Off")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isEnabled ? .green : .secondary)
             }
             .padding(.trailing, 2)
         }

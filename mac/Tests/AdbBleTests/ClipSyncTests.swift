@@ -100,6 +100,7 @@ final class ClipSyncTests: XCTestCase {
     func testClipPathsAndSHAValidation() {
         let sha = String(repeating: "a", count: 64)
         XCTAssertEqual(ClipImagePath.path(sha: sha), "/clip/image?sha=\(sha)")
+        XCTAssertEqual(ClipImagePath.thumbPath(sha: sha), "/clip/image?sha=\(sha)&thumb=1")
         XCTAssertTrue(ClipImagePath.isValidSHA(sha))
         XCTAssertFalse(ClipImagePath.isValidSHA(String(repeating: "A", count: 64)))
         XCTAssertFalse(ClipImagePath.isValidSHA("short"))
@@ -111,6 +112,67 @@ final class ClipSyncTests: XCTestCase {
             ClipImagePath.path(sinceSeq: 3, sinceTs: 4, limit: 100, beforeTs: 5, beforeSeq: 2),
             "/clip/history?sinceSeq=3&sinceTs=4&limit=100&beforeTs=5&beforeSeq=2"
         )
+    }
+
+    func testMacClipStoreThumbnailCacheAndPrune() {
+        let store = MacClipStore(inMemory: true)
+        let now: Int64 = 1_700_000_000_000
+        store.nowProvider = { now }
+        let sha = String(repeating: "b", count: 64)
+        let thumbData = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+
+        XCTAssertNil(store.existingThumbnailURL(sha: sha))
+        let item = store.upsertRemoteQuickImage(
+            deviceID: "phone-1",
+            seq: 1,
+            lastCopiedAtMs: now,
+            sha: sha,
+            byteSize: 4096
+        ).record
+        XCTAssertNotNil(item)
+
+        let cached = store.cacheThumbnail(thumbData, sha: sha)
+        XCTAssertNotNil(cached)
+        XCTAssertEqual(store.existingThumbnailURL(sha: sha), cached)
+
+        // Survives prune while the clip row still exists (even with no full-res file).
+        store.prune()
+        XCTAssertEqual(store.existingThumbnailURL(sha: sha), cached)
+
+        // Removed once orphan (row deleted by retention prune).
+        store.nowProvider = { now + 8 * 24 * 3600_000 }
+        store.prune()
+        XCTAssertNil(store.existingThumbnailURL(sha: sha))
+
+        // clearAll removes cached thumbnails too.
+        _ = store.upsertRemoteQuickImage(
+            deviceID: "phone-1",
+            seq: 2,
+            lastCopiedAtMs: store.nowProvider(),
+            sha: sha,
+            byteSize: 4096
+        )
+        XCTAssertNotNil(store.cacheThumbnail(thumbData, sha: sha))
+        store.clearAll()
+        XCTAssertNil(store.existingThumbnailURL(sha: sha))
+    }
+
+    func testBatchUpsertRemoteWireItems() {
+        let store = MacClipStore(inMemory: true)
+        let now: Int64 = 1_700_000_000_000
+        store.nowProvider = { now }
+        let items: [ClipWireItem] = (1...5).map { idx in
+            ClipWireItem(dict: [
+                "s": Int64(idx),
+                "dk": "t:item-\(idx)",
+                "k": 0,
+                "f": now + Int64(idx),
+                "l": now + Int64(idx),
+                "tx": "item-\(idx)"
+            ])
+        }
+        XCTAssertEqual(store.upsertRemoteWireItems(deviceID: "phone-1", items: items), 5)
+        XCTAssertEqual(store.allRecords().count, 5)
     }
 
     func testClassifierSensitivityPreviewAndClamp() {

@@ -88,3 +88,20 @@ struct SettingDivider: View {
             .padding(.vertical, 0.5)
     }
 }
+
+/// Switch row with optional subtitle and tooltip.
+struct SettingToggle: View {
+    let title: String
+    var subtitle: String? = nil
+    var tooltip: String? = nil
+    @Binding var isOn: Bool
+
+    var body: some View {
+        SettingRow(title: title, subtitle: subtitle, tooltip: tooltip) {
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .controlSize(.small)
+                .accessibilityLabel(title)
+        }
+    }
+}

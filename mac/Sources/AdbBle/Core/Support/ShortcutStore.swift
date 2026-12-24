@@ -145,15 +145,15 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .menuBarPane:
             return "Show or hide the menu bar pane"
         case .mirror:
-            return "Mirror the phone; toggles the pocket when Always on pocket mode is on"
+            return "Open the mirror or toggle pocket"
         case .stream:
-            return "Start or stop streaming the Mac’s current video to the phone"
+            return "Stream the Mac video to the phone"
         case .notifications:
             return "Open notifications"
         case .mount:
             return "Mount or eject phone storage"
         case .clipboard:
-            return "Open the Spotlight clipboard panel"
+            return "Open the clipboard panel"
         }
     }
 

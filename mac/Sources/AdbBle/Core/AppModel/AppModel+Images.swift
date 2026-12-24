@@ -163,42 +163,52 @@ extension AppModel {
             guard result.changed, let upserted = result.record else { return }
             record = upserted
             let gap = clipStore.recordQuickSeq(deviceID: deviceID, seq: seq)
-            publishClipboardState()
             if gap { refreshClipHistory() }
         }
 
-        // Same image already cached: re-copy it for the new quick-lane sequence
+        // Same image already cached: read off the main thread and install once
         // without touching the network or tripping the upload echo hash.
-        if let cachedPath = record?.localImagePath,
-           FileManager.default.fileExists(atPath: cachedPath),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: cachedPath)) {
-            installImage(
-                data: data,
-                fileURL: URL(fileURLWithPath: cachedPath),
-                format: ImageFormat.detect(data),
-                wireSha256: sha256,
-                recordID: record?.id,
-                via: "cache"
-            )
-            return
-        }
-        if let cached = clipStore.existingImageURL(sha: sha256),
-           let data = try? Data(contentsOf: cached) {
-            if let recordID = record?.id {
-                clipStore.updateLocalImagePath(recordID, path: cached.path)
-                publishClipboardState()
+        let cachedCandidate: URL? = {
+            if let cachedPath = record?.localImagePath, !cachedPath.isEmpty {
+                return URL(fileURLWithPath: cachedPath)
             }
-            installImage(
-                data: data,
-                fileURL: cached,
-                format: ImageFormat.detect(data),
-                wireSha256: sha256,
-                recordID: record?.id,
-                via: "cache"
-            )
+            return clipStore.existingImageURL(sha: sha256)
+        }()
+        if let cachedCandidate {
+            let recordID = record?.id
+            let hadPath = record?.localImagePath != nil
+            let store = clipStore
+            Task { @MainActor [weak self] in
+                let loaded = await Task.detached(priority: .userInitiated) { () -> (Data, ImageFormat)? in
+                    guard FileManager.default.fileExists(atPath: cachedCandidate.path),
+                          let data = try? Data(contentsOf: cachedCandidate) else { return nil }
+                    return (data, ImageFormat.detect(data))
+                }.value
+                guard let self else { return }
+                if let (data, format) = loaded {
+                    if let recordID, !hadPath {
+                        store.updateLocalImagePath(recordID, path: cachedCandidate.path)
+                    }
+                    self.installImage(
+                        data: data,
+                        fileURL: cachedCandidate,
+                        format: format,
+                        wireSha256: sha256,
+                        recordID: recordID,
+                        via: "cache"
+                    )
+                    return
+                }
+                self.downloadPhoneImage(sha256: sha256, port: port, psm: psm, recordID: recordID)
+            }
             return
         }
 
+        if record != nil { publishClipboardState() }
+        downloadPhoneImage(sha256: sha256, port: port, psm: psm, recordID: record?.id)
+    }
+
+    private func downloadPhoneImage(sha256: String, port: Int, psm: Int, recordID: Int64?) {
         guard sha256 != inFlightImageSha256 else { return }
         inFlightImageTask?.cancel()
         inFlightImageSha256 = sha256
@@ -221,18 +231,18 @@ extension AppModel {
                 self.finishDownload(sha256, log: "image download failed: could not write file")
                 return
             }
-            if let recordID = record?.id {
+            if let recordID {
                 self.clipStore.updateLocalImagePath(recordID, path: fileURL.path)
             }
-            self.clipStore.prune()
+            let store = self.clipStore
+            Task.detached(priority: .utility) { store.prune() }
             self.inFlightImageSha256 = nil
-            self.publishClipboardState()
             self.installImage(
                 data: fetched.data,
                 fileURL: fileURL,
                 format: format,
                 wireSha256: sha256,
-                recordID: record?.id,
+                recordID: recordID,
                 via: fetched.via
             )
         }
@@ -271,44 +281,173 @@ extension AppModel {
     }
 
     /// Thumbnail and pixel size for the feed card, off the main thread.
+    /// Persists a compact JPEG thumbnail in `ClipThumbs` so future launches
+    /// and cache evictions never need to ask the phone for it again.
     private func loadImageDetails(_ fileURL: URL, wireSha256: String, recordID: Int64?) {
+        let store = clipStore
+        let needsDims = recordID.flatMap { store.recordByID($0) }.map { $0.width <= 0 || $0.height <= 0 } ?? true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var thumbnail: NSImage?
-            var dimensions: CGSize?
-            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) {
-                if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                   let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
-                   let height = props[kCGImagePropertyPixelHeight] as? CGFloat {
-                    dimensions = CGSize(width: width, height: height)
+            if let thumbURL = store.existingThumbnailURL(sha: wireSha256),
+               let data = try? Data(contentsOf: thumbURL),
+               let cachedThumb = NSImage(data: data) {
+                let dims = needsDims ? Self.imageDimensions(from: fileURL) : nil
+                DispatchQueue.main.async {
+                    self?.applyThumbnail(cachedThumb, dimensions: dims, sha: wireSha256, recordID: needsDims ? recordID : nil)
                 }
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 160
-                ]
-                if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                    thumbnail = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                    dimensions = dimensions ?? CGSize(width: cg.width, height: cg.height)
-                }
+                return
+            }
+            let details = Self.makeThumbnail(from: fileURL, maxPixelSize: 160)
+            if let jpeg = details.jpeg {
+                store.cacheThumbnail(jpeg, sha: wireSha256)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                if let recordID, let dimensions {
-                    self.clipStore.updateImageDimensions(
-                        recordID,
-                        width: Int(dimensions.width),
-                        height: Int(dimensions.height)
-                    )
-                }
-                guard let index = self.clipFeedImages.firstIndex(where: { $0.id == wireSha256 }) else { return }
-                self.clipFeedImages[index].thumbnail = thumbnail
-                self.clipFeedImages[index].dimensions = dimensions
-                if let dimensions {
-                    self.clipFeedImages[index].width = Int(dimensions.width)
-                    self.clipFeedImages[index].height = Int(dimensions.height)
-                }
+                self.applyThumbnail(
+                    details.image,
+                    dimensions: details.dimensions,
+                    sha: wireSha256,
+                    recordID: needsDims ? recordID : nil
+                )
             }
         }
+    }
+
+    /// Loads a thumbnail for a feed image from the Mac's thumbnail cache,
+    /// downsamples from a local full-res file if present, or fetches the
+    /// low-def `?thumb=1` JPEG from the phone once and caches it on Mac.
+    func ensureThumbnail(for image: ClipFeedImage) {
+        let sha = image.id
+        guard image.thumbnail == nil,
+              clipThumbFetchTasks[sha] == nil,
+              ClipImagePath.isValidSHA(sha)
+        else { return }
+        if let current = clipFeedImages.first(where: { $0.id == sha }), current.thumbnail != nil {
+            return
+        }
+
+        let store = clipStore
+        let fileURL = image.fileURL
+        let rec = record(for: image)
+        let recordID = rec?.id
+        let isRemote = rec.map { $0.sourceDeviceID != ClipConstants.localDeviceID } ?? false
+
+        clipThumbFetchTasks[sha] = Task { @MainActor [weak self] in
+            defer { self?.clipThumbFetchTasks[sha] = nil }
+            let local = await Task.detached(priority: .userInitiated) { () -> (NSImage?, CGSize?) in
+                if let thumbURL = store.existingThumbnailURL(sha: sha),
+                   let data = try? Data(contentsOf: thumbURL),
+                   let img = NSImage(data: data) {
+                    return (img, nil)
+                }
+                let candidate: URL? = FileManager.default.fileExists(atPath: fileURL.path)
+                    ? fileURL
+                    : store.existingImageURL(sha: sha)
+                if let candidate {
+                    let details = Self.makeThumbnail(from: candidate, maxPixelSize: 160)
+                    if let jpeg = details.jpeg {
+                        store.cacheThumbnail(jpeg, sha: sha)
+                    }
+                    return (details.image, details.dimensions)
+                }
+                return (nil, nil)
+            }.value
+
+            guard let self else { return }
+            if let thumb = local.0 {
+                self.clipThumbFailedShas.remove(sha)
+                self.applyThumbnail(thumb, dimensions: local.1, sha: sha, recordID: recordID)
+                return
+            }
+
+            guard isRemote, !self.clipThumbFailedShas.contains(sha) else { return }
+            self.enqueueRemoteThumbnailFetch(sha: sha, recordID: recordID)
+        }
+    }
+
+    private func enqueueRemoteThumbnailFetch(sha: String, recordID: Int64?) {
+        if !clipThumbPendingShas.contains(where: { $0.sha == sha }) {
+            clipThumbPendingShas.append((sha: sha, recordID: recordID))
+        }
+        drainRemoteThumbnailQueue()
+    }
+
+    /// Caps remote `?thumb=1` requests at 2 to match Android's MiniHttpServer pool.
+    private func drainRemoteThumbnailQueue() {
+        while clipThumbNetworkInFlight < 2, !clipThumbPendingShas.isEmpty {
+            let next = clipThumbPendingShas.removeFirst()
+            clipThumbNetworkInFlight += 1
+            let store = clipStore
+            Task { @MainActor [weak self] in
+                defer {
+                    self?.clipThumbNetworkInFlight -= 1
+                    self?.drainRemoteThumbnailQueue()
+                }
+                guard let self, self.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
+                guard let data = await self.fetchPhoneData(
+                    path: ClipImagePath.thumbPath(sha: next.sha),
+                    maxBytes: 256 * 1024
+                ), let thumb = NSImage(data: data) else {
+                    self.clipThumbFailedShas.insert(next.sha)
+                    return
+                }
+                guard self.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
+                store.cacheThumbnail(data, sha: next.sha)
+                self.applyThumbnail(thumb, dimensions: nil, sha: next.sha, recordID: next.recordID)
+            }
+        }
+    }
+
+    private func applyThumbnail(_ thumbnail: NSImage?, dimensions: CGSize?, sha: String, recordID: Int64?) {
+        if let recordID, let dimensions {
+            clipStore.updateImageDimensions(
+                recordID,
+                width: Int(dimensions.width),
+                height: Int(dimensions.height)
+            )
+        }
+        guard let index = clipFeedImages.firstIndex(where: { $0.id == sha }) else { return }
+        if let thumbnail {
+            clipFeedImages[index].thumbnail = thumbnail
+        }
+        if let dimensions {
+            clipFeedImages[index].dimensions = dimensions
+            clipFeedImages[index].width = Int(dimensions.width)
+            clipFeedImages[index].height = Int(dimensions.height)
+        }
+    }
+
+    private static func imageDimensions(from fileURL: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = props[kCGImagePropertyPixelHeight] as? CGFloat else {
+            return nil
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    private static func makeThumbnail(from fileURL: URL, maxPixelSize: Int) -> (image: NSImage?, jpeg: Data?, dimensions: CGSize?) {
+        guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else {
+            return (nil, nil, nil)
+        }
+        var dimensions: CGSize?
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+           let height = props[kCGImagePropertyPixelHeight] as? CGFloat {
+            dimensions = CGSize(width: width, height: height)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return (nil, nil, dimensions)
+        }
+        let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let rep = NSBitmapImageRep(cgImage: cg)
+        let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.72])
+        return (image, jpeg, dimensions ?? CGSize(width: cg.width, height: cg.height))
     }
 
     // MARK: - Mac -> Phone

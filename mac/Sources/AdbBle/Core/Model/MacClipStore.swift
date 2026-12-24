@@ -15,6 +15,7 @@ enum ClipCursorApplyResult: Equatable {
 final class MacClipStore {
     let dbURL: URL
     let imageDirectory: URL
+    let thumbnailDirectory: URL
     var nowProvider: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
 
     private var db: OpaquePointer?
@@ -42,8 +43,10 @@ final class MacClipStore {
             cleanupDirectory = nil
         }
         imageDirectory = resolvedDir.appendingPathComponent("ClipImages", isDirectory: true)
+        thumbnailDirectory = resolvedDir.appendingPathComponent("ClipThumbs", isDirectory: true)
         dbURL = resolvedDir.appendingPathComponent("clipboard.sqlite3")
         try? FileManager.default.createDirectory(at: imageDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
         retentionHoursValue = Self.clampRetention(retentionHours)
         open(inMemory: inMemory)
         createSchema()
@@ -439,8 +442,31 @@ final class MacClipStore {
     func upsertRemoteWireItem(deviceID: String, item: ClipWireItem) -> MacClipRecord? {
         lock.lock()
         defer { lock.unlock() }
+        let saved = upsertRemoteWireItemLocked(deviceID: deviceID, item: item)
+        if saved != nil {
+            pruneLocked(nowProvider())
+        }
+        return saved
+    }
+
+    /// Batches a delta-sync page inside one SQLite transaction and prunes once.
+    @discardableResult
+    func upsertRemoteWireItems(deviceID: String, items: [ClipWireItem]) -> Int {
+        guard !items.isEmpty else { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+        exec("BEGIN IMMEDIATE")
+        var count = 0
+        for item in items where upsertRemoteWireItemLocked(deviceID: deviceID, item: item) != nil {
+            count += 1
+        }
+        exec("COMMIT")
+        pruneLocked(nowProvider())
+        return count
+    }
+
+    private func upsertRemoteWireItemLocked(deviceID: String, item: ClipWireItem) -> MacClipRecord? {
         guard item.seq > 0, !item.dedupeKey.isEmpty else { return nil }
-        let now = nowProvider()
         if let collision = findRowLocked(device: deviceID, remoteSeq: item.seq),
            collision.dedupeKey != item.dedupeKey {
             deleteRowLocked(collision.id)
@@ -481,14 +507,7 @@ final class MacClipStore {
             linkTitle: existing?.linkTitle,
             localImagePath: cached
         )
-        let saved: MacClipRecord?
-        if existing != nil {
-            saved = updateLocked(record)
-        } else {
-            saved = insertLocked(record)
-        }
-        pruneLocked(now)
-        return saved
+        return existing != nil ? updateLocked(record) : insertLocked(record)
     }
 
     // MARK: - Reads / mutations
@@ -548,15 +567,23 @@ final class MacClipStore {
 
     func clearAll() {
         lock.lock()
-        defer { lock.unlock() }
         exec("DELETE FROM clip_items")
-        if let files = try? FileManager.default.contentsOfDirectory(
+        exec("DELETE FROM sync_cursors")
+        let images = (try? FileManager.default.contentsOfDirectory(
             at: imageDirectory,
             includingPropertiesForKeys: nil
-        ) {
-            for file in files {
-                try? FileManager.default.removeItem(at: file)
-            }
+        )) ?? []
+        let thumbs = (try? FileManager.default.contentsOfDirectory(
+            at: thumbnailDirectory,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        lock.unlock()
+
+        for file in images {
+            try? FileManager.default.removeItem(at: file)
+        }
+        for file in thumbs {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
@@ -581,6 +608,32 @@ final class MacClipStore {
         lock.lock()
         defer { lock.unlock() }
         return writeCacheFileLocked(data: data, sha: sha, mimeType: mimeType)
+    }
+
+    func existingThumbnailURL(sha: String) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard ClipImagePath.isValidSHA(sha) else { return nil }
+        let url = thumbnailDirectory.appendingPathComponent("\(sha).jpg")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    @discardableResult
+    func cacheThumbnail(_ data: Data, sha: String) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !data.isEmpty, ClipImagePath.isValidSHA(sha) else { return nil }
+        let url = thumbnailDirectory.appendingPathComponent("\(sha).jpg")
+        if FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return url
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
     }
 
     private func existingImageURLLocked(sha: String) -> URL? {
@@ -678,6 +731,7 @@ final class MacClipStore {
             remaining.append((file, canonical, modified, size))
             total += size
         }
+        pruneThumbnailCacheLocked()
         guard total > ClipConstants.maxImageCacheBytes else { return }
         remaining.sort { $0.modified < $1.modified }
         var evicted = Set<String>()
@@ -693,6 +747,23 @@ final class MacClipStore {
                 "UPDATE clip_items SET local_image_path=NULL WHERE local_image_path=?",
                 bindings: { stmt in self.bindText(stmt, 1, path) }
             )
+        }
+    }
+
+    private func pruneThumbnailCacheLocked() {
+        let keys = Set(
+            queryStringsLocked("SELECT dedupe_key FROM clip_items WHERE kind=\(ClipKind.image)")
+                .compactMap { $0.hasPrefix("i:") ? String($0.dropFirst(2)) : nil }
+        )
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: thumbnailDirectory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for file in files {
+            let sha = file.deletingPathExtension().lastPathComponent
+            if !keys.contains(sha) {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
     }
 
