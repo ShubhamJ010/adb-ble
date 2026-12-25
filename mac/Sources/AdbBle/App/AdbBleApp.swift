@@ -121,6 +121,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
     private var popover: NSPopover?
+    /// Experimental Dots-style borderless floating panel replacing `NSPopover`.
+    private var menuBarPanel: MenuBarPanelController?
+    /// Centers the battery glyph + collapse chevron with an active pill highlight while open.
+    private var isStatusTitleHiddenForFlight = false
+    /// Translucent rounded capsule drawn behind the menu bar button while open.
+    private var statusActivePillView: NSView?
     private var noticeToast: DetachedNoticeToastController?
     private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
@@ -742,7 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// are built only on first open; closing it frees them (`settingsWindow`
     /// returns to nil and the app goes back to menu-bar-only).
     private func showSettingsWindow() {
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             closePopover()
         }
         spotlightClipboard?.hide()
@@ -766,7 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// tree are built only when setup is presented (first launch with no phone,
     /// or a Settings action) and freed when it closes.
     private func showSetupWindow() {
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             closePopover()
         }
         spotlightClipboard?.hide()
@@ -1150,7 +1156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     ) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
-            self?.popover?.performClose(nil)
+            self?.closePopover()
         }
         mirrorPanel = controller
         controller.show(
@@ -1203,8 +1209,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         // The pill is the only call UI; the popover never opens during a call.
-        if popover?.isShown == true {
-            popover?.performClose(nil)
+        if isMenuBarPanelShown {
+            closePopover()
             return
         }
         let controller = callPill ?? CallPillPanelController(
@@ -1397,29 +1403,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         button.appearsDisabled = style.dimmed
-        button.imagePosition = .imageLeading
 
-        if let title = style.title {
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                .baselineOffset: 0.5,
-            ]
-            if let tint = style.tintColor {
-                attrs[.foregroundColor] = tint
-            }
-            // Breathing room around the DND moon overlay on its right side.
-            let paddedTitle = style.showsDndMoon ? "\u{00A0}\u{00A0}" + title : title
-            button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
-        } else {
+        let showActivePill = isStatusTitleHiddenForFlight && style.title != nil
+        if showActivePill {
+            // Keep natural variableLength so AppKit doesn't add extra status-item
+            // padding that shoves neighboring icons left.
+            statusItem?.length = NSStatusItem.variableLength
+            button.image = Self.activePillImage(base: image)
+            button.imagePosition = .imageOnly
             button.attributedTitle = NSAttributedString()
+        } else {
+            statusItem?.length = NSStatusItem.variableLength
+            updateStatusActivePill(on: button, show: false)
+            button.imagePosition = .imageLeading
+
+            if let title = style.title {
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                ]
+                if let tint = style.tintColor {
+                    attrs[.foregroundColor] = tint
+                }
+                // Breathing room around the DND moon overlay on its right side.
+                let paddedTitle = style.showsDndMoon ? "\u{00A0}\u{00A0}" + title : title
+                button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
+            } else {
+                button.attributedTitle = NSAttributedString()
+            }
         }
 
         // Deferred one turn so the status item has laid out the new
-        // image/title before the moon is anchored to the glyph's rect.
+        // image/title before the moon and active pill are anchored to its rect.
         let showsDndMoon = style.showsDndMoon
         DispatchQueue.main.async { [weak self, weak button] in
+            if let button {
+                self?.updateStatusActivePill(on: button, show: showActivePill)
+            }
             self?.updateDndMoonOverlay(on: button, show: showsDndMoon)
         }
+    }
+
+    /// Renders the battery glyph and a subtle upward chevron side-by-side,
+    /// vertically centered, for the open menu bar pill state.
+    private static func activePillImage(base: NSImage?) -> NSImage? {
+        let chevronCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [NSColor.labelColor.withAlphaComponent(0.78)]))
+        guard let chevron = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(chevronCfg) else {
+            return base
+        }
+        guard let base else { return chevron }
+
+        let gap: CGFloat = 5
+        let baseSize = base.size
+        let chevSize = chevron.size
+        let totalSize = NSSize(
+            width: ceil(baseSize.width + gap + chevSize.width),
+            height: ceil(max(baseSize.height, chevSize.height))
+        )
+        let composed = NSImage(size: totalSize, flipped: false) { _ in
+            let baseY = (totalSize.height - baseSize.height) / 2
+            let chevY = (totalSize.height - chevSize.height) / 2
+            let baseRect = NSRect(x: 0, y: baseY, width: baseSize.width, height: baseSize.height)
+            if base.isTemplate {
+                let tinted = base.copy() as? NSImage ?? base
+                tinted.isTemplate = false
+                NSColor.labelColor.setFill()
+                if let ctx = NSGraphicsContext.current?.cgContext,
+                   let cg = tinted.cgImage(forProposedRect: nil, context: NSGraphicsContext.current, hints: nil) {
+                    ctx.saveGState()
+                    ctx.clip(to: baseRect, mask: cg)
+                    ctx.fill(baseRect)
+                    ctx.restoreGState()
+                } else {
+                    base.draw(in: baseRect)
+                }
+            } else {
+                base.draw(in: baseRect)
+            }
+            chevron.draw(in: NSRect(x: baseSize.width + gap, y: chevY, width: chevSize.width, height: chevSize.height))
+            return true
+        }
+        composed.isTemplate = false
+        return composed
+    }
+
+    /// Keeps a subtle translucent rounded capsule behind the status item while
+    /// the panel is open, matching macOS Control Center / active menu bar pills.
+    private func updateStatusActivePill(on button: NSStatusBarButton, show: Bool) {
+        guard show else {
+            statusActivePillView?.removeFromSuperview()
+            statusActivePillView = nil
+            return
+        }
+        let pill: NSView
+        if let existing = statusActivePillView {
+            pill = existing
+        } else {
+            let v = PassthroughView()
+            v.wantsLayer = true
+            v.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            v.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            v.layer?.borderWidth = 0.5
+            v.layer?.cornerRadius = 11
+            if #available(macOS 10.15, *) {
+                v.layer?.cornerCurve = .continuous
+            }
+            button.addSubview(v, positioned: .below, relativeTo: nil)
+            statusActivePillView = v
+            pill = v
+        }
+        let bounds = button.bounds
+        let pillHeight = min(22, max(18, bounds.height - 2))
+        let pillFrame = NSRect(
+            x: 1,
+            y: (bounds.height - pillHeight) / 2,
+            width: max(0, bounds.width - 2),
+            height: pillHeight
+        )
+        pill.frame = pillFrame
+        pill.layer?.cornerRadius = pillHeight / 2
     }
 
     private func updateSoundProfileNotice() {
@@ -1584,9 +1688,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         toggleMenuBarPane()
     }
 
+    private var isMenuBarPanelShown: Bool {
+        menuBarPanel?.isVisible == true || popover?.isShown == true
+    }
+
+    private var flightBatteryTint: Color {
+        guard let pct = model.batteryPct else { return .secondary }
+        if model.isCharging { return .green }
+        if pct <= 10 { return .red }
+        if pct <= 20 { return .orange }
+        return .primary
+    }
+
+    private var canFlyBatteryPct: Bool {
+        model.isGattConnected && model.batteryPct != nil && activeSoundNotice == nil && !isMountOnlyPopover && !model.isNotificationsPresented
+    }
+
     /// Same as clicking the menu bar icon: show the pane, or close it when open.
     private func toggleMenuBarPane() {
-        if let popover = self.popover, popover.isShown {
+        if isMenuBarPanelShown {
             closePopover()
             return
         }
@@ -1602,61 +1722,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         spotlightClipboard?.hide()
         isMountOnlyPopover = mountOnly
+        menuBarPanel?.forceCloseImmediate()
 
         let screen = button.window?.screen
             ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
             ?? NSScreen.main
-
-        let shadeState = ShadeAnimationState()
-        let hosting = NSHostingController(
-            rootView: MenuBarView(
-                model: model,
-                screenHeight: screen?.visibleFrame.height,
-                shadeState: shadeState,
-                mountOnly: mountOnly,
-                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
-                onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
-                onHeightChange: { [weak self] height, contentHeight in
-                    guard let self else { return }
-                    if Thread.isMainThread {
-                        self.resizePopover(toHeight: height, contentHeight: contentHeight)
-                    } else {
-                        DispatchQueue.main.async { [weak self] in
-                            self?.resizePopover(toHeight: height, contentHeight: contentHeight)
-                        }
-                    }
-                }
-            )
-        )
-        hosting.sizingOptions = .preferredContentSize
-        // Keep the full SwiftUI layout pinned to the top of a clipping
-        // container so only the popover window height reveals or hides it.
-        let container = PopoverHostContainer(hosting: hosting, shadeState: shadeState)
-
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentViewController = container
-        self.popover = popover
-        container.view.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.06))
-        container.view.layoutSubtreeIfNeeded()
-        let preferred = hosting.preferredContentSize.width > 0
-            ? hosting.preferredContentSize
-            : hosting.view.fittingSize
-        let measuredHeight = popover.contentSize.height
-        let initialHeight = measuredHeight > 0 && measuredHeight < preferred.height
-            ? measuredHeight
-            : preferred.height
-        let initialSize: NSSize
-        if preferred.width > 0, initialHeight > 0 {
-            initialSize = NSSize(width: preferred.width, height: initialHeight)
-        } else {
-            initialSize = NSSize(width: 360, height: max(measuredHeight, 1))
-        }
-        popover.contentSize = initialSize
-        container.syncClipSize(initialSize)
 
         dismissCallPill()
         if openNotifications {
@@ -1669,36 +1739,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
         }
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
-        if !mountOnly, let popoverWindow = popover.contentViewController?.view.window {
+
+        let shadeState = ShadeAnimationState()
+        let flightState = MenuBarBatteryFlightState()
+        let rootView = MenuBarView(
+            model: model,
+            screenHeight: screen?.visibleFrame.height,
+            shadeState: shadeState,
+            batteryFlightState: flightState,
+            mountOnly: mountOnly,
+            onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
+            onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
+            onHeightChange: { [weak self] height, contentHeight in
+                guard let self else { return }
+                if Thread.isMainThread {
+                    self.resizePopover(toHeight: height, contentHeight: contentHeight)
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.resizePopover(toHeight: height, contentHeight: contentHeight)
+                    }
+                }
+            }
+        )
+
+        let controller = MenuBarPanelController(
+            rootView: rootView,
+            shadeState: shadeState,
+            flightState: flightState,
+            anchorButton: button,
+            onStatusTitleHidden: { [weak self] hidden in
+                guard let self else { return }
+                self.isStatusTitleHiddenForFlight = hidden
+                self.applyStatusItem()
+            },
+            onDidClose: { [weak self] in
+                guard let self else { return }
+                self.lastCloseTime = Date()
+                self.noticeToast?.dismiss()
+                self.noticeToast = nil
+                self.menuBarPanel = nil
+                self.isMountOnlyPopover = false
+                self.model.isNotificationsPresented = false
+                self.refreshCallPill()
+            }
+        )
+        menuBarPanel = controller
+        controller.show(
+            pctText: model.batteryPct.map(String.init),
+            tint: flightBatteryTint,
+            allowFlight: canFlyBatteryPct
+        )
+        if !mountOnly {
             let toast = DetachedNoticeToastController(model: model)
-            toast.attach(to: popoverWindow)
+            toast.attach(to: controller.window)
             noticeToast = toast
         }
     }
 
     private func resizePopover(toHeight height: CGFloat, contentHeight: CGFloat) {
-        guard let popover = self.popover, height > 0 else { return }
-        if let container = popover.contentViewController as? PopoverHostContainer {
-            container.setContentHeight(contentHeight)
-        }
-        let width = popover.contentSize.width > 0 ? popover.contentSize.width : 360
-        let target = NSSize(width: width, height: ceil(height))
-        guard abs(popover.contentSize.height - target.height) > 0.5 else { return }
-        popover.contentSize = target
-        if let container = popover.contentViewController as? PopoverHostContainer {
-            container.syncClipSize(target)
-        }
+        guard height > 0 else { return }
+        menuBarPanel?.resize(toHeight: height, contentHeight: contentHeight)
     }
 
     private func closePopover() {
         // Debounce from close start, not didClose: rapid reopen must not race
-        // the pending popoverDidClose (it would clobber the new popover).
+        // the pending close callback.
         lastCloseTime = Date()
-        // Content nilled in popoverDidClose only; nil-ing here blanks the
-        // closing animation and orphans the window if reopened fast.
+        if let menuBarPanel {
+            menuBarPanel.close(
+                pctText: model.batteryPct.map(String.init),
+                tint: flightBatteryTint,
+                allowFlight: canFlyBatteryPct
+            )
+            return
+        }
         popover?.performClose(nil)
     }
 
@@ -1722,14 +1836,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func closePopoverIfShown() {
-        guard popover?.isShown == true else { return }
+        guard isMenuBarPanelShown else { return }
         closePopover()
     }
 
     // MARK: - Global hotkeys (configurable in Settings → Shortcuts)
 
     private func toggleNotificationsPopover() {
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             if isMountOnlyPopover {
                 closePopover()
                 showPopover(openNotifications: true)
@@ -1745,7 +1859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func toggleMountPopover() {
         model.toggleStorageMount()
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             if isMountOnlyPopover {
                 // Keep open so the user sees the card morph between mount/eject.
                 return
@@ -1906,7 +2020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             switcher.performClose(nil)
             return
         }
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             closePopover()
         }
         let hosting = NSHostingController(
@@ -1941,7 +2055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             closePopover()
         }
         if deviceSwitcherPopover?.isShown == true {
@@ -1972,6 +2086,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 /// Overlay image that never takes hits, so status-item clicks and the
 /// file-drop surface underneath keep working.
 private final class PassthroughImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class PassthroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 

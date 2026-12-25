@@ -18,6 +18,7 @@ struct MenuBarView: View {
     @Namespace var notifRowGlass
     @Namespace var notificationsMorph
     let shadeState: ShadeAnimationState
+    let batteryFlightState: MenuBarBatteryFlightState
     /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
     /// The package selects single-app mode; nil opens classic full mirror.
     let onMirror: ((String?) -> Void)?
@@ -52,6 +53,7 @@ struct MenuBarView: View {
         model: AppModel,
         screenHeight: CGFloat? = nil,
         shadeState: ShadeAnimationState = ShadeAnimationState(),
+        batteryFlightState: MenuBarBatteryFlightState = MenuBarBatteryFlightState(),
         mountOnly: Bool = false,
         onMirror: ((String?) -> Void)? = nil,
         onClipboardHistory: (() -> Void)? = nil,
@@ -60,6 +62,7 @@ struct MenuBarView: View {
         self.model = model
         self.screenHeight = screenHeight
         self.shadeState = shadeState
+        self.batteryFlightState = batteryFlightState
         self.mountOnly = mountOnly
         self.onMirror = onMirror
         self.onClipboardHistory = onClipboardHistory

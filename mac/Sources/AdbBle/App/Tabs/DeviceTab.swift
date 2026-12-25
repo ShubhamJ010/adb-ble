@@ -41,6 +41,19 @@ extension MenuBarView {
                                     .font(.system(size: 23, weight: .semibold, design: .rounded))
                                     .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
                             }
+                            .opacity(batteryFlightState.isFlightHidden ? 0 : 1)
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear.preference(
+                                        key: BatteryReadoutRectKey.self,
+                                        value: proxy.frame(in: .named("menuRoot"))
+                                    )
+                                }
+                            )
+                            .onPreferenceChange(BatteryReadoutRectKey.self) { rect in
+                                guard rect.width > 1, rect.height > 1 else { return }
+                                batteryFlightState.targetRectInRoot = rect
+                            }
 
                             HStack(spacing: 3) {
                                 Image(systemName: batteryStatusLine.leaderSymbol(fallback: batteryIcon))
@@ -748,6 +761,17 @@ private extension View {
             ))
         } else {
             contentTransition(.symbolEffect(.replace))
+        }
+    }
+}
+
+private struct BatteryReadoutRectKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next.width > 1, next.height > 1 {
+            value = next
         }
     }
 }
