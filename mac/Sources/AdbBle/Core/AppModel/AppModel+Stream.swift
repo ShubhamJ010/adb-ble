@@ -82,7 +82,7 @@ extension AppModel {
     /// Attaches active browser MediaRemote playback metadata to a copied URL
     /// as a 0x18 hint (no AppleScript — works on Safari, Chromium, and Gecko).
     /// Android verifies `preview.title` against `playing.title` before showing
-    /// "Start from m:ss" or adding YouTube `?t=Ns` to the tap intent.
+    /// "Resume m:ss" / "Open · m:ss" or adding YouTube `?t=Ns` to the tap intent.
     func stampCopiedLinkIfPlaying(_ text: String, completion: @escaping (String, (url: URL, title: String, posSec: Int)?) -> Void) {
         guard streamSendResumePos,
               let copiedURL = text.singleLinkURL,
@@ -100,7 +100,7 @@ extension AppModel {
 
     /// Web-page variant of the stream offer: no LAN server, phone opens the
     /// URL itself (native app / browser). Reuses 0x18 with mime=text/html;
-    /// Android cancels STREAM_ID and updates LINK_ID directly with "Start from m:ss".
+    /// Android cancels STREAM_ID and updates LINK_ID directly with "Resume m:ss" / "Open · m:ss".
     /// Mac still tracks cooldown / `streamOfferTTLMinutes` locally.
     @discardableResult
     func startWebLink(url: URL, title: String, posSec: Int, auto: Bool) -> Bool {

@@ -137,7 +137,7 @@ sequenceDiagram
     else Copied browser video link (Mac -> phone)
         M->>M: stampCopiedLinkIfPlaying (YouTube ?t=s; other sites via 0x18 hint)
         M->>G: CB03 text + optional CB06 0x18 {url, title, pos, mime=text/html}
-        G->>G: Cancel STREAM_ID, update LINK_ID ("Start from m:ss" + preview)
+        G->>G: Cancel STREAM_ID, update LINK_ID ("Resume m:ss" / "Open · m:ss" + preview)
     end
     Note over M,G: Untapped local offer dies at streamOfferTTLMinutes. Mac resume
     Note over M,G: cancels an untapped auto offer (0x19) when streamCancelOnResume is on.

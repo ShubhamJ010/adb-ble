@@ -162,9 +162,9 @@ LAN HTTP (per-install token via Bluetooth) or BLE L2CAP (LAN unreachable). Notif
 
 ### Watch video on either screen
 
-Pause a local Mac video player (IINA, VLC, mpv, QuickTime, Infuse, Elmedia) → accept on phone → resumes same point there. Browser video links use copied-link notifications instead (YouTube `?t=Ns`; other sites show `Start from m:ss`). Recording: [smart-screen-webdav-video.mp4](docs/assets/smart-screen-webdav-video.mp4).
+Pause a local Mac video player (IINA, VLC, mpv, QuickTime, Infuse, Elmedia) → accept on phone → resumes same point there. Browser video links use copied-link notifications instead (YouTube `?t=Ns`; all sites show `Resume m:ss` and `Open · m:ss`). Recording: [smart-screen-webdav-video.mp4](docs/assets/smart-screen-webdav-video.mp4).
 
-Copied browser video links work without AppleScript or Automation prompts on Safari, Chromium, and Gecko browsers (Firefox, Zen, LibreWolf, Waterfox). Android matches the page's Open Graph title against Mac Now Playing before showing `Start from m:ss` (or YouTube `?t=Ns`).
+Copied browser video links work without AppleScript or Automation prompts on Safari, Chromium, and Gecko browsers (Firefox, Zen, LibreWolf, Waterfox). Android matches the page's Open Graph title against Mac Now Playing (treating bare site/host titles as uninformative) before keeping `Resume m:ss` / `Open · m:ss` (and YouTube `?t=Ns`).
 
 <p align="center">
   <img src="docs/assets/smart-screen-webdav-video.gif" alt="A Mac video continuing on the phone" width="720" />

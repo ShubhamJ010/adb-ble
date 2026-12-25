@@ -15,9 +15,9 @@ Constraints: BLE control only, large bytes LAN HTTP when available (clipboard im
 
 ### 1. One offer opcode, two content kinds
 
-CB06 `0x18` offer, `0x19` cancel. Body `url/title/pos/mime`. Local file: LAN HTTP URL (`mime=video/*`). Web video link hint (`mime=text/html`): cancels `STREAM_ID` and updates `LINK_ID` directly with `"Start from m:ss"` instead of posting a second banner. No new characteristic/UUID/framework. Mac `NWListener` `MacStreamServer`, Range/206, Wi-Fi IPv4 only while local offer live.
+CB06 `0x18` offer, `0x19` cancel. Body `url/title/pos/mime`. Local file: LAN HTTP URL (`mime=video/*`). Web video link hint (`mime=text/html`): cancels `STREAM_ID` and updates `LINK_ID` directly with `"Resume m:ss"` / `"Open · m:ss"` instead of posting a second banner. No new characteristic/UUID/framework. Mac `NWListener` `MacStreamServer`, Range/206, Wi-Fi IPv4 only while local offer live.
 
-`pos` seconds resume (gated on `streamSendResumePos` on Mac). CLI/control `posSec` wins. Else mirror agrees file/tab playing: Mac current `posSec` (YouTube watch/youtu.be URLs stamp `?t=<pos>s` when `pos>5`). Local banner shows `"resume M:SS"`; link notification shows `"Start from m:ss"`.
+`pos` seconds resume (gated on `streamSendResumePos` on Mac). CLI/control `posSec` wins. Else mirror agrees file/tab playing: Mac current `posSec` (YouTube watch/youtu.be URLs stamp `?t=<pos>s` when `pos>5`). Local banner shows `"resume M:SS"`; link notification shows `"Resume m:ss"` / `"Open · m:ss"`.
 
 ### 2. The token is in the path, per offer
 
@@ -37,7 +37,7 @@ Echo gate: `MacNowPlayingBridge` mirrors phone media → Mac Now Playing, MediaR
 
 ### 5. Split settings across Stream and Notifications & Media
 
-Amended (`9faafb6`): Smart Stream moved to its own **Stream** pane (local video files only, with configurable `streamOfferTTLMinutes`, `streamIdleMinutes`, `streamCancelOnResume`, and `streamSendResumePos`). Mirror Mac Media moved under **Notifications & Media**. Device tab stream button shows only when `isLocalStreamActive || isLocalMediaPlaying` (local players only, not browsers). Copied browser video links route through the clipboard-link notification (`LINK_ID`) with YouTube `?t=Ns` stamping or a `0x18` `mime=text/html` `"Start from m:ss"` hint.
+Amended (`9faafb6`): Smart Stream moved to its own **Stream** pane (local video files only, with configurable `streamOfferTTLMinutes`, `streamIdleMinutes`, `streamCancelOnResume`, and `streamSendResumePos`). Mirror Mac Media moved under **Notifications & Media**. Device tab stream button shows only when `isLocalStreamActive || isLocalMediaPlaying` (local players only, not browsers). Copied browser video links route through the clipboard-link notification (`LINK_ID`) with YouTube `?t=Ns` stamping or a `0x18` `mime=text/html` `"Resume m:ss"` / `"Open · m:ss"` hint.
 
 Auto-handover event-only: `LocalMediaWatcher` CoreAudio device-running flip + screen sleep (debounced) → one look at local players (`lsof`, ~30 ms). No timers/polling.
 
@@ -64,4 +64,4 @@ Initially rejected (Device shipped first), later adopted: Settings > Notificatio
 - Mirror Mac Media on: Mac playback (browser, Spotify, local) → native Android notification. Controls CB06 `0x0E` round-trip. Phone session filtered from phone→Mac forwarding, no echo.
 - Wire: CB06 `0x18`/`0x19`/`0x1A` Mac→phone, `0x0E`/`0x0F` phone→Mac, `/stream/<token>/<name>` Mac-only LAN. PROTOCOL.md documented. No characteristic/UUID.
 - Costs: optional swift subprocess (either toggle on), one `lsof`/pause event, LAN listener live offer only. Both toggles off + manual: neither.
-- Limits: copied-link timestamp verification sends MediaRemote `title` + `posSec` over `0x18` `mime=text/html` (no AppleScript; works on Safari, Chromium, and Gecko browsers). Android verifies the page's Open Graph title before showing `"Start from m:ss"` or appending YouTube `?t=Ns`; login-walled pages without a fetchable title fall back to the plain link banner. Position extrapolates between events, long gaps drift. Resume needs player honoring `position`/`#t=` (decision 3). Ignorers incl. some mpv forks start 0:00, banner only. Those players still receive the stream, so playback works, only the resume offset is lost for that playback session.
+- Limits: copied-link timestamp verification sends MediaRemote `title` + `posSec` over `0x18` `mime=text/html` (no AppleScript; works on Safari, Chromium, and Gecko browsers). Android verifies the page's Open Graph title (treating bare site/host titles as uninformative) before keeping `"Resume m:ss"` / `"Open · m:ss"` or appending YouTube `?t=Ns`. Position extrapolates between events, long gaps drift. Resume needs player honoring `position`/`#t=` (decision 3). Ignorers incl. some mpv forks start 0:00, banner only. Those players still receive the stream, so playback works, only the resume offset is lost for that playback session.
