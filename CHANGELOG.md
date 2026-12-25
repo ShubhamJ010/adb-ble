@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+## 0.1.0 (26 Dec 2026)
+
 ### Breaking changes
 
 1. **Clipboard history**: Count-based history is removed. SQLite keeps 24 hours by default and history starts fresh after update.
