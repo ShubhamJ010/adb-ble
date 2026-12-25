@@ -26,6 +26,23 @@ struct MirrorWindowView: View {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
     }
 
+    private var pocketRotatedSize: CGSize? {
+        guard let size = pocketPhoneSize else { return nil }
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        return CGSize(
+            width: size.width * cos(radians) + size.height * sin(radians),
+            height: size.width * sin(radians) + size.height * cos(radians)
+        )
+    }
+
+    /// Horizontal shift aligning the inner edge of the rotated bounding box
+    /// with the inner edge of the `pocketPeekWidth`-wide clipped window.
+    private var pocketClippedOffsetX: CGFloat {
+        guard let rotW = pocketRotatedSize?.width else { return 0 }
+        let shift = (rotW - MirrorPanelController.pocketPeekWidth) / 2
+        return pocketSide == .right ? shift : -shift
+    }
+
     private var videoShape: RoundedRectangle {
         // Concentric with the outer 22pt frame at 8pt padding (22 - 8).
         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -203,6 +220,11 @@ struct MirrorWindowView: View {
                     : MirrorPanelController.pocketAngleDegrees)
                 : 0
         ))
+        .frame(
+            width: isPocketed ? pocketRotatedSize?.width : nil,
+            height: isPocketed ? pocketRotatedSize?.height : nil
+        )
+        .offset(x: isPocketed ? pocketClippedOffsetX : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: appearsActive)
         .accessibilityLabel("Phone mirror")
