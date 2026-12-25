@@ -87,13 +87,15 @@ private struct DeviceSwitcherRow: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(record.name)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(record.model.isEmpty ? record.identity : record.model)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if let subtitle = rowSubtitle {
+                        Text(subtitle)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isCurrent ? .green : .secondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 6)
@@ -123,7 +125,18 @@ private struct DeviceSwitcherRow: View {
         .disabled(isSwitching)
         .onHover { isHovered = $0 }
         .help(isCurrent ? "\(record.name) is connected" : "Switch to \(record.name)")
-        .accessibilityLabel("\(record.name), \(isCurrent ? "connected" : record.model)")
+        .accessibilityLabel("\(record.name), \(isCurrent ? "connected" : (rowSubtitle ?? "paired"))")
+    }
+
+    private var rowSubtitle: String? {
+        if isSwitching { return "Connecting…" }
+        if isCurrent { return "Connected" }
+        let trimmedModel = record.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty,
+              trimmedModel.caseInsensitiveCompare(record.name) != .orderedSame else {
+            return nil
+        }
+        return trimmedModel
     }
 }
 
@@ -224,7 +237,7 @@ struct GattInfoPopover: View {
         VStack(alignment: .leading, spacing: 7) {
             infoRow(
                 label: "Device",
-                value: model.deviceName ?? "Unknown phone",
+                value: model.reconnectTargetName ?? "Unknown phone",
                 valueColor: model.isGattConnected ? .primary : .secondary
             )
             HStack {

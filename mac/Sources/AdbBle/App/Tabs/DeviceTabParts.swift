@@ -17,32 +17,49 @@ struct LinkActionButtonStyle: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
-            configuration.label
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(prominent ? Color.white : Color.primary)
-                .padding(.horizontal, 11)
-                .frame(height: 25)
-                .background(background)
-                .overlay(border)
-                .clipShape(Capsule())
-                .contentShape(Capsule())
-                .shadow(
-                    color: prominent
-                        ? Color.accentColor.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.30 : 0.18))
-                        : .clear,
-                    radius: configuration.isPressed ? 2 : 5,
-                    y: configuration.isPressed ? 1 : 2
-                )
-                .scaleEffect((configuration.isPressed && !reduceMotion) ? 0.96 : 1.0)
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
-                    value: configuration.isPressed
-                )
-                .animation(
-                    reduceMotion ? nil : .easeOut(duration: 0.14),
-                    value: isHovered
-                )
-                .onHover { isHovered = $0 }
+            if #available(macOS 26.0, *) {
+                let glass: Glass = prominent
+                    ? .regular.tint(Color.accentColor.opacity(0.42)).interactive()
+                    : .regular.interactive()
+                configuration.label
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .glassEffect(glass, in: Capsule())
+                    .scaleEffect((configuration.isPressed && !reduceMotion) ? 0.96 : 1.0)
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+                        value: configuration.isPressed
+                    )
+            } else {
+                configuration.label
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(prominent ? Color.white : Color.primary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 25)
+                    .background(background)
+                    .overlay(border)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                    .shadow(
+                        color: prominent
+                            ? Color.accentColor.opacity(configuration.isPressed ? 0.12 : (isHovered ? 0.30 : 0.18))
+                            : .clear,
+                        radius: configuration.isPressed ? 2 : 5,
+                        y: configuration.isPressed ? 1 : 2
+                    )
+                    .scaleEffect((configuration.isPressed && !reduceMotion) ? 0.96 : 1.0)
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.72),
+                        value: configuration.isPressed
+                    )
+                    .animation(
+                        reduceMotion ? nil : .easeOut(duration: 0.14),
+                        value: isHovered
+                    )
+                    .onHover { isHovered = $0 }
+            }
         }
 
         @ViewBuilder

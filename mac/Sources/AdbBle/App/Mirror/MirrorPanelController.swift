@@ -1168,6 +1168,7 @@ final class MirrorPanelController: NSObject {
                 session: session,
                 model: model,
                 pocketSide: side,
+                pocketPhoneSize: size,
                 pocketedPackage: pocketSingleAppPackage,
                 onExitSingleApp: { [weak self] in
                     self?.switchMirrorMode(to: nil)
@@ -1242,23 +1243,33 @@ final class MirrorPanelController: NSObject {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.minSize = NSSize(width: 120, height: 120)
         panel.maxSize = NSSize(width: 4000, height: 4000)
-        hosting?.autoresizingMask = []
+        hosting?.wantsLayer = true
+        hosting?.autoresizingMask = [.width, .height]
         hosting?.layer?.masksToBounds = false
+        hosting?.layer?.setAffineTransform(.identity)
+        hosting?.rootView = MirrorWindowView(
+            session: session,
+            model: model,
+            pocketSide: side,
+            pocketPhoneSize: phoneSize,
+            pocketedPackage: pocketSingleAppPackage,
+            onExitSingleApp: { [weak self] in
+                self?.switchMirrorMode(to: nil)
+            }
+        )
         let applyFinal = { [weak self] in
             guard let self, self.pocketAnimationGeneration == generation else { return }
-            self.hosting?.frame = layout.contentFrame
-            self.setHostingRotation(layout.rotation, animated: false)
+            self.hosting?.frame = NSRect(origin: .zero, size: layout.frame.size)
             self.panel.minSize = layout.frame.size
             self.panel.maxSize = layout.frame.size
+            self.panel.invalidateShadow()
         }
         if animated && !reduceMotion {
-            setHostingRotation(layout.rotation, animated: true, duration: Self.motionDuration)
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Self.motionDuration
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 context.allowsImplicitAnimation = true
                 panel.animator().setFrame(layout.frame, display: true)
-                hosting?.animator().frame = layout.contentFrame
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.isPocketed else { return }
@@ -1272,30 +1283,6 @@ final class MirrorPanelController: NSObject {
         showPocketAppsButton(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
     }
 
-    /// Rotate the phone view about its own center via the layer transform.
-    /// `frameCenterRotation` rotated around the window origin for the hosting
-    /// view and clipped the pocket corner, so the offset is explicit here.
-    private func setHostingRotation(_ degrees: CGFloat, animated: Bool, duration: Double = 0.24) {
-        guard let hosting, let layer = hosting.layer else { return }
-        let bounds = hosting.bounds
-        let radians = degrees * .pi / 180
-        let transform = CGAffineTransform(translationX: bounds.midX, y: bounds.midY)
-            .rotated(by: radians)
-            .translatedBy(x: -bounds.midX, y: -bounds.midY)
-        let target = CATransform3DMakeAffineTransform(transform)
-        if animated {
-            let animation = CABasicAnimation(keyPath: "transform")
-            animation.fromValue = NSValue(caTransform3D: layer.transform)
-            animation.toValue = NSValue(caTransform3D: target)
-            animation.duration = duration
-            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            layer.add(animation, forKey: "pocket-rotation")
-        } else {
-            layer.removeAnimation(forKey: "pocket-rotation")
-        }
-        layer.setAffineTransform(transform)
-    }
-
     /// Animate the pocketed phone upright and back to its snap position.
     private func restoreFromPocket(phoneSize: NSSize, origin: NSPoint, animated: Bool) {
         let targetFrame = NSRect(origin: origin, size: phoneSize)
@@ -1305,25 +1292,22 @@ final class MirrorPanelController: NSObject {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.minSize = NSSize(width: 120, height: 120)
         panel.maxSize = NSSize(width: 4000, height: 4000)
-        hosting?.autoresizingMask = []
+        hosting?.autoresizingMask = [.width, .height]
+        hosting?.layer?.setAffineTransform(.identity)
         let finish = { [weak self] in
             guard let self, self.pocketAnimationGeneration == generation, !self.isPocketed else { return }
             self.panel.setFrame(targetFrame, display: true, animate: false)
             self.hosting?.frame = targetContent
-            self.setHostingRotation(0, animated: false)
-            self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
             self.panel.minSize = phoneSize
             self.panel.maxSize = phoneSize
         }
         if animated && !reduceMotion {
-            setHostingRotation(0, animated: true, duration: Self.motionDuration)
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = Self.motionDuration
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 context.allowsImplicitAnimation = true
                 panel.animator().setFrame(targetFrame, display: true)
-                hosting?.animator().frame = targetContent
             } completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, !self.isPocketed else { return }
@@ -1348,7 +1332,7 @@ final class MirrorPanelController: NSObject {
         let frame = NSRect(origin: origin, size: phoneSize)
         panel.setFrame(frame, display: false, animate: false)
         hosting?.frame = NSRect(origin: .zero, size: phoneSize)
-        setHostingRotation(0, animated: false)
+        hosting?.layer?.setAffineTransform(.identity)
         hosting?.autoresizingMask = [.width, .height]
         hosting?.layer?.masksToBounds = true
         panel.minSize = phoneSize

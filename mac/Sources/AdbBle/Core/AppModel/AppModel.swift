@@ -1198,7 +1198,12 @@ final class AppModel {
             self?.handleAutoWriteFailed(text: text, error: err)
         }
         ble.onGattStatusChange = { [weak self] connected in
-            self?.handleGattStatus(connected)
+            guard let self else { return }
+            if connected, let btName = self.ble.activePeripheralName {
+                self.deviceName = btName
+                self.setup.updateFriendlyName(btName, forIP: self.endpoint?.ip)
+            }
+            self.handleGattStatus(connected)
         }
         ble.onLinkLost = { [weak self] in
             self?.handleLinkLost()
@@ -1380,7 +1385,11 @@ final class AppModel {
             }
         }
         if let name, !name.isEmpty {
-            self.deviceName = name
+            let chosen = ble.activePeripheralName ?? name
+            self.deviceName = chosen
+            if chosen.caseInsensitiveCompare("Android") != .orderedSame {
+                self.setup.updateFriendlyName(chosen, forIP: self.endpoint?.ip)
+            }
         }
         if switchingDeviceIdentity != nil {
             finishDeviceSwitch(matched: true)

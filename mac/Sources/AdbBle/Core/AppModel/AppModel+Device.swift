@@ -440,7 +440,11 @@ extension AppModel {
         }
         notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
-            deviceName = name
+            let chosen = ble.activePeripheralName ?? name
+            deviceName = chosen
+            if chosen.caseInsensitiveCompare("Android") != .orderedSame {
+                setup.updateFriendlyName(chosen, forIP: endpoint?.ip)
+            }
         }
         let versionChanged = telemetry.appVersionCode != nil
             && telemetry.appVersionCode != phoneAppVersionCode

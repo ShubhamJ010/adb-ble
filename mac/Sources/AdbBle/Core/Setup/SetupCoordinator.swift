@@ -893,6 +893,36 @@ final class SetupCoordinator {
         saveRegistry()
     }
 
+    /// Updates a paired phone's display name with the friendly Bluetooth name
+    /// (e.g. "SJ's OnePlus 8T") while preserving its hardware model code.
+    func updateFriendlyName(_ rawName: String, forIP ip: String?) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("Android") != .orderedSame else { return }
+        var changed = false
+        for index in registry.indices {
+            let record = registry[index]
+            let ipMatches = ip.flatMap { host in
+                Endpoint(address: record.serial)?.ip == host
+            } ?? false
+            let singleModelOnly = registry.count == 1
+                && (record.name.isEmpty || record.name.caseInsensitiveCompare(record.model) == .orderedSame)
+            guard ipMatches || singleModelOnly else { continue }
+            if record.name != trimmed {
+                registry[index] = SetupDeviceRecord(
+                    identity: record.identity,
+                    serial: record.serial,
+                    name: trimmed,
+                    model: record.model,
+                    pairedAt: record.pairedAt
+                )
+                changed = true
+            }
+        }
+        if changed {
+            saveRegistry()
+        }
+    }
+
     /// Snapshot-only fixture: fills the paired list without touching defaults.
     func seedSnapshotDevices(_ records: [SetupDeviceRecord]) {
         registry = records

@@ -71,7 +71,7 @@ struct MenuBarView: View {
     }
 
     private var isDeviceShadePresented: Bool {
-        !mountOnly && !model.isNotificationsPresented
+        !mountOnly && !model.isNotificationsPresented && model.isGattConnected
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -453,8 +453,20 @@ struct MenuBarView: View {
     private var deviceShadeStack: some View {
         VStack(spacing: 18) {
             telemetryCard
-            deviceClipboardCard
-            DeviceStorageCard(model: model)
+            if model.isGattConnected {
+                deviceClipboardCard
+                DeviceStorageCard(model: model)
+            } else if !model.setup.registry.isEmpty {
+                let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                DeviceSwitcherView(model: model, showsHeader: true) { record in
+                    model.switchToDevice(record)
+                }
+                .padding(14)
+                .background(Color.primary.opacity(0.04), in: cardShape)
+                .overlay(
+                    cardShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
+            }
         }
         .frame(maxWidth: .infinity, alignment: .top)
     }
@@ -479,7 +491,7 @@ struct MenuBarView: View {
 
     var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(model.deviceName ?? "ADB BLE")
+            Text(model.reconnectTargetName ?? "ADB BLE")
                 .font(.system(size: 18, weight: .heavy))
                 .foregroundStyle(.white.opacity(0.96))
                 .lineLimit(1)

@@ -151,16 +151,17 @@ extension MenuBarView {
 
     // MARK: - Link state
 
-    /// Full trying/error state while Bluetooth is not linked. The menu bar
-    /// strip stays compact; this card owns the action on the Device tab.
+    /// Compact trying/error state while Bluetooth is not linked. Clearly names
+    /// the phone being retried without surfacing ADB or clipboard internals.
     @ViewBuilder
     private var linkStateCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 11) {
                 LiquidGlassCircleSymbolBadge(
                     systemImage: linkIcon,
                     tint: linkTint,
-                    size: 36,
+                    size: 38,
                     symbolSize: 15,
                     tintOpacity: 0.26,
                     isPulsing: linkIsTrying,
@@ -169,9 +170,11 @@ extension MenuBarView {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(linkTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Text(linkDetail)
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -179,189 +182,80 @@ extension MenuBarView {
                 Spacer(minLength: 0)
             }
 
-            stageFlow
+            if linkIsTrying || !model.bluetoothOK || linkActionTitle != nil {
+                GlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        linkStatusIndicator
 
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                if !model.bluetoothOK {
-                    Button {
-                        openBluetoothSettings()
-                    } label: {
-                        linkButtonLabel("Settings", systemImage: "gearshape")
-                    }
-                    .buttonStyle(LinkActionButtonStyle(prominent: false))
-                }
-                if let title = linkActionTitle {
-                    if title == "Retry now" || title == "Try again" {
-                        LinkRetryButton(title: title, action: runLinkAction)
-                    } else {
-                        Button {
-                            runLinkAction()
-                        } label: {
-                            linkButtonLabel(title, systemImage: linkActionIcon)
+                        Spacer(minLength: 4)
+
+                        if !model.bluetoothOK {
+                            Button {
+                                openBluetoothSettings()
+                            } label: {
+                                linkButtonLabel("Settings", systemImage: "gearshape")
+                            }
+                            .buttonStyle(LinkActionButtonStyle(prominent: false))
+                            .help("Open Bluetooth settings")
                         }
-                        .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                        if let title = linkActionTitle {
+                            Button {
+                                runLinkAction()
+                            } label: {
+                                linkButtonLabel(title, systemImage: linkActionIcon)
+                            }
+                            .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                            .help(title)
+                        }
                     }
                 }
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    // MARK: - Link stages
-
-    /// How each link in the chain is doing. ADB can stay up while Bluetooth is
-    /// down, so the card shows both instead of one vague status line.
-    private enum StageState {
-        case done
-        case active
-        case waiting
-        case blocked
-        case paused
-
-        var symbol: String {
-            switch self {
-            case .done: return "checkmark.circle.fill"
-            case .active: return "arrow.triangle.2.circlepath"
-            case .waiting: return "circle"
-            case .blocked: return "exclamationmark.circle.fill"
-            case .paused: return "moon.zzz.fill"
-            }
-        }
-
-        var tint: Color {
-            switch self {
-            case .done: return .green
-            case .active: return .orange
-            case .waiting: return .secondary
-            case .blocked: return .red
-            case .paused: return .secondary
-            }
-        }
+        .background(Color.primary.opacity(0.04), in: shape)
+        .overlay(
+            shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
     }
 
     @ViewBuilder
-    private var stageFlow: some View {
+    private var linkStatusIndicator: some View {
         if isRetrying {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                stageList(at: context.date)
-            }
-        } else {
-            stageList(at: Date())
-        }
-    }
-
-    private func stageList(at now: Date) -> some View {
-        VStack(spacing: 7) {
-            stageRow(
-                title: "Bluetooth",
-                detail: bluetoothStageDetail(at: now),
-                state: bluetoothStageState,
-                isWorking: model.isProbing || isRetrying,
-                workingTint: linkTint
-            )
-            stageRow(
-                title: "ADB over Wi-Fi",
-                detail: adbStageDetail,
-                state: adbStageState,
-                isWorking: false,
-                workingTint: .blue
-            )
-            stageRow(
-                title: "Clipboard",
-                detail: syncStageDetail,
-                state: syncStageState,
-                isWorking: false,
-                workingTint: .green
-            )
-        }
-        .padding(9)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func stageRow(
-        title: String,
-        detail: String,
-        state: StageState,
-        isWorking: Bool,
-        workingTint: Color
-    ) -> some View {
-        HStack(spacing: 7) {
-            Group {
-                if isWorking && !reduceMotion {
-                    LoadingRing(tint: workingTint)
-                } else {
-                    Image(systemName: state.symbol)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(state.tint)
+                HStack(spacing: 6) {
+                    if !reduceMotion {
+                        LoadingRing(tint: linkTint)
+                    }
+                    Text(linkProgressText(at: context.date))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
+                .accessibilityElement(children: .combine)
             }
-            .frame(width: 13, height: 13)
-
-            Text(title)
+        } else if model.isProbing {
+            HStack(spacing: 6) {
+                if !reduceMotion {
+                    LoadingRing(tint: linkTint)
+                }
+                Text("Searching nearby…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+        } else if model.smartLinkPhase == .sleeping {
+            Label("Retries every 60s", systemImage: "moon.zzz.fill")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.primary.opacity(0.9))
-                .frame(width: 92, alignment: .leading)
-
-            Text(detail)
-                .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title): \(detail)")
     }
 
-    private var bluetoothStageState: StageState {
-        if !model.bluetoothOK { return .blocked }
-        if model.isGattConnected { return .done }
-        if model.isProbing || isRetrying { return .active }
-        if model.smartLinkPhase == .sleeping { return .paused }
-        return .waiting
-    }
-
-    private func bluetoothStageDetail(at now: Date) -> String {
-        if !model.bluetoothOK { return "Turn on Bluetooth in System Settings" }
-        if model.isGattConnected {
-            return model.deviceName.map { "Linked to \($0)" } ?? "Linked"
-        }
-        if model.isProbing { return "Scanning for the phone" }
-        if isRetrying { return linkProgressText(at: now) }
-        if model.smartLinkPhase == .sleeping { return "Paused, slow retry every 60s" }
-        return "Not linked"
-    }
-
-    private var adbStageState: StageState {
-        model.isAdbConnected ? .done : .waiting
-    }
-
-    private var adbStageDetail: String {
-        if model.isAdbConnected {
-            if let endpoint = model.endpoint, endpoint.hasAdb {
-                return "Connected · \(endpoint.address)"
-            }
-            return "Connected"
-        }
-        if model.isGattConnected { return "Waiting for the phone port" }
-        return "Needs the Bluetooth link"
-    }
-
-    private var syncStageState: StageState {
-        guard model.isGattConnected else { return .waiting }
-        return (model.isClipboardNotifyEnabled || model.isNotifForwardEnabled) ? .done : .paused
-    }
-
-    private var syncStageDetail: String {
-        guard model.isGattConnected else { return "Starts with the link" }
-        if model.isClipboardNotifyEnabled && model.isNotifForwardEnabled { return "Both live" }
-        if model.isClipboardNotifyEnabled { return "Clipboard live" }
-        if model.isNotifForwardEnabled { return "Notifications live" }
-        return "Off in Settings"
+    private var linkTargetName: String? {
+        model.reconnectTargetName
     }
 
     private var linkIsTrying: Bool {
@@ -377,37 +271,32 @@ extension MenuBarView {
 
     private var linkTitle: String {
         if !model.bluetoothOK { return "Bluetooth is off" }
-        if model.isProbing { return "Scanning for phone" }
-        if isRetrying { return "Reconnecting" }
-        if model.smartLinkPhase == .sleeping {
-            if model.isAdbConnected { return "Bluetooth paused" }
-            return model.isSmartAutoSync ? "Sync paused" : "Auto-connect paused"
+        if model.isProbing {
+            return linkTargetName.map { "Looking for \($0)" } ?? "Scanning for phone"
         }
-        if model.isAdbConnected { return "Bluetooth link needed" }
-        return "No phone linked"
+        if isRetrying {
+            return linkTargetName.map { "Reconnecting to \($0)" } ?? "Reconnecting"
+        }
+        if model.smartLinkPhase == .sleeping {
+            return linkTargetName.map { "\($0) unreachable" } ?? "Paused"
+        }
+        return linkTargetName.map { "\($0) disconnected" } ?? "No phone linked"
     }
 
     private var linkDetail: String {
         if !model.bluetoothOK {
-            return "Turn on Bluetooth in System Settings, then scan again."
+            return "Turn on Bluetooth in System Settings to reconnect."
         }
         if model.isProbing {
-            return "Keep the phone nearby and unlocked."
+            return "Keep your phone nearby and unlocked."
         }
         if isRetrying {
-            return model.isAdbConnected
-                ? "ADB still works over Wi-Fi. Retrying Bluetooth."
-                : "Trying to restore the link automatically."
+            return "Trying to restore the Bluetooth link."
         }
         if model.smartLinkPhase == .sleeping {
-            return model.isAdbConnected
-                ? "ADB still works over Wi-Fi. Retry when Bluetooth is nearby."
-                : "Phone not reachable yet. Retry when it is nearby."
+            return "Retry when your phone is nearby."
         }
-        if model.isAdbConnected {
-            return "ADB is connected. Link over Bluetooth for battery and notifications."
-        }
-        return "Scan to find your phone over Bluetooth."
+        return "Scan to connect over Bluetooth."
     }
 
     private var linkIcon: String {

@@ -9,6 +9,8 @@ struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
     @Bindable var model: AppModel
     var pocketSide: MirrorPanelController.SnapSide = .right
+    /// Unrotated phone-content size while pocketed.
+    var pocketPhoneSize: CGSize? = nil
     /// App package remembered by the pocket wedge, kept visible after
     /// hard-release clears the live session until the mirror is unpocketed.
     var pocketedPackage: String? = nil
@@ -102,7 +104,11 @@ struct MirrorWindowView: View {
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            if !isPocketed {
+            if isPocketed {
+                shape.fill(
+                    (isPocketFocused ? frameTint : secondaryTint).opacity(isPocketFocused ? 0.16 : 0.12)
+                )
+            } else {
                 shape.fill(
                     LinearGradient(
                         colors: appearsActive
@@ -116,16 +122,23 @@ struct MirrorWindowView: View {
         }
         .liquidGlass(
             tint: isPocketed
-                ? (isPocketFocused ? frameTint : nil)
+                ? (isPocketFocused ? frameTint : secondaryTint)
                 : (appearsActive ? frameTint : secondaryTint),
             tintOpacity: isPocketed
-                ? (isPocketFocused ? 0.50 : 0.0)
+                ? (isPocketFocused ? 0.50 : 0.24)
                 : (appearsActive ? 0.42 : 0.18),
-            clear: isPocketed && !isPocketFocused,
+            clear: false,
             in: shape
         )
         .overlay {
-            if !isPocketed {
+            if isPocketed {
+                shape
+                    .inset(by: 0.75)
+                    .strokeBorder(
+                        (isPocketFocused ? rimHighlight : secondaryTint).opacity(isPocketFocused ? 0.70 : 0.42),
+                        lineWidth: isPocketFocused ? 1.5 : 1.0
+                    )
+            } else {
                 shape.strokeBorder(Color.black.opacity(0.32), lineWidth: 1)
             }
         }
@@ -163,8 +176,8 @@ struct MirrorWindowView: View {
                 )
                 .rotationEffect(.degrees(
                     pocketSide == .right
-                        ? -MirrorPanelController.pocketAngleDegrees
-                        : MirrorPanelController.pocketAngleDegrees
+                        ? MirrorPanelController.pocketAngleDegrees
+                        : -MirrorPanelController.pocketAngleDegrees
                 ))
                 .padding(.top, 8)
                 .padding(pocketSide == .right ? .leading : .trailing, 8)
@@ -175,6 +188,22 @@ struct MirrorWindowView: View {
         // the window alpha becomes the rounded shape, so the panel shadow
         // follows the curve instead of outlining a square.
         .clipShape(shape)
+        .frame(
+            width: isPocketed ? pocketPhoneSize?.width : nil,
+            height: isPocketed ? pocketPhoneSize?.height : nil
+        )
+        .frame(
+            maxWidth: isPocketed ? nil : .infinity,
+            maxHeight: isPocketed ? nil : .infinity
+        )
+        .rotationEffect(.degrees(
+            isPocketed
+                ? (pocketSide == .right
+                    ? -MirrorPanelController.pocketAngleDegrees
+                    : MirrorPanelController.pocketAngleDegrees)
+                : 0
+        ))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: appearsActive)
         .accessibilityLabel("Phone mirror")
     }

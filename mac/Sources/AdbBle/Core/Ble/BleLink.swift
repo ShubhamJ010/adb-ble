@@ -86,6 +86,11 @@ final class BleLink: NSObject {
 
     private var central: CBCentralManager?
     private(set) var activePeripheral: CBPeripheral?
+    /// Bluetooth peripheral name as reported by CoreBluetooth (e.g. "SJ's OnePlus 8T").
+    var activePeripheralName: String? {
+        let name = activePeripheral?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name?.isEmpty == false) ? name : nil
+    }
 
     // MARK: - GATT Characteristics
 
@@ -1158,7 +1163,11 @@ extension BleLink: CBCentralManagerDelegate {
         let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
         guard matchedEndpoint != nil || hasResponseUuid else { return }
         let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
-        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
+        let advertisedName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let peripheralName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let devName = (peripheralName?.isEmpty == false ? peripheralName : nil)
+            ?? (advertisedName?.isEmpty == false ? advertisedName : nil)
         if let filter = advertisementFilter, !filter(endpoint, devName) { return }
 
         if let old = self.activePeripheral, old.identifier != peripheral.identifier {

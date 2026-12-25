@@ -82,7 +82,13 @@ struct DeviceStorageCard: View {
                 }
             }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.75))
+            .overlay(
+                shape.strokeBorder(
+                    Color.primary.opacity(isHoveringCard ? 0.14 : 0.08),
+                    lineWidth: 0.75
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHoveringCard)
+            )
             .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,19 +106,12 @@ struct DeviceStorageCard: View {
 
     // MARK: - Surface
 
-    /// Neutral card wash plus the folder tint, with a soft accent glow under the
-    /// pointer behind the clear glass surface so the glass refracts it.
+    /// Neutral card fill matching the cards above, with a soft accent glow
+    /// under the pointer behind the clear glass surface.
     private var cardBackground: some View {
         GeometryReader { geo in
             ZStack {
-                LinearGradient(
-                    colors: [
-                        finderFolderTint.opacity(mounted ? 0.16 : 0.10),
-                        Color.primary.opacity(0.02)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                Color.primary.opacity(0.04)
                 if let point = hoverPoint {
                     RadialGradient(
                         colors: [

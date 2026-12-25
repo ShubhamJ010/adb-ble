@@ -19,6 +19,14 @@ extension AppModel {
         return setup.registry.first { recordMatches($0, name: deviceName, endpoint: endpoint) }
     }
 
+    /// Friendly name of the phone currently being targeted or retried.
+    var reconnectTargetName: String? {
+        if let target = switchingDeviceRecord { return target.name }
+        if let name = deviceName, !name.isEmpty { return name }
+        if let active = activeBlePairedDevice { return active.name }
+        return setup.registry.first?.name
+    }
+
     /// True when `record` matches the phone this Mac is linked to now.
     func isCurrentPhone(_ record: SetupDeviceRecord) -> Bool {
         guard isGattConnected else { return false }
