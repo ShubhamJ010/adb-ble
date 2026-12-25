@@ -162,10 +162,16 @@ public final class HandoverNotifications {
             String initialUrl = posSec > 5 ? withYouTubeTimeParam(url, posSec) : url;
             post(linkBanner(initialUrl, macName, null, posSec), LINK_ID, "link");
             fetchPreview(linkEpoch, epoch, url, preview -> {
-                boolean matched = blank(title) || blank(preview.title) || titlesMatch(preview.title, title);
+                String ogTitle = preview.title;
+                String host = displayHost(url);
+                // SPAs often return the bare site name as og:title on every route; treat it as uninformative.
+                boolean genericTitle = blank(ogTitle)
+                        || (preview.siteName != null && ogTitle.trim().equalsIgnoreCase(preview.siteName.trim()))
+                        || (host != null && ogTitle.trim().equalsIgnoreCase(host));
+                boolean matched = blank(title) || genericTitle || titlesMatch(ogTitle, title);
                 long verifiedPos = matched ? posSec : 0;
-                Log.i(TAG, "hint preview matched=" + matched + " pos=" + verifiedPos
-                        + " mr=\"" + title + "\" og=\"" + preview.title + "\"");
+                Log.i(TAG, "hint preview matched=" + matched + " generic=" + genericTitle + " pos=" + verifiedPos
+                        + " mr=\"" + title + "\" og=\"" + ogTitle + "\"");
                 String openUrl = verifiedPos > 5 ? withYouTubeTimeParam(url, verifiedPos) : url;
                 post(linkBanner(openUrl, macName, preview, verifiedPos), LINK_ID, "link-preview");
             });
