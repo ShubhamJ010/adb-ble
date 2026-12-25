@@ -29,7 +29,6 @@ public final class ClipItem {
     public static final int ORIGIN_MAC_PUSH = 4;
 
     private static final Pattern URL_TOKEN = Pattern.compile("^https?://\\S+$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern EMAIL_TOKEN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     private static final Pattern PHONE_TOKEN = Pattern.compile("^\\+?[0-9][0-9 ()\\-]{5,19}$");
     private static final Pattern OTP_TOKEN = Pattern.compile("^\\d{4,8}$");
     private static final Pattern CODE_TOKEN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_\\-]{4,31}$");
@@ -133,15 +132,60 @@ public final class ClipItem {
         String trimmed = text.trim();
         if (trimmed.isEmpty()) return SUBTYPE_PLAIN;
         if (URL_TOKEN.matcher(trimmed).matches()) return SUBTYPE_URL;
-        if (EMAIL_TOKEN.matcher(trimmed).matches()) return SUBTYPE_EMAIL;
+        if (isEmailToken(trimmed)) return SUBTYPE_EMAIL;
         if (OTP_TOKEN.matcher(trimmed).matches()) return SUBTYPE_OTP;
         if (PHONE_TOKEN.matcher(trimmed).matches()
-                && trimmed.replaceAll("[^0-9]", "").length() >= 7) return SUBTYPE_PHONE;
+                && digitCount(trimmed) >= 7) return SUBTYPE_PHONE;
         if (CODE_TOKEN.matcher(trimmed).matches()
-                && trimmed.matches(".*[A-Za-z].*") && trimmed.matches(".*[0-9].*")) {
+                && hasLetterAndDigit(trimmed)) {
             return SUBTYPE_CODE;
         }
         return SUBTYPE_PLAIN;
+    }
+
+    /**
+     * Linear-time equivalent of {@code ^[^\s@]+@[^\s@]+\.[^\s@]+$} so untrusted
+     * clipboard text cannot trigger polynomial regex backtracking.
+     */
+    private static boolean isEmailToken(String text) {
+        int at = text.indexOf('@');
+        if (at <= 0 || at >= text.length() - 1 || text.indexOf('@', at + 1) >= 0) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r') {
+                return false;
+            }
+        }
+        int dot = text.indexOf('.', at + 1);
+        while (dot >= 0) {
+            if (dot > at + 1 && dot < text.length() - 1) return true;
+            dot = text.indexOf('.', dot + 1);
+        }
+        return false;
+    }
+
+    private static int digitCount(String text) {
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '0' && c <= '9') count++;
+        }
+        return count;
+    }
+
+    private static boolean hasLetterAndDigit(String text) {
+        boolean letter = false;
+        boolean digit = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                letter = true;
+            } else if (c >= '0' && c <= '9') {
+                digit = true;
+            }
+            if (letter && digit) return true;
+        }
+        return false;
     }
 
     public static boolean detectSensitive(String text, int subtype) {

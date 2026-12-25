@@ -131,7 +131,7 @@ struct MirroredAppSettingsRow: View {
     private var subtitle: String {
         let opens = app.count == 1 ? "1 open" : "\(app.count) opens"
         if app.isPinned {
-            return app.count > 0 ? "Pinned · \(opens)" : "Pinned"
+            return app.count >= 1 ? "Pinned · \(opens)" : "Pinned"
         }
         return opens
     }
