@@ -755,6 +755,12 @@ struct SettingsWindowView: View {
                 )
                 SettingDivider()
                 SettingToggle(
+                    title: "Show DND & Silent indicator",
+                    subtitle: "Show badge in notification row and menu bar icon (DND takes precedence)",
+                    isOn: $model.showSoundProfileBadge
+                )
+                SettingDivider()
+                SettingToggle(
                     title: "Quiet hours",
                     subtitle: "Hold non-urgent alerts at night",
                     isOn: Binding(

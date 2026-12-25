@@ -452,6 +452,10 @@ extension MenuBarView {
     private var notificationRow: some View {
         HStack(spacing: 8) {
             notificationCountBox
+            if model.showSoundProfileBadge && (model.isPhoneDndOn || model.ringerMode == .silent) {
+                SoundProfileBadge(ringerMode: model.ringerMode, isDnd: model.isPhoneDndOn)
+                    .liquidGlassMatchedTransition()
+            }
             if model.isLocalStreamActive || model.isLocalMediaPlaying {
                 streamButton
                     .liquidGlassMatchedTransition()

@@ -67,6 +67,7 @@ final class AppModel {
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
         static let dndSyncEnabled = "dndSyncEnabled"
+        static let showSoundProfileBadge = "showSoundProfileBadge"
         static let quietHoursEnabled = "quietHoursEnabled"
         static let quietStartHour = "quietStartHour"
         static let quietEndHour = "quietEndHour"
@@ -858,6 +859,10 @@ final class AppModel {
         }
     }
 
+    var showSoundProfileBadge: Bool {
+        didSet { defaults.set(showSoundProfileBadge, forKey: Keys.showSoundProfileBadge) }
+    }
+
     var isQuietHoursEnabled: Bool {
         didSet {
             defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
@@ -1347,6 +1352,7 @@ final class AppModel {
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true
+        showSoundProfileBadge = defaults.object(forKey: Keys.showSoundProfileBadge) as? Bool ?? true
         isQuietHoursEnabled = defaults.bool(forKey: Keys.quietHoursEnabled)
         let qs = defaults.object(forKey: Keys.quietStartHour) as? Int
         let qe = defaults.object(forKey: Keys.quietEndHour) as? Int

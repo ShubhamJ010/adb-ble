@@ -1221,7 +1221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     .foregroundColor: notice.tint,
                 ]
             )
-            updateDndMoonOverlay(on: button, show: false)
+            updateProfileBadgeOverlay(on: button, badge: nil)
             return
         }
 
@@ -1264,8 +1264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 if let tint = style.tintColor {
                     attrs[.foregroundColor] = tint
                 }
-                // Breathing room around the DND moon overlay on its right side.
-                let paddedTitle = style.showsDndMoon ? "\u{00A0}\u{00A0}" + title : title
+                // Breathing room around the DND/Silent badge overlay on its right side.
+                let paddedTitle = style.profileBadge != nil ? "\u{00A0}\u{00A0}" + title : title
                 button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
             } else {
                 button.attributedTitle = NSAttributedString()
@@ -1273,13 +1273,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         // Deferred one turn so the status item has laid out the new
-        // image/title before the moon and active pill are anchored to its rect.
-        let showsDndMoon = style.showsDndMoon
+        // image/title before the badge and active pill are anchored to its rect.
+        let profileBadge = style.profileBadge
         DispatchQueue.main.async { [weak self, weak button] in
             if let button {
                 self?.updateStatusActivePill(on: button, show: showActivePill)
             }
-            self?.updateDndMoonOverlay(on: button, show: showsDndMoon)
+            self?.updateProfileBadgeOverlay(on: button, badge: profileBadge)
         }
     }
 
@@ -1412,21 +1412,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
     }
 
-    /// Purple crescent overlapping the battery glyph's top-right corner
-    /// while phone DND is on. An overlay subview, so the glyph keeps its
-    /// template tint and the moon stays purple on top of it.
-    private func updateDndMoonOverlay(on button: NSStatusBarButton?, show: Bool) {
+    /// Purple crescent (DND) or orange slashed speaker (Silent) overlapping the
+    /// battery glyph's top-right corner. DND always takes precedence. An overlay
+    /// subview, so the glyph keeps its template tint and the badge keeps its color.
+    private func updateProfileBadgeOverlay(
+        on button: NSStatusBarButton?,
+        badge: MenuBarIconStyle.ProfileBadge?
+    ) {
         guard let button else { return }
-        guard show else {
+        guard let badge else {
             dndMoonView?.removeFromSuperview()
             dndMoonView = nil
             return
         }
-        let moon = Self.dndMoonImage()
+        let image = Self.profileBadgeImage(for: badge)
         let view = dndMoonView ?? PassthroughImageView()
-        view.image = moon
+        view.image = image
         view.imageScaling = .scaleNone
-        view.toolTip = "Do Not Disturb on phone"
+        view.toolTip = badge == .dnd ? "Do Not Disturb on phone" : "Silent mode on phone"
         if view.superview !== button {
             button.addSubview(view)
         }
@@ -1434,27 +1437,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         guard let cell = button.cell else { return }
         let rect = cell.imageRect(forBounds: button.bounds)
-        let moonSize = moon.size
+        let badgeSize = image.size
         // Status buttons are flipped (origin top-left): the glyph's top is
-        // rect.minY. Anchor the moon at that corner, lifted above the glyph
+        // rect.minY. Anchor the badge at that corner, lifted above the glyph
         // line and nudged right so it keeps a gap from glyph and digits.
         let y = button.isFlipped
-            ? rect.minY - moonSize.height * 0.65
-            : rect.maxY - moonSize.height * 0.35
+            ? rect.minY - badgeSize.height * 0.65
+            : rect.maxY - badgeSize.height * 0.35
         view.frame = NSRect(
-            x: rect.maxX - moonSize.width * 0.05,
+            x: rect.maxX - badgeSize.width * 0.05,
             y: y,
-            width: moonSize.width,
-            height: moonSize.height
+            width: badgeSize.width,
+            height: badgeSize.height
         )
     }
 
-    private static func dndMoonImage() -> NSImage {
+    private static func profileBadgeImage(for badge: MenuBarIconStyle.ProfileBadge) -> NSImage {
+        let symbol: String
+        let tint: NSColor
+        let description: String
+        switch badge {
+        case .dnd:
+            symbol = "moon.fill"
+            tint = .systemPurple
+            description = "Do Not Disturb on phone"
+        case .silent:
+            symbol = "speaker.slash.fill"
+            tint = .systemOrange
+            description = "Silent mode on phone"
+        }
         let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemPurple]))
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
         let image = NSImage(
-            systemSymbolName: "moon.fill",
-            accessibilityDescription: "Do Not Disturb on phone"
+            systemSymbolName: symbol,
+            accessibilityDescription: description
         )?.withSymbolConfiguration(config) ?? NSImage()
         image.isTemplate = false
         return image
@@ -1955,6 +1971,19 @@ private enum MenuBarIconStyle {
         }
     }
 
+    enum ProfileBadge: Equatable {
+        case dnd
+        case silent
+    }
+
+    /// DND always takes precedence over Silent; both respect `showSoundProfileBadge`.
+    static func activeProfileBadge(for model: AppModel) -> ProfileBadge? {
+        guard model.showSoundProfileBadge else { return nil }
+        if model.isPhoneDndOn { return .dnd }
+        if model.ringerMode == .silent { return .silent }
+        return nil
+    }
+
     struct Style {
         let symbol: String
         let title: String?
@@ -1962,19 +1991,19 @@ private enum MenuBarIconStyle {
         /// Native dimmed look (button.appearsDisabled) for waiting states —
         /// macOS menu-bar convention, no custom tint/animation needed.
         let dimmed: Bool
-        /// Purple DND crescent overlapping the battery glyph's top-right.
+        /// Small DND/Silent badge overlapping the battery glyph's top-right.
         /// Only set when the glyph is the battery itself.
-        let showsDndMoon: Bool
+        let profileBadge: ProfileBadge?
 
         init(
             symbol: String, title: String?, tintColor: NSColor? = nil,
-            dimmed: Bool = false, showsDndMoon: Bool = false
+            dimmed: Bool = false, profileBadge: ProfileBadge? = nil
         ) {
             self.symbol = symbol
             self.title = title
             self.tintColor = tintColor
             self.dimmed = dimmed
-            self.showsDndMoon = showsDndMoon
+            self.profileBadge = profileBadge
         }
     }
 
@@ -2049,7 +2078,7 @@ private enum MenuBarIconStyle {
                 : "bell.badge.fill"
             return Style(
                 symbol: symbol, title: title, tintColor: tint,
-                showsDndMoon: isBatterySymbol && model.isPhoneDndOn
+                profileBadge: isBatterySymbol ? activeProfileBadge(for: model) : nil
             )
         }
 
@@ -2058,7 +2087,7 @@ private enum MenuBarIconStyle {
                 symbol: "battery.100percent.bolt",
                 title: unread > 0 ? "\(unread)" : nil,
                 tintColor: .systemGreen,
-                showsDndMoon: model.isPhoneDndOn
+                profileBadge: activeProfileBadge(for: model)
             )
         }
 
