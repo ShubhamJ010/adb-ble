@@ -39,6 +39,7 @@ final class AppModel {
         static let autoGattConnect = "autoGattConnect"
         static let timeout = "timeout"
         static let smartAutoSync = "smartAutoSync"
+        static let noticeToastStyle = "noticeToastStyle"
         /// Older builds stored the always-on toggle separately; kept for migration.
         static let legacySmartAlwaysOn = "smartAlwaysOn"
         static let clipboardNotify = "clipboardNotify"
@@ -245,6 +246,7 @@ final class AppModel {
     var storageSyncRate: Double?
     var storageSyncActive = false
     var storageSyncDone = false
+    var headlessSyncHistory: [HeadlessSyncRecord] = HeadlessSyncRecord.load()
     // Mount plumbing: not UI state, so it stays out of observation.
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
@@ -253,6 +255,8 @@ final class AppModel {
     @ObservationIgnored var storageIdleTimer: Timer?
     @ObservationIgnored var storageLastActivity = Date()
     @ObservationIgnored var storageSyncSettle: Task<Void, Never>?
+    @ObservationIgnored var storageHeadlessAccessed = false
+    @ObservationIgnored var storageSyncNotifiedComplete = false
     /// Bumped by every mount and unmount. An in-flight mount compares it after
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.
@@ -343,6 +347,16 @@ final class AppModel {
         didSet {
             defaults.set(mirrorSizeRaw, forKey: Keys.mirrorSize)
         }
+    }
+    /// Floating notice banner style below the popover: `"card"` (default) or `"capsule"`.
+    var noticeToastStyleRaw: String {
+        didSet {
+            defaults.set(noticeToastStyleRaw, forKey: Keys.noticeToastStyle)
+        }
+    }
+
+    var noticeToastStyle: NoticeToastStyle {
+        NoticeToastStyle(rawValue: noticeToastStyleRaw) ?? .card
     }
 
     var mirrorWindowHeight: CGFloat {
@@ -1038,6 +1052,7 @@ final class AppModel {
             Keys.mirrorDockIcon: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
+            Keys.noticeToastStyle: NoticeToastStyle.card.rawValue,
             Keys.mirrorAutoPocket: true,
             Keys.mirrorPocketAlways: false,
             Keys.mirrorAutoPocketDelay: 15,
@@ -1060,6 +1075,7 @@ final class AppModel {
         isMirrorDockIconEnabled = defaults.bool(forKey: Keys.mirrorDockIcon)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
+        noticeToastStyleRaw = defaults.string(forKey: Keys.noticeToastStyle) ?? NoticeToastStyle.card.rawValue
         isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
         isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
         let storedPocketDelay = defaults.object(forKey: Keys.mirrorAutoPocketDelay) as? Int ?? 15

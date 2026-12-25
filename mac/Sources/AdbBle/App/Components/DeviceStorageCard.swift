@@ -16,6 +16,9 @@ struct DeviceStorageCard: View {
     /// Pointer position inside the card, for the accent glow that follows it.
     @State private var hoverPoint: CGPoint?
     @State private var isHoveringCard = false
+    @State private var syncHistoryShown = false
+    @State private var syncAnchorHover = false
+    @State private var syncPopoverHover = false
 
     private var mounted: Bool { model.isStorageMounted }
     /// Headless transfers are running or just finished. The card morphs to the
@@ -298,10 +301,7 @@ struct DeviceStorageCard: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(accentLight)
                     .lineLimit(1)
-                Text("/sdcard · Ready")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                idleSubtitle
             }
 
             Spacer(minLength: 4)
@@ -347,6 +347,40 @@ struct DeviceStorageCard: View {
             .accessibilityLabel(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
         }
         .padding(.horizontal, 10)
+    }
+
+    @ViewBuilder
+    private var idleSubtitle: some View {
+        if let latest = model.headlessSyncHistory.first {
+            Button {
+                syncHistoryShown.toggle()
+            } label: {
+                Text(latest.subtitleText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(syncHistoryShown || syncAnchorHover ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .onHover { syncAnchorHover = $0 }
+            .popover(isPresented: $syncHistoryShown, arrowEdge: .bottom) {
+                HeadlessSyncHistoryPopover(records: model.headlessSyncHistory)
+                    .onHover { syncPopoverHover = $0 }
+            }
+            .task(id: syncAnchorHover || syncPopoverHover) {
+                if syncAnchorHover || syncPopoverHover {
+                    syncHistoryShown = true
+                } else {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if !syncAnchorHover && !syncPopoverHover { syncHistoryShown = false }
+                }
+            }
+            .accessibilityLabel("Recent headless syncs")
+        } else {
+            Text("/sdcard · Ready")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 
     private var mountButton: some View {
@@ -722,6 +756,29 @@ private struct HeadlessSyncCard: View {
 
 /// Hover detail for the subtitle row. Paths get room here, so the row itself
 /// can stay one short line.
+private struct HeadlessSyncHistoryPopover: View {
+    let records: [HeadlessSyncRecord]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(records) { record in
+                HStack(spacing: 12) {
+                    Text(record.date, format: .dateTime.month(.abbreviated).day())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(record.resultText)
+                        .fontWeight(.medium)
+                        .foregroundStyle(record.failed ? Color.red : Color.primary)
+                }
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+            }
+        }
+        .padding(10)
+        .frame(minWidth: 152, alignment: .leading)
+    }
+}
+
 private struct StorageSyncPopover: View {
     let fromText: String
     let toText: String

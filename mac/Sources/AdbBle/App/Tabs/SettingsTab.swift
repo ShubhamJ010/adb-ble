@@ -295,6 +295,23 @@ struct SettingsWindowView: View {
                         set: { model.setLaunchAtLogin($0) }
                     )
                 )
+                SettingDivider()
+                SettingRow(
+                    title: "Notice banner style",
+                    subtitle: "Card matches the panel; Capsule is a slim pill"
+                ) {
+                    Picker("", selection: Binding(
+                        get: { model.noticeToastStyleRaw },
+                        set: { model.noticeToastStyleRaw = $0 }
+                    )) {
+                        ForEach(NoticeToastStyle.allCases) { style in
+                            Text(style.label).tag(style.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 140)
+                }
             }
         }
     }

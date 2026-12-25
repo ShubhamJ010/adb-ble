@@ -1,25 +1,36 @@
 import SwiftUI
 
 /// Clipboard section on the Device tab between telemetry and the storage mount.
-/// Shows only the newest clip in a compact fixed-height card so replacing clips
-/// never resizes the tab; the clipboard footer keeps sync status, manual
-/// Pull/Push controls, and the history button for the Spotlight panel (`⌃⌘V`).
+/// Renders the newest clip as a tactile folio sheet with an overlapping
+/// Liquid Glass Twin Notch (icon-only sync bridge or Pull/Push capsule plus
+/// a dedicated circular History button for the Spotlight panel `⌃⌘V`).
 struct DeviceClipboardCard: View {
     let model: AppModel
     let onShowHistory: (() -> Void)?
 
+    static let notchHeight: CGFloat = 32
+    static let notchOverlap: CGFloat = 15
+
+    @Namespace private var notchGlass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 0) {
             latestClip
-            HStack(alignment: .center, spacing: 8) {
-                ClipStatusCard(model: model)
-                    .frame(maxWidth: .infinity)
+            twinNotch
+                .padding(.top, -Self.notchOverlap)
+                .zIndex(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private var twinNotch: some View {
+        GlassGroup(spacing: 7) {
+            HStack(alignment: .center, spacing: 7) {
+                ClipStatusCard(model: model, glassNamespace: notchGlass)
                 historyButton
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var latestClip: some View {
@@ -51,49 +62,61 @@ struct DeviceClipboardCard: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 4) {
-            Image(systemName: "rectangle.stack.badge.plus")
-                .font(.system(size: 18, weight: .light))
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(spacing: 7) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.tertiary)
-            Text("Nothing copied yet")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("Copy text, a link, or an image on your phone.")
-                .font(.system(size: 9.5))
+            Text("Nothing copied yet — copy on your phone")
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .minimumScaleFactor(0.88)
         }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
         .frame(height: DeviceLatestClipCard.height)
         .background(
             Color.primary.opacity(0.03),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            in: shape
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    Color.primary.opacity(0.06),
-                    style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
-                )
+            shape.strokeBorder(
+                Color.primary.opacity(0.08),
+                style: StrokeStyle(lineWidth: 0.8, dash: [4, 4])
+            )
         )
     }
 
     private var historyButton: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return Button {
+        Button {
             onShowHistory?()
         } label: {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary.opacity(0.82))
-                .frame(width: 44, height: model.isSmartAutoSync ? 44 : 52)
-                .contentShape(shape)
-                .liquidGlass(interactive: true, in: shape)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.88))
+                .frame(width: Self.notchHeight, height: Self.notchHeight)
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NotchPressButtonStyle())
+        .liquidGlass(interactive: true, in: Circle())
+        .liquidGlassID("clipHistory", in: notchGlass)
         .help("Clipboard history (⌃⌘V)")
         .accessibilityLabel("Open clipboard history")
+    }
+}
+
+/// Tactile press scale for Liquid Glass notch controls (Emil-style 140ms feedback).
+struct NotchPressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .animation(
+                reduceMotion ? nil : .easeOut(duration: 0.14),
+                value: configuration.isPressed
+            )
     }
 }

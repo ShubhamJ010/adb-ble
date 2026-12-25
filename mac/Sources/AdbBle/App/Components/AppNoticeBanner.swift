@@ -2,7 +2,22 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Detached Liquid Glass notices anchored below the menu bar popover:
+/// Visual style for the detached notices floating below the menu bar panel.
+enum NoticeToastStyle: String, CaseIterable, Identifiable {
+    case card
+    case capsule
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .card: return "Card"
+        case .capsule: return "Capsule"
+        }
+    }
+}
+
+/// Detached notices anchored below the menu bar panel:
 /// errors (`model.errorText`), phone-app update state, and Display Awake.
 /// Lives in its own child panel so the collapsed device shade never clips it.
 struct AppNoticeBanner: View {
@@ -16,54 +31,57 @@ struct AppNoticeBanner: View {
     }
 
     var body: some View {
-        GlassGroup(spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let presentation = model.errorPresentation {
-                    NoticeCard(
-                        title: presentation.title,
-                        detail: presentation.detail,
-                        symbol: "exclamationmark.triangle.fill",
-                        tint: .orange,
-                        autoDismissAfter: 8,
-                        onDismiss: {
-                            model.errorText = nil
-                        }
-                    )
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                phoneNotice
-
-                if let expiresAt = model.caffeinateExpiresAt {
-                    CaffeinateNoticeCard(expiresAt: expiresAt) {
-                        model.stopCaffeinate(reason: "user stop")
+        let style = model.noticeToastStyle
+        VStack(alignment: .center, spacing: 7) {
+            if let presentation = model.errorPresentation {
+                NoticeCard(
+                    style: style,
+                    title: presentation.title,
+                    detail: presentation.detail,
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: .orange,
+                    autoDismissAfter: 8,
+                    onDismiss: {
+                        model.errorText = nil
                     }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.errorText)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.caffeinateExpiresAt)
+
+            phoneNotice(style: style)
+
+            if let expiresAt = model.caffeinateExpiresAt {
+                CaffeinateNoticeCard(style: style, expiresAt: expiresAt) {
+                    model.stopCaffeinate(reason: "user stop")
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.errorText)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.caffeinateExpiresAt)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.noticeToastStyleRaw)
     }
 
     @ViewBuilder
-    private var phoneNotice: some View {
+    private func phoneNotice(style: NoticeToastStyle) -> some View {
         switch model.phoneUpdateState {
         case .idle:
             EmptyView()
         case .updating(let phase):
             NoticeCard(
+                style: style,
                 title: "Updating Android app",
                 detail: phase,
                 symbol: nil,
-                tint: .accentColor,
+                tint: .blue,
                 showsSpinner: true
             )
             .transition(.move(edge: .top).combined(with: .opacity))
         case .updated:
             NoticeCard(
-                title: "Android app updated to \(SetupConfig.bundledAppVersionName)",
-                detail: nil,
+                style: style,
+                title: "Android app updated",
+                detail: "Version \(SetupConfig.bundledAppVersionName) is now running",
                 symbol: "checkmark.circle.fill",
                 tint: .green,
                 action: ("Done", {
@@ -77,7 +95,8 @@ struct AppNoticeBanner: View {
             .transition(.move(edge: .top).combined(with: .opacity))
         case .failed(let message):
             NoticeCard(
-                title: "Couldn’t update Android app",
+                style: style,
+                title: "Update failed",
                 detail: message,
                 symbol: "exclamationmark.circle.fill",
                 tint: .orange,
@@ -94,9 +113,10 @@ struct AppNoticeBanner: View {
     }
 }
 
-/// Editorial clear Liquid Glass card: crisp header row, untruncated detail
-/// copy, bottom action row, and hover-pausing auto-dismiss.
+/// Renders either the default **Card** (matching the menu bar sibling rows)
+/// or the slim **Capsule** style selected in Settings.
 private struct NoticeCard: View {
+    let style: NoticeToastStyle
     let title: String
     let detail: String?
     let symbol: String?
@@ -118,69 +138,14 @@ private struct NoticeCard: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                if showsSpinner {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(tint)
-                        .frame(width: 16, height: 16)
-                        .accessibilityLabel("Updating")
-                } else if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .symbolReplaceTransition()
-                        .accessibilityHidden(true)
-                }
-
-                Text(title)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                if detail != nil {
-                    if let onDismiss, action == nil {
-                        NoticeDismissButton(action: onDismiss)
-                    }
-                } else {
-                    if let action {
-                        NoticeActionButton(title: action.title, tint: tint, action: action.handler)
-                    }
-                    if let onDismiss {
-                        NoticeDismissButton(action: onDismiss)
-                    }
-                }
-            }
-
-            if let detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(1.5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(detail)
-
-                if let action {
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        if let onDismiss {
-                            NoticeSecondaryButton(title: "Dismiss", action: onDismiss)
-                        }
-                        NoticeActionButton(title: action.title, tint: tint, action: action.handler)
-                    }
-                    .padding(.top, 2)
-                }
+        Group {
+            switch style {
+            case .card:
+                cardBody
+            case .capsule:
+                capsuleBody
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, detail == nil ? 10 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(NoticeGlassSurface(shape: shape, reduceTransparency: reduceTransparency))
         .onHover { isHovered = $0 }
         .task(id: AutoDismissKey(title: title, detail: detail, isHovered: isHovered, delay: autoDismissAfter)) {
             guard let delay = autoDismissAfter, !isHovered else { return }
@@ -192,53 +157,159 @@ private struct NoticeCard: View {
         }
         .accessibilityElement(children: .contain)
     }
-}
 
-/// Subtle neutral capsule button for secondary toast actions (e.g. Dismiss).
-private struct NoticeSecondaryButton: View {
-    let title: String
-    let action: () -> Void
-    @State private var isHovered = false
+    /// Variant A (default): 360pt matched sibling row with warm dark glass,
+    /// 34x34 rounded-square tinted icon tile, stacked title/detail, and trailing controls.
+    private var cardBody: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(spacing: 11) {
+            leadingTile
 
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(isHovered ? .primary : .secondary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 4)
-                .background(Color.primary.opacity(isHovered ? 0.14 : 0.08), in: Capsule())
-                .contentShape(Capsule())
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.95))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(detail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let action {
+                NoticeActionButton(title: action.title, tint: tint, action: action.handler)
+            }
+            if let onDismiss {
+                NoticeDismissButton(action: onDismiss)
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(NoticeGlassSurface(shape: shape, borderTint: tint, reduceTransparency: reduceTransparency))
+    }
+
+    /// Variant C: slim centered pill with status dot/spinner and compact controls.
+    private var capsuleBody: some View {
+        let shape = Capsule()
+        return HStack(spacing: 7) {
+            if showsSpinner {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(tint)
+                    .frame(width: 11, height: 11)
+                    .accessibilityLabel("Updating")
+            } else {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: tint.opacity(0.6), radius: 4)
+                    .accessibilityHidden(true)
+            }
+
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+
+            if let detail {
+                Text("·")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary.opacity(0.5))
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(detail)
+            }
+
+            if let action {
+                NoticeActionButton(title: action.title, tint: tint, compact: true, action: action.handler)
+            }
+            if let onDismiss {
+                NoticeDismissButton(size: 20, action: onDismiss)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, (onDismiss != nil || action != nil) ? 6 : 12)
+        .frame(height: 32)
+        .frame(maxWidth: DetachedNoticeToastController.toastWidth)
+        .fixedSize(horizontal: true, vertical: false)
+        .modifier(NoticeGlassSurface(shape: shape, borderTint: nil, reduceTransparency: reduceTransparency))
+    }
+
+    private var leadingTile: some View {
+        let tileShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return ZStack {
+            tileShape
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.30), tint.opacity(0.18)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            tileShape
+                .strokeBorder(tint.opacity(0.34), lineWidth: 0.7)
+
+            if showsSpinner {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(tint)
+                    .accessibilityLabel("Updating")
+            } else if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .symbolReplaceTransition()
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: 34, height: 34)
     }
 }
 
-/// One clean clear Liquid Glass layer per toast — no dark scrim, no gradient.
-private struct NoticeGlassSurface: ViewModifier {
-    let shape: RoundedRectangle
+/// Warm dark behind-window surface matching the menu bar panel above.
+private struct NoticeGlassSurface<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let borderTint: Color?
     let reduceTransparency: Bool
 
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
                 .background(Color(nsColor: .windowBackgroundColor), in: shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8))
-        } else if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.clear, in: shape)
+                .overlay(shape.strokeBorder(borderTint?.opacity(0.30) ?? Color.primary.opacity(0.16), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
         } else {
             content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(Color(red: 0.16, green: 0.14, blue: 0.13).opacity(0.58))
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(
+                        borderTint?.opacity(0.24) ?? Color.white.opacity(0.14),
+                        lineWidth: 0.75
+                    )
+                )
+                .shadow(color: .black.opacity(0.36), radius: 12, y: 5)
         }
     }
 }
 
 private struct CaffeinateNoticeCard: View {
+    let style: NoticeToastStyle
     let expiresAt: Date
     let onStop: () -> Void
 
@@ -246,8 +317,9 @@ private struct CaffeinateNoticeCard: View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             let remaining = max(1, Int(ceil(expiresAt.timeIntervalSince(context.date) / 60)))
             NoticeCard(
+                style: style,
                 title: "Display Awake · \(remaining)m",
-                detail: nil,
+                detail: style == .card ? "Keeping your Mac screen on" : nil,
                 symbol: "cup.and.saucer.fill",
                 tint: .orange,
                 action: ("Stop", onStop)
@@ -260,19 +332,19 @@ private struct CaffeinateNoticeCard: View {
 private struct NoticeActionButton: View {
     let title: String
     let tint: Color
+    var compact = false
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.system(size: compact ? 10 : 10.5, weight: .semibold))
                 .foregroundStyle(tint)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .frame(minWidth: 46)
-                .background(tint.opacity(isHovered ? 0.24 : 0.16), in: Capsule())
-                .overlay(Capsule().strokeBorder(tint.opacity(isHovered ? 0.45 : 0.28), lineWidth: 0.8))
+                .padding(.horizontal, compact ? 8 : 10)
+                .frame(height: compact ? 20 : 24)
+                .background(tint.opacity(isHovered ? 0.28 : 0.18), in: Capsule())
+                .overlay(Capsule().strokeBorder(tint.opacity(isHovered ? 0.48 : 0.32), lineWidth: 0.7))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -283,16 +355,17 @@ private struct NoticeActionButton: View {
 
 /// Subtle circular dismiss button without nested glass.
 private struct NoticeDismissButton: View {
+    var size: CGFloat = 22
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: 9.5, weight: .bold))
+                .font(.system(size: size <= 20 ? 8.5 : 9.5, weight: .bold))
                 .foregroundStyle(isHovered ? .primary : .secondary)
-                .frame(width: 22, height: 22)
-                .background(Color.primary.opacity(isHovered ? 0.14 : 0.08), in: Circle())
+                .frame(width: size, height: size)
+                .background(Color.primary.opacity(isHovered ? 0.15 : 0.08), in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -351,10 +424,10 @@ private struct DetachedNoticeRootView: View {
 }
 
 /// Hosts `AppNoticeBanner` in a borderless, transparent, non-activating child
-/// panel 6pt below the menu bar popover so the collapsed shade never clips it.
+/// panel 6pt below the menu bar panel so the collapsed shade never clips it.
 final class DetachedNoticeToastController {
-    static let toastWidth: CGFloat = 344
-    static let shadowPadding: CGFloat = 10
+    static let toastWidth: CGFloat = 360
+    static let shadowPadding: CGFloat = 12
     private static let verticalGap: CGFloat = 6
 
     private weak var parentWindow: NSWindow?
@@ -445,8 +518,8 @@ final class DetachedNoticeToastController {
         let totalHeight = ceil(lastMetrics.height)
         let parentFrame = parent.frame
         var originX = round(parentFrame.midX - totalWidth / 2)
-        // Parent popover frame sits above the toast; subtract shadowPadding so
-        // the visible glass edge sits cleanly `verticalGap` below the popover.
+        // Parent panel frame sits above the toast; subtract shadowPadding so
+        // the visible glass edge sits cleanly `verticalGap` below the panel.
         var originY = round(parentFrame.minY - totalHeight + Self.shadowPadding - Self.verticalGap)
 
         if let visible = (parent.screen ?? NSScreen.main)?.visibleFrame {

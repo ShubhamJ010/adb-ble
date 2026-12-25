@@ -2,13 +2,15 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Compact single-clip card for the Device tab. Every clip type shares the same
-/// fixed card height, 48pt leading visual, aligned text column, and centered
-/// trailing action so switching clips never shifts the layout or resizes the tab.
+/// Tactile folio card for the newest clipboard item on the Device tab.
+/// Pairs a subtly tilted specimen tile (with a drafting-grid + corner stamp
+/// fallback when no thumbnail exists) and a calm Liquid Glass primary action.
+/// Bottom padding leaves clearance for the overlapping Twin Notch below.
 struct DeviceLatestClipCard: View {
-    static let height: CGFloat = 72
-    private static let visualSide: CGFloat = 48
-    private static let visualRadius: CGFloat = 12
+    static let height: CGFloat = 82
+    private static let visualWidth: CGFloat = 56
+    private static let visualHeight: CGFloat = 48
+    private static let visualRadius: CGFloat = 10
 
     let item: ClipFeedItem
     let model: AppModel
@@ -19,19 +21,11 @@ struct DeviceLatestClipCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
     }
 
     private var visualShape: RoundedRectangle {
         RoundedRectangle(cornerRadius: Self.visualRadius, style: .continuous)
-    }
-
-    private var accent: Color {
-        switch item {
-        case .text: return .teal
-        case .link: return .blue
-        case .image: return .indigo
-        }
     }
 
     private var linkURL: URL? {
@@ -46,10 +40,20 @@ struct DeviceLatestClipCard: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            leadingVisual
-                .frame(width: Self.visualSide, height: Self.visualSide)
+            specimenTile
+                .rotationEffect(.degrees(isHovered || reduceMotion ? 0 : -2))
+                .scaleEffect(isHovered && !reduceMotion ? 1.03 : 1)
+                .shadow(color: .black.opacity(0.30), radius: isHovered ? 8 : 5, y: isHovered ? 4 : 3)
+                .animation(
+                    reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78),
+                    value: isHovered
+                )
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(item.date, format: .relative(presentation: .named))
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -57,20 +61,28 @@ struct DeviceLatestClipCard: View {
             actions
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.top, 11)
+        .padding(.bottom, 21)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: Self.height, alignment: .center)
         .background(cardBackground)
         .overlay(cardBorder)
         .contentShape(shape)
         .onHover { inside in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                 isHovered = inside
             }
         }
         .task(id: linkPreviewTaskID) {
-            guard let url = linkURL, model.isLinkPreviewsEnabled else { return }
-            model.ensureLinkPreview(for: url)
+            switch item {
+            case .link:
+                guard let url = linkURL, model.isLinkPreviewsEnabled else { return }
+                model.ensureLinkPreview(for: url)
+            case .image(let image):
+                model.ensureThumbnail(for: image)
+            case .text:
+                break
+            }
         }
         .onTapGesture(perform: primaryAction)
         .contextMenu { contextMenuItems }
@@ -82,39 +94,29 @@ struct DeviceLatestClipCard: View {
         "\(item.id):\(model.isLinkPreviewsEnabled)"
     }
 
-    // MARK: - Leading visual
+    // MARK: - Specimen tile
 
     @ViewBuilder
-    private var leadingVisual: some View {
+    private var specimenTile: some View {
+        tileContent
+            .frame(width: Self.visualWidth, height: Self.visualHeight)
+            .clipShape(visualShape)
+            .overlay(thumbnailBorder)
+    }
+
+    @ViewBuilder
+    private var tileContent: some View {
         switch item {
         case .text:
-            badge("text.alignleft", tint: accent)
+            wireframeBadge("text.alignleft")
         case .link:
             if let image = preview?.thumbnail ?? preview?.image {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: Self.visualSide, height: Self.visualSide)
-                        .clipShape(visualShape)
-                        .overlay(thumbnailBorder)
-
-                    if let icon = preview?.icon {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 14, height: 14)
-                            .padding(2)
-                            .background(
-                                Color(nsColor: .windowBackgroundColor).opacity(0.94),
-                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            )
-                            .offset(x: 3, y: 3)
-                    }
-                }
-                .frame(width: Self.visualSide, height: Self.visualSide)
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: Self.visualWidth, height: Self.visualHeight)
             } else {
-                badge("link", tint: accent)
+                wireframeBadge("link")
             }
         case .image(let image):
             if let thumb = image.thumbnail {
@@ -124,34 +126,38 @@ struct DeviceLatestClipCard: View {
                     Image(nsImage: thumb)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
-                        .frame(width: Self.visualSide, height: Self.visualSide)
-                        .clipShape(visualShape)
-                        .overlay(thumbnailBorder)
+                        .frame(width: Self.visualWidth, height: Self.visualHeight)
                         .contentShape(visualShape)
                 }
                 .buttonStyle(.plain)
                 .help("Open image in Preview")
                 .accessibilityLabel("Open image in Preview")
             } else {
-                badge("photo", tint: accent)
+                wireframeBadge("photo")
             }
         }
     }
 
-    private func badge(_ symbol: String, tint: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(tint)
-            .frame(width: Self.visualSide, height: Self.visualSide)
-            .background(tint.opacity(0.14), in: visualShape)
-            .overlay(
-                visualShape.strokeBorder(tint.opacity(0.22), lineWidth: 0.8)
+    private func wireframeBadge(_ symbol: String) -> some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.primary.opacity(0.085), Color.primary.opacity(0.025)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
             )
+            DraftingGridPattern()
+                .stroke(Color.primary.opacity(0.075), lineWidth: 0.6)
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.84))
+                .offset(y: -2)
+        }
+        .frame(width: Self.visualWidth, height: Self.visualHeight)
     }
 
     private var thumbnailBorder: some View {
         visualShape.strokeBorder(
-            Color.primary.opacity(isHovered ? 0.24 : 0.12),
+            Color.primary.opacity(isHovered ? 0.24 : 0.14),
             lineWidth: 0.8
         )
     }
@@ -163,41 +169,38 @@ struct DeviceLatestClipCard: View {
         switch item {
         case .text(let text, _):
             Text(text)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(3)
+                .lineLimit(1)
                 .truncationMode(.tail)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(text.count) chars")
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         case .link(let text, _):
-            VStack(alignment: .leading, spacing: 2) {
-                Text(linkTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .multilineTextAlignment(.leading)
-
-                Text(linkSubtitle(fallback: text))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            Text(linkTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(linkSubtitle(fallback: text))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .image(let image):
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Image")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-
-                Text(imageMeta(image))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
+            Text("Image")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(imageMeta(image))
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 
@@ -231,38 +234,82 @@ struct DeviceLatestClipCard: View {
 
     @ViewBuilder
     private var actions: some View {
-        switch item {
-        case .text(let text, _):
-            ClipCardIconButton(
-                systemImage: copied ? "checkmark" : "doc.on.doc",
-                tint: copied ? .green : .teal,
-                help: copied ? "Copied" : "Copy text"
-            ) {
-                copyText(text)
-            }
-            .accessibilityLabel(copied ? "Copied" : "Copy text")
-        case .link:
-            if let url = linkURL {
-                ClipCardIconButton(
-                    systemImage: "globe",
-                    tint: .blue,
-                    help: "Open link in browser"
-                ) {
-                    NSWorkspace.shared.open(url)
+        GlassGroup(spacing: 6) {
+            HStack(spacing: 6) {
+                switch item {
+                case .text(let text, _):
+                    orbButton(
+                        systemImage: copied ? "checkmark" : "doc.on.doc",
+                        tint: copied ? .green : nil,
+                        muted: !copied,
+                        help: copied ? "Copied" : "Copy text"
+                    ) {
+                        copyText(text)
+                    }
+                case .link(let text, _):
+                    orbButton(
+                        systemImage: copied ? "checkmark" : "doc.on.doc",
+                        tint: copied ? .green : nil,
+                        muted: !copied,
+                        help: copied ? "Copied" : "Copy link"
+                    ) {
+                        copyText(text)
+                    }
+                    if let url = linkURL {
+                        orbButton(
+                            systemImage: "globe",
+                            tint: nil,
+                            muted: false,
+                            help: "Open link in browser"
+                        ) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                case .image(let image):
+                    orbButton(
+                        systemImage: copied ? "checkmark" : "doc.on.doc",
+                        tint: copied ? .green : nil,
+                        muted: !copied,
+                        help: copied ? "Copied" : "Copy image"
+                    ) {
+                        model.copyImageToPasteboard(image)
+                        flashCopied()
+                    }
+                    orbButton(
+                        systemImage: saved ? "checkmark" : "arrow.down.to.line",
+                        tint: saved ? .green : nil,
+                        muted: false,
+                        help: saved ? "Saved" : "Save image to Downloads"
+                    ) {
+                        model.saveImageToDownloads(image)
+                        flashSaved()
+                    }
                 }
-                .accessibilityLabel("Open link in browser")
             }
-        case .image(let image):
-            ClipCardIconButton(
-                systemImage: saved ? "checkmark.seal.fill" : "arrow.down.circle",
-                tint: saved ? .green : .blue,
-                help: "Save image to Downloads"
-            ) {
-                model.saveImageToDownloads(image)
-                flashSaved()
-            }
-            .accessibilityLabel("Save image to Downloads")
         }
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+    }
+
+    private func orbButton(
+        systemImage: String,
+        tint: Color?,
+        muted: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(tint ?? (muted ? .secondary : .primary.opacity(0.92)))
+                .symbolReplaceTransition()
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+        }
+        .buttonStyle(NotchPressButtonStyle())
+        .liquidGlass(tint: tint, tintOpacity: tint == nil ? 0 : 0.22, interactive: true, in: Circle())
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     @ViewBuilder
@@ -323,22 +370,23 @@ struct DeviceLatestClipCard: View {
         shape.fill(
             LinearGradient(
                 colors: [
-                    Color.primary.opacity(isHovered ? 0.08 : 0.05),
-                    Color.primary.opacity(isHovered ? 0.05 : 0.03)
+                    Color.primary.opacity(isHovered ? 0.08 : 0.062),
+                    Color.primary.opacity(isHovered ? 0.042 : 0.028)
                 ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                startPoint: .top,
+                endPoint: .bottom
             )
         )
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
     }
 
     private var cardBorder: some View {
         shape.strokeBorder(
-            Color.primary.opacity(isHovered ? 0.16 : 0.08),
-            lineWidth: 0.8
+            Color.primary.opacity(isHovered ? 0.18 : 0.11),
+            lineWidth: 0.85
         )
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
     }
 
     private var accessibilityText: String {
@@ -350,5 +398,26 @@ struct DeviceLatestClipCard: View {
         case .image(let image):
             return "Copied image, \(imageMeta(image))"
         }
+    }
+}
+
+/// Subtle 8pt drafting-grid stroke used behind imageless specimen tiles.
+private struct DraftingGridPattern: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let step: CGFloat = 8
+        var x = step
+        while x < rect.width {
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: rect.height))
+            x += step
+        }
+        var y = step
+        while y < rect.height {
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: rect.width, y: y))
+            y += step
+        }
+        return path
     }
 }

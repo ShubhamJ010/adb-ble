@@ -41,7 +41,11 @@ extension AppModel {
                 // WebDavServer fires these on its own queue; AppModel state is
                 // main-thread only, so hop before touching it.
                 server.onActivity = { [weak self] in
-                    DispatchQueue.main.async { self?.storageLastActivity = Date() }
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        self.storageLastActivity = Date()
+                        if self.isStorageHeadless { self.storageHeadlessAccessed = true }
+                    }
                 }
                 server.onLog = { [weak self] line in
                     DispatchQueue.main.async { self?.appendLog(line) }
@@ -81,6 +85,8 @@ extension AppModel {
                 // curl) talks HTTP straight to it, skipping webdavfs_agent.
                 if headless {
                     resetStorageSync()
+                    storageHeadlessAccessed = false
+                    storageSyncNotifiedComplete = false
                     isStorageHeadless = true
                     isStorageBusy = false
                     storageLastActivity = Date()
@@ -137,6 +143,7 @@ extension AppModel {
                 storageError = error.localizedDescription
                 errorText = error.localizedDescription
                 if headless {
+                    appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: true)
                     MacNotificationHub.shared.notifyText(
                         title: "Sync failed to start", body: error.localizedDescription)
                 }
@@ -179,6 +186,9 @@ extension AppModel {
     }
 
     private func finishUnmountCleanup(alias: LocalBonjourHost?, server: WebDavServer?, notifyPhone: Bool) {
+        if isStorageHeadless && !storageSyncNotifiedComplete {
+            flushHeadlessSyncSummary()
+        }
         alias?.stop()
         server?.stop()
         storageInfo = nil
@@ -187,6 +197,8 @@ extension AppModel {
         storagePeakKey = nil
         storagePeakDown = nil
         storagePeakUp = nil
+        storageHeadlessAccessed = false
+        storageSyncNotifiedComplete = false
         resetStorageSync()
         isStorageMounted = false
         isStorageHeadless = false
@@ -292,6 +304,8 @@ extension AppModel {
             guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
             self.storageSyncActive = false
             self.storageSyncDone = true
+            self.storageSyncNotifiedComplete = true
+            self.appendHeadlessSyncRecord(bytes: self.storageSyncBytes, folder: self.storageSyncFolder, failed: false)
             let total = Self.syncBytesText(self.storageSyncBytes)
             MacNotificationHub.shared.notifyText(
                 title: "Sync complete",
@@ -304,6 +318,33 @@ extension AppModel {
             guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
             self.resetStorageSync()
         }
+    }
+
+    /// Flushes a headless summary on unmount so fast scripts (which unmount
+    /// before the 5s settle timer) and 0-byte checks still record and notify.
+    private func flushHeadlessSyncSummary() {
+        if storageSyncBytes > 0 {
+            let folder = storageSyncFolder ?? "storage"
+            let total = Self.syncBytesText(storageSyncBytes)
+            appendHeadlessSyncRecord(bytes: storageSyncBytes, folder: storageSyncFolder, failed: false)
+            storageSyncNotifiedComplete = true
+            let body = storageSyncMulti
+                ? "\(total) copied over headless WebDAV"
+                : (storageSyncDownload ? "\(total) copied from \(folder)" : "\(total) copied to \(folder)")
+            MacNotificationHub.shared.notifyText(title: "Sync complete", body: body)
+            appendLog("headless sync complete · \(body)")
+        } else if storageHeadlessAccessed {
+            appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: false)
+            storageSyncNotifiedComplete = true
+            MacNotificationHub.shared.notifyText(title: "Sync checked", body: "Up to date")
+            appendLog("headless sync checked · up to date")
+        }
+    }
+
+    func appendHeadlessSyncRecord(bytes: Int64, folder: String?, failed: Bool) {
+        let record = HeadlessSyncRecord(date: Date(), bytes: bytes, folder: folder, failed: failed)
+        headlessSyncHistory = HeadlessSyncRecord.append(record, to: headlessSyncHistory)
+        HeadlessSyncRecord.save(headlessSyncHistory)
     }
 
     private static func syncBytesText(_ bytes: Int64) -> String {
@@ -359,5 +400,60 @@ extension AppModel {
         timer.tolerance = 15
         RunLoop.main.add(timer, forMode: .common)
         storageIdleTimer = timer
+    }
+}
+
+/// Persisted summary of a headless WebDAV session (rclone/script backup).
+struct HeadlessSyncRecord: Codable, Equatable, Identifiable {
+    let date: Date
+    let bytes: Int64
+    let folder: String?
+    let failed: Bool
+
+    var id: TimeInterval { date.timeIntervalSince1970 }
+
+    private static let defaultsKey = "headlessSyncHistory"
+    private static let maxCount = 5
+
+    var subtitleText: String {
+        let rel = Self.relativeText(for: date)
+        return failed ? "Sync failed · \(rel)" : "Synced \(rel)"
+    }
+
+    var resultText: String {
+        if failed { return "Failed" }
+        guard bytes > 0 else { return "Up to date" }
+        return Self.bytesFormatter.string(fromByteCount: bytes)
+    }
+
+    static func append(_ record: HeadlessSyncRecord, to existing: [HeadlessSyncRecord]) -> [HeadlessSyncRecord] {
+        Array(([record] + existing).prefix(maxCount))
+    }
+
+    static func load(defaults: UserDefaults = .standard) -> [HeadlessSyncRecord] {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let records = try? JSONDecoder().decode([HeadlessSyncRecord].self, from: data) else {
+            return []
+        }
+        return Array(records.prefix(maxCount))
+    }
+
+    static func save(_ records: [HeadlessSyncRecord], defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(Array(records.prefix(maxCount))) {
+            defaults.set(data, forKey: defaultsKey)
+        }
+    }
+
+    private static let bytesFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
+        return formatter
+    }()
+
+    private static func relativeText(for date: Date, now: Date = Date()) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: now)
     }
 }

@@ -9,6 +9,7 @@ struct MenuBarView: View {
     let screenHeight: CGFloat?
     @State var swipe = SwipeRefreshGate()
     @State var isOverNotificationsHistory = false
+    @State var isNotifPillHovered = false
     @State var notificationsHistoryScroll: NSScrollView?
     /// One-shot highlight on the auto-sync lane when a clip arrives.
     @State var syncFlash = false
@@ -139,9 +140,10 @@ struct MenuBarView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                 } else {
                     deviceShadeContent
-                        .transition(.opacity.combined(with: .scale(scale: 0.99, anchor: .top)))
+                        .transition(.opacity)
                 }
             }
+            .clipped()
         }
         .frame(maxWidth: .infinity, alignment: .top)
     }
@@ -195,6 +197,14 @@ struct MenuBarView: View {
             isShadeDragging = false
             shadeState.progress = 0
             shadeState.isVisible = false
+        } else {
+            // Collapse the window and restore the edge blur immediately so the
+            // hidden Clipboard/Storage rows never flash inside the taller Notifications frame.
+            shadeState.progress = 0
+            if shadeCollapsedHeight > 0, expandedRootHeight > shadeCollapsedHeight {
+                shadeState.isVisible = true
+                onHeightChange?(shadeCollapsedHeight, expandedRootHeight)
+            }
         }
         if reduceMotion {
             model.isNotificationsPresented = presented
@@ -202,6 +212,9 @@ struct MenuBarView: View {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
                 model.isNotificationsPresented = presented
             }
+        }
+        if !presented {
+            scheduleShadeHeightReport()
         }
     }
 

@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Fixed header above the feed. Shows the live sync card when Smart Auto Sync
-/// is on (plus a compact Pull button when Shizuku is unavailable on the phone),
-/// or the two large lean Pull / Push glass buttons when off.
+/// Liquid Glass Twin-Notch pill beneath the newest clip card.
+/// Shows the icon-only Mac—Phone bridge when Smart Auto Sync is on (plus a
+/// compact Pull button when Shizuku is unavailable), or the compact Pull / Push
+/// capsule when off. Zero status words — tooltips and VoiceOver carry details.
 struct ClipStatusCard: View {
     let model: AppModel
+    var glassNamespace: Namespace.ID?
 
     @State private var flash = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,7 +27,20 @@ struct ClipStatusCard: View {
         return "Without Shizuku, background clipboard watching is unavailable. Enable Display over other apps for manual Pull and Push fallback; otherwise Pull uses cached history and Push may not apply. Quick Tile, Share, and screenshot sync can still work."
     }
 
+    private var bridgeHelp: String {
+        if showManualPullInAutoSync { return shizukuClipboardHelp }
+        if isHolding {
+            return "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
+        }
+        switch model.smartLinkPhase {
+        case .connected: return "Clipboard synced live"
+        case .reconnecting: return "Reconnecting clipboard sync"
+        case .sleeping, .off: return "Clipboard sync paused"
+        }
+    }
+
     private var tint: Color {
+        if showManualPullInAutoSync { return .red }
         if isHolding { return .orange }
         guard model.isSmartAutoSync else { return .secondary }
         switch model.smartLinkPhase {
@@ -36,130 +51,133 @@ struct ClipStatusCard: View {
     }
 
     var body: some View {
-        Group {
+        let content = Group {
             if model.isSmartAutoSync {
-                autoSyncCard
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                autoSyncNotch
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
             } else {
-                manualActionButtons
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                manualNotch
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
             }
         }
+        .frame(height: DeviceClipboardCard.notchHeight)
         .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
         .onChange(of: model.clipFeed.first?.id) { _, _ in
             guard !reduceMotion else { return }
-            // A clip or image just landed on top: flash the lane briefly.
             withAnimation(.easeOut(duration: 0.18)) { flash = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
                 withAnimation(.easeOut(duration: 0.35)) { flash = false }
             }
         }
+
+        if let glassNamespace {
+            content.liquidGlassID("clipNotch", in: glassNamespace)
+        } else {
+            content
+        }
     }
 
-    private var autoSyncCard: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Text("Clipboard")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(0.92))
-                    .lineLimit(1)
+    private var autoSyncNotch: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
 
-                if isHolding && !showManualPullInAutoSync {
-                    StatusHelpBadge(
-                        systemImage: "iphone.gen3",
-                        tint: .orange,
-                        tooltip: "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync.",
-                        size: 20,
-                        symbolSize: 9,
-                        tintOpacity: 0.36,
-                        trigger: model.isPhoneScreenOn
-                    )
-                }
-                if showManualPullInAutoSync {
-                    HelpTooltip(
-                        tooltip: shizukuClipboardHelp,
-                        title: "Clipboard without Shizuku",
-                        tint: .red
-                    )
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: isHolding)
+            SyncFlowLane(
+                tint: isHolding ? Color.orange : tint,
+                isLive: !isHolding && !showManualPullInAutoSync && model.isGattConnected,
+                isFlashing: flash,
+                isHolding: isHolding
+            )
+            .frame(width: 48)
 
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                Image(systemName: "laptopcomputer")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .help("This Mac")
-
-                SyncFlowLane(
-                    tint: isHolding ? Color.orange : tint,
-                    isLive: !isHolding && model.isGattConnected,
-                    isFlashing: flash,
-                    isHolding: isHolding
-                )
-
-                Image(systemName: "iphone.gen3")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(isHolding ? Color.orange : tint)
-                    .help(model.deviceName ?? "Phone")
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isHolding ? "Clipboard holding until phone screen turns on" : "Clipboard sync bridge")
+            Image(systemName: "iphone.gen3")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isHolding ? Color.orange : tint)
+                .symbolReplaceTransition()
 
             if showManualPullInAutoSync {
-                ClipCardIconButton(
-                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
-                    tint: .cyan,
-                    help: "Pull the newest phone clipboard to this Mac"
-                ) {
+                Button {
                     model.pullClipboard()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("Pull")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.red.opacity(0.95))
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Color.red.opacity(0.18), in: Capsule())
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(NotchPressButtonStyle())
                 .disabled(!model.bluetoothOK || model.isClipOperating)
                 .opacity(model.bluetoothOK && !model.isClipOperating ? 1 : 0.45)
+                .help("Pull the newest phone clipboard to this Mac")
                 .accessibilityLabel("Pull phone clipboard")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 44)
+        .padding(.leading, 13)
+        .padding(.trailing, showManualPullInAutoSync ? 5 : 13)
+        .frame(height: DeviceClipboardCard.notchHeight)
+        .liquidGlass(in: Capsule())
+        .help(bridgeHelp)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(bridgeHelp)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showManualPullInAutoSync)
-        .background(
-            Color.primary.opacity(0.04),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.065), lineWidth: 0.8)
-        )
     }
 
-    private var manualActionButtons: some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                ClipGlassButton(
-                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90.page.on.clipboard",
-                    subtext: "Pull",
-                    tint: .cyan
-                ) {
-                    model.pullClipboard()
-                }
-                .help("Pull the newest phone clipboard to this Mac")
+    private var manualNotch: some View {
+        HStack(spacing: 3) {
+            notchActionButton(
+                title: "Pull",
+                systemImage: "arrow.down.to.line",
+                help: "Pull the newest phone clipboard to this Mac"
+            ) {
+                model.pullClipboard()
+            }
 
-                ClipGlassButton(
-                    systemImage: "arrow.up.page.on.clipboard",
-                    subtext: "Push",
-                    tint: .indigo
-                ) {
-                    model.pushClipboard()
-                }
-                .help("Push this Mac's clipboard to the phone")
+            notchActionButton(
+                title: "Push",
+                systemImage: "arrow.up.to.line",
+                help: "Push this Mac's clipboard to the phone"
+            ) {
+                model.pushClipboard()
             }
         }
+        .padding(.horizontal, 4)
+        .frame(height: DeviceClipboardCard.notchHeight)
+        .liquidGlass(in: Capsule())
         .disabled(!model.bluetoothOK || model.isClipOperating)
         .opacity(model.bluetoothOK ? 1 : 0.5)
         .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
+    }
+
+    private func notchActionButton(
+        title: String,
+        systemImage: String,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4.5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.primary.opacity(0.92))
+            .padding(.horizontal, 11)
+            .frame(height: 24)
+            .background(Color.primary.opacity(0.10), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(NotchPressButtonStyle())
+        .help(help)
+        .accessibilityLabel(title)
     }
 }
 

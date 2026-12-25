@@ -588,9 +588,14 @@ extension MenuBarView {
                 )
                 .foregroundStyle(.primary)
 
-            Text("NOTIFICATIONS")
+            Text(isNotifPillHovered ? "Open notification" : "NOTIFICATIONS")
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isNotifPillHovered ? .primary : .secondary)
+                .contentTransition(.opacity)
+                .animation(
+                    reduceMotion ? nil : .easeOut(duration: 0.14),
+                    value: isNotifPillHovered
+                )
 
             Spacer(minLength: 4)
 
@@ -647,6 +652,7 @@ extension MenuBarView {
                 .contentShape(notificationPillShape)
         }
         .buttonStyle(.plain)
+        .onHover { isNotifPillHovered = $0 }
         .help("Open notifications")
         .accessibilityLabel("Notifications")
         .accessibilityHint("Expands the notifications panel")
