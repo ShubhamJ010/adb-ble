@@ -12,6 +12,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     case clipboard
     case connections
     case files
+    case media
 
     var id: String { rawValue }
 
@@ -26,7 +27,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             switch self {
             case .app: return [.general, .shortcuts, .about]
             case .phone: return [.mirror, .notifications, .clipboard]
-            case .linkAndFiles: return [.connections, .files]
+            case .linkAndFiles: return [.connections, .files, .media]
             }
         }
     }
@@ -37,10 +38,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .shortcuts: return "Shortcuts"
         case .about: return "About"
         case .mirror: return "Mirror"
-        case .notifications: return "Notifications"
+        case .notifications: return "Notifications & Media"
         case .clipboard: return "Clipboard"
         case .connections: return "Connections"
         case .files: return "Files"
+        case .media: return "Stream"
         }
     }
 
@@ -54,6 +56,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .clipboard: return "doc.on.clipboard.fill"
         case .connections: return "antenna.radiowaves.left.and.right"
         case .files: return "folder.fill"
+        case .media: return "play.rectangle.fill"
         }
     }
 
@@ -67,6 +70,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .clipboard: return Color(red: 0.44, green: 0.38, blue: 0.82)
         case .connections: return Color(red: 0.28, green: 0.48, blue: 0.84)
         case .files: return Color(red: 0.20, green: 0.64, blue: 0.60)
+        case .media: return Color(red: 0.90, green: 0.44, blue: 0.28)
         }
     }
 }
@@ -210,8 +214,8 @@ struct SettingsWindowView: View {
             mirrorScreenshotCategory
         case .notifications:
             notificationForwardingCategory
-            streamMediaCategory
             notificationAppsCategory
+            mediaCategory
             #if DEBUG
             callPreviewCategory
             #endif
@@ -224,6 +228,10 @@ struct SettingsWindowView: View {
         case .files:
             incomingSharesCategory
             storageCategory
+            headlessWebDavCategory
+        case .media:
+            streamMediaIntro
+            streamMediaCategory
         }
     }
 
@@ -382,7 +390,84 @@ struct SettingsWindowView: View {
                     EmptyView()
                 }
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                SettingSectionHeader(title: "Features", icon: "square.grid.2x2")
+                SettingCard {
+                    VStack(spacing: 0) {
+                        featureTableHeader
+                        ForEach(Self.aboutFeatures) { item in
+                            SettingDivider()
+                            featureTableRow(item)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
         }
+    }
+
+    private struct AboutFeature: Identifiable {
+        let id: String
+        let name: String
+        let transport: String
+        let detail: String
+    }
+
+    private static let aboutFeatures: [AboutFeature] = [
+        .init(id: "adb", name: "ADB Wi-Fi", transport: "BLE",
+              detail: "Resolves wireless ADB port and connects. No daemon on launch."),
+        .init(id: "mirror", name: "Mirror", transport: "Wi-Fi / USB",
+              detail: "Live screen, input, audio, mic, screenshots, and pocket mode via scrcpy."),
+        .init(id: "notifs", name: "Notifications", transport: "BLE",
+              detail: "Forwards alerts, calls, quick reply, dismiss, and Live Activities."),
+        .init(id: "media", name: "Media", transport: "BLE",
+              detail: "Two-way track info and controls. Android to Mac Now Playing on by default."),
+        .init(id: "clip", name: "Clipboard", transport: "BLE + HTTP",
+              detail: "Syncs text, links, and images. Holds Mac copies when phone screen is off."),
+        .init(id: "links", name: "Link timestamps", transport: "BLE",
+              detail: "Copied browser video links carry time. YouTube seeks; others show Start from m:ss."),
+        .init(id: "stream", name: "Stream", transport: "BLE + LAN",
+              detail: "Streams local video files (IINA, VLC, mpv, QuickTime) over Wi-Fi with resume time."),
+        .init(id: "files", name: "Files & Mount", transport: "LAN HTTP",
+              detail: "Mounts phone storage in Finder. Sends and receives batches via share menu."),
+        .init(id: "apk", name: "APK Quick Look", transport: "BLE + Local",
+              detail: "Renders APK icons and previews in Finder. Installs to phone without ADB."),
+        .init(id: "cli", name: "Agent CLI", transport: "Socket",
+              detail: "adbble searches and transfers phone files over the local control socket.")
+    ]
+
+    private var featureTableHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("Feature")
+                .frame(width: 104, alignment: .leading)
+            Text("Link")
+                .frame(width: 74, alignment: .leading)
+            Text("What it does")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 6)
+    }
+
+    private func featureTableRow(_ item: AboutFeature) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(item.name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.95))
+                .frame(width: 104, alignment: .leading)
+            Text(item.transport)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 74, alignment: .leading)
+            Text(item.detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 7)
     }
 
     private var appDisplayName: String {
@@ -635,9 +720,49 @@ struct SettingsWindowView: View {
         }
     }
 
+    var streamMediaIntro: some View {
+        SettingCard {
+            Text("Pause a local video on Mac and your phone offers to stream it over Wi-Fi. Browser video links aren’t streamed — copy one and its notification includes the timestamp (YouTube opens there; other sites show where to start). Video calls are skipped.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 10)
+        }
+    }
+
+    var mediaCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Media", icon: "music.note")
+            SettingCard {
+                SettingToggle(
+                    title: "Mirror Android Media",
+                    subtitle: model.mediaState.map { "Playing: \($0.track)" }
+                        ?? "Show phone playback and controls on your Mac",
+                    isOn: $model.isPhoneMediaMirrorEnabled
+                )
+                if model.isPhoneMediaMirrorEnabled {
+                    SettingDivider()
+                    SettingToggle(
+                        title: "Sync to Mac Now Playing",
+                        subtitle: "Control phone playback from Control Center and media keys",
+                        isOn: $model.isPhoneNowPlayingBridgeEnabled
+                    )
+                }
+                SettingDivider()
+                SettingToggle(
+                    title: "Mirror Mac Media",
+                    subtitle: model.macMediaState.map { "Playing: \($0.track)" }
+                        ?? "Show current track and controls on your phone",
+                    isOn: $model.isMacMediaMirrorEnabled
+                )
+            }
+        }
+    }
+
     var streamMediaCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Media & Stream", icon: "play.rectangle")
+            SettingSectionHeader(title: "Stream", icon: "play.rectangle")
             SettingCard {
                 StreamHandoverSettingsRow(model: model)
             }
@@ -925,6 +1050,61 @@ struct SettingsWindowView: View {
         }
     }
 
+    var headlessWebDavCategory: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Headless WebDAV (rclone)", icon: "arrow.triangle.2.circlepath")
+            SettingCard {
+                SettingToggle(
+                    title: "Sync notifications",
+                    subtitle: "Notify on start, complete, check, and failure",
+                    isOn: $model.isHeadlessSyncNotifyEnabled
+                )
+                SettingDivider()
+                SettingRow(
+                    title: "Close idle server",
+                    subtitle: "Stop the headless loopback server after inactivity"
+                ) {
+                    Picker("", selection: $model.headlessIdleMinutes) {
+                        ForEach(AppModel.headlessIdleOptions, id: \.self) { min in
+                            Text("\(min) min").tag(min)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 92)
+                }
+                SettingDivider()
+                SettingRow(
+                    title: "Completion delay",
+                    subtitle: "Quiet gap before marking a sync finished"
+                ) {
+                    Picker("", selection: $model.headlessSettleSeconds) {
+                        ForEach(AppModel.headlessSettleOptions, id: \.self) { sec in
+                            Text("\(sec) s").tag(sec)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 92)
+                }
+                if !model.headlessSyncHistory.isEmpty {
+                    SettingDivider()
+                    SettingRow(
+                        title: "Sync history",
+                        subtitle: "\(model.headlessSyncHistory.count) recent session(s)"
+                    ) {
+                        Button("Clear") {
+                            model.headlessSyncHistory = []
+                            HeadlessSyncRecord.save([])
+                        }
+                        .buttonStyle(FlowActionButtonStyle(tint: Color(red: 0.86, green: 0.34, blue: 0.32)))
+                        .frame(width: 64)
+                    }
+                }
+            }
+        }
+    }
+
     var storageCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Storage", icon: "externaldrive")
@@ -1066,17 +1246,50 @@ private struct StreamHandoverSettingsRow: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingToggle(
                 title: "Smart Stream",
-                subtitle: "Pause a Mac video, continue on your phone",
-                tooltip: "When Mac playback pauses, your phone offers to continue. Play on the Mac again and the offer clears. Nothing runs in the background.",
+                subtitle: "Offer local video files to your phone when paused",
+                tooltip: "Works with IINA, VLC, mpv, QuickTime, Infuse, and Elmedia. Hit play on Mac to clear an untapped offer. Browser videos use copied-link notifications instead.",
                 isOn: $model.isAutoVideoHandoverEnabled
             )
             SettingDivider()
             SettingToggle(
-                title: "Mirror Mac Media",
-                subtitle: model.macMediaState.map { "Playing: \($0.track)" }
-                    ?? "Show Mac playback controls on the phone",
-                isOn: $model.isMacMediaMirrorEnabled
+                title: "Send playback timestamp",
+                subtitle: "Include your current position in local streams and copied browser links",
+                isOn: $model.streamSendResumePos
             )
+            SettingDivider()
+            SettingToggle(
+                title: "Cancel offer on resume",
+                subtitle: "Clear an untapped phone offer when you hit play on Mac again",
+                isOn: $model.streamCancelOnResume
+            )
+            SettingDivider()
+            SettingRow(
+                title: "Close untapped offer",
+                subtitle: "Remove the phone notification if you don’t open it"
+            ) {
+                Picker("", selection: $model.streamOfferTTLMinutes) {
+                    ForEach(AppModel.streamOfferTTLOptions, id: \.self) { min in
+                        Text("\(min) min").tag(min)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 92)
+            }
+            SettingDivider()
+            SettingRow(
+                title: "Close idle stream",
+                subtitle: "Stop the Mac stream server after no video data is fetched"
+            ) {
+                Picker("", selection: $model.streamIdleMinutes) {
+                    ForEach(AppModel.streamIdleOptions, id: \.self) { min in
+                        Text("\(min) min").tag(min)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 92)
+            }
         }
     }
 }

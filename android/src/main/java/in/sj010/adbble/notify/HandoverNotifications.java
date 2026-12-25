@@ -142,19 +142,22 @@ public final class HandoverNotifications {
 
     /**
      * Stream offer for a Mac-local video (LAN HTTP Range, mime=video/*) or a
-     * browser page (mime=text/html: opens natively, gets a silent thumbnail
-     * upgrade once the link preview lands).
+     * copied browser video link hint (mime=text/html: updates LINK_ID directly
+     * with "Start from m:ss" instead of posting a second banner).
      */
     public void postStream(String url, String title, String mime, long posSec, String macName) {
         if (url == null || url.isEmpty()) return;
         ensurePermission();
-        boolean web = HTML.equals(mime);
-        int epoch = streamEpoch.incrementAndGet();
+        if (HTML.equals(mime)) {
+            if (manager != null) manager.cancel(STREAM_ID);
+            int epoch = linkEpoch.incrementAndGet();
+            post(linkBanner(url, macName, null, posSec), LINK_ID, "link");
+            fetchPreview(linkEpoch, epoch, url,
+                    preview -> post(linkBanner(url, macName, preview, posSec), LINK_ID, "link-preview"));
+            return;
+        }
+        streamEpoch.incrementAndGet();
         post(streamBanner(url, title, mime, posSec, macName, null), STREAM_ID, "stream");
-        if (!web) return;
-        fetchPreview(streamEpoch, epoch, url,
-                preview -> post(streamBanner(url, title, mime, posSec, macName, preview),
-                        STREAM_ID, "stream-preview"));
     }
 
     private Banner streamBanner(String url, String title, String mime,
@@ -212,9 +215,9 @@ public final class HandoverNotifications {
         }
 
         if (manager != null) manager.cancel(HANDOVER_ID);
-        post(linkBanner(text, macName, null), LINK_ID, "link");
+        post(linkBanner(text, macName, null, 0), LINK_ID, "link");
         fetchPreview(linkEpoch, epoch, text,
-                preview -> post(linkBanner(text, macName, preview), LINK_ID, "link-preview"));
+                preview -> post(linkBanner(text, macName, preview, 0), LINK_ID, "link-preview"));
     }
 
     private Intent shareChooser(String text) {
@@ -226,12 +229,15 @@ public final class HandoverNotifications {
 
     /**
      * {@code preview == null} is the plain banner: host as the title, "Tap to open",
-     * and the URL in the expanded text.
+     * and the URL in the expanded text. When {@code explicitPosSec} (or a URL
+     * {@code t=} param) is positive, shows "Start from m:ss".
      */
-    private Banner linkBanner(String url, String macName, LinkPreview preview) {
+    private Banner linkBanner(String url, String macName, LinkPreview preview, long explicitPosSec) {
         String host = displayHost(url);
         String title = host != null ? host : (macName != null ? macName : "From Mac");
-        String content = "Tap to open";
+        long posSec = explicitPosSec > 0 ? explicitPosSec : parseTimeParamSec(url);
+        String startHint = posSec > 0 ? "Start from " + clock(posSec) : null;
+        String content = startHint != null ? startHint : "Tap to open";
         String big = url;
         String sub = null;
         Bitmap picture = null;
@@ -248,12 +254,12 @@ public final class HandoverNotifications {
                 title = siteName;
             }
             if (description != null) {
-                content = description;
+                content = startHint != null ? startHint + " \u00b7 " + description : description;
                 if (pageTitle != null) sub = siteOrHost;
             } else if (pageTitle != null && siteOrHost != null) {
-                content = siteOrHost;
+                content = startHint != null ? startHint + " \u00b7 " + siteOrHost : siteOrHost;
             }
-            if (expanded != null) big = expanded;
+            if (expanded != null) big = startHint != null ? startHint + "\n" + expanded : expanded;
             picture = decodePreview(preview.image);
         }
 
@@ -263,6 +269,18 @@ public final class HandoverNotifications {
                 .picture(picture)
                 .open(open)
                 .action("Open", open);
+    }
+
+    /** Parses numeric seconds from a URL `t=` query param (e.g. `t=740s` or `t=740`). */
+    private static long parseTimeParamSec(String url) {
+        try {
+            String raw = Uri.parse(url).getQueryParameter("t");
+            if (raw == null || raw.isEmpty()) return 0;
+            if (raw.endsWith("s") || raw.endsWith("S")) raw = raw.substring(0, raw.length() - 1);
+            return Math.max(0, Long.parseLong(raw));
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     /**

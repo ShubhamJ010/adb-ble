@@ -216,7 +216,9 @@ extension AppModel {
                 artHash: current.artHash
             )
             mediaState = updated
-            MacNowPlayingBridge.shared.update(media: updated)
+            if isPhoneNowPlayingBridgeEnabled {
+                MacNowPlayingBridge.shared.update(media: updated)
+            }
         }
         ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
     }
@@ -531,7 +533,7 @@ extension AppModel {
     }
 
     func handlePhoneMediaState(_ dict: [String: Any]) {
-        guard isNotifForwardEnabled else { return }
+        guard isNotifForwardEnabled, isPhoneMediaMirrorEnabled else { return }
         let pkg = (dict["pkg"] as? String) ?? ""
         let appHash = UInt16(truncatingIfNeeded: (dict["app"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
         let track = (dict["track"] as? String) ?? ""
@@ -552,7 +554,9 @@ extension AppModel {
             artHash: artHash
         )
         mediaState = nextState
-        MacNowPlayingBridge.shared.update(media: nextState)
+        if isPhoneNowPlayingBridgeEnabled {
+            MacNowPlayingBridge.shared.update(media: nextState)
+        }
 
         guard let nextState else { return }
 
@@ -576,7 +580,7 @@ extension AppModel {
             if fetchedArt != nil || fetchedIcon != nil {
                 self.iconCacheEpoch += 1
             }
-            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash {
+            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash, self.isPhoneNowPlayingBridgeEnabled {
                 MacNowPlayingBridge.shared.update(media: self.mediaState)
             }
         }

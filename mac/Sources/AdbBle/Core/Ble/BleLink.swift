@@ -60,6 +60,8 @@ final class BleLink: NSObject {
     /// Hands a detected clip back to the owner so it can be held.
     var onClipHeld: ((String) -> Void)?
     var onAutoWriteFailed: ((String, Error) -> Void)?
+    /// Optional transform for outgoing Mac -> phone clips (e.g. stamping copied browser video URLs).
+    var prepareOutgoingClip: ((String, @escaping (String) -> Void) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
@@ -1101,10 +1103,18 @@ final class BleLink: NSObject {
             return
         }
 
-        writeClip(text) { [weak self] result in
-            if case .failure(let err) = result {
-                self?.onAutoWriteFailed?(text, err)
+        let send: (String) -> Void = { [weak self] outgoing in
+            guard let self else { return }
+            self.writeClip(outgoing) { [weak self] result in
+                if case .failure(let err) = result {
+                    self?.onAutoWriteFailed?(outgoing, err)
+                }
             }
+        }
+        if let prepareOutgoingClip {
+            prepareOutgoingClip(text, send)
+        } else {
+            send(text)
         }
     }
 

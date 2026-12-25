@@ -144,8 +144,10 @@ extension AppModel {
                 errorText = error.localizedDescription
                 if headless {
                     appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: true)
-                    MacNotificationHub.shared.notifyText(
-                        title: "Sync failed to start", body: error.localizedDescription)
+                    if isHeadlessSyncNotifyEnabled {
+                        MacNotificationHub.shared.notifyText(
+                            title: "Sync failed to start", body: error.localizedDescription)
+                    }
                 }
                 appendLog("storage mount failed · \(error.localizedDescription)")
             }
@@ -293,27 +295,30 @@ extension AppModel {
         if let rate { storageSyncRate = rate }
         storageSyncActive = true
         storageSyncDone = false
-        if started {
+        if started, isHeadlessSyncNotifyEnabled {
             MacNotificationHub.shared.notifyText(
                 title: "Sync started",
                 body: download ? "\(folder) to this Mac" : "This Mac to \(folder)")
         }
+        let settleSeconds = max(1, headlessSettleSeconds)
         storageSyncSettle?.cancel()
         storageSyncSettle = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(settleSeconds))
             guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
             self.storageSyncActive = false
             self.storageSyncDone = true
             self.storageSyncNotifiedComplete = true
             self.appendHeadlessSyncRecord(bytes: self.storageSyncBytes, folder: self.storageSyncFolder, failed: false)
-            let total = Self.syncBytesText(self.storageSyncBytes)
-            MacNotificationHub.shared.notifyText(
-                title: "Sync complete",
-                body: self.storageSyncMulti
-                    ? "\(total) copied over headless WebDAV"
-                    : (download
-                        ? "\(total) copied from \(folder)"
-                        : "\(total) copied to \(folder)"))
+            if self.isHeadlessSyncNotifyEnabled {
+                let total = Self.syncBytesText(self.storageSyncBytes)
+                MacNotificationHub.shared.notifyText(
+                    title: "Sync complete",
+                    body: self.storageSyncMulti
+                        ? "\(total) copied over headless WebDAV"
+                        : (download
+                            ? "\(total) copied from \(folder)"
+                            : "\(total) copied to \(folder)"))
+            }
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
             self.resetStorageSync()
@@ -331,12 +336,16 @@ extension AppModel {
             let body = storageSyncMulti
                 ? "\(total) copied over headless WebDAV"
                 : (storageSyncDownload ? "\(total) copied from \(folder)" : "\(total) copied to \(folder)")
-            MacNotificationHub.shared.notifyText(title: "Sync complete", body: body)
+            if isHeadlessSyncNotifyEnabled {
+                MacNotificationHub.shared.notifyText(title: "Sync complete", body: body)
+            }
             appendLog("headless sync complete · \(body)")
         } else if storageHeadlessAccessed {
             appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: false)
             storageSyncNotifiedComplete = true
-            MacNotificationHub.shared.notifyText(title: "Sync checked", body: "Up to date")
+            if isHeadlessSyncNotifyEnabled {
+                MacNotificationHub.shared.notifyText(title: "Sync checked", body: "Up to date")
+            }
             appendLog("headless sync checked · up to date")
         }
     }
@@ -385,14 +394,16 @@ extension AppModel {
         }
     }
 
-    /// Stage 2 hard TTL: after 30 idle minutes drop the mount and the phone port.
+    /// Stage 2 hard TTL: Finder mounts expire after 30 idle min; headless
+    /// servers use `headlessIdleMinutes`.
     private func startStorageIdleWatch() {
         storageIdleTimer?.invalidate()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isStorageServing else { return }
-                if Date().timeIntervalSince(self.storageLastActivity) > 30 * 60 {
-                    self.appendLog("storage idle 30 min · unmounting")
+                let idleMinutes = self.isStorageHeadless ? max(1, self.headlessIdleMinutes) : 30
+                if Date().timeIntervalSince(self.storageLastActivity) > TimeInterval(idleMinutes * 60) {
+                    self.appendLog("storage idle \(idleMinutes) min · unmounting")
                     self.unmountStorage()
                 }
             }

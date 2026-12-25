@@ -23,7 +23,33 @@ final class LocalMediaWatcher {
     private let queue = DispatchQueue(label: "in.sj010.adbble.mediawatcher")
 
     static let playerNames: Set<String> = ["IINA", "mpv", "VLC", "QuickTime Player", "Infuse", "Elmedia Player"]
+    static let playerBundleIDs: Set<String> = ["com.colliderli.iina", "org.videolan.vlc", "com.apple.QuickTimePlayerX",
+                                                  "com.firecore.infuse", "com.elmedia.elmediaplayer", "io.mpv"]
     static let videoExts: Set<String> = ["mkv", "mp4", "mov", "webm", "avi", "m4v"]
+
+    static func isBrowserBundleID(_ bundleID: String) -> Bool {
+        guard !bundleID.isEmpty else { return false }
+        return (browsers + configuredBrowsers()).contains { $0.bundleID == bundleID }
+    }
+
+    static func isLocalPlayerBundleID(_ bundleID: String) -> Bool {
+        !bundleID.isEmpty && playerBundleIDs.contains(bundleID)
+    }
+
+    /// True when two URLs point to the same resource ignoring timestamp `t`.
+    static func urlsMatchIgnoringTime(_ a: URL, _ b: URL) -> Bool {
+        func key(_ url: URL) -> String {
+            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            var host = (comps?.host ?? "").lowercased()
+            if host.hasPrefix("www.") { host.removeFirst(4) }
+            comps?.host = host
+            comps?.fragment = nil
+            let filtered = comps?.queryItems?.filter { $0.name != "t" }
+            comps?.queryItems = (filtered?.isEmpty == false) ? filtered : nil
+            return comps?.url?.absoluteString ?? url.absoluteString
+        }
+        return key(a) == key(b)
+    }
 
     func start() {
         guard !isRunning else { return }
@@ -240,10 +266,8 @@ final class LocalMediaWatcher {
     private func playerPIDs() -> [pid_t] {
         var pids: [pid_t] = []
         // Running GUI apps first (cheap, covers IINA/QuickTime/VLC.app).
-        let bundleIDs: Set<String> = ["com.colliderli.iina", "org.videolan.vlc", "com.apple.QuickTimePlayerX",
-                                      "com.firecore.infuse", "com.elmedia.elmediaplayer", "io.mpv"]
         for app in NSWorkspace.shared.runningApplications where Self.playerNames.contains(app.localizedName ?? "")
-            || bundleIDs.contains(app.bundleIdentifier ?? "") {
+            || Self.playerBundleIDs.contains(app.bundleIdentifier ?? "") {
             pids.append(app.processIdentifier)
         }
         // CLI mpv has no bundle entry; one proc_listpids scan on the event only.

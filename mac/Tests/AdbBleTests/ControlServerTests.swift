@@ -169,7 +169,8 @@ final class ControlServerTests: XCTestCase {
         let model = AppModel(defaults: defaults)
         defer { model.controlServer?.stop() }
 
-        XCTAssertFalse(model.aiAgentControlEnabled)
+        XCTAssertTrue(model.aiAgentControlEnabled)
+        model.aiAgentControlEnabled = false
         let disabledResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertFalse(disabledResp.ok)
         XCTAssertEqual(disabledResp.error?.code, "disabled")

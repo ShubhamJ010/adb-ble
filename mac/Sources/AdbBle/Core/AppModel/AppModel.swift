@@ -76,11 +76,20 @@ final class AppModel {
         static let topAppLimit = "topAppLimit"
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
+        static let headlessSyncNotify = "headlessSyncNotifyEnabled"
+        static let headlessIdleMinutes = "headlessIdleMinutes"
+        static let headlessSettleSeconds = "headlessSettleSeconds"
         static let installSharedApks = "installSharedApks"
         static let previewReceivedFiles = "previewReceivedFiles"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
         static let autoVideoHandover = "autoVideoHandover"
+        static let streamOfferTTLMinutes = "streamOfferTTLMinutes"
+        static let streamIdleMinutes = "streamIdleMinutes"
+        static let streamCancelOnResume = "streamCancelOnResume"
+        static let streamSendResumePos = "streamSendResumePos"
         static let macMediaMirror = "macMediaMirrorEnabled"
+        static let phoneMediaMirror = "phoneMediaMirrorEnabled"
+        static let phoneNowPlayingBridge = "phoneNowPlayingBridgeEnabled"
         static let macShareEnabled = "macShareEnabled"
         static let macShareReadOnly = "macShareReadOnly"
         static let macShareRequireUnlocked = "macShareRequireUnlocked"
@@ -266,6 +275,33 @@ final class AppModel {
 
     /// File name currently offered/as streaming to the phone; nil = idle.
     var activeStreamName: String?
+    static let streamOfferTTLOptions = [1, 2, 5, 10]
+    static let streamIdleOptions = [2, 5, 10, 15, 30]
+
+    /// Minutes before an untapped stream offer auto-closes.
+    var streamOfferTTLMinutes: Int = 2 {
+        didSet {
+            defaults.set(streamOfferTTLMinutes, forKey: Keys.streamOfferTTLMinutes)
+        }
+    }
+    /// Minutes after the last GET before an active stream server stops.
+    var streamIdleMinutes: Int = 5 {
+        didSet {
+            defaults.set(streamIdleMinutes, forKey: Keys.streamIdleMinutes)
+        }
+    }
+    /// Clear an untapped auto offer if Mac resumes playback.
+    var streamCancelOnResume: Bool = true {
+        didSet {
+            defaults.set(streamCancelOnResume, forKey: Keys.streamCancelOnResume)
+        }
+    }
+    /// Include current playback timestamp for local streams and copied browser links.
+    var streamSendResumePos: Bool = true {
+        didSet {
+            defaults.set(streamSendResumePos, forKey: Keys.streamSendResumePos)
+        }
+    }
     var isAutoVideoHandoverEnabled: Bool {
         didSet {
             defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
@@ -493,6 +529,28 @@ final class AppModel {
             appendLog("mac media mirror \(isMacMediaMirrorEnabled ? "on" : "off")")
         }
     }
+    /// Mirror Android playback into the Mac app panel. On by default.
+    var isPhoneMediaMirrorEnabled: Bool = true {
+        didSet {
+            defaults.set(isPhoneMediaMirrorEnabled, forKey: Keys.phoneMediaMirror)
+            if !isPhoneMediaMirrorEnabled {
+                mediaState = nil
+                MacNowPlayingBridge.shared.clear()
+            }
+            appendLog("phone media mirror \(isPhoneMediaMirrorEnabled ? "on" : "off")")
+        }
+    }
+    /// Expose Android playback to macOS Control Center / media keys. On by default.
+    var isPhoneNowPlayingBridgeEnabled: Bool = true {
+        didSet {
+            defaults.set(isPhoneNowPlayingBridgeEnabled, forKey: Keys.phoneNowPlayingBridge)
+            if isPhoneNowPlayingBridgeEnabled, let mediaState, isPhoneMediaMirrorEnabled {
+                MacNowPlayingBridge.shared.update(media: mediaState)
+            } else if !isPhoneNowPlayingBridgeEnabled {
+                MacNowPlayingBridge.shared.clear()
+            }
+        }
+    }
     @ObservationIgnored var mediaRemoteSource = MediaRemoteSource()
     @ObservationIgnored var macMediaKey: String?
     /// Observed: Device tab media subtitles read current Mac playback here.
@@ -555,6 +613,27 @@ final class AppModel {
     }
 
     /// Mount the phone's `/sdcard` in Finder automatically when BLE connects.
+    static let headlessIdleOptions = [5, 10, 15, 30, 60]
+    static let headlessSettleOptions = [3, 5, 10, 15]
+
+    /// Show macOS notifications for headless WebDAV/rclone sync events.
+    var isHeadlessSyncNotifyEnabled: Bool = true {
+        didSet {
+            defaults.set(isHeadlessSyncNotifyEnabled, forKey: Keys.headlessSyncNotify)
+        }
+    }
+    /// Minutes of inactivity before a headless WebDAV server stops itself.
+    var headlessIdleMinutes: Int = 30 {
+        didSet {
+            defaults.set(headlessIdleMinutes, forKey: Keys.headlessIdleMinutes)
+        }
+    }
+    /// Seconds of quiet after the last transfer before a headless sync finishes.
+    var headlessSettleSeconds: Int = 5 {
+        didSet {
+            defaults.set(headlessSettleSeconds, forKey: Keys.headlessSettleSeconds)
+        }
+    }
     var isAutoMountStorageEnabled: Bool {
         didSet { defaults.set(isAutoMountStorageEnabled, forKey: Keys.autoMountStorage) }
     }
@@ -893,7 +972,7 @@ final class AppModel {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
     }
 
-    /// Opt-in local Unix socket (`control.sock`, mode 0600) for AI agents & CLI.
+    /// Local Unix socket (`control.sock`, mode 0600) for AI agents & CLI; enabled by default.
     var aiAgentControlEnabled: Bool {
         didSet {
             defaults.set(aiAgentControlEnabled, forKey: Keys.aiAgentControlEnabled)
@@ -1039,11 +1118,20 @@ final class AppModel {
             Keys.autoUpdatePhoneApp: true,
             Keys.autoAcceptShares: true,
             Keys.autoMountStorage: false,
+            Keys.headlessSyncNotify: true,
+            Keys.headlessIdleMinutes: 30,
+            Keys.headlessSettleSeconds: 5,
             Keys.installSharedApks: true,
             Keys.previewReceivedFiles: true,
-            Keys.aiAgentControlEnabled: false,
+            Keys.aiAgentControlEnabled: true,
             Keys.autoVideoHandover: false,
+            Keys.streamOfferTTLMinutes: 2,
+            Keys.streamIdleMinutes: 5,
+            Keys.streamCancelOnResume: true,
+            Keys.streamSendResumePos: true,
             Keys.macMediaMirror: false,
+            Keys.phoneMediaMirror: true,
+            Keys.phoneNowPlayingBridge: true,
             Keys.mirrorHoverFocus: true,
             Keys.mirrorScreenOff: true,
             Keys.mirrorAlwaysOnTop: true,
@@ -1066,7 +1154,15 @@ final class AppModel {
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
+        let savedOfferTTL = defaults.integer(forKey: Keys.streamOfferTTLMinutes)
+        streamOfferTTLMinutes = Self.streamOfferTTLOptions.contains(savedOfferTTL) ? savedOfferTTL : 2
+        let savedIdle = defaults.integer(forKey: Keys.streamIdleMinutes)
+        streamIdleMinutes = Self.streamIdleOptions.contains(savedIdle) ? savedIdle : 5
+        streamCancelOnResume = defaults.bool(forKey: Keys.streamCancelOnResume)
+        streamSendResumePos = defaults.bool(forKey: Keys.streamSendResumePos)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
+        isPhoneMediaMirrorEnabled = defaults.bool(forKey: Keys.phoneMediaMirror)
+        isPhoneNowPlayingBridgeEnabled = defaults.bool(forKey: Keys.phoneNowPlayingBridge)
         isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
         isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
@@ -1119,6 +1215,11 @@ final class AppModel {
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
+        isHeadlessSyncNotifyEnabled = defaults.bool(forKey: Keys.headlessSyncNotify)
+        let savedHeadlessIdle = defaults.integer(forKey: Keys.headlessIdleMinutes)
+        headlessIdleMinutes = Self.headlessIdleOptions.contains(savedHeadlessIdle) ? savedHeadlessIdle : 30
+        let savedHeadlessSettle = defaults.integer(forKey: Keys.headlessSettleSeconds)
+        headlessSettleSeconds = Self.headlessSettleOptions.contains(savedHeadlessSettle) ? savedHeadlessSettle : 5
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
         isPreviewReceivedFilesEnabled = defaults.object(forKey: Keys.previewReceivedFiles) as? Bool ?? true
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
@@ -1196,6 +1297,20 @@ final class AppModel {
         }
         ble.onAutoWriteFailed = { [weak self] text, err in
             self?.handleAutoWriteFailed(text: text, error: err)
+        }
+        ble.prepareOutgoingClip = { [weak self] text, done in
+            guard let self else { done(text); return }
+            self.stampCopiedLinkIfPlaying(text) { [weak self] outgoing, linkHint in
+                done(outgoing)
+                if let self, let hint = linkHint, self.isGattConnected {
+                    self.ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+                        "url": hint.url.absoluteString,
+                        "title": String(hint.title.prefix(60)),
+                        "pos": hint.posSec,
+                        "mime": "text/html"
+                    ])
+                }
+            }
         }
         ble.onGattStatusChange = { [weak self] connected in
             guard let self else { return }

@@ -687,7 +687,7 @@ public class AdbBleService extends Service {
             pendingOfflineClipItem = null;
             offlineClipGuardUntilMs = 0L;
             if (bleClipboardServer != null) {
-                bleClipboardServer.notifyNewClip(item);
+                bleClipboardServer.notifyNewClip(maybeStampYouTubeLink(item));
             }
         });
         clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256, origin, displayName) -> {
@@ -767,6 +767,44 @@ public class AdbBleService extends Service {
     public void postHandoverNotification(String body) {
         if (handoverNotifications != null) {
             handoverNotifications.postText(body, macDeviceName);
+        }
+    }
+
+    /**
+     * Same-app fallback for Android -> Mac: when the user copies a YouTube
+     * watch/youtu.be URL while a YouTube app session is active, attach `?t=Ns`
+     * to the outgoing copy only (phone clipboard stays untouched).
+     */
+    private ClipItem maybeStampYouTubeLink(ClipItem item) {
+        if (item == null || item.textBody == null) return item;
+        String text = item.textBody.trim();
+        if (!HandoverNotifications.isLink(text)) return item;
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        long posSec = nf != null ? nf.getYouTubePlaybackPosSec() : 0;
+        if (posSec <= 5) return item;
+        try {
+            android.net.Uri uri = android.net.Uri.parse(text);
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+            String path = uri.getPath() != null ? uri.getPath() : "";
+            boolean isYt = "youtu.be".equals(host) || (host.contains("youtube.com") && path.startsWith("/watch"));
+            if (!isYt) return item;
+            android.net.Uri.Builder b = uri.buildUpon().clearQuery();
+            for (String key : uri.getQueryParameterNames()) {
+                if ("t".equals(key)) continue;
+                for (String val : uri.getQueryParameters(key)) {
+                    b.appendQueryParameter(key, val);
+                }
+            }
+            b.appendQueryParameter("t", posSec + "s");
+            String stamped = b.build().toString();
+            return new ClipItem(
+                    item.seq, item.dedupeKey, item.kind, item.contentSubtype, item.origin,
+                    item.firstCopiedAtMs, item.lastCopiedAtMs, item.copyCount, stamped,
+                    item.previewText, item.mimeType, item.byteSize, item.fileName,
+                    item.displayName, item.width, item.height, item.sourceApp,
+                    item.isSensitive, item.isPinned);
+        } catch (RuntimeException e) {
+            return item;
         }
     }
 

@@ -131,6 +131,27 @@ public class NotificationForwarder extends NotificationListenerService {
         assets.materializeAlbumArt(hash);
     }
 
+    /**
+     * Current playback position (sec) when the active media session belongs to
+     * a YouTube app; 0 otherwise. Used as the simple same-app timestamp fallback
+     * when copying a YouTube URL on Android (no browser tab-URL API on Android).
+     */
+    public long getYouTubePlaybackPosSec() {
+        android.media.session.MediaController mc = media.controller();
+        if (mc == null) return 0;
+        String pkg = mc.getPackageName();
+        if (pkg == null || !pkg.toLowerCase(java.util.Locale.US).contains("youtube")) return 0;
+        android.media.session.PlaybackState ps = mc.getPlaybackState();
+        if (ps == null) return 0;
+        int state = ps.getState();
+        if (state != android.media.session.PlaybackState.STATE_PLAYING
+                && state != android.media.session.PlaybackState.STATE_PAUSED) {
+            return 0;
+        }
+        long posSec = Math.max(0L, ps.getPosition() / 1000L);
+        return posSec > 5 ? posSec : 0;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();

@@ -15,6 +15,7 @@ final class MediaRemoteSource {
         var playing: Bool
         var posSec: Int
         var durSec: Int
+        var bundleID: String = ""
     }
 
     /// Fired on main queue with the latest info, or nil when nothing plays.
@@ -190,7 +191,8 @@ final class MediaRemoteSource {
         if dur > 0 { pos = min(pos, dur) }
         return Info(
             title: title, artist: artist, playing: rate != 0,
-            posSec: max(0, Int(pos)), durSec: Int(dur))
+            posSec: max(0, Int(pos)), durSec: Int(dur),
+            bundleID: obj["bundleID"] as? String ?? "")
     }
 
     private static func helperScriptURL() -> URL {
@@ -203,13 +205,24 @@ final class MediaRemoteSource {
     import Foundation
     let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)!
     typealias GetFn = @convention(c) (DispatchQueue, @escaping (CFDictionary?) -> Void) -> Void
+    typealias GetClientFn = @convention(c) (DispatchQueue, @escaping (AnyObject?) -> Void) -> Void
     typealias RegFn = @convention(c) (DispatchQueue) -> Void
     typealias SendFn = @convention(c) (UInt32, CFTypeRef?) -> Void
     let getFn = unsafeBitCast(dlsym(handle, "MRMediaRemoteGetNowPlayingInfo")!, to: GetFn.self)
+    let getClientSym = dlsym(handle, "MRMediaRemoteGetNowPlayingClient")
+    let getClientFn = getClientSym.map { unsafeBitCast($0, to: GetClientFn.self) }
     let sendFn = unsafeBitCast(dlsym(handle, "MRMediaRemoteSendCommand")!, to: SendFn.self)
     let emitLock = NSLock()
-    func emit(_ dict: CFDictionary?) {
+    func writePayload(_ payload: [String: Any]) {
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            emitLock.lock()
+            FileHandle.standardOutput.write(data + Data([0x0A]))
+            emitLock.unlock()
+        }
+    }
+    func emit(_ dict: CFDictionary?, bundleID: String?) {
         var payload: [String: Any] = ["info": NSNull()]
+        if let bundleID, !bundleID.isEmpty { payload["bundleID"] = bundleID }
         if let m = dict as? [String: Any] {
             var clean: [String: Any] = [:]
             for (k, v) in m {
@@ -218,13 +231,21 @@ final class MediaRemoteSource {
             }
             if !clean.isEmpty { payload["info"] = clean }
         }
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            emitLock.lock()
-            FileHandle.standardOutput.write(data + Data([0x0A]))
-            emitLock.unlock()
+        writePayload(payload)
+    }
+    func fetch() {
+        getFn(.global()) { info in
+            guard let getClientFn else { emit(info, bundleID: nil); return }
+            getClientFn(.global()) { client in
+                var bid: String?
+                let sel = NSSelectorFromString("bundleIdentifier")
+                if let client, client.responds(to: sel) {
+                    bid = client.perform(sel)?.takeUnretainedValue() as? String
+                }
+                emit(info, bundleID: bid)
+            }
         }
     }
-    func fetch() { getFn(.global()) { emit($0) } }
     let reg = unsafeBitCast(dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications")!, to: RegFn.self)
     reg(.global())
     _ = NotificationCenter.default.addObserver(forName: NSNotification.Name("kMRMediaRemoteNowPlayingInfoDidChangeNotification"), object: nil, queue: OperationQueue()) { _ in fetch() }

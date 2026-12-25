@@ -448,7 +448,7 @@ extension MenuBarView {
     private var notificationRow: some View {
         HStack(spacing: 8) {
             notificationCountBox
-            if model.isLocalStreamActive || model.macMediaState != nil || model.lastMediaInfo != nil {
+            if model.isLocalStreamActive || model.isLocalMediaPlaying {
                 streamButton
                     .liquidGlassMatchedTransition()
             }
