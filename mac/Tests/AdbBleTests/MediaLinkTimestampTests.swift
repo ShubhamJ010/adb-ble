@@ -5,6 +5,8 @@ final class MediaLinkTimestampTests: XCTestCase {
     func testBundleIDClassification() {
         XCTAssertTrue(LocalMediaWatcher.isBrowserBundleID("com.ardia.browser"))
         XCTAssertTrue(LocalMediaWatcher.isBrowserBundleID("com.apple.Safari"))
+        XCTAssertTrue(LocalMediaWatcher.isBrowserBundleID("org.mozilla.firefox"))
+        XCTAssertTrue(LocalMediaWatcher.isBrowserBundleID("app.zen-browser.zen"))
         XCTAssertFalse(LocalMediaWatcher.isBrowserBundleID("com.colliderli.iina"))
         XCTAssertFalse(LocalMediaWatcher.isBrowserBundleID(""))
 

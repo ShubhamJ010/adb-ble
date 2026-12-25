@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 extension AppModel {
@@ -78,38 +79,29 @@ extension AppModel {
         }
     }
 
-    /// Checks a copied URL against the active browser Now Playing tab.
-    /// - YouTube watch/youtu.be: stamps `?t=Ns` onto the outgoing clipboard text.
-    /// - Other sites (e.g. cinejoy.pk): leaves clipboard text clean and returns
-    ///   `linkHint` so the existing 0x18 link notification displays `Start from m:ss`.
-    /// - Non-matching links (Twitter, Reddit, other videos): untouched.
+    /// Attaches active browser MediaRemote playback metadata to a copied URL
+    /// as a 0x18 hint (no AppleScript — works on Safari, Chromium, and Gecko).
+    /// Android verifies `preview.title` against `playing.title` before showing
+    /// "Start from m:ss" or adding YouTube `?t=Ns` to the tap intent.
     func stampCopiedLinkIfPlaying(_ text: String, completion: @escaping (String, (url: URL, title: String, posSec: Int)?) -> Void) {
         guard streamSendResumePos,
               let copiedURL = text.singleLinkURL,
+              !LocalMediaWatcher.isCallSite(copiedURL),
               let playing = lastMediaInfo,
               playing.posSec > 5,
-              LocalMediaWatcher.isBrowserBundleID(playing.bundleID) else {
+              !playing.title.isEmpty,
+              LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
+              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == playing.bundleID else {
             completion(text, nil)
             return
         }
-        let posSec = playing.posSec
-        mediaWatcher.currentBrowserMedia(videoOnly: false, preferredTitle: playing.title, preferredArtist: playing.artist) { media in
-            guard let media, LocalMediaWatcher.urlsMatchIgnoringTime(copiedURL, media.url) else {
-                completion(text, nil)
-                return
-            }
-            if Self.isTimestampableWebURL(copiedURL) {
-                let stamped = Self.timestampedURL(copiedURL, posSec: posSec)
-                completion(stamped.absoluteString, nil)
-            } else {
-                completion(text, (copiedURL, media.title, posSec))
-            }
-        }
+        completion(text, (copiedURL, playing.title, playing.posSec))
     }
 
     /// Web-page variant of the stream offer: no LAN server, phone opens the
     /// URL itself (native app / browser). Reuses 0x18 with mime=text/html;
-    /// 0x19 resume-cancel and the 2-min idle TTL apply unchanged.
+    /// Android cancels STREAM_ID and updates LINK_ID directly with "Start from m:ss".
+    /// Mac still tracks cooldown / `streamOfferTTLMinutes` locally.
     @discardableResult
     func startWebLink(url: URL, title: String, posSec: Int, auto: Bool) -> Bool {
         guard isGattConnected else {
@@ -128,7 +120,7 @@ extension AppModel {
         }
         // Resume offset: explicit pos wins, else mirror agrees this tab is what's playing.
         var effectivePos = posSec
-        if effectivePos <= 0, let playing = lastMediaInfo, playing.posSec > 5,
+        if effectivePos <= 0, streamSendResumePos, let playing = lastMediaInfo, playing.posSec > 5,
            LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
             effectivePos = playing.posSec
         }

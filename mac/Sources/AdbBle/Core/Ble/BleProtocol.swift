@@ -6,8 +6,8 @@ import CoreBluetooth
 /// The Mac central scans for `ADB0`, connects to GATT service
 /// `ADBB0000-CB00-4400-8000-ADB0CB000001`, and resolves IP/port over `CB04`:
 /// - `…CB01…`: latest Android clipboard envelope (read, notify)
-/// - `…CB02…`: clipboard delta page (read, CBOR)
 /// - `…CB03…`: write clipboard to Android (write)
+/// Delta history sync runs over HTTP/L2CAP (`GET /clip/history`).
 enum BleProtocol {
     /// Android -> Mac beacon (scanned service UUID).
     static let response = CBUUID(string: "ADB0")

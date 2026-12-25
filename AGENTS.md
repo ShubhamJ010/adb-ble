@@ -40,7 +40,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 | Sequences/state-machines | `docs/FLOWS.md` |
 | ADB lifecycle | `spec/adb-integration.md` |
 | Mirror contract/verify | `spec/scrcpy-integration.md` |
-| Decisions (why) | `docs/decisions/` (ADR-001..ADR-014) |
+| Decisions (why) | `docs/decisions/` (ADR-001..ADR-017) |
 | Dead-mount/Quick-Look/build-link | `docs/TROUBLESHOOTING.md` |
 | Resource costs | `docs/PERFORMANCE.md` |
 | `adbble files.*` | `skills/adbble/SKILL.md` |

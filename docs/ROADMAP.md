@@ -24,7 +24,7 @@ Want one sooner? Open an issue.
 ## UI
 
 - [ ] **Material You colors**: Dynamic Material You color tokens in Android UI.
-- [ ] **Single-page UI**: Drop tabs; merge into one-page layout.
+- [x] **Single-page UI**: Drop tabs; merge into one-page layout.
 
 ## Camera
 

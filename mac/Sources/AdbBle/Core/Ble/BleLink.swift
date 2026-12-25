@@ -154,7 +154,6 @@ final class BleLink: NSObject {
     private var pendingL2capOpens: [PendingL2capOpen] = []
     /// Android's active L2CAP PSM for the current GATT connection (0 when unavailable).
     private(set) var phoneL2capPsm: Int = 0
-    /// 1-byte CB01 payload sent by Android when clip text exceeds ATT MTU / 512B.
     /// Automatically connects to Android GATT server when discovered
     var autoGattConnect = false
     /// Optional phone filter while switching paired devices. Nil accepts any

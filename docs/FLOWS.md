@@ -104,7 +104,7 @@ sequenceDiagram
     M->>H: GET /clip/history?sinceSeq&sinceTs&limit (CBOR delta page, L2CAP fallback)
 
     Note over M,L: Images and notification assets
-    G-->>M: Notify CB05 [0x01, port, size, sha256, psm]
+    G-->>M: Notify CB05 [0x01, port, size, sha256, psm, seq, last_copied_at_ms]
     alt LAN Wi-Fi reachable
         M->>H: GET /clip/image or /app/* with X-Phone-Token
     else Wi-Fi unavailable
@@ -122,25 +122,25 @@ sequenceDiagram
     participant G as Android AdbBleService (CB06)
     participant P as Phone player / browser
 
-    Note over M,P: Manual: Device tab stream button, or adbble stream
-    M->>M: Scan running players (lsof), else active browser tab
+    Note over M,P: Manual: Device tab stream button (local players), or adbble stream
+    M->>M: Scan running local players (lsof)
     alt Local file
         M->>M: Start MacStreamServer, token in path
         M->>M: pos = explicit, else mirror posSec when title matches file
         M->>G: CB06 0x18 {url, title, pos, mime=video/*}
-    else Web page
-        M->>G: CB06 0x18 {url, title, pos, mime=text/html}
-    end
-    G->>G: Post banner on handoverExecutor (never the BLE thread)
-    P->>G: Tap banner (or Copy, web offers only)
-    G->>M: CB06 0x0F opened, or {dismissed:true} on Copy
-    G->>P: ACTION_VIEW + position Int ms + title extras, #t= fragment
-    opt Local file
+        G->>G: Post STREAM_ID banner on handoverExecutor (never BLE thread)
+        P->>G: Tap banner
+        G->>M: CB06 0x0F opened
+        G->>P: ACTION_VIEW + position Int ms + title extras, #t= fragment
         P->>M: GET /stream/<token>/<name> with Range
-        M->>M: First GET marks opened, re-arms idle 5 min per GET
+        M->>M: First GET marks opened, re-arms idle (streamIdleMinutes) per GET
+    else Copied browser video link (Mac -> phone)
+        M->>M: stampCopiedLinkIfPlaying (YouTube ?t=s; other sites via 0x18 hint)
+        M->>G: CB03 text + optional CB06 0x18 {url, title, pos, mime=text/html}
+        G->>G: Cancel STREAM_ID, update LINK_ID ("Start from m:ss" + preview)
     end
-    Note over M,G: Untapped offer dies at 2 min. Mac resume cancels
-    Note over M,G: an untapped auto offer (0x19). Copy cancels at once.
+    Note over M,G: Untapped local offer dies at streamOfferTTLMinutes. Mac resume
+    Note over M,G: cancels an untapped auto offer (0x19) when streamCancelOnResume is on.
 
     Note over M,P: Mirror: MediaRemote change events only, no polling
     M->>M: Helper emits info; posSec extrapolated at reported rate

@@ -119,7 +119,7 @@ Header: Settings gear, ADB button, Bluetooth popover (Android version, missing p
 | Tab | What is there |
 |-----|---------------|
 | Device | Battery/charging/ringer, notification count (clear/stream), 3-stage status (`Bluetooth`, `ADB over Wi-Fi`, `Clipboard`), newest clipboard card with pull/push controls and history button, storage mount |
-| Alerts | Notifications (reply/mark-read/dismiss), media widget, call pill, history |
+| Notifications | Notifications (reply/mark-read/dismiss), media widget, call pill, history |
 
 ### Settings window
 
@@ -131,9 +131,11 @@ Settings is not a tab or popover. It opens in its own window with `⌘,` or the 
 | Shortcuts | Global shortcut list, per-row Reset, `Reset All` |
 | About | App name and version |
 | Mirror | Focus on hover, screen off, always on top, pocket mode, mic forwarding, Dock icon, quality, window size |
-| Notifications | `Notification & Media` (forwarding, screen gate, DND sync, quiet hours, `Smart Stream`, `Mirror Mac Media`); `Notification Apps & Sounds` |
+| Notifications & Media | Forwarding, screen gate, DND sync, quiet hours, `Notification Apps & Sounds`, `Mirror Mac Media` |
 | Clipboard | `Clipboard Sync` |
-| ADB & Transfer | `ADB` (`Auto-connect ADB`, auto-update); `Transfer and Mount` (shares, auto-mount, APKs, Quick Look, `Mac WebDAV Server`) |
+| Connections | `Auto-connect ADB`, auto-update, Bluetooth |
+| Files | Incoming shares, auto-mount, APKs, Quick Look, `Headless WebDAV (rclone)` |
+| Stream | Local video `Smart Stream`, resume timestamp, cancel on resume, untapped offer TTL, idle timeout |
 
 ### Global shortcuts
 
@@ -160,15 +162,9 @@ LAN HTTP (per-install token via Bluetooth) or BLE L2CAP (LAN unreachable). Notif
 
 ### Watch video on either screen
 
-Pause Mac video → accept on phone → resumes same point there. Recording: [smart-screen-webdav-video.mp4](docs/assets/smart-screen-webdav-video.mp4).
+Pause a local Mac video player (IINA, VLC, mpv, QuickTime, Infuse, Elmedia) → accept on phone → resumes same point there. Browser video links use copied-link notifications instead (YouTube `?t=Ns`; other sites show `Start from m:ss`). Recording: [smart-screen-webdav-video.mp4](docs/assets/smart-screen-webdav-video.mp4).
 
-Built-in browser tab reads: Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab. Add another Chromium fork with AppleScript tab support:
-
-```bash
-defaults write in.sj010.adbble.mac extraBrowsers -array "com.example.browser:App Name"
-```
-
-Or pass `"AppName"` only to match a running app by name. Restart AdbBle after editing; first read triggers macOS Automation approval. Non-scriptable Chromium wrappers return nothing.
+Copied browser video links work without AppleScript or Automation prompts on Safari, Chromium, and Gecko browsers (Firefox, Zen, LibreWolf, Waterfox). Android matches the page's Open Graph title against Mac Now Playing before showing `Start from m:ss` (or YouTube `?t=Ns`).
 
 <p align="center">
   <img src="docs/assets/smart-screen-webdav-video.gif" alt="A Mac video continuing on the phone" width="720" />

@@ -140,20 +140,35 @@ public final class HandoverNotifications {
         return text.startsWith("http://") || text.startsWith("https://");
     }
 
+    private static final long HINT_DEDUPE_MS = 5000L;
+    private volatile String pendingHintUrl;
+    private volatile long pendingHintAtMs;
+
     /**
      * Stream offer for a Mac-local video (LAN HTTP Range, mime=video/*) or a
-     * copied browser video link hint (mime=text/html: updates LINK_ID directly
-     * with "Start from m:ss" instead of posting a second banner).
+     * copied browser video link hint (mime=text/html: cancels STREAM_ID and
+     * updates LINK_ID after verifying the fetched page title matches).
+     * shortcut: title match needs fetchable OG/page title; login-walled pages
+     * fall back to the plain link banner without a timestamp.
      */
     public void postStream(String url, String title, String mime, long posSec, String macName) {
         if (url == null || url.isEmpty()) return;
         ensurePermission();
         if (HTML.equals(mime)) {
+            pendingHintUrl = url;
+            pendingHintAtMs = System.currentTimeMillis();
             if (manager != null) manager.cancel(STREAM_ID);
             int epoch = linkEpoch.incrementAndGet();
-            post(linkBanner(url, macName, null, posSec), LINK_ID, "link");
-            fetchPreview(linkEpoch, epoch, url,
-                    preview -> post(linkBanner(url, macName, preview, posSec), LINK_ID, "link-preview"));
+            String initialUrl = posSec > 5 ? withYouTubeTimeParam(url, posSec) : url;
+            post(linkBanner(initialUrl, macName, null, posSec), LINK_ID, "link");
+            fetchPreview(linkEpoch, epoch, url, preview -> {
+                boolean matched = blank(title) || blank(preview.title) || titlesMatch(preview.title, title);
+                long verifiedPos = matched ? posSec : 0;
+                Log.i(TAG, "hint preview matched=" + matched + " pos=" + verifiedPos
+                        + " mr=\"" + title + "\" og=\"" + preview.title + "\"");
+                String openUrl = verifiedPos > 5 ? withYouTubeTimeParam(url, verifiedPos) : url;
+                post(linkBanner(openUrl, macName, preview, verifiedPos), LINK_ID, "link-preview");
+            });
             return;
         }
         streamEpoch.incrementAndGet();
@@ -162,19 +177,18 @@ public final class HandoverNotifications {
 
     private Banner streamBanner(String url, String title, String mime,
                                 long posSec, String macName, LinkPreview preview) {
-        boolean web = HTML.equals(mime);
-        String name = blank(title) ? (web ? "Link from Mac" : "Video from Mac") : title;
-        String verb = web ? "Tap to open" : "Tap to stream";
+        String name = blank(title) ? "Video from Mac" : title;
+        String verb = "Tap to stream";
         String content = posSec > 0
                 ? verb + " \u00b7 resume " + clock(posSec)
-                : (web ? verb : verb + " from Mac");
+                : verb + " from Mac";
         // Route every tap through the service so the Mac learns the offer was
         // opened (0x0F) before the player launches — local files included,
         // else Mac resume can cancel the server under a starting player.
         PendingIntent open = servicePending(STREAM_ID, AdbBleService.ACTION_STREAM_OPEN, intent -> {
             intent.putExtra(AdbBleService.EXTRA_STREAM_URL, url);
             intent.putExtra(AdbBleService.EXTRA_STREAM_MIME,
-                    blank(mime) ? (web ? HTML : VIDEO) : mime);
+                    blank(mime) ? VIDEO : mime);
             intent.putExtra(AdbBleService.EXTRA_STREAM_POS, posSec);
             intent.putExtra(AdbBleService.EXTRA_STREAM_TITLE, name);
         });
@@ -182,12 +196,8 @@ public final class HandoverNotifications {
                 .sub(preview != null ? limit(preview.siteName, 88) : macName)
                 .picture(preview != null ? decodePreview(preview.image) : null)
                 .open(open)
-                .action(web ? "Open" : "Play", open);
+                .action("Play", open);
         if (preview != null) banner.quiet();
-        if (web) {
-            banner.action("Copy", servicePending(STREAM_ID + 1, AdbBleService.ACTION_COPY_LINK,
-                    intent -> intent.putExtra(AdbBleService.EXTRA_COPY_LINK, url)));
-        }
         return banner;
     }
 
@@ -205,9 +215,9 @@ public final class HandoverNotifications {
         if (body == null || body.trim().isEmpty()) return;
         String text = body.trim();
         ensurePermission();
-        int epoch = linkEpoch.incrementAndGet();
 
         if (!isLink(text)) {
+            linkEpoch.incrementAndGet();
             if (manager != null) manager.cancel(LINK_ID);
             post(new Banner(macName != null ? macName : "From Mac", clipped(text), text)
                     .open(activityPending(0, shareChooser(text))), HANDOVER_ID, "text");
@@ -215,9 +225,99 @@ public final class HandoverNotifications {
         }
 
         if (manager != null) manager.cancel(HANDOVER_ID);
+        String hintUrl = pendingHintUrl;
+        if (hintUrl != null
+                && (System.currentTimeMillis() - pendingHintAtMs) < HINT_DEDUPE_MS
+                && urlsMatchIgnoringTime(text, hintUrl)) {
+            Log.i(TAG, "postText deduped against pending hint");
+            return;
+        }
+        int epoch = linkEpoch.incrementAndGet();
         post(linkBanner(text, macName, null, 0), LINK_ID, "link");
         fetchPreview(linkEpoch, epoch, text,
                 preview -> post(linkBanner(text, macName, preview, 0), LINK_ID, "link-preview"));
+    }
+
+    static boolean titlesMatch(String a, String b) {
+        String x = cleanedTabTitle(a);
+        String y = cleanedTabTitle(b);
+        if (x.equals(y)) return !x.isEmpty();
+        if (Math.min(x.length(), y.length()) < 4) return false;
+        String xl = x.toLowerCase(Locale.US);
+        String yl = y.toLowerCase(Locale.US);
+        if (xl.contains(yl) || yl.contains(xl)) return true;
+        java.util.Set<String> tx = titleTokens(xl);
+        java.util.Set<String> ty = titleTokens(yl);
+        if (tx.isEmpty() || ty.isEmpty()) return false;
+        java.util.Set<String> small = tx.size() <= ty.size() ? tx : ty;
+        java.util.Set<String> large = small == tx ? ty : tx;
+        int hits = 0;
+        for (String tok : small) {
+            if (large.contains(tok)) {
+                hits++;
+            } else if (tok.chars().allMatch(Character::isDigit)) {
+                // Different episode/part number means a different video.
+                return false;
+            }
+        }
+        return hits >= 2 && hits * 5 >= small.size() * 3;
+    }
+
+    private static java.util.Set<String> titleTokens(String lower) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String tok : lower.split("[^a-z0-9]+")) {
+            if (tok.length() >= 2 || (tok.length() == 1 && Character.isDigit(tok.charAt(0)))) {
+                out.add(tok);
+            }
+        }
+        return out;
+    }
+
+    private static String cleanedTabTitle(String title) {
+        if (title == null) return "";
+        String t = title.trim().replaceFirst("^\\(\\d+\\)\\s*", "");
+        if (t.endsWith(" - YouTube")) t = t.substring(0, t.length() - " - YouTube".length());
+        return t.trim();
+    }
+
+    private static boolean urlsMatchIgnoringTime(String a, String b) {
+        return urlKeyIgnoringTime(a).equals(urlKeyIgnoringTime(b));
+    }
+
+    private static String urlKeyIgnoringTime(String raw) {
+        if (raw == null) return "";
+        try {
+            Uri uri = Uri.parse(raw.trim());
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            if (host.startsWith("www.")) host = host.substring(4);
+            Uri.Builder b = uri.buildUpon().authority(host).fragment(null).clearQuery();
+            for (String key : uri.getQueryParameterNames()) {
+                if ("t".equals(key)) continue;
+                for (String val : uri.getQueryParameters(key)) b.appendQueryParameter(key, val);
+            }
+            return b.build().toString();
+        } catch (RuntimeException e) {
+            return raw.trim();
+        }
+    }
+
+    private static String withYouTubeTimeParam(String raw, long posSec) {
+        try {
+            Uri uri = Uri.parse(raw.trim());
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            String path = uri.getPath() != null ? uri.getPath() : "";
+            boolean isYt = "youtu.be".equals(host) || (host.contains("youtube.com") && path.startsWith("/watch"));
+            if (!isYt) return raw;
+            Uri.Builder b = uri.buildUpon().clearQuery();
+            for (String key : uri.getQueryParameterNames()) {
+                if ("t".equals(key)) continue;
+                for (String val : uri.getQueryParameters(key)) b.appendQueryParameter(key, val);
+            }
+            b.appendQueryParameter("t", posSec + "s");
+            return b.build().toString();
+        } catch (RuntimeException e) {
+            return raw;
+        }
     }
 
     private Intent shareChooser(String text) {
@@ -230,45 +330,64 @@ public final class HandoverNotifications {
     /**
      * {@code preview == null} is the plain banner: host as the title, "Tap to open",
      * and the URL in the expanded text. When {@code explicitPosSec} (or a URL
-     * {@code t=} param) is positive, shows "Start from m:ss".
+     * {@code t=} param) is positive, shows "Resume m:ss" as the body line and
+     * "Open · m:ss" on the action so description text never hides it.
      */
     private Banner linkBanner(String url, String macName, LinkPreview preview, long explicitPosSec) {
         String host = displayHost(url);
         String title = host != null ? host : (macName != null ? macName : "From Mac");
         long posSec = explicitPosSec > 0 ? explicitPosSec : parseTimeParamSec(url);
-        String startHint = posSec > 0 ? "Start from " + clock(posSec) : null;
+        String startHint = posSec > 0 ? "Resume " + clock(posSec) : null;
         String content = startHint != null ? startHint : "Tap to open";
-        String big = url;
+        String big = startHint != null ? startHint + "\n" + url : url;
         String sub = null;
         Bitmap picture = null;
 
         if (preview != null) {
-            String pageTitle = limit(preview.title, 88);
             String siteName = limit(preview.siteName, 88);
+            String siteOrHost = siteName != null ? siteName : host;
+            String pageTitle = limit(stripSiteSuffix(preview.title, siteOrHost), 88);
             String description = limit(preview.description, 120);
             String expanded = limit(preview.description, CLIP_PREVIEW_CHARS);
-            String siteOrHost = siteName != null ? siteName : host;
             if (pageTitle != null) {
                 title = pageTitle;
+                sub = siteOrHost;
             } else if (siteName != null) {
                 title = siteName;
             }
-            if (description != null) {
-                content = startHint != null ? startHint + " \u00b7 " + description : description;
-                if (pageTitle != null) sub = siteOrHost;
+            if (startHint != null) {
+                content = startHint;
+                big = startHint + "\n" + (expanded != null ? expanded : url);
+            } else if (description != null) {
+                content = description;
+                if (expanded != null) big = expanded;
             } else if (pageTitle != null && siteOrHost != null) {
-                content = startHint != null ? startHint + " \u00b7 " + siteOrHost : siteOrHost;
+                content = siteOrHost;
             }
-            if (expanded != null) big = startHint != null ? startHint + "\n" + expanded : expanded;
             picture = decodePreview(preview.image);
         }
 
+        String openLabel = posSec > 0 ? "Open \u00b7 " + clock(posSec) : "Open";
         PendingIntent open = activityPending(0, new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         return new Banner(title, content, big)
                 .sub(sub)
                 .picture(picture)
                 .open(open)
-                .action("Open", open);
+                .action(openLabel, open);
+    }
+
+    private static String stripSiteSuffix(String title, String site) {
+        if (title == null || site == null || site.isEmpty()) return title;
+        String trimmed = title.trim();
+        String lower = trimmed.toLowerCase(Locale.US);
+        String siteLower = site.toLowerCase(Locale.US);
+        for (String sep : new String[]{" | ", " - ", " \u2013 ", " \u2014 "}) {
+            String suffix = sep + siteLower;
+            if (lower.endsWith(suffix) && trimmed.length() > suffix.length()) {
+                return trimmed.substring(0, trimmed.length() - suffix.length()).trim();
+            }
+        }
+        return trimmed;
     }
 
     /** Parses numeric seconds from a URL `t=` query param (e.g. `t=740s` or `t=740`). */
