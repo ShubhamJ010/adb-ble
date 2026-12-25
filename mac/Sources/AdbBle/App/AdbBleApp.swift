@@ -11,6 +11,7 @@ private func hotKeyNumber(for action: ShortcutAction) -> UInt32 {
     case .menuBarPane: return 1
     case .notifications: return 2
     case .mount: return 3
+    case .widgets: return 7
     case .mirror: return 4
     case .stream: return 5
     case .clipboard: return 6
@@ -127,7 +128,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var isStatusTitleHiddenForFlight = false
     /// Translucent rounded capsule drawn behind the menu bar button while open.
     private var statusActivePillView: NSView?
-    private var noticeToast: DetachedNoticeToastController?
     private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
@@ -165,10 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     )
 
-    /// Floating Liquid Glass call pill, allocated only while a call is active.
-    private var callPill: CallPillPanelController?
-    /// Floating share transfer pill, allocated only while a transfer is visible.
-    private var transferPill: TransferPillPanelController?
     /// Finder custom icons for APKs (the Quick Look thumbnail only fills a
     /// corner of the document card).
     private let apkIcons = ApkIconWatcher()
@@ -176,8 +172,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var mirrorPanel: MirrorPanelController?
     /// Spotlight-style clipboard history panel (⌃⌘V), allocated on first use.
     private var spotlightClipboard: SpotlightClipboardController?
-    /// Tracks whether the open menu bar popover is showing only the mount card.
-    private var isMountOnlyPopover = false
+    /// Current menu bar popover surface (`.full`, `.mount`, or `.widgets`).
+    private var popoverMode: PopoverMode = .full
+    /// Jumps the widget carousel to an auto-opened widget without reopening.
+    private let widgetFocus = WidgetFocusState()
+    /// Edge-trigger state for the central widget auto-open watcher.
+    private var previousActiveWidgetIDs: Set<String> = []
+    private var wasAutoOpenedPopover = false
     /// Global hotkeys registered from `model.shortcuts`.
     private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var masterHotKeyHandler: EventHandlerRef?
@@ -215,14 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let gattPath = switcherPath.replacingOccurrences(of: ".png", with: "_gatt.png")
             takeDeviceSwitcherSnapshot(to: switcherPath, gatt: false)
             takeDeviceSwitcherSnapshot(to: gattPath, gatt: true)
-            return
-        }
-        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
-            takeCallPillSnapshot(to: CommandLine.arguments[idx + 1])
-            return
-        }
-        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-transfer"), idx + 1 < CommandLine.arguments.count {
-            takeTransferPillSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
@@ -512,37 +505,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         backdrop.orderOut(nil)
     }
 
-    /// Renders both call pill states over a wallpaper for design review.
-    private static func takeCallPillSnapshot(to path: String) {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-
-        let view = CallPillShowcase(
-            ringing: PhoneCallState(
-                state: "ringing",
-                name: "Aarav Mehta",
-                number: "+91 98765 43210",
-                contactHash: "preview",
-                notifKey: nil
-            ),
-            active: PhoneCallState(
-                state: "active",
-                name: "Aarav Mehta",
-                number: "+91 98765 43210",
-                contactHash: "preview",
-                notifKey: nil
-            )
-        )
-        renderSnapshot(view, size: NSSize(width: 520, height: 300), delay: 0.9, to: path)
-    }
-
-    private static func takeTransferPillSnapshot(to path: String) {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
-
-        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 740), delay: 1.0, to: path)
-    }
-
     /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
     #if !NO_LIVE_ACTIVITIES
     @available(macOS 27.3, *)
@@ -809,12 +771,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.model.shareToPhone(urls)
             }
-            drop.onDragEnter = { [weak self] urls in
-                self?.showDropHint(urls)
-            }
-            drop.onDragExit = { [weak self] in
-                self?.endDropHint()
-            }
             button.addSubview(drop)
             statusDropView = drop
         }
@@ -853,16 +809,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         observeMenuIcon()
-        observeActiveCall()
-        observeTransfer()
+        previousActiveWidgetIDs = Set(ActivityWidget.activeIDs(in: model))
+        observeWidgets()
         observeMirrorState()
         #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *) {
             let manager = LiveActivityManager(model: model)
-            manager.onStateChanged = { [weak self] in
-                self?.refreshCallPill()
-                self?.refreshTransferPill()
-            }
             liveActivities = manager
             manager.start()
         }
@@ -1203,180 +1155,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// The call pill follows `activeCall` through ringing → answered → ended.
-    private func observeActiveCall() {
+    /// Single edge-triggered watcher driving auto-open and auto-close for
+    /// every widget registered in `ActivityWidget.all` with `autoOpen == true`.
+    private func observeWidgets() {
         withObservationTracking {
-            _ = model.activeCall
+            _ = ActivityWidget.activeIDs(in: model)
         } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.observeActiveCall()
-                self?.refreshCallPill()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleWidgetActivityChange()
+                self.observeWidgets()
             }
         }
     }
 
-    /// Pills are pre-27.3 fallback UI only; on 27.3+ Live Activities own
-    /// call/transfer UI even when the system has them disabled/refused.
-    private var pillsEnabled: Bool {
-        #if NO_LIVE_ACTIVITIES
-        return true
-        #else
-        if #available(macOS 27.3, *) { return false }
-        return true
-        #endif
-    }
+    private func handleWidgetActivityChange() {
+        let currentOrdered = ActivityWidget.activeIDs(in: model)
+        let current = Set(currentOrdered)
+        let entered = current.subtracting(previousActiveWidgetIDs)
+        previousActiveWidgetIDs = current
 
-    private func refreshCallPill() {
-        guard let call = model.activeCall, call.state != "ended" else {
-            dismissCallPill()
+        let autoOpenIDs = ActivityWidget.autoOpenIDs
+        if let targetID = currentOrdered.first(where: { entered.contains($0) && autoOpenIDs.contains($0) }) {
+            widgetFocus.requestedWidgetID = targetID
+            if !isMenuBarPanelShown {
+                wasAutoOpenedPopover = true
+                showPopover(mode: .widgets)
+            }
             return
         }
-        guard pillsEnabled else {
-            dismissCallPill()
-            return
-        }
-        // The pill is the only call UI; the popover never opens during a call.
-        if isMenuBarPanelShown {
+
+        if wasAutoOpenedPopover && popoverMode == .widgets && current.isEmpty {
+            wasAutoOpenedPopover = false
+            widgetFocus.requestedWidgetID = nil
             closePopover()
-            return
         }
-        let controller = callPill ?? CallPillPanelController(
-            anchor: { [weak self] in
-                self?.statusItem?.button?.window?.frame
-            },
-            onSwipe: { [weak self] in
-                self?.dismissCallPill()
-            }
-        )
-        callPill = controller
-        controller.show(
-            call: call,
-            onAccept: { [weak self] in self?.model.respondToCall("accept") },
-            onDecline: { [weak self] in self?.model.respondToCall("reject") },
-            loadAvatar: { [weak self] hash in
-                guard let self else { return nil }
-                return await self.model.loadCallAvatar(hash: hash)
-            }
-        )
-        // Move any active transfer pill to top-center while the call pill owns the status item.
-        refreshTransferPill()
-    }
-
-    /// True only when the call pill itself is on screen, so a transfer
-    /// pill centers only then (never on 27.3+, where pills are off).
-    private var isCallPillVisible: Bool {
-        guard pillsEnabled, model.activeCall != nil else { return false }
-        return true
-    }
-
-    private func dismissCallPill() {
-        callPill?.hide { [weak self] in
-            self?.callPill = nil
-        }
-        refreshTransferPill()
-    }
-
-    /// The transfer pill follows `model.transfer` through progress → result.
-    private func observeTransfer() {
-        withObservationTracking {
-            _ = model.transfer
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.observeTransfer()
-                self?.refreshTransferPill()
-            }
-        }
-    }
-
-    private func refreshTransferPill() {
-        guard let transfer = model.transfer else {
-            // A drag hovering the icon owns the capsule until it drops or leaves.
-            if transferPill?.isShowingDropHint != true {
-                dismissTransferPill()
-            }
-            return
-        }
-        // The drop landed: the "Release to send" hint has done its job. Clear
-        // it here, before the hand-over below, or the capsule stays on the
-        // hint forever when the Live Activity takes the transfer instead of
-        // the pill (the pill's show() is the only other place that clears it).
-        if transferPill?.isShowingDropHint == true {
-            transferPill?.endDropHint()
-        }
-        // 27.3+: Live Activities own transfer UI unconditionally (no pill
-        // fallback when disabled/refused). Pre-27.3: pill below.
-        guard pillsEnabled else {
-            dismissTransferPill()
-            return
-        }
-        transferPillPanel().show(
-            transfer: transfer,
-            centered: isCallPillVisible,
-            onCancel: { [weak self] in
-                Task { @MainActor in self?.model.cancelTransfer() }
-            },
-            onAccept: { [weak self] in
-                Task { @MainActor in self?.model.acceptPendingShares() }
-            },
-            onReject: { [weak self] in
-                Task { @MainActor in self?.model.rejectPendingShares() }
-            },
-            onRetry: { [weak self] in
-                Task { @MainActor in self?.model.retryTransfer() }
-            },
-            onShowInFinder: { [weak self] in
-                Task { @MainActor in self?.model.revealTransferInFinder() }
-            },
-            onInstall: { [weak self] in
-                Task { @MainActor in self?.model.installSharedAPK() }
-            },
-            onDismiss: { [weak self] in
-                Task { @MainActor in self?.model.dismissTransfer() }
-            }
-        )
-    }
-
-    private func dismissTransferPill() {
-        transferPill?.hide { [weak self] in
-            self?.transferPill = nil
-        }
-    }
-
-    private func transferPillPanel() -> TransferPillPanelController {
-        if let transferPill { return transferPill }
-        let controller = TransferPillPanelController(
-            anchor: { [weak self] in
-                self?.statusItem?.button?.window?.frame
-            }
-        )
-        transferPill = controller
-        return controller
-    }
-
-    /// A Finder drag is over the status item: preview the share so the drop has
-    /// a visible destination. Letting go turns this capsule into the transfer.
-    private func showDropHint(_ urls: [URL]) {
-        guard pillsEnabled else { return }
-        // Busy: no hint pill (the drop would be ignored), but re-show the
-        // active transfer so the drop visibly lands somewhere.
-        guard model.transfer?.isActive != true else { refreshTransferPill(); return }
-        let name = urls.count == 1
-            ? (urls.first?.lastPathComponent ?? "Share")
-            : "\(urls.count) items"
-        transferPillPanel().showDropHint(
-            TransferDropHint(
-                name: name,
-                isFolder: AppModel.isFolderSend(urls),
-                itemCount: urls.count
-            ),
-            centered: model.activeCall != nil,
-            tint: model.phoneTheme?.adaptivePrimary(for: .dark) ?? .accentColor
-        )
-    }
-
-    private func endDropHint() {
-        guard transferPill?.isShowingDropHint == true else { return }
-        transferPill?.endDropHint()
-        refreshTransferPill()
     }
 
     /// Menu bar treatment:
@@ -1727,7 +1540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private var canFlyBatteryPct: Bool {
-        model.isGattConnected && model.batteryPct != nil && activeSoundNotice == nil && !isMountOnlyPopover && !model.isNotificationsPresented
+        model.isGattConnected && model.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.isNotificationsPresented
     }
 
     /// Same as clicking the menu bar icon: show the pane, or close it when open.
@@ -1739,22 +1552,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if Date().timeIntervalSince(lastCloseTime) < 0.2 {
             return
         }
-        // Opens the app and dismisses the floating call pill (showPopover does).
+        wasAutoOpenedPopover = false
         showPopover()
     }
 
-    private func showPopover(openNotifications: Bool = false, mountOnly: Bool = false) {
+    private func showPopover(mode: PopoverMode = .full, openNotifications: Bool = false) {
         guard let button = statusItem?.button else { return }
 
         spotlightClipboard?.hide()
-        isMountOnlyPopover = mountOnly
+        popoverMode = mode
         menuBarPanel?.forceCloseImmediate()
 
         let screen = button.window?.screen
             ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
             ?? NSScreen.main
 
-        dismissCallPill()
         if openNotifications {
             model.isNotificationsPresented = true
         } else if model.isNotificationsPresented {
@@ -1773,7 +1585,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             screenHeight: screen?.visibleFrame.height,
             shadeState: shadeState,
             batteryFlightState: flightState,
-            mountOnly: mountOnly,
+            mode: mode,
+            widgetFocus: widgetFocus,
             onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
             onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
             onHeightChange: { [weak self] height, contentHeight in
@@ -1801,12 +1614,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             onDidClose: { [weak self] in
                 guard let self else { return }
                 self.lastCloseTime = Date()
-                self.noticeToast?.dismiss()
-                self.noticeToast = nil
                 self.menuBarPanel = nil
-                self.isMountOnlyPopover = false
+                self.popoverMode = .full
+                self.wasAutoOpenedPopover = false
                 self.model.isNotificationsPresented = false
-                self.refreshCallPill()
             }
         )
         menuBarPanel = controller
@@ -1815,11 +1626,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             tint: flightBatteryTint,
             allowFlight: canFlyBatteryPct
         )
-        if !mountOnly {
-            let toast = DetachedNoticeToastController(model: model)
-            toast.attach(to: controller.window)
-            noticeToast = toast
-        }
     }
 
     private func resizePopover(toHeight height: CGFloat, contentHeight: CGFloat) {
@@ -1869,30 +1675,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // MARK: - Global hotkeys (configurable in Settings → Shortcuts)
 
     private func toggleNotificationsPopover() {
+        wasAutoOpenedPopover = false
         if isMenuBarPanelShown {
-            if isMountOnlyPopover {
-                closePopover()
-                showPopover(openNotifications: true)
-            } else if model.isNotificationsPresented {
-                closePopover()
-            } else {
-                model.isNotificationsPresented = true
+            if popoverMode == .full {
+                if model.isNotificationsPresented {
+                    closePopover()
+                } else {
+                    model.isNotificationsPresented = true
+                }
+                return
             }
-            return
         }
         showPopover(openNotifications: true)
     }
 
     private func toggleMountPopover() {
+        wasAutoOpenedPopover = false
         model.toggleStorageMount()
-        if isMenuBarPanelShown {
-            if isMountOnlyPopover {
-                // Keep open so the user sees the card morph between mount/eject.
-                return
-            }
-            closePopover()
+        if isMenuBarPanelShown && popoverMode == .mount {
+            // Keep open so the user sees the card morph between mount/eject.
+            return
         }
-        showPopover(mountOnly: true)
+        showPopover(mode: .mount)
+    }
+
+    private func toggleWidgetsPopover() {
+        wasAutoOpenedPopover = false
+        if isMenuBarPanelShown && popoverMode == .widgets {
+            closePopover()
+            return
+        }
+        showPopover(mode: .widgets)
     }
 
     private func masterHotKeyID(from event: EventRef) -> EventHotKeyID? {
@@ -2003,6 +1816,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             toggleNotificationsPopover()
         case .mount:
             toggleMountPopover()
+        case .widgets:
+            toggleWidgetsPopover()
         case .mirror:
             // Same as the Device tab mirror tile: opens the mirror, or toggles
             // the pocket (Mirror / Remove) when Always on pocket mode is on.
@@ -2099,13 +1914,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         guard closed === popover else { return }
         lastCloseTime = Date()
-        noticeToast?.dismiss()
-        noticeToast = nil
         closed.contentViewController = nil
         popover = nil
-        isMountOnlyPopover = false
+        popoverMode = .full
+        wasAutoOpenedPopover = false
         model.isNotificationsPresented = false
-        refreshCallPill()
     }
 }
 

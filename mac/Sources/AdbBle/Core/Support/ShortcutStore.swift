@@ -125,6 +125,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case stream
     case notifications
     case mount
+    case widgets
     case clipboard
 
     var id: String { rawValue }
@@ -136,6 +137,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .stream: return "Stream Video"
         case .notifications: return "Notifications"
         case .mount: return "Mount Storage"
+        case .widgets: return "Widgets"
         case .clipboard: return "Clipboard History"
         }
     }
@@ -152,6 +154,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
             return "Open notifications"
         case .mount:
             return "Mount or eject phone storage"
+        case .widgets:
+            return "Show active widgets and notices"
         case .clipboard:
             return "Open the clipboard panel"
         }
@@ -165,6 +169,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .stream: return ShortcutChord(keyCode: UInt32(kVK_ANSI_S), modifiers: modifiers)
         case .notifications: return ShortcutChord(keyCode: UInt32(kVK_ANSI_N), modifiers: modifiers)
         case .mount: return ShortcutChord(keyCode: UInt32(kVK_ANSI_M), modifiers: modifiers)
+        case .widgets: return ShortcutChord(keyCode: UInt32(kVK_ANSI_W), modifiers: modifiers)
         case .clipboard: return ShortcutChord(keyCode: UInt32(kVK_ANSI_V), modifiers: modifiers)
         }
     }

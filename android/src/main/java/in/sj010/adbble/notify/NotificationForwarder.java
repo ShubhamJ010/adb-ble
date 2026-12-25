@@ -216,6 +216,21 @@ public class NotificationForwarder extends NotificationListenerService {
         }
     }
 
+    private boolean isVisibleNotification(StatusBarNotification sbn, RankingMap rm, Ranking ranking, String ownPkg) {
+        if (sbn == null) return false;
+        String pkg = sbn.getPackageName();
+        if (pkg == null || pkg.equals(ownPkg)) return false;
+        Notification n = sbn.getNotification();
+        if (n == null) return false;
+        if (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return false;
+        if (rm != null && rm.getRanking(sbn.getKey(), ranking)) {
+            if (ranking.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) return false;
+        } else if (n.priority < Notification.PRIORITY_DEFAULT) {
+            return false;
+        }
+        return true;
+    }
+
     public int countVisibleNotifications() {
         if (!listenerConnected) return 0;
         try {
@@ -226,24 +241,72 @@ public class NotificationForwarder extends NotificationListenerService {
             String ownPkg = getPackageName();
             int count = 0;
             for (StatusBarNotification sbn : active) {
-                if (sbn == null) continue;
-                String pkg = sbn.getPackageName();
-                if (pkg == null || pkg.equals(ownPkg)) continue;
-                Notification n = sbn.getNotification();
-                if (n == null) continue;
-                if (sbn.isOngoing() || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) continue;
-                if (rm != null && rm.getRanking(sbn.getKey(), ranking)) {
-                    if (ranking.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) continue;
-                } else if (n.priority < Notification.PRIORITY_DEFAULT) {
-                    continue;
+                if (isVisibleNotification(sbn, rm, ranking, ownPkg)) {
+                    count++;
                 }
-                count++;
             }
             return count;
         } catch (Throwable t) {
             Log.w(TAG, "Could not count visible notifications", t);
             return 0;
         }
+    }
+
+    /**
+     * On-demand snapshot of currently visible active notifications for apps NOT
+     * already covered by pinned/top forwarding. Read-only: no banners, no images,
+     * no reply/mark-read metadata.
+     */
+    public byte[] snapshotNonAllowedActiveCbor(UsageTracker tracker) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (!listenerConnected) return CborCodec.encode(out);
+        try {
+            StatusBarNotification[] active = getActiveNotifications();
+            if (active == null || active.length == 0) return CborCodec.encode(out);
+            RankingMap rm = getCurrentRanking();
+            Ranking ranking = new Ranking();
+            String ownPkg = getPackageName();
+            List<StatusBarNotification> filtered = new ArrayList<>();
+            for (StatusBarNotification sbn : active) {
+                if (!isVisibleNotification(sbn, rm, ranking, ownPkg)) continue;
+                String pkg = sbn.getPackageName();
+                if (tracker != null && tracker.isAppAllowed(pkg)) continue;
+                filtered.add(sbn);
+            }
+            filtered.sort((a, b) -> Long.compare(b.getPostTime(), a.getPostTime()));
+            android.content.pm.PackageManager pm = getPackageManager();
+            int limit = Math.min(40, filtered.size());
+            for (int i = 0; i < limit; i++) {
+                StatusBarNotification sbn = filtered.get(i);
+                Notification n = sbn.getNotification();
+                Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
+                String pkg = sbn.getPackageName();
+                String appLabel = pkg;
+                try {
+                    CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+                    if (cs != null && cs.length() > 0) appLabel = cs.toString();
+                } catch (Throwable ignored) {}
+                String title = NotificationMeta.clamp(
+                        NotificationMeta.safeStr(extras.getCharSequence(Notification.EXTRA_TITLE)), 120);
+                CharSequence bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                CharSequence rawText = bigText != null ? bigText : extras.getCharSequence(Notification.EXTRA_TEXT);
+                String body = NotificationMeta.clamp(NotificationMeta.safeStr(rawText), 600);
+                String sender = NotificationMeta.extractSenderName(extras, title);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("nk", sbn.getKey());
+                m.put("pkg", pkg);
+                m.put("h", CborCodec.appHash16(pkg));
+                m.put("app", NotificationMeta.clamp(appLabel, 48));
+                m.put("t", title);
+                m.put("b", body);
+                m.put("ts", sbn.getPostTime() / 1000L);
+                if (!sender.isEmpty()) m.put("sn", NotificationMeta.clamp(sender, 64));
+                out.add(m);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not snapshot non-allowed active notifications", t);
+        }
+        return CborCodec.encode(out);
     }
 
     public void setForwardingEnabled(boolean enabled) {

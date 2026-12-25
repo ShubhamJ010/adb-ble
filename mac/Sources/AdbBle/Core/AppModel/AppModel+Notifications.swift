@@ -17,11 +17,120 @@ extension AppModel {
     }
 
     var filteredNotifHistory: [NotifEntry] {
-        notifHistory.filter { entry in
+        if notifShowAll {
+            var seen = Set(notifHistory.map(\.notifKey))
+            var merged = notifHistory
+            for entry in otherActiveNotifs where seen.insert(entry.notifKey).inserted {
+                merged.append(entry)
+            }
+            return merged.sorted { $0.timestamp > $1.timestamp }
+        }
+        return notifHistory.filter { entry in
             if let filterHash = notifFilterAppHash, entry.appHash != filterHash {
                 return false
             }
             return true
+        }
+    }
+
+    func isOtherActiveNotif(_ notifKey: String) -> Bool {
+        !notifHistory.contains { $0.notifKey == notifKey }
+            && otherActiveNotifs.contains { $0.notifKey == notifKey }
+    }
+
+    func setNotifShowAll(_ enabled: Bool) {
+        if enabled {
+            notifFilterAppHash = nil
+            notifShowAll = true
+            fetchOtherActiveNotifs()
+        } else {
+            notifShowAll = false
+            clearOtherActiveNotifs()
+        }
+    }
+
+    func clearOtherActiveNotifs() {
+        otherNotifsTask?.cancel()
+        otherNotifsTask = nil
+        isLoadingOtherNotifs = false
+        otherActiveNotifs = []
+    }
+
+    /// One-shot lazy fetch of currently active non-top notifications (muted, view-only, in-memory only).
+    func fetchOtherActiveNotifs() {
+        guard isGattConnected else {
+            clearOtherActiveNotifs()
+            return
+        }
+        otherNotifsTask?.cancel()
+        isLoadingOtherNotifs = true
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        otherNotifsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.isLoadingOtherNotifs = false
+                }
+            }
+            var activePort = port
+            if activePort <= 0, let info = await self.requestImagePort(), info.port > 0 {
+                activePort = info.port
+                self.phoneHttpPort = info.port
+            }
+            let path = "/notif/active"
+            var data: Data?
+            if let ep, ep.isDiscovered, activePort > 0,
+               let url = URL(string: "http://\(ep.ip):\(activePort)\(path)") {
+                let key = PhoneHttp.httpKey(ip: ep.ip, port: activePort)
+                if !PhoneHttp.shouldSkipHttp(key) {
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 4.0
+                    PhoneHttp.authorize(&req)
+                    if let (body, resp) = try? await URLSession.shared.data(for: req),
+                       let http = resp as? HTTPURLResponse {
+                        PhoneHttp.recordHttpStatus(key, status: http.statusCode)
+                        if (200...299).contains(http.statusCode) {
+                            data = body
+                        }
+                    } else {
+                        PhoneHttp.recordHttpStatus(key, status: nil)
+                    }
+                }
+            }
+            if data == nil, let fetcher {
+                data = await fetcher(path)
+            }
+            guard !Task.isCancelled, self.notifShowAll else { return }
+            guard let data, let rows = (try? CborCodec.decode(data)) as? [[String: Any]] else { return }
+            self.otherActiveNotifs = rows.compactMap { dict in
+                guard let nk = dict["nk"] as? String else { return nil }
+                let pkg = (dict["pkg"] as? String) ?? ""
+                let appHash = UInt16(truncatingIfNeeded: (dict["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
+                let appLabel = (dict["app"] as? String) ?? pkg
+                let title = (dict["t"] as? String) ?? ""
+                let body = (dict["b"] as? String) ?? ""
+                let tsSec = (dict["ts"] as? Int64) ?? Int64(Date().timeIntervalSince1970)
+                let sender = (dict["sn"] as? String) ?? title
+                return NotifEntry(
+                    id: UUID(),
+                    notifKey: nk,
+                    appHash: appHash,
+                    pkg: pkg,
+                    appLabel: appLabel,
+                    title: title,
+                    body: body,
+                    senderName: sender,
+                    category: "generic",
+                    priority: 0,
+                    canReply: false,
+                    canMarkRead: false,
+                    imageKey: nil,
+                    contactHash: nil,
+                    timestamp: Date(timeIntervalSince1970: TimeInterval(tsSec))
+                )
+            }
         }
     }
 
@@ -290,6 +399,7 @@ extension AppModel {
             "dndSync": isDndSyncEnabled,
             "maxApps": isTopAppsNotifEnabled ? topAppLimit : 0,
             "clipRetentionHours": clipRetentionHours,
+            "autoCopySharedImage": isAutoCopySharedImageEnabled,
         ])
     }
 
@@ -333,7 +443,7 @@ extension AppModel {
                 let pin = (m["pin"] as? Bool) ?? false
                 return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
             }
-            topApps = parsed
+            topApps = parsed.sorted { $0.pinned && !$1.pinned }
 
             let activeHashes = phoneInstalledApps.isEmpty
                 ? Set(topApps.map(\.hash))

@@ -2,6 +2,13 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// Content mode for the menu bar popover panel.
+enum PopoverMode: Equatable {
+    case full
+    case mount
+    case widgets
+}
+
 /// Popover menu bar UI: header and single-page device content, with the
 /// notification pill morphing into the notifications panel.
 struct MenuBarView: View {
@@ -25,8 +32,9 @@ struct MenuBarView: View {
     let onMirror: ((String?) -> Void)?
     /// Opens the same Spotlight clipboard panel as `⌃⌘V`. Nil in snapshot builds.
     let onClipboardHistory: (() -> Void)?
-    /// Shows only the storage mount card (triggered by `⌃⌘M`).
-    let mountOnly: Bool
+    /// Which surface the popover renders: full pane, mount-only (`⌃⌘M`), or widgets-only (`⌃⌘W`).
+    let mode: PopoverMode
+    let widgetFocus: WidgetFocusState
     /// Reports the desired popover height and the full expanded content height.
     let onHeightChange: ((CGFloat, CGFloat) -> Void)?
 
@@ -55,7 +63,8 @@ struct MenuBarView: View {
         screenHeight: CGFloat? = nil,
         shadeState: ShadeAnimationState = ShadeAnimationState(),
         batteryFlightState: MenuBarBatteryFlightState = MenuBarBatteryFlightState(),
-        mountOnly: Bool = false,
+        mode: PopoverMode = .full,
+        widgetFocus: WidgetFocusState = WidgetFocusState(),
         onMirror: ((String?) -> Void)? = nil,
         onClipboardHistory: (() -> Void)? = nil,
         onHeightChange: ((CGFloat, CGFloat) -> Void)? = nil
@@ -64,14 +73,15 @@ struct MenuBarView: View {
         self.screenHeight = screenHeight
         self.shadeState = shadeState
         self.batteryFlightState = batteryFlightState
-        self.mountOnly = mountOnly
+        self.mode = mode
+        self.widgetFocus = widgetFocus
         self.onMirror = onMirror
         self.onClipboardHistory = onClipboardHistory
         self.onHeightChange = onHeightChange
     }
 
     private var isDeviceShadePresented: Bool {
-        !mountOnly && !model.isNotificationsPresented && model.isGattConnected
+        mode == .full && !model.isNotificationsPresented && model.isGattConnected
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -81,9 +91,17 @@ struct MenuBarView: View {
 
     var body: some View {
         Group {
-            if mountOnly {
+            switch mode {
+            case .mount:
                 DeviceStorageCard(model: model)
-            } else {
+            case .widgets:
+                ActivityWidgetPanel(
+                    model: model,
+                    focus: widgetFocus,
+                    showsEmptyState: true,
+                    hostWindow: { hostWindowBox.window }
+                )
+            case .full:
                 menuContent
             }
         }
@@ -119,7 +137,7 @@ struct MenuBarView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear {
-            guard !mountOnly else { return }
+            guard mode == .full else { return }
             startSwipeMonitor()
             startShadeScrollMonitor()
         }
@@ -452,6 +470,11 @@ struct MenuBarView: View {
 
     private var deviceShadeStack: some View {
         VStack(spacing: 18) {
+            ActivityWidgetPanel(
+                model: model,
+                focus: widgetFocus,
+                hostWindow: { hostWindowBox.window }
+            )
             telemetryCard
             if model.isGattConnected {
                 deviceClipboardCard

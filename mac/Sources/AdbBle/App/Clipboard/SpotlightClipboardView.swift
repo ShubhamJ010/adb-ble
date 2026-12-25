@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Geometry shared by the SwiftUI view and the panel controller so the window
 /// always fits the two floating glass surfaces (search capsule + result card).
@@ -85,6 +86,8 @@ final class SpotlightClipboardState {
 /// Presents one clipboard feed entry with macOS HIG concentric spacing:
 /// text, rich link (title/thumbnail/favicon/"Link" subtitle), or image.
 struct SpotlightClipRowModel {
+    static let plainTextIcon: NSImage = NSWorkspace.shared.icon(for: .plainText)
+
     let item: ClipFeedItem
     let title: String
     let subtitle: String
@@ -643,6 +646,11 @@ struct SpotlightClipRow: View {
                     .overlay(
                         thumbShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                     )
+            } else if row.symbolName == "doc.text.fill" {
+                Image(nsImage: SpotlightClipRowModel.plainTextIcon)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 40, height: 40)
             } else {
                 Image(systemName: row.symbolName)
                     .font(.system(size: row.linkURL != nil ? 20 : 28, weight: .regular))

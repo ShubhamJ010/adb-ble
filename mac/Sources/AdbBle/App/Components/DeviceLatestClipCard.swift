@@ -38,6 +38,17 @@ struct DeviceLatestClipCard: View {
         return model.linkPreview(for: url)
     }
 
+    private var bleedColor: Color? {
+        switch item {
+        case .image(let image):
+            return image.thumbnail?.dominantBleedColor
+        case .link:
+            return (preview?.thumbnail ?? preview?.image)?.dominantBleedColor
+        case .text:
+            return nil
+        }
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             specimenTile
@@ -98,10 +109,18 @@ struct DeviceLatestClipCard: View {
 
     @ViewBuilder
     private var specimenTile: some View {
-        tileContent
-            .frame(width: Self.visualWidth, height: Self.visualHeight)
-            .clipShape(visualShape)
-            .overlay(thumbnailBorder)
+        Button {
+            model.previewClipItem(item)
+        } label: {
+            tileContent
+                .frame(width: Self.visualWidth, height: Self.visualHeight)
+                .clipShape(visualShape)
+                .overlay(thumbnailBorder)
+                .contentShape(visualShape)
+        }
+        .buttonStyle(.plain)
+        .help("Quick Look")
+        .accessibilityLabel("Quick Look")
     }
 
     @ViewBuilder
@@ -120,18 +139,10 @@ struct DeviceLatestClipCard: View {
             }
         case .image(let image):
             if let thumb = image.thumbnail {
-                Button {
-                    model.openImageInPreview(image)
-                } label: {
-                    Image(nsImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: Self.visualWidth, height: Self.visualHeight)
-                        .contentShape(visualShape)
-                }
-                .buttonStyle(.plain)
-                .help("Open image in Preview")
-                .accessibilityLabel("Open image in Preview")
+                Image(nsImage: thumb)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: Self.visualWidth, height: Self.visualHeight)
             } else {
                 wireframeBadge("photo")
             }
@@ -249,7 +260,8 @@ struct DeviceLatestClipCard: View {
                 case .link(let text, _):
                     orbButton(
                         systemImage: copied ? "checkmark" : "doc.on.doc",
-                        tint: copied ? .green : nil,
+                        tint: copied ? .green : bleedColor,
+                        tintOpacity: copied ? 0.22 : 0.11,
                         muted: !copied,
                         help: copied ? "Copied" : "Copy link"
                     ) {
@@ -258,7 +270,8 @@ struct DeviceLatestClipCard: View {
                     if let url = linkURL {
                         orbButton(
                             systemImage: "globe",
-                            tint: nil,
+                            tint: bleedColor,
+                            tintOpacity: 0.26,
                             muted: false,
                             help: "Open link in browser"
                         ) {
@@ -268,7 +281,8 @@ struct DeviceLatestClipCard: View {
                 case .image(let image):
                     orbButton(
                         systemImage: copied ? "checkmark" : "doc.on.doc",
-                        tint: copied ? .green : nil,
+                        tint: copied ? .green : bleedColor,
+                        tintOpacity: copied ? 0.22 : 0.11,
                         muted: !copied,
                         help: copied ? "Copied" : "Copy image"
                     ) {
@@ -277,7 +291,8 @@ struct DeviceLatestClipCard: View {
                     }
                     orbButton(
                         systemImage: saved ? "checkmark" : "arrow.down.to.line",
-                        tint: saved ? .green : nil,
+                        tint: saved ? .green : bleedColor,
+                        tintOpacity: saved ? 0.22 : 0.26,
                         muted: false,
                         help: saved ? "Saved" : "Save image to Downloads"
                     ) {
@@ -294,6 +309,7 @@ struct DeviceLatestClipCard: View {
     private func orbButton(
         systemImage: String,
         tint: Color?,
+        tintOpacity: Double = 0.22,
         muted: Bool,
         help: String,
         action: @escaping () -> Void
@@ -301,13 +317,13 @@ struct DeviceLatestClipCard: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(tint ?? (muted ? .secondary : .primary.opacity(0.92)))
+                .foregroundStyle(tint == .green ? Color.green : (muted ? Color.secondary : Color.primary.opacity(0.92)))
                 .symbolReplaceTransition()
                 .frame(width: 30, height: 30)
                 .contentShape(Circle())
         }
         .buttonStyle(NotchPressButtonStyle())
-        .liquidGlass(tint: tint, tintOpacity: tint == nil ? 0 : 0.22, interactive: true, in: Circle())
+        .liquidGlass(tint: tint, tintOpacity: tint == nil ? 0 : tintOpacity, interactive: true, in: Circle())
         .help(help)
         .accessibilityLabel(help)
     }
@@ -367,23 +383,30 @@ struct DeviceLatestClipCard: View {
     // MARK: - Surface
 
     private var cardBackground: some View {
-        shape.fill(
-            LinearGradient(
-                colors: [
-                    Color.primary.opacity(isHovered ? 0.08 : 0.062),
-                    Color.primary.opacity(isHovered ? 0.042 : 0.028)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color.primary.opacity(isHovered ? 0.08 : 0.062),
+                        Color.primary.opacity(isHovered ? 0.042 : 0.028)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             )
-        )
+            if let bleed = bleedColor {
+                SurfaceRadialGlow(color: bleed, isActive: true)
+                    .clipShape(shape)
+            }
+        }
         .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
     }
 
     private var cardBorder: some View {
         shape.strokeBorder(
-            Color.primary.opacity(isHovered ? 0.18 : 0.11),
+            bleedColor.map { $0.opacity(isHovered ? 0.34 : 0.24) }
+                ?? Color.primary.opacity(isHovered ? 0.18 : 0.11),
             lineWidth: 0.85
         )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)

@@ -10,7 +10,7 @@ Proposed
 Bidirectional share, no new servers, BLE UUIDs, heavy Finder extensions:
 - Phone→Mac: Share Sheet file/batch. Mac offline: phone holds until reconnect, then transfer pill accept/reject. Live: auto-accept, download starts.
 - Mac→Phone: file/folder lands `/sdcard/Download/`. No Mac offline queue.
-- Exception: single image `<= 12 MB` (`ClipImageServer.MAX_IMAGE_BYTES` / `AppModel.maxImageBytes`) auto-copies to Mac clipboard (existing path), bypasses pill.
+- Default rule: only clipboard copies sync to clipboard. Shared single image `<= 12 MB` (`ClipImageServer.MAX_IMAGE_BYTES` / `AppModel.maxImageBytes`) uses the clipboard fast path only when `autoCopySharedImage` is ON (default OFF); otherwise it uses the normal file transfer pill. Mac→Android never auto-copies shared images.
 
 `AGENTS.md`/`ADR-007` constraints: Android cheap (no RAM byte buffers, polling, permanent wake locks). Reuse `CB04` (`0x08` wake) + `FsServer`/`PhoneFs` HTTP. No silent Mac multi-item queues.
 
@@ -19,8 +19,8 @@ Bidirectional share, no new servers, BLE UUIDs, heavy Finder extensions:
 ### 1. Transport Split: `FsServer` + `PhoneFs` (not `WebDavServer`)
 Reuse `FsServer` (Android) + `PhoneFs` (Mac), plain HTTP/1.1 + Bearer, woken via `CB04` `0x08`. `WebDavServer` only for Finder `/Volumes/127.0.0.1` (`ADR-007`). App transfer skips WebDAV XML (`PROPFIND`/`LOCK`).
 
-### 2. Image Exemption (`<= 12 MB` Clipboard Fast Path)
-Single `image/*` `<= 12 MB`: existing `pushManualImage(isShare = true)` → `sendImageToMac` → Mac clipboard. `isShare == true` bypasses `isSyncClipboardImagesEnabled`, image share works with auto clipboard-image sync off. `> 12 MB` images (`ClipImageServer.streamBoundedToFileWithSha256` aborts at 12 MB) and `ACTION_SEND_MULTIPLE` batches: pill flow below.
+### 2. Optional Image Clipboard Fast Path (`<= 12 MB`, default OFF)
+Controlled by Mac setting `autoCopySharedImage` (default `false`), synced to Android via CB06 `0x06` and stored in `adbble_prefs`. When ON, a single `image/*` `<= 12 MB` uses `pushManualImage(isShare = true)` → `sendImageToMac` → Mac clipboard (`isShare == true` bypasses `isSyncClipboardImagesEnabled`). When OFF (default), all shared images use the normal file transfer pill below so only clipboard copies sync to the clipboard. `> 12 MB` images (`ClipImageServer.streamBoundedToFileWithSha256` aborts at 12 MB), unknown-size URIs, and `ACTION_SEND_MULTIPLE` batches always use the pill flow. Mac→Android shares always go to `/sdcard/Download/`.
 
 ### 3. Phone -> Mac: Single-Slot `pendingShare` Batch + Transfer Pill
 - `AdbPortService` holds one `PendingShare` batch max (one Share action, `ACTION_SEND`/`ACTION_SEND_MULTIPLE`). New share overrides prior, deletes staged cache files.

@@ -3,6 +3,7 @@ import SwiftUI
 struct NotifHistoryRow: View {
     let entry: NotifEntry
     let epoch: Int
+    var viewOnly: Bool = false
     let isReplying: Bool
     @Binding var replyDraft: String
     let onToggleReply: () -> Void
@@ -41,7 +42,8 @@ struct NotifHistoryRow: View {
             NotifCardSurface(
                 entry: entry,
                 epoch: epoch,
-                isReplying: isReplying,
+                viewOnly: viewOnly,
+                isReplying: !viewOnly && isReplying,
                 isHovered: isHovered,
                 primaryColor: appPrimaryColor,
                 cardShape: cardShape,
@@ -53,10 +55,10 @@ struct NotifHistoryRow: View {
             .offset(x: dragOffset)
         }
         .clipShape(cardShape)
-        .opacity(entry.dismissed ? 0.60 : 1.0)
+        .opacity(entry.dismissed ? 0.60 : (viewOnly ? 0.80 : 1.0))
         .contentShape(cardShape)
         .contextMenu {
-            if !entry.dismissed {
+            if !viewOnly, !entry.dismissed {
                 if entry.canMarkRead {
                     Button {
                         onMarkRead()
@@ -102,7 +104,7 @@ struct NotifHistoryRow: View {
         .gesture(
             DragGesture(minimumDistance: 14)
                 .onChanged { value in
-                    guard !entry.dismissed, abs(value.translation.width) > abs(value.translation.height) else { return }
+                    guard !viewOnly, !entry.dismissed, abs(value.translation.width) > abs(value.translation.height) else { return }
                     updateSwipeOffset(value.translation.width)
                 }
                 .onEnded { _ in
@@ -168,7 +170,7 @@ struct NotifHistoryRow: View {
     private func startScrollSwipeMonitor() {
         guard scrollMonitor == nil else { return }
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard isHovered, !entry.dismissed, event.momentumPhase == [] else { return event }
+            guard isHovered, !viewOnly, !entry.dismissed, event.momentumPhase == [] else { return event }
             if event.phase == .began {
                 trackpadDeltaX = 0
             } else if event.phase == .changed {
@@ -258,6 +260,7 @@ private struct NotifSwipeBackdrop: View {
 private struct NotifCardSurface: View {
     let entry: NotifEntry
     let epoch: Int
+    let viewOnly: Bool
     let isReplying: Bool
     let isHovered: Bool
     let primaryColor: Color
@@ -276,6 +279,7 @@ private struct NotifCardSurface: View {
                 title: entry.title,
                 senderName: entry.senderName,
                 replied: entry.replied,
+                viewOnly: viewOnly,
                 timestamp: entry.timestamp
             )
 
@@ -307,7 +311,7 @@ private struct NotifCardSurface: View {
                 }
             }
 
-            if !entry.dismissed && (entry.canMarkRead || entry.canReply) {
+            if !viewOnly, !entry.dismissed && (entry.canMarkRead || entry.canReply) {
                 NotifActionRow(
                     canMarkRead: entry.canMarkRead,
                     canReply: entry.canReply,
@@ -348,6 +352,7 @@ private struct NotifCardHeader: View {
     let title: String
     let senderName: String
     let replied: Bool
+    let viewOnly: Bool
     let timestamp: Date
 
     private var relativeTimeText: String {
@@ -383,6 +388,11 @@ private struct NotifCardHeader: View {
                 Text("· Replied")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.green)
+            } else if viewOnly {
+                Image(systemName: "eye")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .help("Muted · View only")
             }
 
             Spacer(minLength: 6)

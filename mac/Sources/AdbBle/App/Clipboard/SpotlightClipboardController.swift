@@ -509,46 +509,6 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         )
     }
 
-    private func previewFileName(_ raw: String, fallback: String) -> String {
-        let cleaned = raw
-            .components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._- ")).inverted)
-            .joined(separator: " ")
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        let clipped = String(cleaned.prefix(40)).trimmingCharacters(in: .whitespaces)
-        return clipped.isEmpty ? fallback : clipped
-    }
-
-    private func previewURL(for item: ClipFeedItem) -> URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("adbble-ql", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        switch item {
-        case .image(let image):
-            return image.fileURL
-        case .text(let text, _), .link(let text, _):
-            let resolved = model.resolveClipText(text)
-            if let url = resolved.singleLinkURL {
-                let host = previewFileName(url.host ?? "Link", fallback: "Link")
-                let weblocURL = dir.appendingPathComponent("\(host).webloc")
-                let plist: [String: String] = ["URL": url.absoluteString]
-                guard let data = try? PropertyListSerialization.data(
-                    fromPropertyList: plist,
-                    format: .xml,
-                    options: 0
-                ) else { return nil }
-                try? data.write(to: weblocURL, options: .atomic)
-                return weblocURL
-            }
-            let name = previewFileName(resolved, fallback: "Clipboard Text")
-            let txtURL = dir.appendingPathComponent("\(name).txt")
-            guard (try? resolved.write(to: txtURL, atomically: true, encoding: .utf8)) != nil else {
-                return nil
-            }
-            return txtURL
-        }
-    }
-
     private func showQuickLook(for item: ClipFeedItem) {
         if case .image(let image) = item, !FileManager.default.fileExists(atPath: image.fileURL.path) {
             Task { @MainActor [weak self] in
@@ -557,7 +517,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
             }
             return
         }
-        guard let url = previewURL(for: item) else { return }
+        guard let url = model.quickLookURL(for: item) else { return }
         presentQuickLook(url: url)
     }
 
@@ -572,7 +532,10 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
                 beside: anchor,
                 level: level,
                 keepAnchorKey: true,
-                anchorWindow: anchorWindow
+                anchorWindow: anchorWindow,
+                onKeyDown: { [weak self] event in
+                    self?.handleKeyDown(event) ?? false
+                }
             )
             self.lastPreviewFrame = QLPreviewPanel.shared()?.frame
         }
@@ -589,6 +552,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         case 53: // Esc
             if QuickLookPreview.isVisible {
                 MainActor.assumeIsolated { QuickLookPreview.close() }
+                panel.makeKey()
                 return true
             }
             hide()
@@ -596,6 +560,7 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
         case 49: // Space — native macOS Quick Look (macOS HIG Rule 5.6)
             if QuickLookPreview.isVisible {
                 MainActor.assumeIsolated { QuickLookPreview.close() }
+                panel.makeKey()
                 return true
             }
             guard !items.isEmpty, state.isKeyboardSelected || state.query.isEmpty else {

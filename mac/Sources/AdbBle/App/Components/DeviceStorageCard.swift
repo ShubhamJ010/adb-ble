@@ -21,11 +21,6 @@ struct DeviceStorageCard: View {
     @State private var syncPopoverHover = false
 
     private var mounted: Bool { model.isStorageMounted }
-    /// Headless transfers are running or just finished. The card morphs to the
-    /// sync face for those, and back to the compact mount row once settled.
-    private var syncVisible: Bool {
-        model.isStorageHeadless && (model.storageSyncActive || model.storageSyncDone)
-    }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The mount section borrows Finder's Folder colour: buttons read darker,
@@ -56,21 +51,6 @@ struct DeviceStorageCard: View {
                         insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
                         removal: .opacity
                     ))
-                } else if syncVisible {
-                    HeadlessSyncCard(
-                        bytes: model.storageSyncBytes,
-                        folder: model.storageSyncFolder.map { model.storageSyncMulti ? "\($0)…" : $0 },
-                        download: model.storageSyncDownload,
-                        rate: model.storageSyncRate,
-                        isDone: model.storageSyncDone,
-                        url: model.storageServer?.loopbackURL,
-                        isBusy: model.isStorageBusy,
-                        onStop: { model.unmountStorage() })
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
-                            removal: .opacity
-                        ))
                 } else {
                     compactMountButton
                         .frame(maxWidth: .infinity)
@@ -92,7 +72,7 @@ struct DeviceStorageCard: View {
             .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted || syncVisible)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             finderFolderTint = Self.readFinderFolderTint()
@@ -589,7 +569,7 @@ struct DeviceStorageCard: View {
 /// Storage card face while rclone transfers run over the headless server.
 /// Percent is unknowable here, rclone owns the totals, so the morph shows
 /// bytes moved this session and the live rate instead.
-private struct HeadlessSyncCard: View {
+struct HeadlessSyncCard: View {
     let bytes: Int64
     let folder: String?
     /// True when the phone sent the file, so data moved phone to Mac.

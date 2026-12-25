@@ -347,6 +347,12 @@ public class AdbBleService extends Service {
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
     private static final String KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP = "legacy_hidden_channel_cleanup_v1";
     private static final String KEY_CLIP_RETENTION_HOURS = "clip_retention_hours";
+    private static final String KEY_AUTO_COPY_SHARED_IMAGE = "auto_copy_shared_image";
+
+    public static boolean isAutoCopySharedImageEnabled(Context context) {
+        return context.getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_COPY_SHARED_IMAGE, false);
+    }
 
     private volatile byte lastPublishedStatus = -1;
     private volatile String lastPublishedIp = null;
@@ -1645,7 +1651,7 @@ public class AdbBleService extends Service {
                     staged.file.delete();
                     return;
                 }
-                if (isMacConnected && !clipboardMonitor.isSyncClipboardImagesEnabled()) {
+                if (!isShare && isMacConnected && !clipboardMonitor.isSyncClipboardImagesEnabled()) {
                     //noinspection ResultOfMethodCallIgnored
                     staged.file.delete();
                     showToast("Enable image sync on Mac");
@@ -2081,6 +2087,11 @@ public class AdbBleService extends Service {
                     .putInt(KEY_CLIP_RETENTION_HOURS, clipboardHistory.getRetentionHours())
                     .apply();
         }
+        if (map.get("autoCopySharedImage") instanceof Boolean) {
+            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_AUTO_COPY_SHARED_IMAGE, (Boolean) map.get("autoCopySharedImage"))
+                    .apply();
+        }
         if (Boolean.TRUE.equals(map.get("clearClipHistory")) && clipboardHistory != null) {
             handoverExecutor.execute(() -> clipboardHistory.clearAll());
         }
@@ -2325,6 +2336,13 @@ public class AdbBleService extends Service {
             byte[] body = clipboardHistory != null
                     ? clipboardHistory.getLatestEnvelope() : new byte[16];
             res.send(200, "OK", "application/octet-stream", body);
+        });
+        transferRoutes.route("GET", "/notif/active", (req, res) -> {
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            byte[] body = nf != null
+                    ? nf.snapshotNonAllowedActiveCbor(usageTracker)
+                    : CborCodec.encode(java.util.Collections.emptyList());
+            res.send(200, "OK", "application/cbor", body);
         });
     }
 

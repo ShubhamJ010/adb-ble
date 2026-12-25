@@ -78,7 +78,7 @@ Connect: telemetry on, clipboard monitor Mac-connected, image servers evaluated,
 | Clipboard screen gate | 1 held clip (gate on/screen off); release screen-on/gate-off | No CB03/upload; paste impossible |
 | ADB independence | Auto ADB, manual request, on-demand task only | No idle daemon/reconnect; no half-open ADB post-BLE-drop |
 | Battery warning | Saver on, battery <=20%: 1 line added to ongoing notification | No receiver/polling/wakeup |
-| Stream offer | 1 max; untapped 2 min, tapped 5 min/GET re-arm. Mac resume cancels untapped auto. `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown (local Stop toggle, web send-link). Tabs: Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab + `extraBrowsers` `UserDefaults` array (`"AppName"` or `"bundleID:AppName"`, AppleScript) | No listener/banner post-death |
+| Stream offer | 1 max (local video files only); TTL/idle/resume/timestamp configurable (`streamOfferTTLMinutes`, `streamIdleMinutes`, `streamCancelOnResume`, `streamSendResumePos`). `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown for local players only (`isLocalMediaPlaying` / `isLocalStreamActive`). Copied browser video links use `LINK_ID` notifications (`0x18` `mime=text/html` carries `playing.title` + `posSec`; Android verifies against Open Graph title before showing `"Resume m:ss"` / `"Open · m:ss"` / YouTube `?t=Ns`). No AppleScript — works on Safari, Chromium, and Gecko (Firefox/Zen/LibreWolf/Waterfox) | No listener/banner post-death |
 | Media mirror | MediaRemote events only; helper on iff mirror/auto-handover | No polling. Phone media unforwarded (no echo). Bridge echoes gated from mirror/handover |
 
 Costs: [PERFORMANCE.md](PERFORMANCE.md).
@@ -112,11 +112,14 @@ android/src/main/java/in/sj010/adbble/
 ```text
 mac/Sources/AdbBle/
 ├── App/
-│   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, AlertsTabView.swift
+│   ├── AdbBleApp.swift, StatusDropView.swift, MenuBarView.swift, MenuBarPanelController.swift,
+│   │   NotificationsTabView.swift
+│   ├── Clipboard/   SpotlightClipboardController, SpotlightClipboardView
 │   ├── SettingsWindowController.swift  (on-demand Settings window; nil'd on close)
 │   ├── Tabs/        DeviceTab, SwipeRefreshSupport, SettingsTab (SettingsWindowView)
 │   ├── Setup/       SetupWindowController, SetupWizardView, SetupWizardSteps, SetupWizardComponents
-│   ├── Components/  AppTabBar, AdbButton, ClipComponents, HeaderStatusControls,
+│   ├── Components/  AdbButton, AppAllowPopover, ClipComponents, DeviceClipboardCard,
+│   │                DeviceLatestClipCard, DeviceShadeGlassBlur, HeaderStatusControls,
 │   │                AppNoticeBanner, SettingsControls, ShortcutRecorderView,
 │   │                shared glass, scroll, tooltip and symbol helpers
 │   └── Notify/      CallPillPanel, CallPillView, MediaWidgetView,
@@ -126,6 +129,8 @@ mac/Sources/AdbBle/
     ├── AppModel/    AppModel plus Clipboard, Device, Images, MacShare, MediaMirror,
     │                Notifications, OnDemand, SmartLink, Storage, Stream
     ├── Ble/         BleLink, BleProtocol, L2capSession
+    ├── Model/       ClipFeed, ClipWire, MacClipStore
+    ├── Transfer/    ..., SpotlightAppIndexer
     ├── LiveActivity/ LiveActivityAttributes,
     │                LiveActivityManager, LiveActivityViews (macOS 27.3+)
     ├── Model/       AppTab, ClipEntry, ClipFeed, DeviceTelemetry, SmartLinkPhase
@@ -203,7 +208,7 @@ Files: `Storage/{PhoneFs,WebDavServer,StorageMount}.swift`, `AppModel+Storage.sw
 - `files.list/find/stat`: bounded Mac BFS over `PhoneFs.list()`, no new verb/mount. Caps/pre-prune/cache: ADR-009. Content: `SKILL.md` recipe (capped share -> local inspect); never phone OCR/scan. `fd` on mount: external only, app never spawns.
 - `control.sock`: `start()` rebinds on unlink/theft (live listener; bind-time inode ID, Darwin fd `fstat` useless). Wake+activate+30 s periodic while ON. Foreign listener: stand down. `stop()`: own inode only.
 - Share: 1 phone slot; new batch replaces+deletes old. Metadata RAM, bytes disk (`/sdcard` zero-copy else cache). Phone->Mac: CB04 `0x0A`=`[0x0A][count]` only; `GET /share`, `GET /share/<id>` via existing `FsServer`; download deletes phone-side. Mac->phone: wake `FsServer` (`0x08`), `mkdir /Download` + `PUT /fs/raw`, folders recurse. No offline queue; error -> pill retry.
-- Batch (both sides): snake `<adj>_<noun>_<yyyyMMdd_HHmmss>` (multi only; single unchanged; lists in `batchFolderName`/`ShareStore.defaultBatchName`). Single `image/*` <=12 MB -> `pushManualImage` clipboard; else transfer.
+- Batch (both sides): snake `<adj>_<noun>_<yyyyMMdd_HHmmss>` (multi only; single unchanged; lists in `batchFolderName`/`ShareStore.defaultBatchName`). Only clipboard copies sync images; single shared `image/*` <=12 MB uses `pushManualImage` only when `autoCopySharedImage` is ON (default OFF), else transfer.
 
 ## Design records
 

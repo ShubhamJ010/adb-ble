@@ -19,10 +19,6 @@ struct NotificationsTabView: View {
                 collapseHeader(onCollapse)
             }
 
-            if let media = model.mediaState {
-                mediaBar(media)
-            }
-
             // Forwarding off only stops new notifications arriving; the
             // filters and history stay visible instead of vanishing.
             if !model.isNotifForwardEnabled {
@@ -120,12 +116,6 @@ struct NotificationsTabView: View {
         )
     }
 
-    // MARK: - Media Widget
-
-    private func mediaBar(_ media: PhoneMediaState) -> some View {
-        MediaWidgetView(media: media, model: model)
-    }
-
     // MARK: - Top 5 Filter Strip
 
     private var topAppsStrip: some View {
@@ -152,12 +142,18 @@ struct NotificationsTabView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(enabledApps) { app in
-                            let selected = model.notifFilterAppHash == app.hash
+                            let selected = !model.notifShowAll && model.notifFilterAppHash == app.hash
                             Button {
+                                model.setNotifShowAll(false)
                                 model.notifFilterAppHash = selected ? nil : app.hash
                             } label: {
                                 HStack(spacing: 5) {
                                     AppIconBadge(appHash: app.hash, epoch: model.iconCacheEpoch, size: 16)
+                                    if app.pinned {
+                                        Image(systemName: "pin.fill")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
                                     Text(app.label)
                                         .font(.system(size: 10, weight: selected ? .semibold : .medium))
                                         .lineLimit(1)
@@ -177,9 +173,39 @@ struct NotificationsTabView: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        // Last tab: lazily fetches active non-top notifications (muted, view-only).
+                        Button {
+                            model.setNotifShowAll(!model.notifShowAll)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "tray")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("All")
+                                    .font(.system(size: 10, weight: model.notifShowAll ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                model.notifShowAll ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    model.notifShowAll ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.08),
+                                    lineWidth: 0.8
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show active notifications from other apps (muted, view only)")
                     }
                 }
             }
+        }
+        .onDisappear {
+            model.setNotifShowAll(false)
         }
     }
 
@@ -201,6 +227,10 @@ struct NotificationsTabView: View {
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(.secondary)
             Spacer()
+            if model.isLoadingOtherNotifs {
+                ProgressView()
+                    .controlSize(.mini)
+            }
             if let badge = notificationsGateBadge {
                 StatusHelpBadge(
                     systemImage: badge.icon,
@@ -244,6 +274,7 @@ struct NotificationsTabView: View {
                                 NotifHistoryRow(
                                     entry: entry,
                                     epoch: model.iconCacheEpoch,
+                                    viewOnly: model.isOtherActiveNotif(entry.notifKey),
                                     isReplying: replyingKey == entry.notifKey,
                                     replyDraft: $replyDraft,
                                     onToggleReply: {

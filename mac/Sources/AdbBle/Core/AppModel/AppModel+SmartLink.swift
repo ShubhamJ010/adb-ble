@@ -251,6 +251,7 @@ extension AppModel {
                 ble.writeNotifCommand(opcode: 0x06, body: [
                     "forwarding": false,
                     "clipRetentionHours": clipRetentionHours,
+                    "autoCopySharedImage": isAutoCopySharedImageEnabled,
                 ])
             }
             syncInstalledApps()
@@ -261,6 +262,7 @@ extension AppModel {
             SpotlightAppIndexer.shared.clear()
             installedAppsVersion = nil
             phoneHttpPort = 0
+            clearOtherActiveNotifs()
             isPhoneScreenOn = false
             isPhoneLocked = false
             phoneLockStateKnown = false

@@ -8,12 +8,21 @@ struct PinPhoneAppRow: View {
         model.topApps.filter(\.pinned).count
     }
 
+    private var subtitle: String {
+        if !model.isTopAppsNotifEnabled {
+            return pinnedCount > 0
+                ? "\(pinnedCount) pinned · Forwarding only pinned apps."
+                : "Forwarding only pinned apps."
+        }
+        return pinnedCount > 0
+            ? "\(pinnedCount) pinned · Pinned apps count in the top \(model.topAppLimit)."
+            : "Keep any phone app inside the top \(model.topAppLimit)."
+    }
+
     var body: some View {
         SettingRow(
             title: "Allow app notifications",
-            subtitle: pinnedCount > 0
-                ? "\(pinnedCount) pinned · Add any phone app outside the top list."
-                : "Add any phone app outside the top list."
+            subtitle: subtitle
         ) {
             Button {
                 isPresented.toggle()
@@ -26,9 +35,10 @@ struct PinPhoneAppRow: View {
             .popover(isPresented: $isPresented, arrowEdge: .trailing) {
                 AllowAppPopover(
                     model: model,
-                    activeLabel: "Allowed",
+                    activeLabel: "Pinned",
                     inactiveLabel: "Allow",
                     pinnedPackagesSource: { Set(model.topApps.filter(\.pinned).map(\.pkg)) },
+                    autoIncludedPackagesSource: { Set(model.topApps.filter { $0.enabled && !$0.pinned }.map(\.pkg)) },
                     usageCounts: [:],
                     onTogglePin: { pkg, allow in model.pinAppNotifications(pkg: pkg, allow: allow) }
                 )
@@ -132,6 +142,7 @@ private struct AllowAppPopover: View {
     let activeLabel: String
     let inactiveLabel: String
     let pinnedPackagesSource: () -> Set<String>
+    var autoIncludedPackagesSource: () -> Set<String> = { [] }
     let usageCounts: [String: Int]
     let onTogglePin: (String, Bool) -> Void
     @State private var query = ""
@@ -152,6 +163,7 @@ private struct AllowAppPopover: View {
 
     private var displayedApps: [PhoneInstalledApp] {
         let pinned = pinnedPackages
+        let autoIncluded = autoIncludedPackagesSource()
         let q = trimmedQuery
         let filtered = q.isEmpty
             ? model.phoneInstalledApps
@@ -173,6 +185,10 @@ private struct AllowAppPopover: View {
             let pa = pinned.contains(a.pkg)
             let pb = pinned.contains(b.pkg)
             if pa != pb { return pa }
+
+            let aa = autoIncluded.contains(a.pkg)
+            let ab = autoIncluded.contains(b.pkg)
+            if aa != ab { return aa }
 
             let ca = usageCounts[a.pkg] ?? 0
             let cb = usageCounts[b.pkg] ?? 0
@@ -234,11 +250,13 @@ private struct AllowAppPopover: View {
             } else {
                 ScrollView {
                     GlassGroup(spacing: 6) {
+                        let autoIncluded = autoIncludedPackagesSource()
                         LazyVStack(spacing: 2) {
                             ForEach(displayedApps) { app in
                                 AllowAppRow(
                                     app: app,
                                     isPinned: pinnedPackages.contains(app.pkg),
+                                    isAutoIncluded: autoIncluded.contains(app.pkg),
                                     activeLabel: activeLabel,
                                     inactiveLabel: inactiveLabel,
                                     iconEpoch: model.iconCacheEpoch,
@@ -276,6 +294,7 @@ private struct AllowAppPopover: View {
 private struct AllowAppRow: View {
     let app: PhoneInstalledApp
     let isPinned: Bool
+    var isAutoIncluded: Bool = false
     let activeLabel: String
     let inactiveLabel: String
     let iconEpoch: Int
@@ -305,25 +324,29 @@ private struct AllowAppRow: View {
             Spacer(minLength: 8)
 
             Button(action: onToggle) {
+                let chipSymbol = isPinned ? "pin.fill" : (isAutoIncluded ? "checkmark" : "plus")
+                let chipLabel = isPinned ? activeLabel : (isAutoIncluded ? "Allowed" : inactiveLabel)
+                let isHighlighted = isPinned || isAutoIncluded
                 HStack(spacing: 4) {
-                    Image(systemName: isPinned ? "checkmark" : "plus")
+                    Image(systemName: chipSymbol)
                         .font(.system(size: 10, weight: .semibold))
-                    Text(isPinned ? activeLabel : inactiveLabel)
+                    Text(chipLabel)
                         .font(.system(size: 11.5, weight: .medium))
                 }
-                .foregroundStyle(isPinned ? Color.accentColor : Color.primary)
+                .foregroundStyle(isHighlighted ? Color.accentColor : Color.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .liquidGlass(
-                    tint: isPinned ? .accentColor : .primary,
-                    tintOpacity: isPinned ? 0.22 : (isHovered ? 0.12 : 0.06),
+                    tint: isHighlighted ? .accentColor : .primary,
+                    tintOpacity: isPinned ? 0.22 : (isAutoIncluded ? 0.14 : (isHovered ? 0.12 : 0.06)),
                     interactive: true,
                     clear: true,
                     in: Capsule()
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isPinned ? "Remove \(app.label)" : "\(inactiveLabel) \(app.label)")
+            .help(isPinned ? "Unpin \(app.label)" : (isAutoIncluded ? "Already forwarded · Click to pin \(app.label)" : "\(inactiveLabel) \(app.label)"))
+            .accessibilityLabel(isPinned ? "Unpin \(app.label)" : (isAutoIncluded ? "Pin \(app.label)" : "\(inactiveLabel) \(app.label)"))
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

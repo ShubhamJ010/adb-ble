@@ -39,7 +39,6 @@ final class AppModel {
         static let autoGattConnect = "autoGattConnect"
         static let timeout = "timeout"
         static let smartAutoSync = "smartAutoSync"
-        static let noticeToastStyle = "noticeToastStyle"
         /// Older builds stored the always-on toggle separately; kept for migration.
         static let legacySmartAlwaysOn = "smartAlwaysOn"
         static let clipboardNotify = "clipboardNotify"
@@ -87,6 +86,7 @@ final class AppModel {
         static let headlessSettleSeconds = "headlessSettleSeconds"
         static let installSharedApks = "installSharedApks"
         static let previewReceivedFiles = "previewReceivedFiles"
+        static let autoCopySharedImage = "autoCopySharedImage"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
         static let autoVideoHandover = "autoVideoHandover"
         static let streamOfferTTLMinutes = "streamOfferTTLMinutes"
@@ -103,6 +103,7 @@ final class AppModel {
         static let macShareCustomPath = "macShareCustomPath"
         static let macShareToken = "macShareToken"
         static let macSharePort = "macSharePort"
+        static let useLiveActivitiesForPills = "useLiveActivitiesForPills"
     }
 
     // MARK: - Navigation
@@ -390,15 +391,23 @@ final class AppModel {
             defaults.set(mirrorSizeRaw, forKey: Keys.mirrorSize)
         }
     }
-    /// Floating notice banner style below the popover: `"card"` (default) or `"capsule"`.
-    var noticeToastStyleRaw: String {
+    /// On macOS 27.3+, prefer Live Activities for calls & transfers instead of
+    /// the built-in widgets popover (`⌃⌘W`). Pre-27.3 always uses widgets.
+    var useLiveActivitiesForPills: Bool {
         didSet {
-            defaults.set(noticeToastStyleRaw, forKey: Keys.noticeToastStyle)
+            defaults.set(useLiveActivitiesForPills, forKey: Keys.useLiveActivitiesForPills)
         }
     }
 
-    var noticeToastStyle: NoticeToastStyle {
-        NoticeToastStyle(rawValue: noticeToastStyleRaw) ?? .card
+    var usesLiveActivities: Bool {
+        #if NO_LIVE_ACTIVITIES
+        return false
+        #else
+        if #available(macOS 27.3, *) {
+            return useLiveActivitiesForPills
+        }
+        return false
+        #endif
     }
 
     var mirrorWindowHeight: CGFloat {
@@ -652,6 +661,14 @@ final class AppModel {
     /// Open a shared image or PDF in Quick Look when it lands.
     var isPreviewReceivedFilesEnabled: Bool {
         didSet { defaults.set(isPreviewReceivedFilesEnabled, forKey: Keys.previewReceivedFiles) }
+    }
+
+    /// Copy a single shared image (<= 12 MB) from Android to clipboard instead of Downloads.
+    var isAutoCopySharedImageEnabled: Bool {
+        didSet {
+            defaults.set(isAutoCopySharedImageEnabled, forKey: Keys.autoCopySharedImage)
+            ble.writeNotifCommand(opcode: 0x06, body: ["autoCopySharedImage": isAutoCopySharedImageEnabled])
+        }
     }
 
     // MARK: - Published state: Clipboard
@@ -950,6 +967,10 @@ final class AppModel {
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
+    var notifShowAll = false
+    var otherActiveNotifs: [NotifEntry] = []
+    var isLoadingOtherNotifs = false
+    @ObservationIgnored var otherNotifsTask: Task<Void, Never>?
     var isPhoneScreenOn = false
     /// True once a screen state arrived this link; `isPhoneScreenOn` alone
     /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
@@ -1222,6 +1243,7 @@ final class AppModel {
             Keys.headlessSettleSeconds: 5,
             Keys.installSharedApks: true,
             Keys.previewReceivedFiles: true,
+            Keys.autoCopySharedImage: false,
             Keys.aiAgentControlEnabled: true,
             Keys.autoVideoHandover: false,
             Keys.streamOfferTTLMinutes: 2,
@@ -1239,7 +1261,6 @@ final class AppModel {
             Keys.mirrorDockIcon: false,
             Keys.mirrorQuality: "auto",
             Keys.mirrorSize: "m",
-            Keys.noticeToastStyle: NoticeToastStyle.card.rawValue,
             Keys.mirrorAutoPocket: true,
             Keys.mirrorPocketAlways: false,
             Keys.mirrorAutoPocketDelay: 15,
@@ -1248,8 +1269,10 @@ final class AppModel {
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
-            Keys.macSharePort: 52811
+            Keys.macSharePort: 52811,
+            Keys.useLiveActivitiesForPills: true
         ])
+        useLiveActivitiesForPills = defaults.object(forKey: Keys.useLiveActivitiesForPills) as? Bool ?? true
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
@@ -1270,7 +1293,6 @@ final class AppModel {
         isMirrorDockIconEnabled = defaults.bool(forKey: Keys.mirrorDockIcon)
         mirrorQualityRaw = defaults.string(forKey: Keys.mirrorQuality) ?? "auto"
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
-        noticeToastStyleRaw = defaults.string(forKey: Keys.noticeToastStyle) ?? NoticeToastStyle.card.rawValue
         isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
         isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
         let storedPocketDelay = defaults.object(forKey: Keys.mirrorAutoPocketDelay) as? Int ?? 15
@@ -1321,6 +1343,7 @@ final class AppModel {
         headlessSettleSeconds = Self.headlessSettleOptions.contains(savedHeadlessSettle) ? savedHeadlessSettle : 5
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
         isPreviewReceivedFilesEnabled = defaults.object(forKey: Keys.previewReceivedFiles) as? Bool ?? true
+        isAutoCopySharedImageEnabled = defaults.bool(forKey: Keys.autoCopySharedImage)
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true

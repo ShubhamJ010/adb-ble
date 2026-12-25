@@ -21,26 +21,6 @@ final class LiveActivityManager {
     /// Called after any sync that may have changed pill suppression.
     var onStateChanged: (() -> Void)?
 
-    /// Read from `AppDelegate`'s pill sync, which runs on the main thread.
-    /// Set optimistically in `observe()`'s onChange (synchronous, before
-    /// either observer's async hop runs) so the call pill never flashes
-    /// while the activity start is in flight.
-    nonisolated(unsafe) private(set) var suppressesCallPill = false
-
-    /// Up-front pill decision for UI gates: on 27.3+ the transfer pill shows
-    /// only when Live Activities are disabled or this transfer's start was
-    /// refused. Deliberately not the optimistic flag above — that one is set
-    /// from a separate observation callback, and gating `show()` on it let
-    /// the pill flash for a frame before suppression landed on drop.
-    nonisolated var shouldSuppressTransferPill: Bool {
-        guard activitiesEnabled else { return false }
-        if let transferID = model.transfer?.id.uuidString {
-            if dismissedTransferID == transferID { return true }
-            if transferStartRefusedID == transferID { return false }
-        }
-        return true
-    }
-
     private var callActivity: Activity<CallActivityAttributes>?
     private var transferActivity: Activity<TransferActivityAttributes>?
 
@@ -138,18 +118,12 @@ final class LiveActivityManager {
     }
 
     private func observe() {
-        final class Presence { var call = false; var transfer = false }
-        let presence = Presence()
         withObservationTracking {
-            presence.call = model.activeCall != nil
-            presence.transfer = model.transfer != nil
+            _ = model.activeCall
+            _ = model.transfer
+            _ = model.useLiveActivitiesForPills
             _ = model.iconCacheEpoch
         } onChange: { [weak self] in
-            // Optimistic for the call pill, scoped to kinds actually
-            // present, so an iconCacheEpoch-only bump never flashes a pill
-            // away. Mutations are @MainActor, so onChange runs on main too.
-            // (Transfer suppression is decided by shouldSuppressTransferPill.)
-            if presence.call { self?.suppressesCallPill = true }
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.observe()
@@ -194,13 +168,14 @@ final class LiveActivityManager {
             await endCall()
             resetCall()
             callIdentity = identity
-            suppressesCallPill = true
         }
-        // Dismissed by the user: stay hidden (no pill resurrection) until
-        // the call ends (resetCall). Refused/disabled: pill owns the UI.
-        if dismissedCall { suppressesCallPill = true; return }
-        if callStartRefused { suppressesCallPill = false; return }
-        guard activitiesEnabled else { suppressesCallPill = false; await endCall(); return }
+        // Dismissed by the user: stay hidden until the call ends (resetCall).
+        if dismissedCall { return }
+        if callStartRefused { return }
+        guard activitiesEnabled, model.useLiveActivitiesForPills else {
+            await endCall()
+            return
+        }
 
         let phase = CallActivityPhase(rawValue: call.state) ?? .ringing
         if phase == .active {
@@ -231,7 +206,6 @@ final class LiveActivityManager {
             callerName: call.name,
             callerNumber: call.number ?? ""
         )
-        suppressesCallPill = true
         do {
             let alert = phase == .ringing && !isCallRestart
                 ? AlertConfiguration(title: "Incoming call", body: "\(call.name)", sound: .default)
@@ -246,14 +220,12 @@ final class LiveActivityManager {
             )
             callActivity = activity
             lastCallContent = content
-            suppressesCallPill = true
             observeCallDismissal(activity)
             startCallTickerIfNeeded()
             liveActivityLog.debug("call activity started")
         } catch {
             liveActivityLog.error("call activity start failed: \(error.localizedDescription, privacy: .public)")
             callStartRefused = true
-            suppressesCallPill = false
         }
     }
 
@@ -279,7 +251,6 @@ final class LiveActivityManager {
                     // Phone never answered or ended: stop mirroring it.
                     // Stay suppressed so no pill resurrects for this call.
                     self.dismissedCall = true
-                    self.suppressesCallPill = true
                     await self.endCall()
                     self.onStateChanged?()
                     return
@@ -297,7 +268,6 @@ final class LiveActivityManager {
     }
 
     private func resetCall() {
-        suppressesCallPill = false
         callTickTask?.cancel()
         callTickTask = nil
         dismissedCall = false
@@ -329,7 +299,10 @@ final class LiveActivityManager {
         let transferID = transfer.id.uuidString
         if dismissedTransferID == transferID { return }
         if transferStartRefusedID == transferID { return }
-        guard activitiesEnabled else { await endTransfer(); return }
+        guard activitiesEnabled, model.useLiveActivitiesForPills else {
+            await endTransfer()
+            return
+        }
 
         let content = Self.transferContent(for: transfer)
         if let activity = transferActivity, activity.attributes.transferID == transferID {
@@ -507,8 +480,7 @@ final class LiveActivityManager {
         observeStateUpdates(activity) { [weak self] in
             guard let self, self.callActivity?.id == id else { return false }
             self.callActivity = nil
-            // User hid it: keep the pill suppressed until the call ends.
-            self.suppressesCallPill = true
+            // User hid it: stay hidden until the call ends.
             self.dismissedCall = true
             return true
         }

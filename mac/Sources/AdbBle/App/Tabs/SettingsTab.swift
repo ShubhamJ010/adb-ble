@@ -304,23 +304,19 @@ struct SettingsWindowView: View {
                         set: { model.setLaunchAtLogin($0) }
                     )
                 )
-                SettingDivider()
-                SettingRow(
-                    title: "Notice banner style",
-                    subtitle: "Card matches the panel; Capsule is a slim pill"
-                ) {
-                    Picker("", selection: Binding(
-                        get: { model.noticeToastStyleRaw },
-                        set: { model.noticeToastStyleRaw = $0 }
-                    )) {
-                        ForEach(NoticeToastStyle.allCases) { style in
-                            Text(style.label).tag(style.rawValue)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 140)
+                #if !NO_LIVE_ACTIVITIES
+                if #available(macOS 27.3, *) {
+                    SettingDivider()
+                    SettingToggle(
+                        title: "Live Activities for calls & transfers",
+                        subtitle: "Off uses the built-in widgets popover (⌃⌘W)",
+                        isOn: Binding(
+                            get: { model.useLiveActivitiesForPills },
+                            set: { model.useLiveActivitiesForPills = $0 }
+                        )
+                    )
                 }
+                #endif
             }
         }
     }
@@ -427,7 +423,7 @@ struct SettingsWindowView: View {
         .init(id: "clip", name: "Clipboard", transport: "BLE + HTTP",
               detail: "Syncs text, links, and images. Holds Mac copies when phone screen is off."),
         .init(id: "links", name: "Link timestamps", transport: "BLE",
-              detail: "Copied browser video links carry time. YouTube seeks; others show Start from m:ss."),
+              detail: "Copied browser video links carry time. YouTube seeks; others show Resume m:ss."),
         .init(id: "stream", name: "Stream", transport: "BLE + LAN",
               detail: "Streams local video files (IINA, VLC, mpv, QuickTime) over Wi-Fi with resume time."),
         .init(id: "files", name: "Files & Mount", transport: "LAN HTTP",
@@ -1132,6 +1128,12 @@ struct SettingsWindowView: View {
                     title: "Preview received files",
                     subtitle: "Quick Look after save",
                     isOn: $model.isPreviewReceivedFilesEnabled
+                )
+                SettingDivider()
+                SettingToggle(
+                    title: "Auto-copy shared images",
+                    subtitle: "Single image ≤ 12 MB goes to clipboard",
+                    isOn: $model.isAutoCopySharedImageEnabled
                 )
             }
         }

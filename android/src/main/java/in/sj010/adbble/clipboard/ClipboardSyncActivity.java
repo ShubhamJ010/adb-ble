@@ -152,8 +152,9 @@ public class ClipboardSyncActivity extends Activity {
             if (shared != null) {
                 String mime = resolveMime(shared, intent.getType());
                 long size = shareSize(shared);
-                // ADR-008: one image <= 12 MB keeps the clipboard fast path.
-                if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES) {
+                // ADR-008: single image <= 12 MB uses clipboard only when opted in.
+                if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES
+                        && AdbBleService.isAutoCopySharedImageEnabled(this)) {
                     deliverManualImage(shared, mime, "Nothing to send", true);
                 } else {
                     deliverShare(Collections.singletonList(shared), intent.getType());

@@ -9,9 +9,14 @@ final class QuickLookPreview: NSObject, QLPreviewPanelDataSource, QLPreviewPanel
     static let shared = QuickLookPreview()
 
     private var item: URL?
+    private var onKeyDown: ((NSEvent) -> Bool)?
 
     static var isVisible: Bool {
         QLPreviewPanel.sharedPreviewPanelExists() && (QLPreviewPanel.shared()?.isVisible ?? false)
+    }
+
+    static var currentURL: URL? {
+        isVisible ? shared.item : nil
     }
 
     static var isKeyWindow: Bool {
@@ -20,8 +25,10 @@ final class QuickLookPreview: NSObject, QLPreviewPanelDataSource, QLPreviewPanel
 
     @MainActor
     static func close() {
+        shared.item = nil
+        shared.onKeyDown = nil
         guard isVisible else { return }
-        QLPreviewPanel.shared()?.orderOut(nil)
+        QLPreviewPanel.shared()?.close()
     }
 
     /// Shows `url` in Quick Look. When `beside` is given, places the panel
@@ -33,11 +40,13 @@ final class QuickLookPreview: NSObject, QLPreviewPanelDataSource, QLPreviewPanel
         beside anchorRect: NSRect? = nil,
         level: NSWindow.Level? = nil,
         keepAnchorKey: Bool = false,
-        anchorWindow: NSWindow? = nil
+        anchorWindow: NSWindow? = nil,
+        onKeyDown: ((NSEvent) -> Bool)? = nil
     ) {
         guard let panel = QLPreviewPanel.shared() else { return }
         let previewer = shared
         previewer.item = url
+        previewer.onKeyDown = onKeyDown
         panel.dataSource = previewer
         panel.delegate = previewer
         if let level {
@@ -100,5 +109,10 @@ final class QuickLookPreview: NSObject, QLPreviewPanelDataSource, QLPreviewPanel
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
         item as NSURL?
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        guard let event, event.type == .keyDown else { return false }
+        return onKeyDown?(event) ?? false
     }
 }
