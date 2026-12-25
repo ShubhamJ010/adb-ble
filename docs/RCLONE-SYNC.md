@@ -2,6 +2,8 @@
 
 `adbble mount --headless` serves `/sdcard` via loopback WebDAV, no Finder mount. rclone copies folders either way from scripts, faster/cleaner than Finder mount (numbers: [PERFORMANCE.md](PERFORMANCE.md), Headless WebDAV for rclone).
 
+Headless sync progress/result appears as the auto-opening `headlessSync` activity widget (Device tab carousel and `⌃⌘W`), not a morph of the storage card. It switches to Done after 5 s without new bytes (`headlessSettleSeconds` default) and disappears 10 s later; the next transfer starts a new session.
+
 ## Before you start
 
 - Local Agent Control on (Settings > AI Agentic; `adbble` = local control socket).

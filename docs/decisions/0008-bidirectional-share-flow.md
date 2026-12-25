@@ -3,6 +3,8 @@
 ## Status
 Proposed
 
+Amended: the floating transfer pill UI described below is superseded by unified activity widgets — see [ADR-0018](0018-activity-widgets-notices-and-popover-modes.md). Transport, fast-path, and action semantics remain current.
+
 ## Date
 2026-12-08
 

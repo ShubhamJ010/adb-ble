@@ -101,7 +101,7 @@ Mac to phone:
 |--------|--------|
 | `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
-| `0x05` | Pin/unpin one app |
+| `0x05` | Pin/unpin one app (`{h, pkg, pin}`); pinned apps count outside top-N |
 | `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
 | `0x15` | Clear active notifications |
@@ -144,7 +144,7 @@ LAN/L2CAP share route table (`TransferRoutes`).
 | `/fs/*` | GET/PUT/POST/DELETE | Mac WebDAV-mount storage verbs (ADR-007). `PUT /fs/raw`+`X-AdbBle-Share: 1`=app-to-app-send; phone: `Receiving · N%` ongoing-card, finished-files banner |
 | `/share` | GET | JSON manifest (single Share-Sheet batch): `batch`=human-folder-name, `live`=Mac-connected-at-send, `items` (ADR-008) |
 | `/share/<id>` | GET | Stream file to Mac; phone drops when fully sent |
-| `/share/<id>` | DELETE | Drop staged share (pill Cancel/Reject, cancelled download) |
+| `/share/<id>` | DELETE | Drop staged share (widget/Live Activity Cancel/Reject, cancelled download) |
 
 Auth: per-install asset-token `X-Phone-Token` or `t` query; `HttpAuth` constant-time. Token: 16 random hex bytes, generated first-use, BLE-sent (CB05 `0x03`).
 

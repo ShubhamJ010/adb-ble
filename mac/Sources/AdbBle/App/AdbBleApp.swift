@@ -187,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var settingsWindow: SettingsWindowController?
     /// On-demand borderless setup wizard; nil until presented and freed on close.
     private var setupWindow: SetupWindowController?
+    /// On-demand borderless release-notes window; nil until shown and freed on close.
+    private var whatsNewWindow: WhatsNewWindowController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -236,6 +238,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), idx + 1 < CommandLine.arguments.count {
             takeSetupSnapshots(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-whats-new"), idx + 1 < CommandLine.arguments.count {
+            takeWhatsNewSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
@@ -608,6 +614,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         render("done")
     }
 
+    /// Renders the What's New window over a flat desktop-like backdrop for design review.
+    private static func takeWhatsNewSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        guard let release = WhatsNewStore.currentRelease(version: version) else {
+            fputs("error: could not read CHANGELOG.md from the app bundle\n", stderr)
+            return
+        }
+        let pad: CGFloat = 30
+        let view = WhatsNewView(release: release, version: version)
+            .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
+            .padding(pad)
+            .background {
+                ZStack {
+                    Color(nsColor: NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1))
+                    Circle()
+                        .fill(Color(nsColor: NSColor(calibratedRed: 0.15, green: 0.33, blue: 0.42, alpha: 1)))
+                        .frame(width: 360, height: 360)
+                        .blur(radius: 70)
+                        .offset(x: 210, y: -180)
+                    Circle()
+                        .fill(Color(nsColor: NSColor(calibratedRed: 0.30, green: 0.20, blue: 0.38, alpha: 1)))
+                        .frame(width: 300, height: 300)
+                        .blur(radius: 70)
+                        .offset(x: -220, y: 190)
+                }
+                .clipped()
+            }
+            .fixedSize(horizontal: true, vertical: true)
+        renderSetupSnapshot(view, dark: true, to: path)
+    }
+
     /// Snapshot window for the setup wizard over a light or dark appearance.
     private static func renderSetupSnapshot<V: View>(_ view: V, dark: Bool, to path: String) {
         let hostingView = NSHostingView(rootView: view)
@@ -755,6 +794,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         setupWindow = nil
     }
 
+    /// Shows the bundled release notes once per update. Fresh installs with the
+    /// setup wizard presented mark the notes seen so onboarding does not trigger
+    /// them after it closes; README promises What's New only after an update.
+    private func showWhatsNewIfNeeded() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        guard let release = WhatsNewStore.currentRelease(version: version),
+              WhatsNewStore.shouldShow(release: release, version: version) else { return }
+        if setupWindow?.isVisible == true || model.setup.isPresented {
+            WhatsNewStore.markSeen(release: release, version: version)
+            return
+        }
+        presentWhatsNew(release, version: version)
+    }
+
+    private func presentWhatsNew(_ release: WhatsNewRelease, version: String) {
+        if whatsNewWindow?.isVisible == true { return }
+        WhatsNewStore.markSeen(release: release, version: version)
+        let controller = WhatsNewWindowController(release: release, version: version) { [weak self] closed in
+            self?.whatsNewWindowDidClose(closed)
+        }
+        whatsNewWindow = controller
+        controller.show()
+    }
+
+    private func whatsNewWindowDidClose(_ controller: WhatsNewWindowController) {
+        guard whatsNewWindow === controller else { return }
+        whatsNewWindow = nil
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.makeMainMenu()
@@ -848,6 +916,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         claimAPKDefaultHandler()
         // First launch with no registered phone opens onboarding in the floating wizard.
         model.setup.startIfNeeded()
+        showWhatsNewIfNeeded()
         observeMirrorPocketAlways()
         if model.isMirrorPocketAlwaysEnabled {
             DispatchQueue.main.async { [weak self] in

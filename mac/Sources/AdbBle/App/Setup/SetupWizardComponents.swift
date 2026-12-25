@@ -67,22 +67,13 @@ private struct SetupLiquidPrimaryButtonStyle: ButtonStyle {
         let labelColor = isDark
             ? Color(red: 0.68, green: 0.86, blue: 1.0)
             : Color.accentColor
-        let rim = LinearGradient(
-            stops: [
-                .init(color: Color.accentColor.opacity(isDark ? 0.62 : 0.45), location: 0.0),
-                .init(color: Color.white.opacity(isDark ? 0.28 : 0.55), location: 0.14),
-                .init(color: Color.accentColor.opacity(isDark ? 0.22 : 0.18), location: 0.5),
-                .init(color: Color.accentColor.opacity(isDark ? 0.55 : 0.38), location: 1.0),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
+        let rim = Color.accentColor.opacity(isDark ? 0.55 : 0.40)
 
         configuration.label
             .font(.body.weight(.semibold))
             .foregroundStyle(labelColor)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 32)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 36)
             .background {
                 if reduceTransparency {
                     shape.fill(Color.accentColor.opacity(isDark ? 0.30 : 0.16))
@@ -143,10 +134,10 @@ struct SetupStepRail: View {
                 }
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .animation(reduceMotion ? nil : .snappy(duration: 0.34), value: step)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Setup progress")
@@ -156,20 +147,20 @@ struct SetupStepRail: View {
     private func column(for item: SetupStep) -> some View {
         let isCurrent = item == step
         let isDone = item.rawValue < step.rawValue
-        return VStack(spacing: 4) {
+        return VStack(spacing: 5) {
             ZStack {
                 if isCurrent {
                     Circle()
                         .fill(Color.accentColor.opacity(0.16))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 38, height: 38)
                         .matchedGeometryEffect(id: "setupStepGlow", in: activeNamespace)
                 }
                 node(for: item, isCurrent: isCurrent, isDone: isDone)
             }
-            .frame(width: 34, height: 30)
+            .frame(width: 38, height: 32)
 
             Text(label(for: item))
-                .font(.caption2.weight(isCurrent ? .semibold : .regular))
+                .font(.caption.weight(isCurrent ? .semibold : .regular))
                 .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
                 .fixedSize()
@@ -181,11 +172,11 @@ struct SetupStepRail: View {
 
     private func node(for item: SetupStep, isCurrent: Bool, isDone: Bool) -> some View {
         Image(systemName: isDone ? "checkmark" : item.symbol)
-            .font(.system(size: 11, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(isCurrent || isDone ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
             .symbolReplaceTransition()
             .symbolEffect(.bounce, value: isCurrent)
-            .frame(width: 26, height: 26)
+            .frame(width: 30, height: 30)
             .setupGlass(
                 tint: isCurrent || isDone ? .accentColor : nil,
                 tintOpacity: isCurrent ? 0.30 : 0.18,
@@ -197,8 +188,8 @@ struct SetupStepRail: View {
         let filled = item.rawValue < step.rawValue
         return Capsule()
             .fill(filled ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.12))
-            .frame(width: 12, height: 2)
-            .padding(.top, 14)
+            .frame(width: 20, height: 2)
+            .padding(.top, 16)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: step)
     }
 
@@ -246,11 +237,11 @@ struct SetupFooter<Content: View>: View {
         VStack(spacing: 0) {
             Divider()
                 .opacity(0.6)
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 content
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 16)
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
@@ -264,12 +255,12 @@ struct SetupCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         VStack(spacing: 0) {
             content
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
         .background(Color.primary.opacity(0.05), in: shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7))
     }
@@ -291,8 +282,8 @@ struct SetupRow<Control: View>: View {
     @ViewBuilder let control: Control
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(title)
                         .font(.body.weight(.medium))
@@ -312,8 +303,8 @@ struct SetupRow<Control: View>: View {
             Spacer(minLength: 8)
             control
         }
-        .frame(minHeight: 36)
-        .padding(.vertical, 6)
+        .frame(minHeight: 42)
+        .padding(.vertical, 8)
     }
 }
 
@@ -458,12 +449,12 @@ struct SetupInstructionRow: View {
     let text: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 10) {
             Text("\(index)")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
+                .frame(width: 20, height: 20)
                 .background(Color.primary.opacity(0.07), in: Circle())
                 .accessibilityHidden(true)
 
@@ -472,6 +463,7 @@ struct SetupInstructionRow: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 1)
         }
         .accessibilityElement(children: .combine)
     }
@@ -484,20 +476,21 @@ struct SetupNote: View {
     var tint: Color = .secondary
 
     var body: some View {
-        HStack(alignment: .top, spacing: 7) {
+        HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
+                .padding(.top, 1)
             Text(text)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -523,11 +516,11 @@ struct SetupLinkCard: View {
     }
 
     private func linkRow(symbol: String, title: String, value: String, tone: SetupLinkStatus.Tone) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 16)
+                .frame(width: 18)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.body.weight(.medium))
@@ -542,8 +535,8 @@ struct SetupLinkCard: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
-        .frame(minHeight: 28)
-        .padding(.vertical, 2)
+        .frame(minHeight: 32)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title): \(value)")
     }
@@ -584,15 +577,15 @@ struct SetupDeviceRow: View {
     private var rowBody: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let highlighted = isSelectable && isSelected
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             Image(systemName: "iphone.gen3")
                 .font(.body)
                 .foregroundStyle(isSelected ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(width: 32, height: 32)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(device.displayName)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
@@ -620,8 +613,8 @@ struct SetupDeviceRow: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
         .background(
             highlighted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
             in: shape

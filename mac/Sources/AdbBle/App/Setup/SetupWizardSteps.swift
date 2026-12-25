@@ -5,68 +5,144 @@ import UniformTypeIdentifiers
 // MARK: - Welcome
 
 struct SetupWelcomeStep: View {
+    private let features: [(symbol: String, title: String, detail: String, tint: Color)] = [
+        ("doc.on.clipboard.fill", "Clipboard", "Copy text, links and images both ways", .blue),
+        ("bell.badge.fill", "Notifications", "Calls, messages and media on the Mac", .orange),
+        ("cable.connector", "Wireless ADB", "Install and debug without touching the phone", .green)
+    ]
+
     var body: some View {
-        VStack(spacing: 12) {
-            SetupEmblem(symbol: "sparkles", isActive: true, size: 52)
+        VStack(spacing: 14) {
+            hero
 
-            VStack(spacing: 3) {
-                Text("Link This Mac to Your Android Phone")
-                    .font(.title3.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                Text("Clipboard, notifications, files, and wireless ADB in one menu bar app.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(features, id: \.title) { feature in
+                    featureCard(feature.symbol, feature.title, feature.detail, feature.tint)
+                }
             }
 
-            VStack(spacing: 0) {
-                featureRow("doc.on.clipboard.fill", "Copy text, links, and images both ways")
-                SetupCardDivider()
-                featureRow("bell.badge.fill", "Get Android notifications, calls, and media")
-                SetupCardDivider()
-                featureRow("antenna.radiowaves.left.and.right", "Use wireless ADB without touching the phone")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
-            )
+            HStack(alignment: .top, spacing: 10) {
+                SetupNote(
+                    text: "Connect the phone with a USB cable or Wireless debugging on the same Wi-Fi.",
+                    symbol: "cable.connector",
+                    tint: .accentColor
+                )
+                .frame(maxWidth: .infinity, alignment: .top)
 
-            SetupNote(
-                text: "Connect the phone with a USB cable or Wireless debugging on the same Wi-Fi.",
-                symbol: "cable.connector",
-                tint: .accentColor
-            )
-
-            HStack(alignment: .top, spacing: 5) {
-                HelpTooltip(tooltip: ShizukuHelpContent.setup, title: "Shizuku setup", tint: .red)
-                Text("Wireless ADB needs Shizuku or Sui. Bluetooth works without it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
+                shizukuNote
+                    .frame(maxWidth: .infinity, alignment: .top)
             }
         }
         .frame(maxWidth: .infinity)
     }
 
-    private func featureRow(_ symbol: String, _ text: String) -> some View {
-        HStack(spacing: 9) {
+    private var hero: some View {
+        HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("WELCOME")
+                    .font(.caption2.weight(.semibold))
+                    .tracking(1.3)
+                    .foregroundStyle(Color.accentColor)
+                Text("Your Android, as a dumb BLE peripheral for Mac.")
+                    .font(.system(size: 24, weight: .bold))
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Native screen mirror, Finder WebDAV with rclone, clipboard, media and notification sync. Fast and efficient.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            SetupWelcomeArt()
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .background(
+            Color.accentColor.opacity(0.09),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 0.8)
+        )
+    }
+
+    private func featureCard(_ symbol: String, _ title: String, _ detail: String, _ tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 22)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .accessibilityHidden(true)
-            Text(text)
-                .font(.callout)
+            Text(title)
+                .font(.callout.weight(.semibold))
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 5)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 114, alignment: .topLeading)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+        )
         .accessibilityElement(children: .combine)
+    }
+
+    private var shizukuNote: some View {
+        HStack(alignment: .top, spacing: 7) {
+            HelpTooltip(tooltip: ShizukuHelpContent.setup, title: "Shizuku setup", tint: .secondary)
+            Text("Wireless ADB needs Shizuku or Sui. Bluetooth works without it.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Decorative Mac-to-phone mark for the welcome hero. Plain shapes, so it
+/// never nests glass inside the wizard glass.
+private struct SetupWelcomeArt: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.accentColor.opacity(0.10))
+                .frame(width: 108, height: 108)
+
+            Capsule()
+                .fill(Color.primary.opacity(0.14))
+                .frame(width: 74, height: 2)
+
+            HStack(spacing: 18) {
+                artTile("laptopcomputer", tint: .accentColor, width: 52, height: 52, symbolSize: 27)
+                artTile("iphone.gen3", tint: .green, width: 40, height: 52, symbolSize: 21)
+            }
+
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 6, height: 6)
+                .shadow(color: Color.accentColor.opacity(0.7), radius: 4)
+        }
+        .frame(width: 132, height: 122)
+        .accessibilityHidden(true)
+    }
+
+    private func artTile(_ symbol: String, tint: Color, width: CGFloat, height: CGFloat, symbolSize: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Image(systemName: symbol)
+            .font(.system(size: symbolSize, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: width, height: height)
+            .background(Color.primary.opacity(0.07), in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
     }
 }
 
@@ -78,7 +154,7 @@ struct SetupConnectStep: View {
     let error: AppModel.ErrorPresentation?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if setup.intent.usesBluetoothInConnect {
                 SetupLinkCard(link: link)
             }
@@ -93,7 +169,7 @@ struct SetupConnectStep: View {
 
             if setup.readyDevices.isEmpty {
                 if setup.intent.usesBluetoothInConnect {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         SetupInstructionRow(index: 1, text: "Keep the phone near this Mac. Open the ADB BLE app on it.")
                         SetupInstructionRow(index: 2, text: "Keep both devices on the same Wi-Fi for wireless ADB.")
                     }
@@ -134,7 +210,7 @@ struct SetupConnectStep: View {
         let ready = setup.readyDevices
         let selectable = ready.count > 1
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if selectable {
                 Text("Select a phone (\(ready.count) connected)")
                     .font(.subheadline.weight(.medium))
@@ -178,13 +254,13 @@ struct SetupConnectStep: View {
         .labelsHidden()
 
         if setup.connectMethod == .usb {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 SetupInstructionRow(index: 1, text: "Plug the phone into this Mac with a USB cable.")
                 SetupInstructionRow(index: 2, text: "Turn on USB debugging in Developer options.")
                 SetupInstructionRow(index: 3, text: "Approve the debugging prompt on the phone.")
             }
         } else {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 SetupInstructionRow(index: 1, text: "Turn on Wireless debugging on the same Wi-Fi.")
                 SetupInstructionRow(index: 2, text: "First time on this Mac? Pair with the 6-digit code, then connect.")
             }
@@ -199,7 +275,7 @@ struct SetupConnectStep: View {
 
     private var wirelessCard: some View {
         SetupCard {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("Pair (first time)")
                     .font(.subheadline.weight(.semibold))
                 HStack(spacing: 6) {
@@ -220,11 +296,11 @@ struct SetupConnectStep: View {
                     }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
 
             SetupCardDivider()
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("Connect")
                     .font(.subheadline.weight(.semibold))
                 HStack(spacing: 6) {
@@ -243,16 +319,16 @@ struct SetupConnectStep: View {
                     }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
         }
     }
 
     private func waitingCard(hint: String) -> some View {
-        HStack(alignment: .center, spacing: 9) {
+        HStack(alignment: .center, spacing: 11) {
             ProgressView()
                 .controlSize(.small)
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 1) {
+                .frame(width: 26, height: 26)
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Waiting for a phone")
                     .font(.callout.weight(.medium))
                 Text(hint)
@@ -262,8 +338,8 @@ struct SetupConnectStep: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -325,9 +401,9 @@ struct SetupInstallStep: View {
     let link: SetupLinkStatus
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             SetupCard {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Text(setup.apkName)
                         .font(.body.weight(.medium))
                         .lineLimit(1)
@@ -565,7 +641,7 @@ struct SetupPreferencesStep: View {
     @Bindable var setup: SetupCoordinator
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             SetupCard {
                 SetupRow(
                     title: "Link this Mac",
@@ -661,12 +737,12 @@ struct SetupDoneStep: View {
     let onInstallShizuku: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                SetupEmblem(symbol: "checkmark.seal.fill", tint: .green, isActive: true, size: 42)
-                VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                SetupEmblem(symbol: "checkmark.seal.fill", tint: .green, isActive: true, size: 46)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(doneHeadline)
-                        .font(.title3.weight(.semibold))
+                        .font(.title3.weight(.bold))
                     if let record {
                         Text(record.model.isEmpty ? record.serial : record.model)
                             .font(.caption.monospaced())
@@ -679,7 +755,7 @@ struct SetupDoneStep: View {
 
             SetupLinkCard(link: link, showAdb: false)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 7) {
                 doneRow("Menu bar shows the link and battery")
                 doneRow("Clipboard and images sync both ways")
                 doneRow("Notifications arrive while the link is live")

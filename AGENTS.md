@@ -9,6 +9,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 | Mac tests (scoped) | `swift test --package-path mac --filter ControlServerTests` |
 | Lint | `swiftlint lint --strict --config .swiftlint.yml` |
 | Version trio | `./scripts/check-version.sh` |
+| Changelog format | `./scripts/check-changelog-format.sh` |
 | Mac app | `make mac` / `make install` (`scripts/mac-build.sh`) |
 | Android APK | `make android` / `make android-release` |
 | Dead mount fix | `scripts/mount-doctor.sh --fix` |
@@ -18,6 +19,7 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 - No backward-compat/shims/legacy-paths. No new characteristic/UUID/service/timer/opcode if one exists. CB04 layout + UUIDs fixed.
 - Android cheap: no polling/wake-locks/extra threads/BLE-callback work. Mac owns retry+liveness; phone answers.
 - Version must match everywhere: `android/src/main/AndroidManifest.xml`, `mac/Resources/Info.plist`, `mac/Sources/AdbBle/Core/Setup/SetupConfig.swift`, `schemaVersion` in `mac/Sources/AdbBleControl/ControlProtocol.swift`, and the extension plists (`mac/APKQuickLook/*.plist`, `mac/ShareExtension/Info.plist`). Normal PRs add entries under `## [Unreleased]` in `CHANGELOG.md` without bumping the version; version bumps + promoting `[Unreleased]` happen once at release time (`release.yml` + `scripts/check-version.sh <tag>`).
+- CHANGELOG.md uses the Kami format (https://github.com/tw93/Kami): numbered entries under `### Breaking changes`, `### Features`, `### Fixes` in that order, each `**Lead**: detail`, 1 to 8 entries in `[Unreleased]`, 200 characters max per entry, no em or en dashes. Group related work. Keep old release sections unchanged. Template: `docs/CHANGELOG_TEMPLATE.md`. Check: `./scripts/check-changelog-format.sh`.
 - ADB independent of BLE: GATT connect/drop never opens/closes ADB. Launch starts no `adb` daemon.
 - Android app updates are pushed by the Mac app, never installed by agents via `adb`.
 - Never block main thread: `NetFSMountURLSync`, unbounded `umount`, `waitUntilExit`. Never scratch-mount WebDAV without `trap` cleanup, or dead mount freezes Finder. Fix: `scripts/mount-doctor.sh --fix`.
@@ -47,6 +49,6 @@ Mac (`mac/`, Swift) = BLE central. Android (`android/`, Java) = peripheral. Ship
 
 ## Verify
 
-- `./scripts/check-version.sh` + scoped tests. Must-hold: [CONTRIBUTING.md](CONTRIBUTING.md#verify-must-hold).
+- `./scripts/check-version.sh`, `./scripts/check-changelog-format.sh` + scoped tests. Must-hold: [CONTRIBUTING.md](CONTRIBUTING.md#verify-must-hold).
 - After any Mac UI/logic change, run `make install` so the user can test: it builds, installs to /Applications, quits the old instance, and relaunches the app.
 - Mirror live (gated): `ADBLE_LIVE_MIRROR=1 swift test --filter MirrorStreamLiveTests`.

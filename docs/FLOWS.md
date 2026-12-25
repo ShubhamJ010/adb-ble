@@ -168,3 +168,77 @@ Android 10+ blocks background clipboard access. `AdbBleService` tries three path
 Manual doors skip tiers: tile/share call `ClipboardSyncActivity` (no permission needed), queue newest while Mac away.
 
 Echo suppressed once: `ClipboardEchoGuard` 1 text + 1 SHA-256 slot, 3000 ms. Mac-pushed clip never bounces.
+
+## Activity widgets, notices, and popover modes
+
+[ADR-018](decisions/0018-activity-widgets-notices-and-popover-modes.md).
+
+```mermaid
+sequenceDiagram
+    participant P as Phone events / user
+    participant M as macOS AppModel
+    participant W as ActivityWidgetPanel
+    participant A as AppDelegate popover
+
+    Note over M: ActivityWidget.all order: call, transfer, headlessSync, media, noticeCaffeinate, noticePhoneUpdate, noticeError
+    P->>M: call / transfer / headless sync / notice state changes
+    M->>M: diff active IDs vs previousActiveWidgetIDs (baselined at launch)
+    alt autoOpen widget enters (call, transfer, headlessSync)
+        A->>A: widgetFocus.requestedWidgetID = id
+        alt popover closed
+            A->>A: wasAutoOpenedPopover = true; showPopover(mode: .widgets)
+        else popover already open
+            W->>W: jump carousel to focused widget without rebuild
+        end
+    end
+    alt auto-opened .widgets and active widget set becomes empty
+        A->>A: closePopover()
+    end
+    Note over A: PopoverMode: .full header+shade, .mount DeviceStorageCard, .widgets ActivityWidgetPanel only
+    Note over A: ⌃⌘M toggles mount and shows .mount; ⌃⌘W toggles .widgets closed/opens; close resets .full + auto-open flag + notifications (auto-opened close clears pending widget focus first)
+    W->>W: one active card alone; multiple -> horizontal carousel (scroll monitor, axis lock, edge damping 0.25)
+    W->>M: call Answer/Decline/End, transfer Cancel/Accept/Reject/Install/Finder/Retry/Dismiss, caffeinate Stop
+    M-->>W: state update; notice TTL starts unless hovered (hover pauses, leaving restarts full delay)
+    W->>M: TTL expiry / dismiss clears owning state (update idle, error nil, dismissTransfer)
+```
+
+| Widget | Auto-dismiss |
+|--------|--------------|
+| Phone app update in flight | None |
+| Phone app update succeeded / failed | 5 s / 8 s |
+| Error notice | 8 s |
+| Transfer progress, installing, awaiting acceptance | None |
+| Transfer succeeded | 5 s; 10 s when `installURL != nil` |
+| Transfer failed | 8 s |
+| Caffeinate notice | None (15 s countdown tick, Stop button) |
+
+- Auto-open only for `call`, `transfer`, and `headlessSync`; media/caffeinate/phone-update/error notices never auto-open. User-opened `.widgets` stays open with `No active widgets` when nothing is active.
+- Carousel: single active widget renders alone; multiple use horizontal viewport, local two-finger/trackpad scroll monitor on the hit view, axis lock, edge damping 0.25, commit 54 pt or 220 velocity, spring response 0.30 / damping 0.84, scale/opacity/blur transforms; Reduce Motion skips transforms/blur/gradient; index change plays `.levelChange` haptic.
+- Live Activities: `usesLiveActivities` true suppresses call/transfer widget cards. Settings > General > System `Live Activities for calls & transfers` default on, only shown on macOS 27.3+, compiled out under `NO_LIVE_ACTIVITIES`. Turning it off ends activities and widgets take over. On 27.3+ with the toggle on, disabling system Live Activities ends the current activity without a pill or widget fallback (re-enabling can start it again for the same feature); a refused start or user-hidden activity stays latched with no fallback until that feature instance ends (toggle off to use widgets). Manager terminal ends are 6 s (succeeded, no install), 60 s (succeeded with install), 60 s (failed), separate from widget TTLs.
+- Headless sync: `headlessSync` active while GATT + headless + (`storageSyncActive || storageSyncDone`); `recordStorageSync` marks Done after 5 s quiet (default) and clears 10 s later. `DeviceStorageCard` no longer morphs.
+
+## Notifications All tab and pins
+
+```mermaid
+sequenceDiagram
+    participant M as macOS AppModel + NotificationsTabView
+    participant U as Android UsageTracker
+    participant G as Android AdbBleService / NotificationForwarder
+    participant H as ClipImageServer (HTTP) / L2CAP CoC
+
+    Note over M: Settings > Notifications & Media forwarded-app pin/unpin
+    M->>G: CB06 0x05 {h, pkg, pin}
+    G->>U: setPackagePinned(pkg, pin) + rerank
+    U-->>G: pinned apps allowed outside top-N
+    G-->>M: config refresh (topApps with pin flag; pinned sorted first)
+
+    Note over M: Notifications tab app strip last chip "All"
+    M->>M: setNotifShowAll(true) clears app filter, starts one-shot fetch
+    M->>H: GET /notif/active (X-Phone-Token; HTTP then L2CAP fallback)
+    H->>G: snapshotNonAllowedActiveCbor()
+    G-->>H: visible non-ongoing, non-summary rows, newest first, cap 40
+    H-->>M: CBOR array (nk,pkg,h,app,t,b,ts,sn; no images/reply/read)
+    M->>M: merge notifHistory + otherActiveNotifs, dedupe notifKey, newest first
+    M->>M: rows view-only/muted (0.80 opacity, eye; no swipe/drag/reply/read)
+    Note over M,G: All off, tab disappear, or GATT disconnect clears otherActiveNotifs
+```

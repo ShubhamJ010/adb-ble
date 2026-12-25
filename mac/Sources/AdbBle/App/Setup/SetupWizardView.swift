@@ -2,10 +2,10 @@ import AppKit
 import SwiftUI
 
 enum SetupWizardLayout {
-    static let width: CGFloat = 460
-    static let defaultHeight: CGFloat = 500
-    static let minHeight: CGFloat = 300
-    static let cornerRadius: CGFloat = 26
+    static let width: CGFloat = 620
+    static let defaultHeight: CGFloat = 560
+    static let minHeight: CGFloat = 360
+    static let cornerRadius: CGFloat = 28
     static var size: NSSize { NSSize(width: width, height: defaultHeight) }
 }
 
@@ -45,22 +45,22 @@ struct SetupWizardView: View {
                 onBack: { setup.back() },
                 onClose: { setup.finish() }
             )
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 28)
+            .padding(.top, 20)
+            .padding(.bottom, 14)
 
             SetupStepRail(step: setup.step)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 28)
+                .padding(.bottom, 14)
 
             Divider()
                 .opacity(0.6)
 
             stepContent
                 .id(setup.step)
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+                .padding(.horizontal, 28)
+                .padding(.top, 18)
+                .padding(.bottom, 16)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .transition(stepTransition)
 
@@ -204,10 +204,10 @@ struct SetupWizardHeader: View {
     let onClose: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.title2.weight(.semibold))
+                    .font(.title2.weight(.bold))
                     .contentTransition(.opacity)
                 Text(subtitle)
                     .font(.callout)
