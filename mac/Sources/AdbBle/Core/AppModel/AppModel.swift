@@ -46,9 +46,8 @@ final class AppModel {
         static let linkPreviews = "linkPreviews"
         static let syncClipboardImages = "syncClipboardImages"
         static let clipScreenGate = "clipScreenGate"
-        static let clipHistoryLimit = "clipHistoryLimit"
+        static let clipRetentionHours = "clipRetentionHours"
         static let autoSyncScreenshots = "autoSyncScreenshots"
-        static let filterMacPushes = "filterMacPushes"
         static let phoneTheme = "phoneTheme"
         static let mirrorHoverFocus = "mirrorHoverFocus"
         static let mirrorScreenOff = "mirrorScreenOff"
@@ -60,24 +59,44 @@ final class AppModel {
         static let mirrorSize = "mirrorSize"
         static let mirrorAutoPocket = "mirrorAutoPocket"
         static let mirrorPocketAlways = "mirrorPocketAlways"
+        static let mirrorAutoPocketDelay = "mirrorAutoPocketDelay"
+        static let mirrorScreenshotFolder = "mirrorScreenshotFolder"
+        static let mirrorScreenshotCustomPath = "mirrorScreenshotCustomPath"
+        static let mirrorScreenshotReveal = "mirrorScreenshotReveal"
         static let mirrorUsageSeen = "mirrorUsageSeen"
-        static let pushedClips = "pushedClips"
         static let notifForwardEnabled = "notifForwardEnabled"
         static let screenGateEnabled = "screenGateEnabled"
         static let dndSyncEnabled = "dndSyncEnabled"
+        static let showSoundProfileBadge = "showSoundProfileBadge"
         static let quietHoursEnabled = "quietHoursEnabled"
         static let quietStartHour = "quietStartHour"
         static let quietEndHour = "quietEndHour"
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
+        static let topAppsNotifEnabled = "topAppsNotifEnabled"
+        static let mirrorTopAppsEnabled = "mirrorTopAppsEnabled"
+        static let mirrorTopAppLimit = "mirrorTopAppLimit"
+        static let mirrorLaunchCounts = "mirrorLaunchCounts"
+        static let pinnedMirrorPackages = "pinnedMirrorPackages"
+        static let spotlightAppsEnabled = "spotlightAppsEnabled"
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
+        static let headlessSyncNotify = "headlessSyncNotifyEnabled"
+        static let headlessIdleMinutes = "headlessIdleMinutes"
+        static let headlessSettleSeconds = "headlessSettleSeconds"
         static let installSharedApks = "installSharedApks"
         static let previewReceivedFiles = "previewReceivedFiles"
+        static let autoCopySharedImage = "autoCopySharedImage"
         static let aiAgentControlEnabled = "aiAgentControlEnabled"
         static let autoVideoHandover = "autoVideoHandover"
+        static let streamOfferTTLMinutes = "streamOfferTTLMinutes"
+        static let streamIdleMinutes = "streamIdleMinutes"
+        static let streamCancelOnResume = "streamCancelOnResume"
+        static let streamSendResumePos = "streamSendResumePos"
         static let macMediaMirror = "macMediaMirrorEnabled"
+        static let phoneMediaMirror = "phoneMediaMirrorEnabled"
+        static let phoneNowPlayingBridge = "phoneNowPlayingBridgeEnabled"
         static let macShareEnabled = "macShareEnabled"
         static let macShareReadOnly = "macShareReadOnly"
         static let macShareRequireUnlocked = "macShareRequireUnlocked"
@@ -85,17 +104,22 @@ final class AppModel {
         static let macShareCustomPath = "macShareCustomPath"
         static let macShareToken = "macShareToken"
         static let macSharePort = "macSharePort"
+        static let useLiveActivitiesForPills = "useLiveActivitiesForPills"
     }
 
     // MARK: - Navigation
 
-    var selectedTab: AppTab = .device {
+    /// Notifications panel expanded from the device notification pill.
+    var isNotificationsPresented = false {
         didSet {
-            if selectedTab == .alerts {
-                clearMenuBarAlerts()
+            if isNotificationsPresented {
+                clearMenuBarNotifications()
             }
         }
     }
+    /// Opens the on-demand Settings window. Set once by the app delegate; nil
+    /// in snapshot builds and tests.
+    @ObservationIgnored var onOpenSettings: (() -> Void)?
 
     // MARK: - Published state: ADB
 
@@ -239,6 +263,7 @@ final class AppModel {
     var storageSyncRate: Double?
     var storageSyncActive = false
     var storageSyncDone = false
+    var headlessSyncHistory: [HeadlessSyncRecord] = HeadlessSyncRecord.load()
     // Mount plumbing: not UI state, so it stays out of observation.
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
@@ -247,6 +272,8 @@ final class AppModel {
     @ObservationIgnored var storageIdleTimer: Timer?
     @ObservationIgnored var storageLastActivity = Date()
     @ObservationIgnored var storageSyncSettle: Task<Void, Never>?
+    @ObservationIgnored var storageHeadlessAccessed = false
+    @ObservationIgnored var storageSyncNotifiedComplete = false
     /// Bumped by every mount and unmount. An in-flight mount compares it after
     /// each suspension so a replaced attempt stops its listener instead of
     /// leaving a second mount pointing at an orphaned server.
@@ -256,6 +283,33 @@ final class AppModel {
 
     /// File name currently offered/as streaming to the phone; nil = idle.
     var activeStreamName: String?
+    static let streamOfferTTLOptions = [1, 2, 5, 10]
+    static let streamIdleOptions = [2, 5, 10, 15, 30]
+
+    /// Minutes before an untapped stream offer auto-closes.
+    var streamOfferTTLMinutes: Int = 2 {
+        didSet {
+            defaults.set(streamOfferTTLMinutes, forKey: Keys.streamOfferTTLMinutes)
+        }
+    }
+    /// Minutes after the last GET before an active stream server stops.
+    var streamIdleMinutes: Int = 5 {
+        didSet {
+            defaults.set(streamIdleMinutes, forKey: Keys.streamIdleMinutes)
+        }
+    }
+    /// Clear an untapped auto offer if Mac resumes playback.
+    var streamCancelOnResume: Bool = true {
+        didSet {
+            defaults.set(streamCancelOnResume, forKey: Keys.streamCancelOnResume)
+        }
+    }
+    /// Include current playback timestamp for local streams and copied browser links.
+    var streamSendResumePos: Bool = true {
+        didSet {
+            defaults.set(streamSendResumePos, forKey: Keys.streamSendResumePos)
+        }
+    }
     var isAutoVideoHandoverEnabled: Bool {
         didSet {
             defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
@@ -338,6 +392,24 @@ final class AppModel {
             defaults.set(mirrorSizeRaw, forKey: Keys.mirrorSize)
         }
     }
+    /// On macOS 27.3+, prefer Live Activities for calls & transfers instead of
+    /// the built-in widgets popover (`⌃⌘W`). Pre-27.3 always uses widgets.
+    var useLiveActivitiesForPills: Bool {
+        didSet {
+            defaults.set(useLiveActivitiesForPills, forKey: Keys.useLiveActivitiesForPills)
+        }
+    }
+
+    var usesLiveActivities: Bool {
+        #if NO_LIVE_ACTIVITIES
+        return false
+        #else
+        if #available(macOS 27.3, *) {
+            return useLiveActivitiesForPills
+        }
+        return false
+        #endif
+    }
 
     var mirrorWindowHeight: CGFloat {
         switch mirrorSizeRaw {
@@ -359,6 +431,92 @@ final class AppModel {
         didSet {
             defaults.set(isMirrorPocketAlwaysEnabled, forKey: Keys.mirrorPocketAlways)
         }
+    }
+
+    /// Seconds asleep before auto pocket starts. Default 15.
+    var mirrorAutoPocketDelay: Int {
+        didSet {
+            defaults.set(mirrorAutoPocketDelay, forKey: Keys.mirrorAutoPocketDelay)
+        }
+    }
+    static let mirrorAutoPocketDelayOptions = [15, 30, 60, 120]
+
+    /// Save location for `⌃⌘S` mirror screenshots.
+    enum MirrorScreenshotFolder: String, CaseIterable, Identifiable {
+        case system
+        case desktop
+        case downloads
+        case custom
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .system: return "Screenshot folder"
+            case .desktop: return "Desktop"
+            case .downloads: return "Downloads"
+            case .custom: return "Custom"
+            }
+        }
+    }
+
+    var mirrorScreenshotFolderRaw: String {
+        didSet {
+            defaults.set(mirrorScreenshotFolderRaw, forKey: Keys.mirrorScreenshotFolder)
+        }
+    }
+
+    var mirrorScreenshotCustomPath: String? {
+        didSet {
+            if let path = mirrorScreenshotCustomPath {
+                defaults.set(path, forKey: Keys.mirrorScreenshotCustomPath)
+            } else {
+                defaults.removeObject(forKey: Keys.mirrorScreenshotCustomPath)
+            }
+        }
+    }
+
+    /// Reveal a saved screenshot in Finder after capture.
+    var isMirrorScreenshotRevealEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorScreenshotRevealEnabled, forKey: Keys.mirrorScreenshotReveal)
+        }
+    }
+
+    var mirrorScreenshotFolder: MirrorScreenshotFolder {
+        MirrorScreenshotFolder(rawValue: mirrorScreenshotFolderRaw) ?? .system
+    }
+
+    /// Resolved screenshot folder. Missing custom folders fall back to macOS.
+    var mirrorScreenshotDirectory: URL {
+        switch mirrorScreenshotFolder {
+        case .system:
+            return MirrorSession.macScreenshotDirectory()
+        case .desktop:
+            return Self.existingDirectory(
+                FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first)
+                ?? MirrorSession.macScreenshotDirectory()
+        case .downloads:
+            return Self.existingDirectory(
+                FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+                ?? MirrorSession.macScreenshotDirectory()
+        case .custom:
+            if let raw = mirrorScreenshotCustomPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                let expanded = (raw as NSString).expandingTildeInPath
+                return Self.existingDirectory(URL(fileURLWithPath: expanded, isDirectory: true))
+                    ?? MirrorSession.macScreenshotDirectory()
+            }
+            return MirrorSession.macScreenshotDirectory()
+        }
+    }
+
+    private static func existingDirectory(_ url: URL?) -> URL? {
+        guard let url else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+              isDir.boolValue else { return nil }
+        return url
     }
 
     /// One step through the window size presets (-1 smaller, +1 larger).
@@ -385,6 +543,28 @@ final class AppModel {
             defaults.set(isMacMediaMirrorEnabled, forKey: Keys.macMediaMirror)
             applyMacMediaMirrorState()
             appendLog("mac media mirror \(isMacMediaMirrorEnabled ? "on" : "off")")
+        }
+    }
+    /// Mirror Android playback into the Mac app panel. On by default.
+    var isPhoneMediaMirrorEnabled: Bool = true {
+        didSet {
+            defaults.set(isPhoneMediaMirrorEnabled, forKey: Keys.phoneMediaMirror)
+            if !isPhoneMediaMirrorEnabled {
+                mediaState = nil
+                MacNowPlayingBridge.shared.clear()
+            }
+            appendLog("phone media mirror \(isPhoneMediaMirrorEnabled ? "on" : "off")")
+        }
+    }
+    /// Expose Android playback to macOS Control Center / media keys. On by default.
+    var isPhoneNowPlayingBridgeEnabled: Bool = true {
+        didSet {
+            defaults.set(isPhoneNowPlayingBridgeEnabled, forKey: Keys.phoneNowPlayingBridge)
+            if isPhoneNowPlayingBridgeEnabled, let mediaState, isPhoneMediaMirrorEnabled {
+                MacNowPlayingBridge.shared.update(media: mediaState)
+            } else if !isPhoneNowPlayingBridgeEnabled {
+                MacNowPlayingBridge.shared.clear()
+            }
         }
     }
     @ObservationIgnored var mediaRemoteSource = MediaRemoteSource()
@@ -449,6 +629,27 @@ final class AppModel {
     }
 
     /// Mount the phone's `/sdcard` in Finder automatically when BLE connects.
+    static let headlessIdleOptions = [5, 10, 15, 30, 60]
+    static let headlessSettleOptions = [3, 5, 10, 15]
+
+    /// Show macOS notifications for headless WebDAV/rclone sync events.
+    var isHeadlessSyncNotifyEnabled: Bool = true {
+        didSet {
+            defaults.set(isHeadlessSyncNotifyEnabled, forKey: Keys.headlessSyncNotify)
+        }
+    }
+    /// Minutes of inactivity before a headless WebDAV server stops itself.
+    var headlessIdleMinutes: Int = 30 {
+        didSet {
+            defaults.set(headlessIdleMinutes, forKey: Keys.headlessIdleMinutes)
+        }
+    }
+    /// Seconds of quiet after the last transfer before a headless sync finishes.
+    var headlessSettleSeconds: Int = 5 {
+        didSet {
+            defaults.set(headlessSettleSeconds, forKey: Keys.headlessSettleSeconds)
+        }
+    }
     var isAutoMountStorageEnabled: Bool {
         didSet { defaults.set(isAutoMountStorageEnabled, forKey: Keys.autoMountStorage) }
     }
@@ -463,6 +664,14 @@ final class AppModel {
         didSet { defaults.set(isPreviewReceivedFilesEnabled, forKey: Keys.previewReceivedFiles) }
     }
 
+    /// Copy a single shared image (<= 12 MB) from Android to clipboard instead of Downloads.
+    var isAutoCopySharedImageEnabled: Bool {
+        didSet {
+            defaults.set(isAutoCopySharedImageEnabled, forKey: Keys.autoCopySharedImage)
+            ble.writeNotifCommand(opcode: 0x06, body: ["autoCopySharedImage": isAutoCopySharedImageEnabled])
+        }
+    }
+
     // MARK: - Published state: Clipboard
 
     var phoneClipboard: String = ""
@@ -472,12 +681,16 @@ final class AppModel {
     var clipSyncCount = 0
     var isGattConnected = false
 
-    /// How many cards the feed keeps. Mirrors the Android's clipboard ring size,
-    /// which the Android maintains even while the Mac is disconnected.
-    var clipHistoryLimit = 10
+    /// How long the phone and Mac keep clipboard items (24...168 hours).
+    var clipRetentionHours: Int = ClipConstants.defaultRetentionHours
 
-    /// Images received from the Android, newest first. Text and links come from
-    /// `clipboardEntries`; `clipFeed` merges both into one ordered list.
+    /// Unified store rows backing the clip feed, newest first.
+    var clipRecords: [MacClipRecord] = []
+
+    /// Feed item id -> record, used to resolve masked sensitive clips on copy.
+    var clipRecordLookupByFeedID: [String: MacClipRecord] = [:]
+
+    /// Images in the feed (metadata + thumbnail cache over `clipRecords`).
     var clipFeedImages: [ClipFeedImage] = []
 
     /// When each text clip entered the feed, so text and images merge in order.
@@ -485,6 +698,13 @@ final class AppModel {
 
     /// Anchor for history entries the Mac has not seen arrive live.
     var clipHistoryStamp = Date()
+
+    @ObservationIgnored var clipDeltaInFlight = false
+    @ObservationIgnored var clipImageFetchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var clipThumbFetchTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var clipThumbFailedShas: Set<String> = []
+    @ObservationIgnored var clipThumbPendingShas: [(sha: String, recordID: Int64?)] = []
+    @ObservationIgnored var clipThumbNetworkInFlight = 0
 
     // MARK: - Published state: Image Clipboard
 
@@ -511,7 +731,7 @@ final class AppModel {
     var isClipboardNotifyEnabled: Bool {
         didSet {
             defaults.set(isClipboardNotifyEnabled, forKey: Keys.clipboardNotify)
-            ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
+            ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
         }
     }
 
@@ -639,6 +859,10 @@ final class AppModel {
         }
     }
 
+    var showSoundProfileBadge: Bool {
+        didSet { defaults.set(showSoundProfileBadge, forKey: Keys.showSoundProfileBadge) }
+    }
+
     var isQuietHoursEnabled: Bool {
         didSet {
             defaults.set(isQuietHoursEnabled, forKey: Keys.quietHoursEnabled)
@@ -657,10 +881,101 @@ final class AppModel {
     }
 
     var topAppLimit: Int = 5
+    var isTopAppsNotifEnabled: Bool = true
+    var isMirrorTopAppsEnabled: Bool = true {
+        didSet { defaults.set(isMirrorTopAppsEnabled, forKey: Keys.mirrorTopAppsEnabled) }
+    }
+    var mirrorTopAppLimit: Int = 10
+    var mirrorLaunchCounts: [String: Int] = [:]
+    var pinnedMirrorPackages: Set<String> = []
+
+    struct MirroredAppEntry: Identifiable, Equatable {
+        let package: String
+        let label: String
+        let count: Int
+        let isPinned: Bool
+        var id: String { package }
+    }
+
+    func setMirrorTopAppLimit(_ limit: Int) {
+        let clamped = min(12, max(1, limit))
+        guard clamped != mirrorTopAppLimit else { return }
+        mirrorTopAppLimit = clamped
+        defaults.set(clamped, forKey: Keys.mirrorTopAppLimit)
+    }
+
+    func recordMirrorLaunch(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        mirrorLaunchCounts[pkg, default: 0] += 1
+        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+    }
+
+    func resetMirrorAppStats(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        mirrorLaunchCounts.removeValue(forKey: pkg)
+        pinnedMirrorPackages.remove(pkg)
+        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+    }
+
+    func togglePinMirrorApp(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        if pinnedMirrorPackages.contains(pkg) {
+            pinnedMirrorPackages.remove(pkg)
+        } else {
+            pinnedMirrorPackages.insert(pkg)
+        }
+        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+    }
+
+    /// Top mirrored apps. Pinned apps are placed first and count inside `limit`.
+    func topMirroredApps(limit: Int? = nil) -> [MirroredAppEntry] {
+        let cap = limit ?? mirrorTopAppLimit
+        guard cap > 0 else { return [] }
+        let allPackages = Set(mirrorLaunchCounts.keys).union(pinnedMirrorPackages)
+        let entries = allPackages.map { pkg -> MirroredAppEntry in
+            let label = phoneInstalledApps.first(where: { $0.pkg == pkg })?.label
+                ?? topApps.first(where: { $0.pkg == pkg })?.label
+                ?? phoneTopUsedApps.first(where: { $0.package == pkg })?.label
+                ?? BatteryStatusText.shortAppName(forPackage: pkg)
+            return MirroredAppEntry(
+                package: pkg,
+                label: label,
+                count: mirrorLaunchCounts[pkg] ?? 0,
+                isPinned: pinnedMirrorPackages.contains(pkg)
+            )
+        }
+        let sorted = entries.sorted { a, b in
+            if a.isPinned != b.isPinned { return a.isPinned }
+            if a.count != b.count { return a.count > b.count }
+            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
+        }
+        return Array(sorted.prefix(cap))
+    }
+    var isSpotlightAppsEnabled: Bool = true {
+        didSet {
+            defaults.set(isSpotlightAppsEnabled, forKey: Keys.spotlightAppsEnabled)
+            if isSpotlightAppsEnabled {
+                if isGattConnected {
+                    SpotlightAppIndexer.shared.sync(apps: phoneInstalledApps, deviceName: deviceName ?? "Android")
+                    if phoneInstalledApps.isEmpty { syncInstalledApps() }
+                }
+            } else {
+                SpotlightAppIndexer.shared.clear()
+            }
+        }
+    }
     var topApps: [TopAppInfo] = []
+    var phoneInstalledApps: [PhoneInstalledApp] = []
+    @ObservationIgnored var installedAppsVersion: String?
+    @ObservationIgnored var isSyncingInstalledApps = false
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
+    var notifShowAll = false
+    var otherActiveNotifs: [NotifEntry] = []
+    var isLoadingOtherNotifs = false
+    @ObservationIgnored var otherNotifsTask: Task<Void, Never>?
     var isPhoneScreenOn = false
     /// True once a screen state arrived this link; `isPhoneScreenOn` alone
     /// can't distinguish "off" from "not yet known" (CLI `status.screenOn`).
@@ -693,7 +1008,13 @@ final class AppModel {
     }
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
-    var phoneHttpPort = 0
+    var phoneHttpPort = 0 {
+        didSet {
+            if phoneHttpPort > 0 && oldValue != phoneHttpPort && phoneInstalledApps.isEmpty {
+                syncInstalledApps()
+            }
+        }
+    }
     /// Android `NotificationManager` interruption filter (1 = ALL).
     var phoneDndFilter = 1
     /// True for PRIORITY (2), NONE (3), and ALARMS (4) — every DND mode.
@@ -709,9 +1030,9 @@ final class AppModel {
     var mediaState: PhoneMediaState?
     /// Incremented when cached app icons finish downloading so SwiftUI re-reads IconCache.
     var iconCacheEpoch = 0
-    /// Temporary menubar badge count; auto-clears after 20s or when opening Alerts tab.
-    var menuBarAlertCount = 0
-    var menuBarAlertTask: Task<Void, Never>?
+    /// Temporary menubar badge count; auto-clears after 20s or when opening the notifications panel.
+    var menuBarNotificationCount = 0
+    var menuBarNotificationTask: Task<Void, Never>?
     var appSounds: [String: String] = [:]
 
     // MARK: - Published state: Device telemetry
@@ -776,7 +1097,7 @@ final class AppModel {
         didSet { defaults.set(autoConnect, forKey: Keys.autoConnect) }
     }
 
-    /// Opt-in local Unix socket (`control.sock`, mode 0600) for AI agents & CLI.
+    /// Local Unix socket (`control.sock`, mode 0600) for AI agents & CLI; enabled by default.
     var aiAgentControlEnabled: Bool {
         didSet {
             defaults.set(aiAgentControlEnabled, forKey: Keys.aiAgentControlEnabled)
@@ -870,48 +1191,6 @@ final class AppModel {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
     }
 
-    /// Exclude clips pushed from Mac from appearing in Android clipboard history and pull.
-    /// Defaults to true (defaults-on). Can be changed in Settings or via CLI:
-    /// `defaults write in.sj010.adbble.mac filterMacPushes -bool false`
-    var filterMacPushes: Bool {
-        didSet {
-            defaults.set(filterMacPushes, forKey: Keys.filterMacPushes)
-            appendLog("filter mac pushes \(filterMacPushes ? "on" : "off")")
-        }
-    }
-
-    var pushedClipsList: [String] = []
-    var pushedClips: Set<String> = []
-
-    func recordPushedClip(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        pushedClips.insert(trimmed)
-        if pushedClipsList.contains(trimmed) {
-            pushedClipsList.removeAll { $0 == trimmed }
-        }
-        pushedClipsList.insert(trimmed, at: 0)
-        if pushedClipsList.count > 50 {
-            let removed = pushedClipsList.removeLast()
-            pushedClips.remove(removed)
-        }
-        defaults.set(pushedClipsList, forKey: Keys.pushedClips)
-    }
-
-    func isMacPushed(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if pushedClips.contains(trimmed) { return true }
-
-        // A push can come back clamped by the Android's byte cap. Only then is a
-        // prefix/contains match meaningful, and only for long enough text.
-        guard trimmed.hasSuffix("…") || trimmed.hasSuffix("...") else { return false }
-        // Strip only the trailing ellipsis, so ellipses inside the clip survive.
-        let unclipped = trimmed.hasSuffix("…") ? String(trimmed.dropLast()) : String(trimmed.dropLast(3))
-        let clean = unclipped.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count >= 20 else { return false }
-        return pushedClips.contains { $0.hasPrefix(clean) || $0.contains(clean) }
-    }
-
     // MARK: - Dependencies
 
     let ble = BleLink()
@@ -921,6 +1200,10 @@ final class AppModel {
     let adb: AdbRunning
     let setup: SetupCoordinator
     let defaults: UserDefaults
+    @ObservationIgnored let clipStore: MacClipStore
+    /// Global shortcut bindings, shared by the background process and the
+    /// on-demand Settings window.
+    let shortcuts: ShortcutStore
     let adbEndpointCacheURL: URL
     /// Last phone-reported ADB endpoint, loaded from `adbEndpointCacheURL` at
     /// launch so Connect/Auto ADB can try it before asking the phone again.
@@ -931,16 +1214,27 @@ final class AppModel {
         adb: AdbRunning = AdbRunner(),
         defaults: UserDefaults = .standard,
         startsControlServer: Bool = true,
-        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL
+        adbEndpointCacheURL: URL = AdbEndpointCache.defaultURL,
+        clipStore: MacClipStore? = nil
     ) {
+        let storedRetention = defaults.object(forKey: Keys.clipRetentionHours) as? Int
+            ?? ClipConstants.defaultRetentionHours
+        let initialRetention = MacClipStore.clampRetention(storedRetention)
+        let runningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+        let usePersistentStore = startsControlServer && !runningTests
+        self.clipStore = clipStore ?? MacClipStore(
+            inMemory: !usePersistentStore,
+            retentionHours: initialRetention
+        )
         self.adb = adb
         self.defaults = defaults
+        self.shortcuts = ShortcutStore(defaults: defaults)
         self.adbEndpointCacheURL = adbEndpointCacheURL
         cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
         phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
         self.setup = SetupCoordinator(adb: adb, defaults: defaults)
         defaults.register(defaults: [
-            Keys.filterMacPushes: true,
             Keys.linkNotify: true,
             Keys.linkPreviews: true,
             Keys.syncClipboardImages: true,
@@ -949,11 +1243,21 @@ final class AppModel {
             Keys.autoUpdatePhoneApp: true,
             Keys.autoAcceptShares: true,
             Keys.autoMountStorage: false,
+            Keys.headlessSyncNotify: true,
+            Keys.headlessIdleMinutes: 30,
+            Keys.headlessSettleSeconds: 5,
             Keys.installSharedApks: true,
             Keys.previewReceivedFiles: true,
-            Keys.aiAgentControlEnabled: false,
+            Keys.autoCopySharedImage: false,
+            Keys.aiAgentControlEnabled: true,
             Keys.autoVideoHandover: false,
+            Keys.streamOfferTTLMinutes: 2,
+            Keys.streamIdleMinutes: 5,
+            Keys.streamCancelOnResume: true,
+            Keys.streamSendResumePos: true,
             Keys.macMediaMirror: false,
+            Keys.phoneMediaMirror: true,
+            Keys.phoneNowPlayingBridge: true,
             Keys.mirrorHoverFocus: true,
             Keys.mirrorScreenOff: true,
             Keys.mirrorAlwaysOnTop: true,
@@ -964,15 +1268,28 @@ final class AppModel {
             Keys.mirrorSize: "m",
             Keys.mirrorAutoPocket: true,
             Keys.mirrorPocketAlways: false,
+            Keys.mirrorAutoPocketDelay: 15,
+            Keys.mirrorScreenshotFolder: MirrorScreenshotFolder.system.rawValue,
+            Keys.mirrorScreenshotReveal: false,
             Keys.macShareEnabled: false,
             Keys.macShareReadOnly: true,
             Keys.macShareRequireUnlocked: true,
-            Keys.macSharePort: 52811
+            Keys.macSharePort: 52811,
+            Keys.useLiveActivitiesForPills: true
         ])
+        useLiveActivitiesForPills = defaults.object(forKey: Keys.useLiveActivitiesForPills) as? Bool ?? true
         autoConnect = defaults.bool(forKey: Keys.autoConnect)
         aiAgentControlEnabled = defaults.bool(forKey: Keys.aiAgentControlEnabled)
         isAutoVideoHandoverEnabled = defaults.bool(forKey: Keys.autoVideoHandover)
+        let savedOfferTTL = defaults.integer(forKey: Keys.streamOfferTTLMinutes)
+        streamOfferTTLMinutes = Self.streamOfferTTLOptions.contains(savedOfferTTL) ? savedOfferTTL : 2
+        let savedIdle = defaults.integer(forKey: Keys.streamIdleMinutes)
+        streamIdleMinutes = Self.streamIdleOptions.contains(savedIdle) ? savedIdle : 5
+        streamCancelOnResume = defaults.bool(forKey: Keys.streamCancelOnResume)
+        streamSendResumePos = defaults.bool(forKey: Keys.streamSendResumePos)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
+        isPhoneMediaMirrorEnabled = defaults.bool(forKey: Keys.phoneMediaMirror)
+        isPhoneNowPlayingBridgeEnabled = defaults.bool(forKey: Keys.phoneNowPlayingBridge)
         isMirrorHoverFocusEnabled = defaults.object(forKey: Keys.mirrorHoverFocus) as? Bool ?? true
         isMirrorScreenOffEnabled = defaults.object(forKey: Keys.mirrorScreenOff) as? Bool ?? true
         isMirrorAlwaysOnTop = defaults.object(forKey: Keys.mirrorAlwaysOnTop) as? Bool ?? true
@@ -983,6 +1300,15 @@ final class AppModel {
         mirrorSizeRaw = defaults.string(forKey: Keys.mirrorSize) ?? "m"
         isMirrorAutoPocketEnabled = defaults.object(forKey: Keys.mirrorAutoPocket) as? Bool ?? true
         isMirrorPocketAlwaysEnabled = defaults.bool(forKey: Keys.mirrorPocketAlways)
+        let storedPocketDelay = defaults.object(forKey: Keys.mirrorAutoPocketDelay) as? Int ?? 15
+        mirrorAutoPocketDelay = Self.mirrorAutoPocketDelayOptions.contains(storedPocketDelay)
+            ? storedPocketDelay
+            : 15
+        let storedShotFolder = defaults.string(forKey: Keys.mirrorScreenshotFolder) ?? ""
+        mirrorScreenshotFolderRaw = MirrorScreenshotFolder(rawValue: storedShotFolder)?.rawValue
+            ?? MirrorScreenshotFolder.system.rawValue
+        mirrorScreenshotCustomPath = defaults.string(forKey: Keys.mirrorScreenshotCustomPath)
+        isMirrorScreenshotRevealEnabled = defaults.bool(forKey: Keys.mirrorScreenshotReveal)
         macShareEnabled = defaults.bool(forKey: Keys.macShareEnabled)
         macShareReadOnly = defaults.bool(forKey: Keys.macShareReadOnly)
         macShareRequireUnlocked = defaults.bool(forKey: Keys.macShareRequireUnlocked)
@@ -1013,14 +1339,20 @@ final class AppModel {
         isAutoSyncScreenshotsEnabled = syncImagesEnabled
             && defaults.bool(forKey: Keys.autoSyncScreenshots)
         isClipScreenGateEnabled = defaults.bool(forKey: Keys.clipScreenGate)
-        filterMacPushes = defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
+        isHeadlessSyncNotifyEnabled = defaults.bool(forKey: Keys.headlessSyncNotify)
+        let savedHeadlessIdle = defaults.integer(forKey: Keys.headlessIdleMinutes)
+        headlessIdleMinutes = Self.headlessIdleOptions.contains(savedHeadlessIdle) ? savedHeadlessIdle : 30
+        let savedHeadlessSettle = defaults.integer(forKey: Keys.headlessSettleSeconds)
+        headlessSettleSeconds = Self.headlessSettleOptions.contains(savedHeadlessSettle) ? savedHeadlessSettle : 5
         isInstallSharedApksEnabled = defaults.object(forKey: Keys.installSharedApks) as? Bool ?? true
         isPreviewReceivedFilesEnabled = defaults.object(forKey: Keys.previewReceivedFiles) as? Bool ?? true
+        isAutoCopySharedImageEnabled = defaults.bool(forKey: Keys.autoCopySharedImage)
         isNotifForwardEnabled = defaults.bool(forKey: Keys.notifForwardEnabled)
         isScreenGateEnabled = defaults.object(forKey: Keys.screenGateEnabled) as? Bool ?? true
         isDndSyncEnabled = defaults.object(forKey: Keys.dndSyncEnabled) as? Bool ?? true
+        showSoundProfileBadge = defaults.object(forKey: Keys.showSoundProfileBadge) as? Bool ?? true
         isQuietHoursEnabled = defaults.bool(forKey: Keys.quietHoursEnabled)
         let qs = defaults.object(forKey: Keys.quietStartHour) as? Int
         let qe = defaults.object(forKey: Keys.quietEndHour) as? Int
@@ -1028,28 +1360,24 @@ final class AppModel {
         quietEndHour = qe ?? 7
         let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
         topAppLimit = min(12, max(1, storedLimit ?? 5))
-        let storedClipLimit = defaults.object(forKey: Keys.clipHistoryLimit) as? Int
-        clipHistoryLimit = min(50, max(5, storedClipLimit ?? 10))
+        isTopAppsNotifEnabled = defaults.object(forKey: Keys.topAppsNotifEnabled) as? Bool ?? true
+        isMirrorTopAppsEnabled = defaults.object(forKey: Keys.mirrorTopAppsEnabled) as? Bool ?? true
+        let storedMirrorLimit = defaults.object(forKey: Keys.mirrorTopAppLimit) as? Int
+        mirrorTopAppLimit = min(12, max(1, storedMirrorLimit ?? 10))
+        mirrorLaunchCounts = (defaults.dictionary(forKey: Keys.mirrorLaunchCounts) as? [String: Int]) ?? [:]
+        pinnedMirrorPackages = Set(defaults.stringArray(forKey: Keys.pinnedMirrorPackages) ?? [])
+        isSpotlightAppsEnabled = defaults.object(forKey: Keys.spotlightAppsEnabled) as? Bool ?? true
+        clipRetentionHours = initialRetention
+        self.clipStore.setRetentionHours(initialRetention)
         appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
             notifHistory = decoded
         }
 
-        pushedClipsList = defaults.stringArray(forKey: Keys.pushedClips) ?? []
-        pushedClips = Set(pushedClipsList)
-
         ble.autoGattConnect = storedAutoGatt
         ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled
         ble.setNotifForwarding(isNotifForwardEnabled)
-
-        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            let val = self.defaults.object(forKey: Keys.filterMacPushes) as? Bool ?? true
-            if val != self.filterMacPushes {
-                self.filterMacPushes = val
-            }
-        }
 
         ble.onEndpoint = { [weak self] endpoint, rssi, name in
             self?.handleReply(endpoint, rssi: rssi, name: name)
@@ -1060,11 +1388,18 @@ final class AppModel {
         ble.onStateChange = { [weak self] state in
             self?.handleBluetoothStateChange(state)
         }
-        ble.onPhoneClipReceived = { [weak self] text in
-            self?.handlePhoneClipNotify(text)
+        ble.onPhoneClipReceived = { [weak self] envelope in
+            self?.handlePhoneClipNotify(envelope)
         }
-        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm in
-            self?.handlePhoneImageAvailable(port: port, size: size, sha256: sha256, psm: psm)
+        ble.onPhoneImageAvailable = { [weak self] port, size, sha256, psm, seq, ts in
+            self?.handlePhoneImageAvailable(
+                port: port,
+                size: size,
+                sha256: sha256,
+                psm: psm,
+                seq: seq,
+                lastCopiedAtMs: ts
+            )
         }
         ble.onShareManifest = { [weak self] count in
             self?.handleShareManifest(count)
@@ -1083,21 +1418,42 @@ final class AppModel {
             self?.holdPhoneClip(text)
         }
         ble.onMacClipCopied = { [weak self] text in
-            guard let self, text != self.lastNotifiedClip else { return }
+            guard let self else { return }
+            self.recordLocalMacText(text)
+            guard text != self.lastNotifiedClip else { return }
             self.lastNotifiedClip = text
-            self.notifyClipAlert(text, source: "Mac")
+            self.notifyClipNotification(text, source: "Mac")
         }
         ble.onMacClipWhileMirrorLive = { [weak self] text in
             self?.onMirrorMacClip?(text)
         }
         ble.onClipPushed = { [weak self] text in
-            self?.recordPushedClip(text)
+            self?.recordLocalMacText(text)
         }
         ble.onAutoWriteFailed = { [weak self] text, err in
             self?.handleAutoWriteFailed(text: text, error: err)
         }
+        ble.prepareOutgoingClip = { [weak self] text, done in
+            guard let self else { done(text); return }
+            self.stampCopiedLinkIfPlaying(text) { [weak self] outgoing, linkHint in
+                done(outgoing)
+                if let self, let hint = linkHint, self.isGattConnected {
+                    self.ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+                        "url": hint.url.absoluteString,
+                        "title": String(hint.title.prefix(60)),
+                        "pos": hint.posSec,
+                        "mime": "text/html"
+                    ])
+                }
+            }
+        }
         ble.onGattStatusChange = { [weak self] connected in
-            self?.handleGattStatus(connected)
+            guard let self else { return }
+            if connected, let btName = self.ble.activePeripheralName {
+                self.deviceName = btName
+                self.setup.updateFriendlyName(btName, forIP: self.endpoint?.ip)
+            }
+            self.handleGattStatus(connected)
         }
         ble.onLinkLost = { [weak self] in
             self?.handleLinkLost()
@@ -1137,9 +1493,9 @@ final class AppModel {
         ble.onPhoneScreenState = { [weak self] on in
             self?.updatePhoneScreenState(on)
         }
-        ble.onPhoneBatteryAlert = { [weak self] pct, charging in
+        ble.onPhoneBatteryNotification = { [weak self] pct, charging in
             guard let self, self.isNotifForwardEnabled, !charging else { return }
-            PhoneNotificationBanners.shared.showLowBatteryAlert(pct: pct)
+            PhoneNotificationBanners.shared.showLowBatteryNotification(pct: pct)
             self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
@@ -1234,7 +1590,9 @@ final class AppModel {
 
         observeSystemWake()
         observeMacSharePath()
-        ble.setPasteboardAlertEnabled(isClipboardNotifyEnabled)
+        self.clipStore.prune()
+        publishClipboardState()
+        ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
         applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.
         if startsControlServer {
@@ -1277,7 +1635,11 @@ final class AppModel {
             }
         }
         if let name, !name.isEmpty {
-            self.deviceName = name
+            let chosen = ble.activePeripheralName ?? name
+            self.deviceName = chosen
+            if chosen.caseInsensitiveCompare("Android") != .orderedSame {
+                self.setup.updateFriendlyName(chosen, forIP: self.endpoint?.ip)
+            }
         }
         if switchingDeviceIdentity != nil {
             finishDeviceSwitch(matched: true)
@@ -1404,26 +1766,6 @@ final class AppModel {
         appendLog("timeout · no reply")
     }
 
-    func handlePhoneClipNotify(_ text: String) {
-        // Mirror live: native scrcpy clipboard is the only phone -> Mac
-        // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
-        guard !text.isEmpty, !isMirrorLive else { return }
-        phoneClipboard = text
-        recordHistoryEntry(text)
-
-        // Alert on incoming Android clipboard changes if enabled.
-        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
-            lastNotifiedClip = text
-            notifyClipAlert(text, source: "Android")
-        }
-        guard isSmartAutoSync else { return }
-
-        copyToMacPasteboard(text)
-        clipSyncCount += 1
-        lastSync = Date()
-        let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
-        appendLog("auto-synced from Android: \"\(preview)\"")
-    }
 
     func stopProbing() {
         isProbing = false

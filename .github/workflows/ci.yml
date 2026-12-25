@@ -34,6 +34,9 @@ jobs:
       - name: Verify version alignment
         run: ./scripts/check-version.sh
 
+      - name: Verify CHANGELOG.md format
+        run: ./scripts/check-changelog-format.sh
+
       - name: ShellCheck scripts
         run: shellcheck -S warning scripts/*.sh
 

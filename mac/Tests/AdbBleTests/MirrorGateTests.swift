@@ -247,6 +247,17 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertLessThan(right.frame.minX, visible.maxX)
         XCTAssertGreaterThan(left.frame.maxX, visible.minX)
 
+        // Settled pocket window stays strictly inside visibleFrame so Space
+        // switching never drags off-screen pixels across adjacent desktops.
+        let rightClipped = MirrorPanelController.pocketClippedFrame(
+            layout: right, visibleFrame: visible)
+        let leftClipped = MirrorPanelController.pocketClippedFrame(
+            layout: left, visibleFrame: visible)
+        XCTAssertEqual(rightClipped.width, peek, accuracy: 0.5)
+        XCTAssertEqual(rightClipped.maxX, visible.maxX, accuracy: 0.5)
+        XCTAssertEqual(leftClipped.width, peek, accuracy: 0.5)
+        XCTAssertEqual(leftClipped.minX, visible.minX, accuracy: 0.5)
+
         XCTAssertEqual(
             MirrorPanelController.pocketSide(origin: NSPoint(x: 1200, y: 100), size: size, visibleFrame: visible),
             .right)

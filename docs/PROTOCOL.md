@@ -21,10 +21,10 @@ Mac: GATT client. Phone: GATT server.
 |------|-----|-----------|---------|-------|
 | Beacon | Phone→Mac | `0xADB0` | 6B `[IPv4 4B][port 2B BE]` | `LOW_POWER` sends `0.0.0.0:0` disconnected, stops-on-connect. Short `BALANCED`/`TX_POWER_HIGH` burst (live-endpoint) post-install/update/setup (`fast_advertise`), Bluetooth-on. Quick-Settings tile: display-only, never bursts |
 | Latest clip | Phone→Mac | CB01 | UTF-8 | Read/notify on phone-copy. Clamp 16 KiB + ellipsis. >512 B read or >ATT-notify copy: phone sends 1-byte `0x00` once L2CAP-ready; Mac fetches `/clip/latest`. Else GATT-by-offset |
-| History | Phone→Mac | CB02 | `0x1E` delimited UTF-8 | Ring-of-5-to-50-items (default-10), 16 KiB each; `0x1E` preserves multiline |
+| History | Phone→Mac | CB02 | CBOR page | SQLite-backed history (1–7 day TTL, default 24 h); delta sync uses `GET /clip/history` over HTTP/L2CAP |
 | Write clip | Mac→Phone | CB03 | UTF-8 | Write-with-response; disconnected: handover-banner staged |
 | ADB control | Both | CB04 | Command byte, 7B status | Ops below. Read/notify `[status 1B][port 2B BE][ip 4B]` |
-| Image sync | Both | CB05 | Binary frame | Notify `0x01` `[port 2B][size 4B][sha256 32B][psm 2B]`. `0x03` `[port 2B][psm 2B][token UTF-8]` |
+| Image sync | Both | CB05 | Binary frame | Notify `0x01` `[port 2B][size 4B][sha256 32B][psm 2B][seq 8B][last_copied_at_ms 8B]`. `0x03` `[port 2B][psm 2B][token UTF-8]` |
 | Notification, media, name | Both | CB06 | CBOR, or `[0x80][seq][idx][total]` frames | Chunked >ATT-MTU (4-byte header, max-250 chunks). Subscribed while-connected (`0x0E`/`0x0F` ride even forwarding-off). Direct read: CBOR config-map |
 | Telemetry | Phone→Mac | CB07 | CBOR map | Keys below |
 
@@ -87,7 +87,7 @@ Mac rejects `0.0.0.0`/port `0` pre-`adb connect`.
 
 | Opcode | Direction | Payload | Action |
 |--------|-----------|---------|--------|
-| `0x01` | Phone→Mac | `[0x01][port 2B][size 4B][sha256 32B][psm 2B]` | Image-ready; Mac fetches HTTP/L2CAP |
+| `0x01` | Phone→Mac | `[0x01][port 2B][size 4B][sha256 32B][psm 2B][seq 8B][last_copied_at_ms 8B]` | Image-ready; Mac fetches HTTP/L2CAP |
 | `0x02` | Mac→phone | `[0x02]` | Ask port/PSM/token |
 | `0x03` | Phone→Mac | `[0x03][port 2B][psm 2B][token UTF-8]` | Server ready |
 | `0x04` | Mac→phone | `[0x04][0 or 1]` | Screenshot-sync on/off |
@@ -101,13 +101,13 @@ Mac to phone:
 |--------|--------|
 | `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
-| `0x05` | Pin/unpin one app |
-| `0x06` | Update-config flags incl. `forwarding`/`clipLimit` |
+| `0x05` | Pin/unpin one app (`{h, pkg, pin}`); pinned apps count outside top-N |
+| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
 | `0x17` | Send Mac name |
-| `0x18` | Stream offer (local LAN-HTTP file/web link `mime=text/html`). Body `url/title/pos/mime`; `pos`=resume-seconds: explicit CLI/control `posSec`, else Mac playback-position if mirror-info-title matches offered file/tab, else 0. YouTube watch URLs: `?t=<pos>s` if `pos>5` |
+| `0x18` | Stream offer (local LAN-HTTP file `mime=video/*`, or link-timestamp hint `mime=text/html`). Body `url/title/pos/mime`; `pos`=resume-seconds (when `streamSendResumePos` is on). For `mime=text/html`, `title` carries Mac MediaRemote `playing.title`; phone cancels `STREAM_ID`, dedupes the companion CB03 link, verifies the fetched Open Graph title matches, and only then updates `LINK_ID` with `"Resume m:ss"` / `"Open · m:ss"` (plus YouTube `?t=<pos>s` on tap) |
 | `0x19` | Stream offer cancelled |
 | `0x1A` | Mac-media-state mirror (`track/artist/playing/pos/dur`/`clear`); Mac extrapolates `pos`→send-time, phone anchors playback-state at receive-time (clock-skew-safe) |
 | `0x1B` | Send phone→Mac WebDAV endpoint (`ip/port/user/pass`, ADR-010); phone posts Copy-Host/Copy-Pass notification |
@@ -126,7 +126,7 @@ Phone to Mac:
 | `0x0B` | Screen state |
 | `0x0C` | Low battery |
 | `0x0E` | Mac-media transport (`cmd`=play/pause/next/prev) |
-| `0x0F` | Opened-on-phone (Mac stops resume-cancel). Body `{"dismissed":true}` if user copied-not-opened web offer (web-only; local: no Copy action). Mac cancels offer, stops server |
+| `0x0F` | Opened-on-phone for local stream offers (Mac stops resume-cancel). Web link hints (`mime=text/html`) update `LINK_ID` directly and do not send `0x0F` |
 | `0x20` | Config map |
 
 ## LAN HTTP routes
@@ -136,18 +136,19 @@ LAN/L2CAP share route table (`TransferRoutes`).
 | Route | Method | Result |
 |-------|--------|--------|
 | `/clip/latest` | GET | Latest-clipboard text |
-| `/clip/history` | GET | Delimited history |
-| `/clip/image` | GET | Current-clipboard image |
+| `/clip/history` | GET | CBOR delta history page (`sinceSeq`, `sinceTs`, `limit`, optional `beforeTs`/`beforeSeq`) |
+| `/clip/image` | GET | Clipboard image (`?sha=<sha256>` lookup; `&thumb=1` returns low-def ≤160px JPEG thumbnail) |
 | `/clip/image` | POST | Image from Mac |
 | `/app/*` | GET | App-icon/notification-image/contact-photo/album-art/link-preview |
+| `/notif/active` | GET | Lazy CBOR array (cap 40) of currently visible active notifications for apps outside pinned/top forwarding; muted view-only (no `ri`/`mr`, no images) |
 | `/fs/*` | GET/PUT/POST/DELETE | Mac WebDAV-mount storage verbs (ADR-007). `PUT /fs/raw`+`X-AdbBle-Share: 1`=app-to-app-send; phone: `Receiving · N%` ongoing-card, finished-files banner |
 | `/share` | GET | JSON manifest (single Share-Sheet batch): `batch`=human-folder-name, `live`=Mac-connected-at-send, `items` (ADR-008) |
 | `/share/<id>` | GET | Stream file to Mac; phone drops when fully sent |
-| `/share/<id>` | DELETE | Drop staged share (pill Cancel/Reject, cancelled download) |
+| `/share/<id>` | DELETE | Drop staged share (widget/Live Activity Cancel/Reject, cancelled download) |
 
 Auth: per-install asset-token `X-Phone-Token` or `t` query; `HttpAuth` constant-time. Token: 16 random hex bytes, generated first-use, BLE-sent (CB05 `0x03`).
 
-Separate `MacStreamServer` (serves one local-offered-video file): ephemeral Wi-Fi-bound port, `GET|HEAD /stream/<token>/<name>` Range/206. Path-token=auth (no `X-Phone-Token`). Web-link offers (`mime=text/html`): serverless; phone opens URL directly, banner may gain silent link-preview thumbnail (same-as-clipboard-links).
+Separate `MacStreamServer` (serves one local-offered-video file): ephemeral Wi-Fi-bound port, `GET|HEAD /stream/<token>/<name>` Range/206. Path-token=auth (no `X-Phone-Token`). Web-link hints (`mime=text/html`): serverless; phone cancels `STREAM_ID` and posts/updates `LINK_ID` with `"Resume m:ss"` / `"Open · m:ss"` + optional Open Graph preview.
 
 Tap: phone (`ACTION_STREAM_OPEN`) sends `0x0F`, then launches standard external-player `ACTION_VIEW` (MX-Player-API adopted by mpv-android): `position` Int=`pos` ms; `title` (local files); `#t=<pos>` URI-fragment if `pos>0`. Ignoring players start 0:00.
 

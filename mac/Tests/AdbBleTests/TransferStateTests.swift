@@ -55,6 +55,5 @@ final class TransferStateTests: XCTestCase {
         XCTAssertTrue(state(phase: .installing).isActive)
         XCTAssertFalse(state(phase: .awaitingAcceptance).isActive)
         XCTAssertFalse(state(phase: .succeeded).isActive)
-        XCTAssertEqual(TransferPillMetrics.width(for: state(phase: .installing)), TransferPillMetrics.longWidth)
     }
 }

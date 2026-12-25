@@ -5,6 +5,7 @@ import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.adb.ShizukuShell;
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.ble.BleClipboardServer;
+import in.sj010.adbble.clipboard.ClipItem;
 import in.sj010.adbble.clipboard.ClipboardEchoGuard;
 import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.clipboard.ClipboardMonitor;
@@ -214,23 +215,28 @@ public class AdbBleService extends Service {
         final long sizeBytes;
         final String mimeType;
         final String sha256;
+        final ClipItem item;
 
-        PendingImage(File file, long sizeBytes, String mimeType, String sha256) {
+        PendingImage(File file, long sizeBytes, String mimeType, String sha256, ClipItem item) {
             this.file = file;
             this.sizeBytes = sizeBytes;
             this.mimeType = mimeType;
             this.sha256 = sha256;
+            this.item = item;
         }
     }
 
     private static volatile String sPendingOfflineClip = null;
+    private static volatile int sPendingOfflineClipOrigin = ClipItem.ORIGIN_TILE;
     private static final Object sPendingImageLock = new Object();
     private static PendingRawImage sPendingImageRequest = null;
-    private final ClipboardHistory clipboardHistory = new ClipboardHistory();
+    private ClipboardHistory clipboardHistory;
     private ClipboardMonitor clipboardMonitor;
     private BleClipboardServer bleClipboardServer;
     /** Explicit manual (tile/share) clip waiting for the Mac to come online. */
     private volatile String pendingOfflineClip = null;
+    private volatile ClipItem pendingOfflineClipItem = null;
+    private volatile int pendingOfflineClipOrigin = ClipItem.ORIGIN_TILE;
     private volatile long offlineClipGuardUntilMs = 0L;
     private final Object offlineImageLock = new Object();
     private PendingImage pendingOfflineImage = null;
@@ -340,7 +346,13 @@ public class AdbBleService extends Service {
     private static final String KEY_LEGACY_CHANNEL_CLEANUP = "legacy_channel_cleanup_v1";
     private static final String KEY_LEGACY_LINK_CHANNEL_CLEANUP = "legacy_link_channel_cleanup_v1";
     private static final String KEY_LEGACY_HIDDEN_CHANNEL_CLEANUP = "legacy_hidden_channel_cleanup_v1";
-    private static final String KEY_CLIP_HISTORY_LIMIT = "clip_history_limit";
+    private static final String KEY_CLIP_RETENTION_HOURS = "clip_retention_hours";
+    private static final String KEY_AUTO_COPY_SHARED_IMAGE = "auto_copy_shared_image";
+
+    public static boolean isAutoCopySharedImageEnabled(Context context) {
+        return context.getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_COPY_SHARED_IMAGE, false);
+    }
 
     private volatile byte lastPublishedStatus = -1;
     private volatile String lastPublishedIp = null;
@@ -443,22 +455,28 @@ public class AdbBleService extends Service {
             storedPairToken = savedToken;
             storedPairTokenBytes = hexToBytes(savedToken);
         }
-        clipboardHistory.setMaxItems(prefs.getInt(KEY_CLIP_HISTORY_LIMIT, ClipboardHistory.DEFAULT_MAX_ITEMS));
+        clipboardHistory = new ClipboardHistory(this);
+        clipboardHistory.setRetentionHours(prefs.getInt(
+                KEY_CLIP_RETENTION_HOURS, ClipboardHistory.DEFAULT_RETENTION_HOURS));
         String bootOfflineClip = sPendingOfflineClip;
+        int bootOfflineOrigin = sPendingOfflineClipOrigin;
         sPendingOfflineClip = null;
+        sPendingOfflineClipOrigin = ClipItem.ORIGIN_TILE;
         if (bootOfflineClip != null && !bootOfflineClip.isEmpty()) {
-            clipboardHistory.push(bootOfflineClip);
+            pendingOfflineClipItem = clipboardHistory.pushText(
+                    bootOfflineClip, bootOfflineOrigin, null);
             pendingOfflineClip = bootOfflineClip;
+            pendingOfflineClipOrigin = bootOfflineOrigin;
         }
         bleClipboardServer = new BleClipboardServer(this, clipboardHistory);
         bleClipboardServer.setClipReceivedListener(text -> {
             if (text == null || text.trim().isEmpty()) return;
             pendingOfflineClip = null;
+            pendingOfflineClipItem = null;
             offlineClipGuardUntilMs = 0L;
             stagedMacHandoverClip = text;
             stagedMacClipNotified = false;
             lastMacClipReceivedAt = System.currentTimeMillis();
-            clipboardHistory.push(text);
             if (clipboardMonitor != null) {
                 applyMacClipText(text);
             }
@@ -672,13 +690,19 @@ public class AdbBleService extends Service {
         clipboardMonitor.setListener(item -> {
             // A fresh Shizuku copy supersedes any earlier offline manual queue.
             pendingOfflineClip = null;
+            pendingOfflineClipItem = null;
             offlineClipGuardUntilMs = 0L;
             if (bleClipboardServer != null) {
-                bleClipboardServer.notifyNewClip(item);
+                bleClipboardServer.notifyNewClip(maybeStampYouTubeLink(item));
             }
         });
-        clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256) ->
-                sendImageToMac(imageFile, sizeBytes, mimeType, sha256));
+        clipboardMonitor.setImageListener((imageFile, sizeBytes, mimeType, sha256, origin, displayName) -> {
+            ClipItem item = clipboardHistory.recordImage(
+                    imageFile, mimeType, sha256, origin, displayName, null);
+            if (item == null) return;
+            File canonical = ClipImageServer.contentAddressedFile(this, sha256, mimeType);
+            sendImageToMac(canonical, canonical.length(), mimeType, sha256, item);
+        });
         clipboardMonitor.setMacConnected(isMacConnected);
         clipboardMonitor.start();
         registerShizukuListeners();
@@ -749,6 +773,44 @@ public class AdbBleService extends Service {
     public void postHandoverNotification(String body) {
         if (handoverNotifications != null) {
             handoverNotifications.postText(body, macDeviceName);
+        }
+    }
+
+    /**
+     * Same-app fallback for Android -> Mac: when the user copies a YouTube
+     * watch/youtu.be URL while a YouTube app session is active, attach `?t=Ns`
+     * to the outgoing copy only (phone clipboard stays untouched).
+     */
+    private ClipItem maybeStampYouTubeLink(ClipItem item) {
+        if (item == null || item.textBody == null) return item;
+        String text = item.textBody.trim();
+        if (!HandoverNotifications.isLink(text)) return item;
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        long posSec = nf != null ? nf.getYouTubePlaybackPosSec() : 0;
+        if (posSec <= 5) return item;
+        try {
+            android.net.Uri uri = android.net.Uri.parse(text);
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+            String path = uri.getPath() != null ? uri.getPath() : "";
+            boolean isYt = "youtu.be".equals(host) || (host.contains("youtube.com") && path.startsWith("/watch"));
+            if (!isYt) return item;
+            android.net.Uri.Builder b = uri.buildUpon().clearQuery();
+            for (String key : uri.getQueryParameterNames()) {
+                if ("t".equals(key)) continue;
+                for (String val : uri.getQueryParameters(key)) {
+                    b.appendQueryParameter(key, val);
+                }
+            }
+            b.appendQueryParameter("t", posSec + "s");
+            String stamped = b.build().toString();
+            return new ClipItem(
+                    item.seq, item.dedupeKey, item.kind, item.contentSubtype, item.origin,
+                    item.firstCopiedAtMs, item.lastCopiedAtMs, item.copyCount, stamped,
+                    item.previewText, item.mimeType, item.byteSize, item.fileName,
+                    item.displayName, item.width, item.height, item.sourceApp,
+                    item.isSensitive, item.isPinned);
+        } catch (RuntimeException e) {
+            return item;
         }
     }
 
@@ -1390,8 +1452,8 @@ public class AdbBleService extends Service {
         String pending = pendingOfflineClip;
         if (pending != null) {
             pendingOfflineClip = null;
+            pendingOfflineClipItem = null;
             offlineClipGuardUntilMs = 0L;
-            clipboardHistory.push(pending);
             onCacheRefreshed.run();
             return;
         }
@@ -1443,29 +1505,32 @@ public class AdbBleService extends Service {
     }
 
     /** Queues a manual (tile/share) clip while offline, starting the service if needed. */
-    public static void queueOfflineClip(Context context, String text) {
+    public static void queueOfflineClip(Context context, String text, int origin) {
         String clean = text != null ? text.trim() : "";
         if (clean.isEmpty()) return;
         AdbBleService service = sInstance;
         if (service != null) {
-            service.queueOfflineClip(clean);
+            service.queueOfflineClip(clean, origin);
             return;
         }
         sPendingOfflineClip = clean;
+        sPendingOfflineClipOrigin = origin;
         Intent intent = new Intent(context, AdbBleService.class);
         context.startForegroundService(intent);
     }
 
     /** Records an offline manual clip as history top so the Mac receives it on reconnect. */
-    public void queueOfflineClip(String text) {
+    public void queueOfflineClip(String text, int origin) {
         String clean = text != null ? text.trim() : "";
         if (clean.isEmpty()) return;
         if (isMacConnected) {
-            pushClipToMac(clean);
+            pushClipToMac(clean, origin);
             return;
         }
-        clipboardHistory.push(clean);
+        ClipItem item = clipboardHistory.pushText(clean, origin, null);
         pendingOfflineClip = clean;
+        pendingOfflineClipItem = item;
+        pendingOfflineClipOrigin = origin;
         offlineClipGuardUntilMs = 0L;
         clearManualClipSyncHint();
         Log.i(TAG, "Queued offline clip for Mac (" + clean.length() + " chars)");
@@ -1476,11 +1541,13 @@ public class AdbBleService extends Service {
         if (pending == null || !isMacConnected || bleClipboardServer == null) return;
         if (!bleClipboardServer.hasClipSubscribers()) return;
         pendingOfflineClip = null;
+        ClipItem item = pendingOfflineClipItem;
+        pendingOfflineClipItem = null;
         // Briefly guard reconnect CB01 pulls so Tier 2 does not replace a
         // Share/Tile clip with whatever happens to sit on the system clipboard.
         offlineClipGuardUntilMs = SystemClock.elapsedRealtime() + 2_500L;
-        clipboardHistory.push(pending);
-        bleClipboardServer.notifyNewClip(clipboardHistory.getTop());
+        if (item == null) item = clipboardHistory.pushText(pending, pendingOfflineClipOrigin, null);
+        if (item != null) bleClipboardServer.notifyNewClip(item);
         Log.i(TAG, "Delivered queued offline clip on Mac subscribe (" + pending.length() + " chars)");
     }
 
@@ -1584,26 +1651,28 @@ public class AdbBleService extends Service {
                     staged.file.delete();
                     return;
                 }
+                if (!isShare && isMacConnected && !clipboardMonitor.isSyncClipboardImagesEnabled()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    staged.file.delete();
+                    showToast("Enable image sync on Mac");
+                    return;
+                }
+                int origin = isShare ? ClipItem.ORIGIN_SHARE : ClipItem.ORIGIN_TILE;
+                ClipItem item = clipboardHistory.recordImage(
+                        staged.file, effectiveMime, staged.sha256, origin, null, null);
+                if (item == null) return;
+                File canonical = ClipImageServer.contentAddressedFile(
+                        this, staged.sha256, effectiveMime);
                 if (isMacConnected) {
-                    if (!clipboardMonitor.isSyncClipboardImagesEnabled()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        staged.file.delete();
-                        showToast("Enable image sync on Mac");
-                        return;
-                    }
-                    sendImageToMac(staged.file, staged.sizeBytes, effectiveMime, staged.sha256);
+                    sendImageToMac(canonical, canonical.length(), effectiveMime, staged.sha256, item);
                     if (isShare) {
                         showToast("Sent to Mac");
                     }
                     return;
                 }
                 synchronized (offlineImageLock) {
-                    if (pendingOfflineImage != null && pendingOfflineImage.file != null
-                            && !pendingOfflineImage.file.getAbsolutePath().equals(staged.file.getAbsolutePath())) {
-                        //noinspection ResultOfMethodCallIgnored
-                        pendingOfflineImage.file.delete();
-                    }
-                    pendingOfflineImage = new PendingImage(staged.file, staged.sizeBytes, effectiveMime, staged.sha256);
+                    pendingOfflineImage = new PendingImage(
+                            canonical, canonical.length(), effectiveMime, staged.sha256, item);
                 }
                 showToast("Saved for Mac");
                 Log.i(TAG, "Queued offline image for Mac (" + staged.sizeBytes + " bytes)");
@@ -1622,20 +1691,22 @@ public class AdbBleService extends Service {
             if (clipboardMonitor != null && !clipboardMonitor.isSyncClipboardImagesEnabled()) return;
             pendingOfflineImage = null;
         }
-        if (pending.file == null || !pending.file.exists()) return;
-        sendImageToMac(pending.file, pending.sizeBytes, pending.mimeType, pending.sha256);
+        if (pending.file == null || !pending.file.exists() || pending.item == null) return;
+        sendImageToMac(pending.file, pending.sizeBytes, pending.mimeType, pending.sha256, pending.item);
         Log.i(TAG, "Delivered queued offline image on Mac subscribe (" + pending.sizeBytes + " bytes)");
     }
 
-    private void sendImageToMac(File imageFile, long sizeBytes, String mimeType, String sha256) {
+    private void sendImageToMac(File imageFile, long sizeBytes, String mimeType, String sha256,
+                                ClipItem item) {
         if (!isMacConnected || clipImageServer == null || bleClipboardServer == null) return;
+        if (imageFile == null || !imageFile.exists() || item == null) return;
         int port = clipImageServer.isRunning() ? clipImageServer.getPort() : clipImageServer.start();
         int psm = l2capAssetServer != null
                 ? (l2capAssetServer.getPsm() > 0 ? l2capAssetServer.getPsm() : l2capAssetServer.start())
                 : 0;
-        clipImageServer.setLatestImageFile(imageFile, mimeType);
         byte[] shaBytes = ClipImageServer.hexToBytes(sha256);
-        bleClipboardServer.notifyImageAvailable(port, (int) sizeBytes, shaBytes, psm);
+        bleClipboardServer.notifyImageAvailable(
+                port, (int) sizeBytes, shaBytes, psm, item.seq, item.lastCopiedAtMs);
     }
 
     private void showToast(String message) {
@@ -1709,7 +1780,7 @@ public class AdbBleService extends Service {
 
     /** Called by the reader once it holds the clip, or with null when it failed. */
     public void completeFreshClip(long pullId, String text) {
-        if (text != null) recordClipInHistory(text);
+        if (text != null) recordClipInHistory(text, ClipItem.ORIGIN_PHONE_COPY);
         if (pullId != activePullId) return;
         activePullId = 0L;
         Runnable answer = pendingPullAnswer;
@@ -1722,22 +1793,30 @@ public class AdbBleService extends Service {
     }
 
     /** Manual door (tile or share sheet): push this text over the existing CB01 notify. */
-    public boolean pushClipToMac(String text) {
+    public boolean pushClipToMac(String text, int origin) {
         if (!isMacConnected) return false;
-        if (!recordClipInHistory(text)) return false;
+        String clean = text != null ? text.trim() : "";
+        if (clean.isEmpty()) return false;
+        ClipItem item = recordClipInHistory(clean, origin);
+        if (item == null) {
+            ClipItem latest = clipboardHistory.getLatest();
+            if (latest != null && clean.equals(latest.textBody)) item = latest;
+        }
+        if (item == null) return false;
         if (bleClipboardServer == null || !bleClipboardServer.hasClipSubscribers()) return false;
         pendingOfflineClip = null;
+        pendingOfflineClipItem = null;
         offlineClipGuardUntilMs = 0L;
-        bleClipboardServer.notifyNewClip(clipboardHistory.getTop());
+        bleClipboardServer.notifyNewClip(item);
         return true;
     }
 
-    private boolean recordClipInHistory(String text) {
+    private ClipItem recordClipInHistory(String text, int origin) {
         String clean = text != null ? text.trim() : "";
-        if (clean.isEmpty()) return false;
-        clipboardHistory.push(clean);
+        if (clean.isEmpty()) return null;
+        ClipItem item = clipboardHistory.pushText(clean, origin, null);
         clearManualClipSyncHint();
-        return true;
+        return item;
     }
 
     /** At most one hint per 10 minutes, on the card that is already showing. */
@@ -1823,6 +1902,8 @@ public class AdbBleService extends Service {
         NotificationForwarder nf = NotificationForwarder.getInstance();
         root.put("dnd", nf != null ? nf.getCurrentDndFilter() : 1);
         root.put("maxApps", usageTracker != null ? usageTracker.getMaxTopApps() : UsageTracker.DEFAULT_MAX_TOP_APPS);
+        root.put("clipRetentionHours", clipboardHistory != null
+                ? clipboardHistory.getRetentionHours() : ClipboardHistory.DEFAULT_RETENTION_HOURS);
         return root;
     }
 
@@ -1879,12 +1960,19 @@ public class AdbBleService extends Service {
                 broadcastNotifConfig();
             }
             return;
-        } else if (opcode == 0x05 && map != null) { // Pin/unpin app
+        } else if (opcode == 0x05 && map != null) { // Pin/unpin app (pkg allows non-top-N apps)
+            Object pkgObj = map.get("pkg");
             Object hObj = map.get("h");
             Object pinObj = map.get("pin");
-            if (hObj instanceof Number && pinObj instanceof Boolean && usageTracker != null) {
-                usageTracker.setAppPinned(((Number) hObj).intValue(), (Boolean) pinObj);
-                broadcastNotifConfig();
+            if (pinObj instanceof Boolean && usageTracker != null) {
+                boolean pin = (Boolean) pinObj;
+                if (pkgObj instanceof String && !((String) pkgObj).isEmpty()) {
+                    usageTracker.setPackagePinned((String) pkgObj, pin);
+                    broadcastNotifConfig();
+                } else if (hObj instanceof Number) {
+                    usageTracker.setAppPinned(((Number) hObj).intValue(), pin);
+                    broadcastNotifConfig();
+                }
             }
             return;
         } else if (opcode == 0x06 && map != null) { // Update config flags
@@ -1993,11 +2081,19 @@ public class AdbBleService extends Service {
                 broadcastNotifConfig();
             }
         }
-        if (map.get("clipLimit") instanceof Number) {
-            clipboardHistory.setMaxItems(((Number) map.get("clipLimit")).intValue());
+        if (map.get("clipRetentionHours") instanceof Number) {
+            clipboardHistory.setRetentionHours(((Number) map.get("clipRetentionHours")).intValue());
             getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
-                    .putInt(KEY_CLIP_HISTORY_LIMIT, clipboardHistory.getMaxItems())
+                    .putInt(KEY_CLIP_RETENTION_HOURS, clipboardHistory.getRetentionHours())
                     .apply();
+        }
+        if (map.get("autoCopySharedImage") instanceof Boolean) {
+            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(KEY_AUTO_COPY_SHARED_IMAGE, (Boolean) map.get("autoCopySharedImage"))
+                    .apply();
+        }
+        if (Boolean.TRUE.equals(map.get("clearClipHistory")) && clipboardHistory != null) {
+            handoverExecutor.execute(() -> clipboardHistory.clearAll());
         }
     }
 
@@ -2221,21 +2317,42 @@ public class AdbBleService extends Service {
     /** Clipboard text/history paths, shared so HTTP and L2CAP answer identically. */
     private void registerClipboardRoutes() {
         transferRoutes.route("GET", "/clip/history", (req, res) -> {
-            String text = clipboardHistory != null ? clipboardHistory.getFormattedHistory() : null;
-            writeTextRoute(res, text);
+            if (clipboardHistory == null) {
+                res.send(404, "Not Found", "text/plain",
+                        "Not Found\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                return;
+            }
+            long sinceSeq = parseLongQuery(req, "sinceSeq", 0L);
+            long sinceTs = parseLongQuery(req, "sinceTs", 0L);
+            long limitRaw = parseLongQuery(req, "limit", 100L);
+            int limit = (int) Math.max(0L, Math.min(200L, limitRaw));
+            long beforeTs = parseLongQuery(req, "beforeTs", Long.MAX_VALUE);
+            long beforeSeq = parseLongQuery(req, "beforeSeq", Long.MAX_VALUE);
+            byte[] body = clipboardHistory.getPageCbor(
+                    sinceSeq, sinceTs, limit, beforeTs, beforeSeq);
+            res.send(200, "OK", "application/cbor", body);
         });
         transferRoutes.route("GET", "/clip/latest", (req, res) -> {
-            String text = clipboardHistory != null ? clipboardHistory.getTop() : null;
-            writeTextRoute(res, text);
+            byte[] body = clipboardHistory != null
+                    ? clipboardHistory.getLatestEnvelope() : new byte[16];
+            res.send(200, "OK", "application/octet-stream", body);
+        });
+        transferRoutes.route("GET", "/notif/active", (req, res) -> {
+            NotificationForwarder nf = NotificationForwarder.getInstance();
+            byte[] body = nf != null
+                    ? nf.snapshotNonAllowedActiveCbor(usageTracker)
+                    : CborCodec.encode(java.util.Collections.emptyList());
+            res.send(200, "OK", "application/cbor", body);
         });
     }
 
-    private static void writeTextRoute(TransferRoutes.Response res, String text) throws Exception {
-        if (text == null) {
-            res.send(404, "Not Found", "text/plain",
-                    "Not Found\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        } else {
-            res.send(200, "OK", "text/plain", text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    private static long parseLongQuery(TransferRoutes.Request req, String name, long fallback) {
+        String raw = req.query(name);
+        if (raw == null || raw.isEmpty()) return fallback;
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 
@@ -2280,9 +2397,10 @@ public class AdbBleService extends Service {
                 } else if ("in.sj010.adbble.PUSH_CLIP".equals(action)) {
                     String clipText = intent.getStringExtra("text");
                     if (clipText != null && !clipText.isEmpty()) {
-                        clipboardHistory.push(clipText);
-                        if (bleClipboardServer != null) {
-                            bleClipboardServer.notifyNewClip(clipText);
+                        ClipItem item = clipboardHistory.pushText(
+                                clipText, ClipItem.ORIGIN_TILE, null);
+                        if (item != null && bleClipboardServer != null) {
+                            bleClipboardServer.notifyNewClip(item);
                         }
                     }
                 }
@@ -2307,6 +2425,12 @@ public class AdbBleService extends Service {
                 if (intent == null || intent.getData() == null) return;
                 String pkg = intent.getData().getSchemeSpecificPart();
                 if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) return;
+                boolean isRemove = Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction());
+                boolean isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                if (assetStore != null && !(isRemove && isReplacing)) {
+                    assetStore.invalidateAppList();
+                }
+                if (isRemove) return;
                 String installer = null;
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2337,6 +2461,7 @@ public class AdbBleService extends Service {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
         filter.addDataScheme("package");
         registerNotExported(packageInstallReceiver, filter);
     }

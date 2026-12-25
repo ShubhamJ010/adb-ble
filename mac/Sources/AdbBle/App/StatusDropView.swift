@@ -7,9 +7,6 @@ final class StatusDropView: NSView {
     /// Right-click or Control-click on the menu bar icon opens the phone switcher.
     var onSecondaryClick: (() -> Void)?
     var onFiles: (([URL]) -> Void)?
-    /// Files a drag is holding while it hovers the icon.
-    var onDragEnter: (([URL]) -> Void)?
-    var onDragExit: (() -> Void)?
     private var isDragTarget = false {
         didSet { needsDisplay = true }
     }
@@ -50,10 +47,6 @@ final class StatusDropView: NSView {
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         isDragTarget = true
-        let urls = fileURLs(from: sender)
-        if !urls.isEmpty {
-            onDragEnter?(urls)
-        }
         return .copy
     }
 
@@ -91,7 +84,6 @@ final class StatusDropView: NSView {
     private func leaveDragTarget() {
         guard isDragTarget else { return }
         isDragTarget = false
-        onDragExit?()
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -5,9 +5,9 @@ import CoreBluetooth
 /// The Android passively advertises an `ADB0` connectable beacon while disconnected.
 /// The Mac central scans for `ADB0`, connects to GATT service
 /// `ADBB0000-CB00-4400-8000-ADB0CB000001`, and resolves IP/port over `CB04`:
-/// - `…CB01…`: latest Android clipboard (read, notify)
-/// - `…CB02…`: clipboard history ring buffer (read)
+/// - `…CB01…`: latest Android clipboard envelope (read, notify)
 /// - `…CB03…`: write clipboard to Android (write)
+/// Delta history sync runs over HTTP/L2CAP (`GET /clip/history`).
 enum BleProtocol {
     /// Android -> Mac beacon (scanned service UUID).
     static let response = CBUUID(string: "ADB0")
@@ -20,8 +20,6 @@ enum BleProtocol {
     static let clipboardService = CBUUID(string: "ADBB0000-CB00-4400-8000-ADB0CB000001")
     /// Latest clipboard characteristic (Read, Notify).
     static let charClipLatest   = CBUUID(string: "ADBB0000-CB01-4400-8000-ADB0CB000001")
-    /// Clipboard history characteristic (Read).
-    static let charClipHistory  = CBUUID(string: "ADBB0000-CB02-4400-8000-ADB0CB000001")
     /// Write clipboard characteristic (Write).
     static let charClipWrite    = CBUUID(string: "ADBB0000-CB03-4400-8000-ADB0CB000001")
     /// ADB control & port request characteristic (Write, Notify, Read).

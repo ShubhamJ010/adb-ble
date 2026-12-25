@@ -440,7 +440,11 @@ extension AppModel {
         }
         notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
-            deviceName = name
+            let chosen = ble.activePeripheralName ?? name
+            deviceName = chosen
+            if chosen.caseInsensitiveCompare("Android") != .orderedSame {
+                setup.updateFriendlyName(chosen, forIP: endpoint?.ip)
+            }
         }
         let versionChanged = telemetry.appVersionCode != nil
             && telemetry.appVersionCode != phoneAppVersionCode
@@ -500,6 +504,7 @@ extension AppModel {
 
         isClearingNotifications = true
         errorText = nil
+        clearNotifHistory()
         appendLog("clearing phone notifications…")
         ble.writeNotifCommand(opcode: 0x15)
         Task { @MainActor [weak self] in
@@ -529,7 +534,7 @@ extension AppModel {
 
     /// Single point of dispatch for clipboard and rich link notifications.
     /// Replaces previous notification rather than stacking.
-    func notifyClipAlert(_ text: String, source: String) {
+    func notifyClipNotification(_ text: String, source: String) {
         if let url = text.singleLinkURL, isLinkNotifyEnabled {
             let preview = isLinkPreviewsEnabled
                 ? LinkPreviewCache.shared.cachedPreview(for: url)

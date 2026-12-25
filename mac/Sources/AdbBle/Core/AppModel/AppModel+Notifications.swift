@@ -17,11 +17,120 @@ extension AppModel {
     }
 
     var filteredNotifHistory: [NotifEntry] {
-        notifHistory.filter { entry in
+        if notifShowAll {
+            var seen = Set(notifHistory.map(\.notifKey))
+            var merged = notifHistory
+            for entry in otherActiveNotifs where seen.insert(entry.notifKey).inserted {
+                merged.append(entry)
+            }
+            return merged.sorted { $0.timestamp > $1.timestamp }
+        }
+        return notifHistory.filter { entry in
             if let filterHash = notifFilterAppHash, entry.appHash != filterHash {
                 return false
             }
             return true
+        }
+    }
+
+    func isOtherActiveNotif(_ notifKey: String) -> Bool {
+        !notifHistory.contains { $0.notifKey == notifKey }
+            && otherActiveNotifs.contains { $0.notifKey == notifKey }
+    }
+
+    func setNotifShowAll(_ enabled: Bool) {
+        if enabled {
+            notifFilterAppHash = nil
+            notifShowAll = true
+            fetchOtherActiveNotifs()
+        } else {
+            notifShowAll = false
+            clearOtherActiveNotifs()
+        }
+    }
+
+    func clearOtherActiveNotifs() {
+        otherNotifsTask?.cancel()
+        otherNotifsTask = nil
+        isLoadingOtherNotifs = false
+        otherActiveNotifs = []
+    }
+
+    /// One-shot lazy fetch of currently active non-top notifications (muted, view-only, in-memory only).
+    func fetchOtherActiveNotifs() {
+        guard isGattConnected else {
+            clearOtherActiveNotifs()
+            return
+        }
+        otherNotifsTask?.cancel()
+        isLoadingOtherNotifs = true
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        otherNotifsTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.isLoadingOtherNotifs = false
+                }
+            }
+            var activePort = port
+            if activePort <= 0, let info = await self.requestImagePort(), info.port > 0 {
+                activePort = info.port
+                self.phoneHttpPort = info.port
+            }
+            let path = "/notif/active"
+            var data: Data?
+            if let ep, ep.isDiscovered, activePort > 0,
+               let url = URL(string: "http://\(ep.ip):\(activePort)\(path)") {
+                let key = PhoneHttp.httpKey(ip: ep.ip, port: activePort)
+                if !PhoneHttp.shouldSkipHttp(key) {
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 4.0
+                    PhoneHttp.authorize(&req)
+                    if let (body, resp) = try? await URLSession.shared.data(for: req),
+                       let http = resp as? HTTPURLResponse {
+                        PhoneHttp.recordHttpStatus(key, status: http.statusCode)
+                        if (200...299).contains(http.statusCode) {
+                            data = body
+                        }
+                    } else {
+                        PhoneHttp.recordHttpStatus(key, status: nil)
+                    }
+                }
+            }
+            if data == nil, let fetcher {
+                data = await fetcher(path)
+            }
+            guard !Task.isCancelled, self.notifShowAll else { return }
+            guard let data, let rows = (try? CborCodec.decode(data)) as? [[String: Any]] else { return }
+            self.otherActiveNotifs = rows.compactMap { dict in
+                guard let nk = dict["nk"] as? String else { return nil }
+                let pkg = (dict["pkg"] as? String) ?? ""
+                let appHash = UInt16(truncatingIfNeeded: (dict["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
+                let appLabel = (dict["app"] as? String) ?? pkg
+                let title = (dict["t"] as? String) ?? ""
+                let body = (dict["b"] as? String) ?? ""
+                let tsSec = (dict["ts"] as? Int64) ?? Int64(Date().timeIntervalSince1970)
+                let sender = (dict["sn"] as? String) ?? title
+                return NotifEntry(
+                    id: UUID(),
+                    notifKey: nk,
+                    appHash: appHash,
+                    pkg: pkg,
+                    appLabel: appLabel,
+                    title: title,
+                    body: body,
+                    senderName: sender,
+                    category: "generic",
+                    priority: 0,
+                    canReply: false,
+                    canMarkRead: false,
+                    imageKey: nil,
+                    contactHash: nil,
+                    timestamp: Date(timeIntervalSince1970: TimeInterval(tsSec))
+                )
+            }
         }
     }
 
@@ -65,6 +174,66 @@ extension AppModel {
         topAppLimit = clamped
         defaults.set(clamped, forKey: Keys.topAppLimit)
         syncPhoneNotifSettings()
+    }
+
+    func setTopAppsNotifEnabled(_ enabled: Bool) {
+        guard enabled != isTopAppsNotifEnabled else { return }
+        isTopAppsNotifEnabled = enabled
+        defaults.set(enabled, forKey: Keys.topAppsNotifEnabled)
+        syncPhoneNotifSettings()
+    }
+
+    func pinAppNotifications(pkg: String, allow: Bool) {
+        guard !pkg.isEmpty else { return }
+        ble.writeNotifCommand(opcode: 0x05, body: [
+            "h": Int(CborCodec.appHash16(pkg)),
+            "pkg": pkg,
+            "pin": allow,
+        ])
+        appendLog("notifications \(allow ? "allowed" : "unpinned") for \(pkg)")
+    }
+
+    func syncInstalledApps(force: Bool = false) {
+        guard isGattConnected, !isSyncingInstalledApps else { return }
+        isSyncingInstalledApps = true
+        let lastVersion = force ? nil : installedAppsVersion
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingInstalledApps = false }
+            var activePort = port
+            if activePort <= 0, let info = await self.requestImagePort(), info.port > 0 {
+                activePort = info.port
+                self.phoneHttpPort = info.port
+            }
+            let result = await SpotlightAppIndexer.fetchAppList(
+                lastVersion: lastVersion,
+                endpoint: self.endpoint,
+                httpPort: activePort,
+                l2capFetcher: fetcher
+            )
+            guard self.isGattConnected else { return }
+            switch result {
+            case .updated(let version, let apps):
+                self.installedAppsVersion = version
+                self.phoneInstalledApps = apps
+                let installedHashes = Set(apps.map { CborCodec.appHash16($0.pkg) })
+                IconCache.shared.pruneStale(activeHashes: installedHashes)
+                self.appendLog("spotlight · fetched \(apps.count) phone apps (v=\(version))")
+                if self.isSpotlightAppsEnabled {
+                    SpotlightAppIndexer.shared.sync(apps: apps, deviceName: self.deviceName ?? "Android")
+                }
+            case .unchanged:
+                self.appendLog("spotlight · phone app list unchanged")
+                if self.isSpotlightAppsEnabled && !self.phoneInstalledApps.isEmpty {
+                    SpotlightAppIndexer.shared.sync(apps: self.phoneInstalledApps, deviceName: self.deviceName ?? "Android")
+                }
+            case .failed:
+                self.appendLog("spotlight · failed to fetch /app/list (port=\(port))")
+            }
+        }
     }
 
     func sound(forPkg pkg: String) -> NotifSound {
@@ -113,7 +282,7 @@ extension AppModel {
         if notifHistory.count != before {
             persistNotifHistory()
         }
-        decrementMenuBarAlert()
+        decrementMenuBarNotification()
         PhoneNotificationBanners.shared.removeDelivered(notifKey: notifKey)
     }
 
@@ -153,31 +322,31 @@ extension AppModel {
     func clearNotifHistory() {
         notifHistory.removeAll()
         persistNotifHistory()
-        clearMenuBarAlerts()
+        clearMenuBarNotifications()
     }
 
-    func clearMenuBarAlerts() {
-        menuBarAlertTask?.cancel()
-        menuBarAlertTask = nil
-        menuBarAlertCount = 0
+    func clearMenuBarNotifications() {
+        menuBarNotificationTask?.cancel()
+        menuBarNotificationTask = nil
+        menuBarNotificationCount = 0
     }
 
-    func bumpMenuBarAlert() {
-        guard selectedTab != .alerts, !isInQuietHours else { return }
-        menuBarAlertCount += 1
-        menuBarAlertTask?.cancel()
-        menuBarAlertTask = Task { @MainActor [weak self] in
+    func bumpMenuBarNotification() {
+        guard !isNotificationsPresented, !isInQuietHours else { return }
+        menuBarNotificationCount += 1
+        menuBarNotificationTask?.cancel()
+        menuBarNotificationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             guard !Task.isCancelled else { return }
-            self?.menuBarAlertCount = 0
+            self?.menuBarNotificationCount = 0
         }
     }
 
-    func decrementMenuBarAlert() {
-        if menuBarAlertCount > 1 {
-            menuBarAlertCount -= 1
+    func decrementMenuBarNotification() {
+        if menuBarNotificationCount > 1 {
+            menuBarNotificationCount -= 1
         } else {
-            clearMenuBarAlerts()
+            clearMenuBarNotifications()
         }
     }
 
@@ -216,7 +385,9 @@ extension AppModel {
                 artHash: current.artHash
             )
             mediaState = updated
-            MacNowPlayingBridge.shared.update(media: updated)
+            if isPhoneNowPlayingBridgeEnabled {
+                MacNowPlayingBridge.shared.update(media: updated)
+            }
         }
         ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
     }
@@ -226,8 +397,9 @@ extension AppModel {
             "forwarding": isNotifForwardEnabled,
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
-            "maxApps": topAppLimit,
-            "clipLimit": clipHistoryLimit,
+            "maxApps": isTopAppsNotifEnabled ? topAppLimit : 0,
+            "clipRetentionHours": clipRetentionHours,
+            "autoCopySharedImage": isAutoCopySharedImageEnabled,
         ])
     }
 
@@ -248,6 +420,15 @@ extension AppModel {
         if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
         if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
         if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
+        if let rawRetention = (dict["clipRetentionHours"] as? Int64).map(Int.init) {
+            let hours = MacClipStore.clampRetention(rawRetention)
+            if hours != clipRetentionHours {
+                clipRetentionHours = hours
+                defaults.set(hours, forKey: Keys.clipRetentionHours)
+                clipStore.setRetentionHours(hours)
+                publishClipboardState()
+            }
+        }
 
         if let rawApps = dict["apps"] as? [[String: Any]] {
             let parsed: [TopAppInfo] = rawApps.compactMap { m in
@@ -262,9 +443,11 @@ extension AppModel {
                 let pin = (m["pin"] as? Bool) ?? false
                 return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
             }
-            topApps = parsed
+            topApps = parsed.sorted { $0.pinned && !$1.pinned }
 
-            let activeHashes = Set(topApps.map(\.hash))
+            let activeHashes = phoneInstalledApps.isEmpty
+                ? Set(topApps.map(\.hash))
+                : Set(phoneInstalledApps.map { CborCodec.appHash16($0.pkg) })
             IconCache.shared.pruneStale(activeHashes: activeHashes)
 
             // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
@@ -322,7 +505,7 @@ extension AppModel {
             notifHistory = Array(notifHistory.prefix(100))
         }
         persistNotifHistory()
-        bumpMenuBarAlert()
+        bumpMenuBarNotification()
 
         presentPhoneNotif(entry, sound: sound(forPkg: pkg), versionCode: ver)
     }
@@ -466,8 +649,15 @@ extension AppModel {
     /// while the mirror window shows that app.
     func loadMirrorAppIcon(package: String) async -> NSImage? {
         let hash = CborCodec.appHash16(package)
-        if let cached = IconCache.shared.cachedAppIconImage(for: hash) { return cached }
-        let label = mirrorTargetLabel ?? package
+        if let cached = IconCache.shared.cachedAppIconImage(for: hash) {
+            if isSpotlightAppsEnabled,
+               let installed = phoneInstalledApps.first(where: { $0.pkg == package }) {
+                SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: deviceName ?? "Android")
+            }
+            return cached
+        }
+        let label = phoneInstalledApps.first(where: { $0.pkg == package })?.label
+            ?? mirrorTargetLabel ?? package
         let ep = endpoint
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()
@@ -522,7 +712,7 @@ extension AppModel {
     }
 
     func handlePhoneMediaState(_ dict: [String: Any]) {
-        guard isNotifForwardEnabled else { return }
+        guard isNotifForwardEnabled, isPhoneMediaMirrorEnabled else { return }
         let pkg = (dict["pkg"] as? String) ?? ""
         let appHash = UInt16(truncatingIfNeeded: (dict["app"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
         let track = (dict["track"] as? String) ?? ""
@@ -543,7 +733,9 @@ extension AppModel {
             artHash: artHash
         )
         mediaState = nextState
-        MacNowPlayingBridge.shared.update(media: nextState)
+        if isPhoneNowPlayingBridgeEnabled {
+            MacNowPlayingBridge.shared.update(media: nextState)
+        }
 
         guard let nextState else { return }
 
@@ -567,7 +759,7 @@ extension AppModel {
             if fetchedArt != nil || fetchedIcon != nil {
                 self.iconCacheEpoch += 1
             }
-            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash {
+            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash, self.isPhoneNowPlayingBridgeEnabled {
                 MacNowPlayingBridge.shared.update(media: self.mediaState)
             }
         }
@@ -613,23 +805,31 @@ extension AppModel {
     /// Only copies to Mac pasteboard if it is a genuinely new clip from the phone.
     func pullLatestPhoneClipOnReconnect() {
         ble.readLatestClip { [weak self] result in
-            guard let self, case .success(let text) = result else { return }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, trimmed != "[Empty]" else { return }
+            guard let self, case .success(let envelope) = result else { return }
+            let deviceID = self.activeClipDeviceID
+            let upsert = self.clipStore.upsertRemoteQuickText(
+                deviceID: deviceID,
+                seq: envelope.seq,
+                lastCopiedAtMs: envelope.lastCopiedAtMs,
+                text: envelope.text
+            )
+            if upsert.changed { self.publishClipboardState() }
+            if envelope.seq > 0, self.clipStore.recordQuickSeq(deviceID: deviceID, seq: envelope.seq) {
+                self.refreshClipHistory()
+            }
+            guard upsert.changed, let record = upsert.record else { return }
+            let trimmed = record.trimmedText
+            guard !trimmed.isEmpty else { return }
+            if record.origin == ClipOrigin.macPush { return }
 
             // Skip echo: phone clip already matches Mac pasteboard
             let currentMacClip = NSPasteboard.general.string(forType: .string)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != currentMacClip else { return }
 
-            // Skip echo: phone clip originated from a Mac push
-            guard !self.isMacPushed(trimmed) else { return }
-
-            self.phoneClipboard = trimmed
-            self.recordHistoryEntry(trimmed)
             self.copyToMacPasteboard(trimmed)
             self.lastSync = Date()
-            self.notifyClipAlert(trimmed, source: "Phone")
+            self.notifyClipNotification(trimmed, source: "Phone")
             let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
             self.appendLog("synced from phone on wake: \"\(preview)\"")
         }

@@ -1,7 +1,7 @@
 # ADR-011: Mac to Phone Stream Offer and Media Mirror
 
 ## Status
-Accepted
+Accepted (browser-tab reading and copied-link split amended by [ADR-017](0017-browser-link-timestamps-without-applescript.md))
 
 ## Date
 2026-12-12
@@ -15,13 +15,13 @@ Constraints: BLE control only, large bytes LAN HTTP when available (clipboard im
 
 ### 1. One offer opcode, two content kinds
 
-CB06 `0x18` offer, `0x19` cancel. Body `url/title/pos/mime`. Local file: LAN HTTP URL. Web page: own URL, `mime=text/html`, native phone open. No new characteristic/UUID/framework. Mac `NWListener` `MacStreamServer`, Range/206, Wi-Fi IPv4 only while offer live.
+CB06 `0x18` offer, `0x19` cancel. Body `url/title/pos/mime`. Local file: LAN HTTP URL (`mime=video/*`). Web video link hint (`mime=text/html`): cancels `STREAM_ID` and updates `LINK_ID` directly with `"Resume m:ss"` / `"Open · m:ss"` instead of posting a second banner. No new characteristic/UUID/framework. Mac `NWListener` `MacStreamServer`, Range/206, Wi-Fi IPv4 only while local offer live.
 
-`pos` seconds resume. CLI/control `posSec` wins. Else mirror agrees file/tab playing: Mac current `posSec`, local and web (YouTube `?t=<pos>s` stamped). Banner "resume M:SS" if `pos > 0`.
+`pos` seconds resume (gated on `streamSendResumePos` on Mac). CLI/control `posSec` wins. Else mirror agrees file/tab playing: Mac current `posSec` (YouTube watch/youtu.be URLs stamp `?t=<pos>s` when `pos>5`). Local banner shows `"resume M:SS"`; link notification shows `"Resume m:ss"` / `"Open · m:ss"`.
 
 ### 2. The token is in the path, per offer
 
-Route `/stream/<token>/<name>`, fresh random token/offer. Phone player opens URL directly, cannot send per-install `X-Phone-Token` header other LAN routes use. Path token: wrong token 404, unauthenticated-by-mistake impossible, player does nothing. Server stops with offer. Window = offer life: 2 min untapped, re-armed per GET tapped.
+Route `/stream/<token>/<name>`, fresh random token/offer. Phone player opens URL directly, cannot send per-install `X-Phone-Token` header other LAN routes use. Path token: wrong token 404, unauthenticated-by-mistake impossible, player does nothing. Server stops with offer. Window = offer life: `streamOfferTTLMinutes` (default 2 min) untapped, re-armed per GET (`streamIdleMinutes`, default 5 min) tapped.
 
 ### 3. The tap goes through the service, so the Mac learns first
 
@@ -35,11 +35,11 @@ Intent: MX Player standard (mpv-android verbatim). `ACTION_VIEW`, `position` Int
 
 Echo gate: `MacNowPlayingBridge` mirrors phone media → Mac Now Playing, MediaRemote reads back. Title+artist matching current phone state gated nil at `handleMediaRemoteInfo` entry. Never stash as Mac media, re-mirrored, or auto-handover edges.
 
-### 5. Both features are opt-in toggles in Settings > Notification and Media
+### 5. Split settings across Stream and Notifications & Media
 
-Smart Stream, Mirror Mac Media default off. Shipped Device tab by stream button. Moved Settings "Notification and Media" (+ "Now: …" subtitle). Manual button stays Device. Auto off withdraws untapped offer. Mirror on resends current playback now. Button shows Device only if mirror sent current Mac media (`macMediaState != nil`: Mirror on, GATT live, non-call, non-echo, mirror-send gate) or local stream active. Stop reachable after playback ends. Local stream: button = Stop. Browser: plain send-link. Tap fetches Now Playing sample (resume offset), scans players/tabs on demand. Amended 0.0.63: always-shown button read as idle indicator. Now rides observable state, event-only, no polling.
+Amended (`9faafb6`): Smart Stream moved to its own **Stream** pane (local video files only, with configurable `streamOfferTTLMinutes`, `streamIdleMinutes`, `streamCancelOnResume`, and `streamSendResumePos`). Mirror Mac Media moved under **Notifications & Media**. Device tab stream button shows only when `isLocalStreamActive || isLocalMediaPlaying` (local players only, not browsers). Copied browser video links route through the clipboard-link notification (`LINK_ID`) with YouTube `?t=Ns` stamping or a `0x18` `mime=text/html` `"Resume m:ss"` / `"Open · m:ss"` hint.
 
-Auto-handover event-only: `LocalMediaWatcher` CoreAudio device-running flip + screen sleep (debounced) → one look: players `lsof` (~30 ms) or browser tab (literal AppleScript, no interpolation). No timers/polling. Video-call sites/titles excluded both paths.
+Auto-handover event-only: `LocalMediaWatcher` CoreAudio device-running flip + screen sleep (debounced) → one look at local players (`lsof`, ~30 ms). No timers/polling.
 
 ## Alternatives considered
 
@@ -64,4 +64,4 @@ Initially rejected (Device shipped first), later adopted: Settings > Notificatio
 - Mirror Mac Media on: Mac playback (browser, Spotify, local) → native Android notification. Controls CB06 `0x0E` round-trip. Phone session filtered from phone→Mac forwarding, no echo.
 - Wire: CB06 `0x18`/`0x19`/`0x1A` Mac→phone, `0x0E`/`0x0F` phone→Mac, `/stream/<token>/<name>` Mac-only LAN. PROTOCOL.md documented. No characteristic/UUID.
 - Costs: optional swift subprocess (either toggle on), one `lsof`/pause event, LAN listener live offer only. Both toggles off + manual: neither.
-- Limits: tab reads built-in browsers (Safari, Chrome, Helium, Ardia, Arc, Brave, Edge, Yab) plus custom Chromium forks listed in the `extraBrowsers` UserDefaults array (`"AppName"` or `"bundleID:AppName"`; requires AppleScript tab support). Unknown-host self-hosted calls slip host guard (title backup). Position extrapolates between events, long gaps drift. Resume needs player honoring `position`/`#t=` (decision 3). Ignorers incl. some mpv forks start 0:00, banner only. Those players still receive the stream, so playback works, only the resume offset is lost for that playback session.
+- Limits: copied-link timestamp verification sends MediaRemote `title` + `posSec` over `0x18` `mime=text/html` (no AppleScript; works on Safari, Chromium, and Gecko browsers). Android verifies the page's Open Graph title (treating bare site/host titles as uninformative) before keeping `"Resume m:ss"` / `"Open · m:ss"` or appending YouTube `?t=Ns`. Position extrapolates between events, long gaps drift. Resume needs player honoring `position`/`#t=` (decision 3). Ignorers incl. some mpv forks start 0:00, banner only. Those players still receive the stream, so playback works, only the resume offset is lost for that playback session.

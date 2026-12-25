@@ -4,6 +4,23 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+1. **Clipboard history**: Count-based history is removed. SQLite keeps 24 hours by default and history starts fresh after update.
+2. **Browsers and streaming**: Smart Stream is local video only, and browser links no longer use AppleScript tab reading.
+3. **Automation and clipboard privacy**: Apple Shortcuts / App Intents are removed, and "Hide Mac sends on phone" is now always on.
+
+### Features
+
+1. **Activity carousel**: Calls, transfers, sync, media and notices share one swipeable carousel, with Live Activities on macOS 27.3+.
+2. **Settings and shortcuts**: Settings opens in its own window, seven shortcuts are configurable, and options cover screenshots, pocket delay and ADB auto-connect.
+3. **Clipboard and notifications**: `⌃⌘V` opens a searchable history panel. Notifications add reply, dismiss, pinned apps and a view-only All list.
+4. **Stream, mirror and setup**: Smart Stream keeps local video, browser links work without AppleScript, and a wider setup wizard joins the borderless What's New window.
+
+### Fixes
+
+1. **Pocket mode launch**: Always-on pocket appears at launch, and closing the mirror returns to it.
+
 ## 0.0.67 (21 Dec 2026)
 
 - **Single-app mirror phone audio**: single-app mirror now starts scrcpy with `audio_source=playback` so phone playback goes to the Mac and the phone speaker stays silent instead of playing virtual-display audio on the phone (Android 13+; on older Android scrcpy disables audio and video continues). Apps that opt out of playback capture may stay silent. Stock scrcpy 5.0.1 has no per-app virtual-display audio isolation, so phone-wide playback is routed to the Mac while single-app mirror is live.

@@ -152,8 +152,9 @@ public class ClipboardSyncActivity extends Activity {
             if (shared != null) {
                 String mime = resolveMime(shared, intent.getType());
                 long size = shareSize(shared);
-                // ADR-008: one image <= 12 MB keeps the clipboard fast path.
-                if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES) {
+                // ADR-008: single image <= 12 MB uses clipboard only when opted in.
+                if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES
+                        && AdbBleService.isAutoCopySharedImageEnabled(this)) {
                     deliverManualImage(shared, mime, "Nothing to send", true);
                 } else {
                     deliverShare(Collections.singletonList(shared), intent.getType());
@@ -521,13 +522,14 @@ public class ClipboardSyncActivity extends Activity {
             toast(emptyToast);
             return;
         }
+        int origin = isShare ? ClipItem.ORIGIN_SHARE : ClipItem.ORIGIN_TILE;
         AdbBleService service = AdbBleService.getInstance();
         if (service == null || !service.isMacConnected()) {
-            AdbBleService.queueOfflineClip(this, clean);
+            AdbBleService.queueOfflineClip(this, clean, origin);
             toast("Saved for Mac");
             return;
         }
-        if (!service.pushClipToMac(clean)) {
+        if (!service.pushClipToMac(clean, origin)) {
             toast("Enable clipboard sync on Mac");
             return;
         }

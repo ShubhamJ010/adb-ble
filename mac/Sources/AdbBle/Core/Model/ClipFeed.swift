@@ -13,6 +13,15 @@ struct ClipFeedImage: Identifiable {
     var dimensions: CGSize?
     let byteCount: Int
     let date: Date
+    var displayName: String? = nil
+    var mimeType: String? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+    var origin: Int = 0
+    var recordID: Int64? = nil
+    var sourceApp: String? = nil
+    var isSensitive: Bool = false
+    var isPinned: Bool = false
 }
 
 /// One card in the unified clipboard feed: copied text, a shared link, or an

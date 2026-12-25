@@ -130,6 +130,14 @@ final class MirrorPanelController: NSObject {
     private var quickSettingsOpen = false
 
     var isVisible: Bool { panel.isVisible }
+    /// True while the mirror panel itself is the key window (its ⌃⌘S is the
+    /// phone screenshot shortcut, not the global stream hotkey).
+    var isPanelKeyWindow: Bool { panel.isKeyWindow }
+    /// True while the settings window must not drop the app back to accessory:
+    /// single-app mirror with its Dock icon enabled owns the regular policy.
+    var keepsRegularActivation: Bool {
+        panel.isVisible && session.singleAppPackage != nil && model.isMirrorDockIconEnabled
+    }
 
     enum SnapSide: Equatable {
         case left
@@ -347,7 +355,10 @@ final class MirrorPanelController: NSObject {
         let pocketOnPresent = pendingPocketOnPresent
         pendingPocketOnPresent = false
         if pocketOnPresent {
-            panel.orderFront(nil)
+            // orderFrontRegardless: an accessory app is not active at launch,
+            // and a plain orderFront can leave the pocket wedge unseen until
+            // the user removes and reopens it.
+            panel.orderFrontRegardless()
         } else {
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -358,6 +369,13 @@ final class MirrorPanelController: NSObject {
         installMediaKeyMonitor()
         if pocketOnPresent {
             setPocketed(true, animated: false)
+            // Re-assert once the run loop has settled: the launch-time wedge
+            // must be on screen without a Remove → Mirror round trip.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isPocketed, self.panel.isVisible else { return }
+                self.panel.orderFrontRegardless()
+                self.pocketAppsPanel?.orderFrontRegardless()
+            }
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -495,8 +513,23 @@ final class MirrorPanelController: NSObject {
             eventKind: UInt32(kEventHotKeyPressed))
         let handlerStatus = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, userData in
-                guard let userData else { return noErr }
+            { _, event, userData in
+                guard let userData, let event else { return noErr }
+                // Only react to our own ⌘Esc hotkey; another Carbon hotkey
+                // (e.g. ⌃⌘V clipboard) also lands on the app event target.
+                var fired = EventHotKeyID()
+                let paramStatus = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &fired
+                )
+                guard paramStatus == noErr, fired.signature == 0x4144_424C, fired.id == 1 else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let controller = Unmanaged<MirrorPanelController>
                     .fromOpaque(userData).takeUnretainedValue()
                 DispatchQueue.main.async { [weak controller] in
@@ -1130,16 +1163,6 @@ final class MirrorPanelController: NSObject {
             }
             pocketPhoneSize = size
             isPocketed = true
-            model.isMirrorPocketed = true
-            hosting?.rootView = MirrorWindowView(
-                session: session,
-                model: model,
-                pocketSide: side,
-                pocketedPackage: pocketSingleAppPackage,
-                onExitSingleApp: { [weak self] in
-                    self?.switchMirrorMode(to: nil)
-                }
-            )
             cancelAutoPocketWork()
             pendingMirrorStart = false
             pendingMirrorStartPackage = nil
@@ -1160,7 +1183,6 @@ final class MirrorPanelController: NSObject {
             isPocketHardReleased = false
             cancelPocketReleaseWork()
             isPocketed = false
-            model.isMirrorPocketed = false
             pocketPhoneSize = nil
             hidePocketAppsButton()
             let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
@@ -1193,9 +1215,10 @@ final class MirrorPanelController: NSObject {
         }
     }
 
-    /// Move, resize and tilt the panel into the pocket layout. The window
-    /// grows to the phone's rotated bounding box so the tilted phone is not
-    /// clipped; the phone view is centered in it and rotated about its center.
+    /// Move the panel into the settled on-screen pocket wedge slice.
+    /// Keeping the window strictly inside `visibleFrame` guarantees macOS
+    /// Space switching never drags off-screen pixels across desktops, and
+    /// keeping `panel.contentView = hosting` leaves touch/scroll untouched.
     private func applyPocketLayout(
         phoneSize: NSSize,
         side: SnapSide,
@@ -1203,103 +1226,136 @@ final class MirrorPanelController: NSObject {
         animated: Bool
     ) {
         let layout = Self.pocketLayout(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
+        let clippedFrame = Self.pocketClippedFrame(layout: layout, visibleFrame: visibleFrame)
         pocketPhoneSize = phoneSize
         pocketAnimationGeneration &+= 1
         let generation = pocketAnimationGeneration
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.minSize = NSSize(width: 120, height: 120)
-        panel.maxSize = NSSize(width: 4000, height: 4000)
-        hosting?.autoresizingMask = []
-        hosting?.layer?.masksToBounds = false
-        let applyFinal = { [weak self] in
-            guard let self, self.pocketAnimationGeneration == generation else { return }
-            self.hosting?.frame = layout.contentFrame
-            self.setHostingRotation(layout.rotation, animated: false)
-            self.panel.minSize = layout.frame.size
-            self.panel.maxSize = layout.frame.size
+        let offEdgeOriginX: CGFloat = side == .right
+            ? visibleFrame.maxX
+            : visibleFrame.minX - clippedFrame.width
+
+        let showWedge = { [weak self] (fadeIn: Bool) in
+            guard let self, self.pocketAnimationGeneration == generation, self.isPocketed else { return }
+            self.panel.minSize = NSSize(width: 1, height: 1)
+            self.panel.maxSize = NSSize(width: 4000, height: 4000)
+            self.model.isMirrorPocketed = true
+            self.hosting?.autoresizingMask = [.width, .height]
+            self.hosting?.layer?.masksToBounds = true
+            self.hosting?.rootView = MirrorWindowView(
+                session: self.session,
+                model: self.model,
+                pocketSide: side,
+                pocketPhoneSize: phoneSize,
+                pocketedPackage: self.pocketSingleAppPackage,
+                onExitSingleApp: { [weak self] in
+                    self?.switchMirrorMode(to: nil)
+                }
+            )
+            self.panel.hasShadow = false
+            let startFrame = fadeIn
+                ? NSRect(x: offEdgeOriginX, y: clippedFrame.minY,
+                         width: clippedFrame.width, height: clippedFrame.height)
+                : clippedFrame
+            self.panel.setFrame(startFrame, display: true, animate: false)
+            self.hosting?.frame = NSRect(origin: .zero, size: clippedFrame.size)
+            self.panel.minSize = clippedFrame.size
+            self.panel.maxSize = clippedFrame.size
+            if fadeIn {
+                self.panel.alphaValue = 0
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.16
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    context.allowsImplicitAnimation = true
+                    self.panel.animator().setFrame(clippedFrame, display: true)
+                    self.panel.animator().alphaValue = 1
+                }
+            } else {
+                self.panel.alphaValue = 1
+            }
         }
+
         if animated && !reduceMotion {
-            setHostingRotation(layout.rotation, animated: true, duration: Self.motionDuration)
+            let exitShift: CGFloat = side == .right ? 48 : -48
+            var exitFrame = panel.frame
+            exitFrame.origin.x += exitShift
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.motionDuration
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
                 context.allowsImplicitAnimation = true
-                panel.animator().setFrame(layout.frame, display: true)
-                hosting?.animator().frame = layout.contentFrame
-            } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isPocketed else { return }
-                    applyFinal()
+                panel.animator().setFrame(exitFrame, display: false)
+                panel.animator().alphaValue = 0
+            } completionHandler: {
+                Task { @MainActor in
+                    showWedge(true)
                 }
             }
         } else {
-            panel.setFrame(layout.frame, display: true, animate: false)
-            applyFinal()
+            showWedge(false)
         }
         showPocketAppsButton(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
     }
 
-    /// Rotate the phone view about its own center via the layer transform.
-    /// `frameCenterRotation` rotated around the window origin for the hosting
-    /// view and clipped the pocket corner, so the offset is explicit here.
-    private func setHostingRotation(_ degrees: CGFloat, animated: Bool, duration: Double = 0.24) {
-        guard let hosting, let layer = hosting.layer else { return }
-        let bounds = hosting.bounds
-        let radians = degrees * .pi / 180
-        let transform = CGAffineTransform(translationX: bounds.midX, y: bounds.midY)
-            .rotated(by: radians)
-            .translatedBy(x: -bounds.midX, y: -bounds.midY)
-        let target = CATransform3DMakeAffineTransform(transform)
-        if animated {
-            let animation = CABasicAnimation(keyPath: "transform")
-            animation.fromValue = NSValue(caTransform3D: layer.transform)
-            animation.toValue = NSValue(caTransform3D: target)
-            animation.duration = duration
-            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-            layer.add(animation, forKey: "pocket-rotation")
-        } else {
-            layer.removeAnimation(forKey: "pocket-rotation")
-        }
-        layer.setAffineTransform(transform)
-    }
-
-    /// Animate the pocketed phone upright and back to its snap position.
+    /// Leave the pocket wedge and smoothly slide/fade the upright panel back
+    /// to its snap position without resizing `NSHostingView` mid-animation.
     private func restoreFromPocket(phoneSize: NSSize, origin: NSPoint, animated: Bool) {
         let targetFrame = NSRect(origin: origin, size: phoneSize)
         let targetContent = NSRect(origin: .zero, size: phoneSize)
         pocketAnimationGeneration &+= 1
         let generation = pocketAnimationGeneration
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.minSize = NSSize(width: 120, height: 120)
-        panel.maxSize = NSSize(width: 4000, height: 4000)
-        hosting?.autoresizingMask = []
-        let finish = { [weak self] in
+        let side = pocketSide
+
+        let showUpright = { [weak self] (fadeIn: Bool) in
             guard let self, self.pocketAnimationGeneration == generation, !self.isPocketed else { return }
-            self.panel.setFrame(targetFrame, display: true, animate: false)
-            self.hosting?.frame = targetContent
-            self.setHostingRotation(0, animated: false)
+            self.panel.minSize = NSSize(width: 1, height: 1)
+            self.panel.maxSize = NSSize(width: 4000, height: 4000)
+            self.panel.hasShadow = true
+            self.model.isMirrorPocketed = false
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
+            let startShift: CGFloat = fadeIn ? (side == .right ? 44 : -44) : 0
+            let startFrame = NSRect(
+                x: targetFrame.minX + startShift,
+                y: targetFrame.minY,
+                width: phoneSize.width,
+                height: phoneSize.height
+            )
+            self.panel.setFrame(startFrame, display: true, animate: false)
+            self.hosting?.frame = targetContent
             self.panel.minSize = phoneSize
             self.panel.maxSize = phoneSize
+            if fadeIn {
+                self.panel.alphaValue = 0
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.20
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    context.allowsImplicitAnimation = true
+                    self.panel.animator().setFrame(targetFrame, display: true)
+                    self.panel.animator().alphaValue = 1
+                }
+            } else {
+                self.panel.alphaValue = 1
+            }
         }
+
         if animated && !reduceMotion {
-            setHostingRotation(0, animated: true, duration: Self.motionDuration)
+            let exitShift: CGFloat = side == .right ? 40 : -40
+            var exitFrame = panel.frame
+            exitFrame.origin.x += exitShift
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = Self.motionDuration
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                context.duration = 0.10
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
                 context.allowsImplicitAnimation = true
-                panel.animator().setFrame(targetFrame, display: true)
-                hosting?.animator().frame = targetContent
-            } completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isPocketed else { return }
-                    finish()
+                panel.animator().setFrame(exitFrame, display: false)
+                panel.animator().alphaValue = 0
+            } completionHandler: {
+                Task { @MainActor in
+                    showUpright(true)
                 }
             }
         } else {
-            panel.setFrame(targetFrame, display: true, animate: false)
-            finish()
+            showUpright(false)
         }
     }
 
@@ -1309,12 +1365,15 @@ final class MirrorPanelController: NSObject {
         guard let phoneSize = pocketPhoneSize else { return }
         pocketPhoneSize = nil
         pocketAnimationGeneration &+= 1
-        panel.minSize = NSSize(width: 120, height: 120)
+        panel.alphaValue = 1
+        panel.hasShadow = true
+        panel.minSize = NSSize(width: 1, height: 1)
         panel.maxSize = NSSize(width: 4000, height: 4000)
-        let frame = NSRect(origin: panel.frame.origin, size: phoneSize)
+        let origin = activeScreen().map { defaultOrigin(for: phoneSize, on: $0) } ?? panel.frame.origin
+        let frame = NSRect(origin: origin, size: phoneSize)
         panel.setFrame(frame, display: false, animate: false)
         hosting?.frame = NSRect(origin: .zero, size: phoneSize)
-        setHostingRotation(0, animated: false)
+        hosting?.layer?.setAffineTransform(.identity)
         hosting?.autoresizingMask = [.width, .height]
         hosting?.layer?.masksToBounds = true
         panel.minSize = phoneSize
@@ -1352,6 +1411,23 @@ final class MirrorPanelController: NSObject {
             width: phoneSize.width,
             height: phoneSize.height)
         return PocketLayout(frame: frame, contentFrame: contentFrame, rotation: rotation)
+    }
+
+    /// On-screen slice of a settled pocketed window, clamped horizontally to
+    /// `visibleFrame` so macOS Space switching never drags off-screen pixels
+    /// across adjacent desktops.
+    static func pocketClippedFrame(
+        layout: PocketLayout,
+        visibleFrame: NSRect
+    ) -> NSRect {
+        let minX = max(layout.frame.minX, visibleFrame.minX)
+        let maxX = min(layout.frame.maxX, visibleFrame.maxX)
+        return NSRect(
+            x: minX,
+            y: layout.frame.minY,
+            width: max(1, maxX - minX),
+            height: layout.frame.height
+        )
     }
 
     /// Screen origin for the compact circular Apps button above the peeking
@@ -1393,7 +1469,7 @@ final class MirrorPanelController: NSObject {
         let origin = Self.pocketAppsOrigin(
             phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, panelSize: size)
         buttonPanel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: true)
-        buttonPanel.orderFront(nil)
+        buttonPanel.orderFrontRegardless()
         installPocketMouseMonitor()
     }
 
@@ -1725,7 +1801,11 @@ final class MirrorPanelController: NSObject {
     /// Menu-bar only: drop the Dock icon first, then reset the (now
     /// invisible) application icon so no mirrored-app icon lingers.
     private func hideDockIcon() {
-        if NSApp.activationPolicy() != .accessory {
+        // Do not drop the Dock icon while another titled window (Settings) is open.
+        let hasOtherTitledWindow = NSApp.windows.contains {
+            $0.isVisible && $0 !== panel && $0.styleMask.contains(.titled)
+        }
+        if NSApp.activationPolicy() != .accessory, !hasOtherTitledWindow {
             NSApp.setActivationPolicy(.accessory)
         }
         if let defaultAppIcon {
@@ -1817,6 +1897,7 @@ final class MirrorPanelController: NSObject {
             _ = model.phoneScreenStateKnown
             _ = model.isPhoneScreenOn
             _ = model.isMirrorAutoPocketEnabled
+            _ = model.mirrorAutoPocketDelay
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1866,13 +1947,14 @@ final class MirrorPanelController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pocketHardReleaseDelay, execute: work)
     }
 
-    // Flow: asleep 15 s -> pocket (soft release immediate) -> 15 s -> hard
-    // release. Wake never pockets: waking is the user wanting the phone.
+    // Flow: asleep for the auto-pocket delay (15 s default) -> pocket (soft
+    // release immediate) -> 15 s -> hard release. Wake never pockets.
     private func scheduleAutoPocketIfNeeded() {
         cancelAutoPocketWork()
         guard panel.isVisible, !isPocketed, model.isMirrorAutoPocketEnabled,
               model.isGattConnected, model.phoneScreenStateKnown,
               !model.isPhoneScreenOn else { return }
+        let delay = TimeInterval(model.mirrorAutoPocketDelay)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.autoPocketWork = nil
@@ -1881,10 +1963,10 @@ final class MirrorPanelController: NSObject {
                   self.model.phoneScreenStateKnown, !self.model.isPhoneScreenOn else { return }
             self.setPocketed(true)
             PersistentLogStore.shared.log(
-                "mirror · auto pocket after \(Int(Self.autoPocketDelay))s asleep")
+                "mirror · auto pocket after \(Int(delay))s asleep")
         }
         autoPocketWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoPocketDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func observeMirrorSettings() {

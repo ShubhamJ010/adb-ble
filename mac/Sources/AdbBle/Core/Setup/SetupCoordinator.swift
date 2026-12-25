@@ -186,7 +186,7 @@ enum PhoneOption: String, CaseIterable, Identifiable {
 
 // MARK: - Coordinator
 
-/// Owns the menu bar setup wizard: device discovery over ADB, the pinned APK
+/// Owns the floating setup wizard: device discovery over ADB, the pinned APK
 /// install, the phone settings, and the registered phone list.
 @Observable
 final class SetupCoordinator {
@@ -277,6 +277,10 @@ final class SetupCoordinator {
     var onPairTokenWritten: (() -> Void)?
     /// Fired whenever setup invokes `adb`, so quit knows to clean up the daemon.
     var onAdbUsed: (() -> Void)?
+    /// Fired when the floating setup window should appear.
+    @ObservationIgnored var onPresent: (() -> Void)?
+    /// Fired when the floating setup window should close.
+    @ObservationIgnored var onDismiss: (() -> Void)?
 
     var isAdbAvailable: Bool { adb.hasExecutable }
 
@@ -369,6 +373,7 @@ final class SetupCoordinator {
         guard registry.isEmpty, !isPresented else { return }
         guard !defaults.bool(forKey: SetupConfig.onboardingDismissedKey) else { return }
         isPresented = true
+        onPresent?()
     }
 
     var currentStepTitle: String {
@@ -403,6 +408,7 @@ final class SetupCoordinator {
         isPresented = true
         defaults.set(false, forKey: SetupConfig.onboardingDismissedKey)
         beginScan()
+        onPresent?()
     }
 
     func dismiss() {
@@ -414,6 +420,7 @@ final class SetupCoordinator {
         if !activity.isWorking {
             activity = .idle
         }
+        onDismiss?()
     }
 
     /// Stops polling without losing the page. The popover calls this when it
@@ -884,6 +891,36 @@ final class SetupCoordinator {
     func forget(_ record: SetupDeviceRecord) {
         registry.removeAll { $0.identity == record.identity }
         saveRegistry()
+    }
+
+    /// Updates a paired phone's display name with the friendly Bluetooth name
+    /// (e.g. "SJ's OnePlus 8T") while preserving its hardware model code.
+    func updateFriendlyName(_ rawName: String, forIP ip: String?) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("Android") != .orderedSame else { return }
+        var changed = false
+        for index in registry.indices {
+            let record = registry[index]
+            let ipMatches = ip.flatMap { host in
+                Endpoint(address: record.serial)?.ip == host
+            } ?? false
+            let singleModelOnly = registry.count == 1
+                && (record.name.isEmpty || record.name.caseInsensitiveCompare(record.model) == .orderedSame)
+            guard ipMatches || singleModelOnly else { continue }
+            if record.name != trimmed {
+                registry[index] = SetupDeviceRecord(
+                    identity: record.identity,
+                    serial: record.serial,
+                    name: trimmed,
+                    model: record.model,
+                    pairedAt: record.pairedAt
+                )
+                changed = true
+            }
+        }
+        if changed {
+            saveRegistry()
+        }
     }
 
     /// Snapshot-only fixture: fills the paired list without touching defaults.

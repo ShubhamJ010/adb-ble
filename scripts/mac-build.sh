@@ -104,6 +104,7 @@ cp "$BIN" "$APP/Contents/MacOS/AdbBle"
 cp "$CLI_BIN" "$APP/Contents/Helpers/adbble"
 [[ -f "$ROOT/skills/adbble/SKILL.md" ]] || { echo "error: skills/adbble/SKILL.md missing — CLI skill must bundle" >&2; exit 1; }
 cp "$ROOT/skills/adbble/SKILL.md" "$APP/Contents/Resources/SKILL.md"
+cp "$ROOT/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
 cp "$ROOT/mac/Resources/scrcpy.svg" "$APP/Contents/Resources/scrcpy.svg"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
 ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"
@@ -226,21 +227,28 @@ if [[ "$APK_SIGNER" != "$PINNED" ]]; then
   echo "       got      ${APK_SIGNER:-none}" >&2
   exit 1
 fi
-APK_VERSION="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
-APK_VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$ROOT/android/src/main/AndroidManifest.xml" | head -n 1)"
+# Read version from the APK binary itself, not the source manifest, so a stale
+# build/android/adb-ble.apk from before a version bump cannot be bundled.
+AAPT2="$(dirname "$SIGNER_TOOL")/aapt2"
+[[ -x "$AAPT2" ]] || AAPT2="$(command -v aapt2 2>/dev/null || true)"
+[[ -x "$AAPT2" ]] || { echo "error: aapt2 not found; install Android build-tools or put aapt2 on PATH" >&2; exit 1; }
+APK_BADGING="$("$AAPT2" dump badging "$APK_SRC" 2>/dev/null | head -n 1)"
+APK_VERSION="$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$APK_BADGING")"
+APK_VERSION_NAME="$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$APK_BADGING")"
 PINNED_VERSION="$(sed -n 's/.*bundledAppVersionCode = \([0-9]*\).*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
 PINNED_VERSION_NAME="$(sed -n 's/.*bundledAppVersionName = "\([^"]*\)".*/\1/p' "$ROOT/mac/Sources/AdbBle/Core/Setup/SetupConfig.swift" | head -n 1)"
 MAC_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
 MAC_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$ROOT/mac/Resources/Info.plist" 2>/dev/null || true)"
 
-[[ -n "$APK_VERSION" ]] || { echo "error: android:versionCode missing" >&2; exit 1; }
+[[ -n "$APK_VERSION" ]] || { echo "error: versionCode missing in $APK_SRC" >&2; exit 1; }
 if [[ "$APK_VERSION" != "$PINNED_VERSION" ]]; then
-  echo "error: bundled APK is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
-  echo "       update bundledAppVersionCode so the Mac only offers updates it ships" >&2
+  echo "error: built APK ($APK_SRC) is versionCode $APK_VERSION but SetupConfig.bundledAppVersionCode is ${PINNED_VERSION:-missing}" >&2
+  echo "       run 'make android' to rebuild the APK at version $PINNED_VERSION" >&2
   exit 1
 fi
 if [[ -z "$APK_VERSION_NAME" || "$APK_VERSION_NAME" != "$PINNED_VERSION_NAME" ]]; then
-  echo "error: Android versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  echo "error: built APK ($APK_SRC) versionName ${APK_VERSION_NAME:-missing} does not match SetupConfig.bundledAppVersionName ${PINNED_VERSION_NAME:-missing}" >&2
+  echo "       run 'make android' to rebuild the APK at version $PINNED_VERSION_NAME" >&2
   exit 1
 fi
 if [[ "$MAC_VERSION" != "$APK_VERSION_NAME" || "$MAC_BUILD" != "$APK_VERSION" ]]; then
@@ -275,6 +283,11 @@ for plist in "$APP"/Contents/PlugIns/*.appex/Contents/Info.plist; do
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $MAC_VERSION" "$plist" >/dev/null
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $MAC_BUILD" "$plist" >/dev/null
 done
+
+mkdir -p "$ROOT/build"
+touch "$ROOT/build/.metadata_never_index"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+[[ -x "$LSREG" ]] && "$LSREG" -u "$ROOT/build/mac/AdbBle.app" >/dev/null 2>&1 || true
 
 resolve_sign_identity() {
   if [[ -n "${SIGN_IDENTITY:-}" ]]; then

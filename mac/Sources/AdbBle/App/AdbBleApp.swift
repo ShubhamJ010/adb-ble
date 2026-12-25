@@ -1,6 +1,115 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreServices
 import SwiftUI
+
+private let masterHotKeySignature: OSType = 0x4144_424D // "ADBM"
+
+/// Stable Carbon hotkey ID per configurable action.
+private func hotKeyNumber(for action: ShortcutAction) -> UInt32 {
+    switch action {
+    case .menuBarPane: return 1
+    case .notifications: return 2
+    case .mount: return 3
+    case .widgets: return 7
+    case .mirror: return 4
+    case .stream: return 5
+    case .clipboard: return 6
+    }
+}
+
+/// Hosts the menu bar SwiftUI view at full expanded height, pinned to the top
+/// of a flipped clipping view. The popover window's height reveals only the
+/// visible slice while the SwiftUI layout stays stable.
+private final class PopoverHostContainer: NSViewController {
+    private let hosting: NSHostingController<MenuBarView>
+    private let edgeHosting: PassThroughHostingView<DeviceShadeEdgeOverlay>
+    private let clipView = PopoverClipView(frame: NSRect(x: 0, y: 0, width: 360, height: 600))
+    private var contentHeight: CGFloat = 0
+
+    init(hosting: NSHostingController<MenuBarView>, shadeState: ShadeAnimationState) {
+        self.hosting = hosting
+        self.edgeHosting = PassThroughHostingView(rootView: DeviceShadeEdgeOverlay(state: shadeState))
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        view = clipView
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(hosting)
+        hosting.view.translatesAutoresizingMaskIntoConstraints = true
+        hosting.view.autoresizingMask = []
+        clipView.wantsLayer = true
+        clipView.layer?.masksToBounds = true
+        clipView.clipsToBounds = true
+        clipView.addSubview(hosting.view)
+
+        edgeHosting.translatesAutoresizingMaskIntoConstraints = false
+        clipView.addSubview(edgeHosting)
+        NSLayoutConstraint.activate([
+            edgeHosting.leadingAnchor.constraint(
+                equalTo: clipView.leadingAnchor,
+                constant: -ShadeEdgeMetrics.horizontalBleed
+            ),
+            edgeHosting.trailingAnchor.constraint(
+                equalTo: clipView.trailingAnchor,
+                constant: ShadeEdgeMetrics.horizontalBleed
+            ),
+            edgeHosting.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
+            edgeHosting.heightAnchor.constraint(equalToConstant: ShadeEdgeMetrics.overlayHeight),
+        ])
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        layoutHostingView()
+    }
+
+    func setContentHeight(_ height: CGFloat) {
+        guard height > 0, abs(height - contentHeight) > 0.5 else { return }
+        contentHeight = height
+        layoutHostingView()
+    }
+
+    /// Keep the clipping root view exactly on the popover's visual height for
+    /// this frame; AppKit can otherwise update the window frame before the
+    /// controller view, leaving the bottom edge/content briefly exposed.
+    func syncClipSize(_ size: NSSize) {
+        guard size.height > 0 else { return }
+        if abs(view.frame.width - size.width) > 0.5 || abs(view.frame.height - size.height) > 0.5 {
+            view.frame = NSRect(origin: view.frame.origin, size: size)
+        }
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func layoutHostingView() {
+        let width = clipView.bounds.width > 0 ? clipView.bounds.width : 360
+        let fitting = hosting.preferredContentSize.height > 0
+            ? hosting.preferredContentSize.height
+            : hosting.view.fittingSize.height
+        let height = contentHeight > 0 ? contentHeight : max(fitting, clipView.bounds.height)
+        let frame = NSRect(x: 0, y: 0, width: width, height: height)
+        guard hosting.view.frame != frame else { return }
+        hosting.view.frame = frame
+    }
+}
+
+private final class PopoverClipView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
 
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -13,6 +122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
     private var popover: NSPopover?
+    /// Experimental Dots-style borderless floating panel replacing `NSPopover`.
+    private var menuBarPanel: MenuBarPanelController?
+    /// Centers the battery glyph + collapse chevron with an active pill highlight while open.
+    private var isStatusTitleHiddenForFlight = false
+    /// Translucent rounded capsule drawn behind the menu bar button while open.
+    private var statusActivePillView: NSView?
     private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
@@ -36,6 +151,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         closeAppOnExit: { [weak model] in
             model?.isMirrorCloseAppOnExitEnabled ?? true
         },
+        screenshotDirectory: { [weak model] in
+            model?.mirrorScreenshotDirectory ?? MirrorSession.macScreenshotDirectory()
+        },
+        screenshotReveal: { [weak model] in
+            model?.isMirrorScreenshotRevealEnabled ?? false
+        },
         isLocked: { [weak model] in
             model?.isPhoneLocked ?? false
         },
@@ -44,16 +165,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     )
 
-    /// Floating Liquid Glass call pill, allocated only while a call is active.
-    private var callPill: CallPillPanelController?
-    /// Floating share transfer pill, allocated only while a transfer is visible.
-    private var transferPill: TransferPillPanelController?
     /// Finder custom icons for APKs (the Quick Look thumbnail only fills a
     /// corner of the document card).
     private let apkIcons = ApkIconWatcher()
     /// Floating scrcpy mirror window, allocated on the first mirror open.
     private var mirrorPanel: MirrorPanelController?
-
+    /// Spotlight-style clipboard history panel (⌃⌘V), allocated on first use.
+    private var spotlightClipboard: SpotlightClipboardController?
+    /// Current menu bar popover surface (`.full`, `.mount`, or `.widgets`).
+    private var popoverMode: PopoverMode = .full
+    /// Jumps the widget carousel to an auto-opened widget without reopening.
+    private let widgetFocus = WidgetFocusState()
+    /// Edge-trigger state for the central widget auto-open watcher.
+    private var previousActiveWidgetIDs: Set<String> = []
+    private var wasAutoOpenedPopover = false
+    /// Global hotkeys registered from `model.shortcuts`.
+    private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
+    private var masterHotKeyHandler: EventHandlerRef?
+    private var shortcutsObserved = false
+    /// On-demand Settings window; nil until opened and freed when closed.
+    private var settingsWindow: SettingsWindowController?
+    /// On-demand borderless setup wizard; nil until presented and freed on close.
+    private var setupWindow: SetupWindowController?
+    /// On-demand borderless release-notes window; nil until shown and freed on close.
+    private var whatsNewWindow: WhatsNewWindowController?
 
     // Status-item loading animation. Frames are prebuilt SF Symbols and swapped
     // on one timer, so the menu bar keeps its native click and highlight.
@@ -62,8 +197,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var animationFrameIndex = 0
     private var animationKey: String?
     private var frameCache: [String: [NSImage]] = [:]
-    /// Yellow DND crescent overlaid on the battery glyph's top-right corner.
+    /// Purple DND crescent overlaid on the battery glyph's top-right corner.
     private var dndMoonView: PassthroughImageView?
+    /// Transient sound-profile notification shown in the menu bar on change.
+    private var lastObservedRingerMode: RingerMode?
+    private var lastObservedDndOn: Bool?
+    private var activeSoundNotice: MenuBarIconStyle.SoundNotice?
+    private var soundNoticeWork: DispatchWorkItem?
 
     static func main() {
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
@@ -80,16 +220,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             takeDeviceSwitcherSnapshot(to: gattPath, gatt: true)
             return
         }
-        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-pill"), idx + 1 < CommandLine.arguments.count {
-            takeCallPillSnapshot(to: CommandLine.arguments[idx + 1])
-            return
-        }
-        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-transfer"), idx + 1 < CommandLine.arguments.count {
-            takeTransferPillSnapshot(to: CommandLine.arguments[idx + 1])
-            return
-        }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-clip"), idx + 1 < CommandLine.arguments.count {
             takeClipSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-spotlight"), idx + 1 < CommandLine.arguments.count {
+            takeSpotlightSnapshot(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-settings"), idx + 1 < CommandLine.arguments.count {
+            let basePath = CommandLine.arguments[idx + 1]
+            for pane in SettingsPane.allCases {
+                let panePath = basePath.replacingOccurrences(of: ".png", with: "_\(pane.rawValue).png")
+                takeSettingsSnapshot(to: panePath, pane: pane)
+            }
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-setup"), idx + 1 < CommandLine.arguments.count {
+            takeSetupSnapshots(to: CommandLine.arguments[idx + 1])
+            return
+        }
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-whats-new"), idx + 1 < CommandLine.arguments.count {
+            takeWhatsNewSnapshot(to: CommandLine.arguments[idx + 1])
             return
         }
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-live-activity"), idx + 1 < CommandLine.arguments.count {
@@ -115,7 +267,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: hasAdb)
-        model.selectedTab = .settings
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
             .frame(width: 340)
@@ -186,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         renderSnapshot(content, size: size, delay: 0.8, to: path)
     }
 
-    /// Renders the Clip tab with a seeded feed for design review.
+    /// Renders the Device tab with a seeded clipboard feed for design review.
     private static func takeClipSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -196,7 +347,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
         model.seedMockClipboardFeed()
-        model.selectedTab = .clipboard
         let view = MenuBarView(model: model)
             .preferredColorScheme(.dark)
         let hostingView = NSHostingView(rootView: view)
@@ -219,35 +369,146 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         capture(window, fallback: hostingView, to: path)
     }
 
-    /// Renders both call pill states over a wallpaper for design review.
-    private static func takeCallPillSnapshot(to path: String) {
+    /// Renders the Spotlight-style clipboard panel with a seeded feed for design review.
+    private static func takeSpotlightSnapshot(to path: String) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-
-        let view = CallPillShowcase(
-            ringing: PhoneCallState(
-                state: "ringing",
-                name: "Aarav Mehta",
-                number: "+91 98765 43210",
-                contactHash: "preview",
-                notifKey: nil
-            ),
-            active: PhoneCallState(
-                state: "active",
-                name: "Aarav Mehta",
-                number: "+91 98765 43210",
-                contactHash: "preview",
-                notifKey: nil
-            )
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
         )
-        renderSnapshot(view, size: NSSize(width: 520, height: 300), delay: 0.9, to: path)
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        let env = ProcessInfo.processInfo.environment
+        if env["ADDBLE_SPOT_EMPTY"] != "1" {
+            model.seedMockClipboardFeed()
+        }
+        let state = SpotlightClipboardState()
+        state.isPresented = true
+        if env["ADDBLE_SPOT_SELECTED"] == "1" {
+            state.isKeyboardSelected = true
+            state.selectedIndex = 1
+        }
+        if let query = env["ADDBLE_SPOT_QUERY"] {
+            state.query = query
+        }
+        let size = NSSize(width: SpotlightClipLayout.canvasWidth, height: 760)
+        let view = SpotlightClipboardView(
+            model: model,
+            state: state,
+            onCopy: { _, _ in },
+            onPreferredHeightChange: { _ in }
+        )
+        .frame(width: size.width, height: size.height, alignment: .top)
+        renderSpotlightSnapshot(view, size: size, to: path)
     }
 
-    private static func takeTransferPillSnapshot(to path: String) {
+    /// Renders one Settings pane over a dark backdrop for layout review.
+    /// Uses a throwaway defaults suite so expanded states can be rendered
+    /// without touching the user's real settings.
+    private static func takeSettingsSnapshot(to path: String, pane: SettingsPane) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        let suiteName = "AdbBleSettingsSnapshot"
+        guard let defaults = UserDefaults(suiteName: suiteName) else { return }
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(true, forKey: AppModel.Keys.macShareEnabled)
+        defaults.set(true, forKey: AppModel.Keys.quietHoursEnabled)
+        defaults.set(true, forKey: AppModel.Keys.mirrorScreenshotReveal)
+        defaults.set(AppModel.MirrorScreenshotFolder.custom.rawValue, forKey: AppModel.Keys.mirrorScreenshotFolder)
+        defaults.set(NSHomeDirectory() + "/Desktop", forKey: AppModel.Keys.mirrorScreenshotCustomPath)
+        let model = AppModel(
+            defaults: defaults,
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "SJ's OnePlus 8T", ip: "192.168.1.80", hasAdb: true)
+        model.setup.seedSnapshotDevices([
+            SetupDeviceRecord(
+                identity: "KB2001",
+                serial: "192.168.1.80:42539",
+                name: "KB2001",
+                model: "OnePlus 8T",
+                pairedAt: Date().addingTimeInterval(-10800)
+            )
+        ])
+        let size = NSSize(width: 820, height: 920)
+        let view = SettingsWindowView(model: model, initialPane: pane)
+            .frame(width: size.width, height: size.height)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(nsColor: NSColor(calibratedRed: 0.13, green: 0.14, blue: 0.17, alpha: 1)),
+                        Color(nsColor: NSColor(calibratedRed: 0.07, green: 0.08, blue: 0.10, alpha: 1))
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        renderSnapshot(view, size: size, delay: 0.7, to: path)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
 
-        renderSnapshot(TransferPillShowcase(), size: NSSize(width: 520, height: 740), delay: 1.0, to: path)
+    /// Renders the panel over a white backdrop so the behind-window glass
+    /// composites like the reference Spotlight clipboard screenshot.
+    private static func renderSpotlightSnapshot<V: View>(_ view: V, size: NSSize, to path: String) {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let frame = NSRect(
+            x: (screen.frame.midX - size.width / 2).rounded(),
+            y: (screen.frame.midY - size.height / 2).rounded(),
+            width: size.width,
+            height: size.height
+        )
+        let backdrop = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        backdrop.backgroundColor = .white
+        backdrop.isOpaque = true
+        backdrop.ignoresMouseEvents = true
+        backdrop.level = .floating
+        backdrop.orderFront(nil)
+
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.appearance = NSAppearance(named: .darkAqua)
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        window.isMovable = false
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.9))
+        let cgRect = CGRect(
+            x: frame.minX,
+            y: screen.frame.height - frame.maxY,
+            width: frame.width,
+            height: frame.height
+        )
+        if let cgImage = CGWindowListCreateImage(
+            cgRect,
+            .optionOnScreenOnly,
+            kCGNullWindowID,
+            [.boundsIgnoreFraming, .bestResolution]
+        ) {
+            let bitmap = NSBitmapImageRep(cgImage: cgImage)
+            if let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+            }
+        }
+        window.orderOut(nil)
+        backdrop.orderOut(nil)
     }
 
     /// Renders the macOS 27.3 Live Activity cards over the wallpaper for design review.
@@ -260,6 +521,159 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         renderSnapshot(LiveActivityShowcase(), size: NSSize(width: 760, height: 1010), delay: 1.0, to: path)
     }
     #endif
+
+    /// Renders every setup wizard step over a colorful backdrop for design review.
+    private static func takeSetupSnapshots(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let model = AppModel(
+            startsControlServer: false,
+            adbEndpointCacheURL: FileManager.default.temporaryDirectory.appendingPathComponent("adb-endpoint-snapshot.json")
+        )
+        model.configureMockState(name: "KB2001", ip: "192.168.1.80", hasAdb: true)
+        let setup = model.setup
+        setup.isPresented = true
+        setup.apkPath = FileManager.default.currentDirectoryPath + "/build/android/adb-ble.apk"
+        let record = SetupDeviceRecord(
+            identity: "KB2001",
+            serial: "192.168.1.80:42539",
+            name: "KB2001",
+            model: "OnePlus 8T",
+            pairedAt: Date()
+        )
+        let device = AdbDevice(
+            serial: "192.168.1.80:42539",
+            model: "KB2001",
+            state: "device",
+            hardwareId: "KB2001"
+        )
+        let pad: CGFloat = 30
+
+        func render(_ name: String, dark: Bool = true) {
+            let view = SetupWizardView(model: model)
+                .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+                .padding(pad)
+                .background {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(nsColor: NSColor(calibratedRed: 0.16, green: 0.27, blue: 0.40, alpha: 1)),
+                                Color(nsColor: NSColor(calibratedRed: 0.34, green: 0.20, blue: 0.40, alpha: 1)),
+                                Color(nsColor: NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.16, alpha: 1))
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Circle()
+                            .fill(Color.cyan.opacity(0.35))
+                            .frame(width: 260, height: 260)
+                            .blur(radius: 60)
+                            .offset(x: 150, y: -180)
+                        Circle()
+                            .fill(Color.orange.opacity(0.30))
+                            .frame(width: 220, height: 220)
+                            .blur(radius: 60)
+                            .offset(x: -150, y: 170)
+                    }
+                    .clipped()
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .environment(\.colorScheme, dark ? .dark : .light)
+            let out = path.replacingOccurrences(of: ".png", with: "_\(name).png")
+            renderSetupSnapshot(view, dark: dark, to: out)
+        }
+
+        // Welcome: first launch, no phones yet.
+        setup.step = .welcome
+        render("welcome")
+        render("welcome_light", dark: false)
+
+        // Connect: phone attached over ADB, already registered.
+        setup.step = .connect
+        setup.intent = .addPhone
+        setup.devices = [device]
+        render("connect")
+
+        // Install: release APK ready, app already on the phone.
+        setup.seedSnapshotDevices([record])
+        setup.step = .install
+        setup.isInstalled = true
+        setup.hasShizukuManagerInstalled = true
+        setup.signerMatches = true
+        setup.signerDigest = String(repeating: "ab", count: 32)
+        render("install")
+
+        // Options: phone settings checklist.
+        setup.step = .preferences
+        setup.pairResult = .success("Linked to this Mac")
+        render("preferences")
+
+        // Done: linked and ready.
+        setup.step = .done
+        setup.lastSetup = record
+        render("done")
+    }
+
+    /// Renders the What's New window over a flat desktop-like backdrop for design review.
+    private static func takeWhatsNewSnapshot(to path: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        guard let release = WhatsNewStore.currentRelease(version: version) else {
+            fputs("error: could not read CHANGELOG.md from the app bundle\n", stderr)
+            return
+        }
+        let pad: CGFloat = 30
+        let view = WhatsNewView(release: release, version: version)
+            .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
+            .padding(pad)
+            .background {
+                ZStack {
+                    Color(nsColor: NSColor(calibratedRed: 0.09, green: 0.12, blue: 0.16, alpha: 1))
+                    Circle()
+                        .fill(Color(nsColor: NSColor(calibratedRed: 0.15, green: 0.33, blue: 0.42, alpha: 1)))
+                        .frame(width: 360, height: 360)
+                        .blur(radius: 70)
+                        .offset(x: 210, y: -180)
+                    Circle()
+                        .fill(Color(nsColor: NSColor(calibratedRed: 0.30, green: 0.20, blue: 0.38, alpha: 1)))
+                        .frame(width: 300, height: 300)
+                        .blur(radius: 70)
+                        .offset(x: -220, y: 190)
+                }
+                .clipped()
+            }
+            .fixedSize(horizontal: true, vertical: true)
+        renderSetupSnapshot(view, dark: true, to: path)
+    }
+
+    /// Snapshot window for the setup wizard over a light or dark appearance.
+    private static func renderSetupSnapshot<V: View>(_ view: V, dark: Bool, to path: String) {
+        let hostingView = NSHostingView(rootView: view)
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        hostingView.appearance = appearance
+        hostingView.layoutSubtreeIfNeeded()
+        let fitting = hostingView.fittingSize
+        let size = NSSize(
+            width: max(SetupWizardLayout.width, fitting.width),
+            height: max(SetupWizardLayout.minHeight, fitting.height)
+        )
+        hostingView.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = appearance
+        window.backgroundColor = .black
+        window.contentView = hostingView
+        window.makeKeyAndOrderFront(nil)
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        capture(window, fallback: hostingView, to: path)
+    }
 
     /// Borderless dark snapshot window shared by the design-review renders.
     private static func renderSnapshot<V: View>(_ view: V, size: NSSize, delay: TimeInterval, to path: String) {
@@ -304,11 +718,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         window.orderOut(nil)
     }
 
-    /// App menu giving ⌘, its standard job: jump straight to the Settings tab.
+    /// App menu giving ⌘, its standard job: jump straight to Settings.
     static func makeMainMenu() -> NSMenu {
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "AdbBle"
         let appMenu = NSMenu(title: appName)
         appMenu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettingsTab), keyEquivalent: ","))
+        appMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         let appMenuItem = NSMenuItem()
@@ -327,10 +742,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func openSettingsTab() {
-        model.selectedTab = .settings
-        if popover?.isShown != true {
-            showPopover()
+        showSettingsWindow()
+    }
+
+    /// Opens the on-demand Settings window. The window and its SwiftUI tree
+    /// are built only on first open; closing it frees them (`settingsWindow`
+    /// returns to nil and the app goes back to menu-bar-only).
+    private func showSettingsWindow() {
+        if isMenuBarPanelShown {
+            closePopover()
         }
+        spotlightClipboard?.hide()
+        let controller = settingsWindow ?? SettingsWindowController(model: model) { [weak self] closed in
+            self?.settingsWindowDidClose(closed)
+        }
+        settingsWindow = controller
+        controller.show()
+    }
+
+    private func settingsWindowDidClose(_ controller: SettingsWindowController) {
+        // Ignore a stale close callback: Settings may have been reopened first.
+        guard settingsWindow === controller, !controller.isVisible else { return }
+        settingsWindow = nil
+        if mirrorPanel?.keepsRegularActivation != true {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// Opens the borderless floating setup wizard. The window and its SwiftUI
+    /// tree are built only when setup is presented (first launch with no phone,
+    /// or a Settings action) and freed when it closes.
+    private func showSetupWindow() {
+        if isMenuBarPanelShown {
+            closePopover()
+        }
+        spotlightClipboard?.hide()
+        let controller = setupWindow ?? SetupWindowController(model: model) { [weak self] closed in
+            self?.setupWindowDidClose(closed)
+        }
+        setupWindow = controller
+        controller.show()
+    }
+
+    private func hideSetupWindow() {
+        setupWindow?.hide()
+    }
+
+    private func setupWindowDidClose(_ controller: SetupWindowController) {
+        // Ignore a stale close callback: setup may have been reopened first.
+        guard setupWindow === controller, !controller.isVisible else { return }
+        setupWindow = nil
+    }
+
+    /// Shows the bundled release notes once per update. Fresh installs with the
+    /// setup wizard presented mark the notes seen so onboarding does not trigger
+    /// them after it closes; README promises What's New only after an update.
+    private func showWhatsNewIfNeeded() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        guard let release = WhatsNewStore.currentRelease(version: version),
+              WhatsNewStore.shouldShow(release: release, version: version) else { return }
+        if setupWindow?.isVisible == true || model.setup.isPresented {
+            WhatsNewStore.markSeen(release: release, version: version)
+            return
+        }
+        presentWhatsNew(release, version: version)
+    }
+
+    private func presentWhatsNew(_ release: WhatsNewRelease, version: String) {
+        if whatsNewWindow?.isVisible == true { return }
+        WhatsNewStore.markSeen(release: release, version: version)
+        let controller = WhatsNewWindowController(release: release, version: version) { [weak self] closed in
+            self?.whatsNewWindowDidClose(closed)
+        }
+        whatsNewWindow = controller
+        controller.show()
+    }
+
+    private func whatsNewWindowDidClose(_ controller: WhatsNewWindowController) {
+        guard whatsNewWindow === controller else { return }
+        whatsNewWindow = nil
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -349,18 +839,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.model.shareToPhone(urls)
             }
-            drop.onDragEnter = { [weak self] urls in
-                self?.showDropHint(urls)
-            }
-            drop.onDragExit = { [weak self] in
-                self?.endDropHint()
-            }
             button.addSubview(drop)
             statusDropView = drop
         }
         self.statusItem = item
 
         // CLI `adbble mirror` and the dock tile open/close the window; the window lives here.
+        model.onOpenSettings = { [weak self] in
+            self?.showSettingsWindow()
+        }
+        model.setup.onPresent = { [weak self] in
+            self?.showSetupWindow()
+        }
+        model.setup.onDismiss = { [weak self] in
+            self?.hideSetupWindow()
+        }
         model.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
             if request.open {
@@ -368,6 +861,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             } else {
                 self.mirrorPanel?.hide()
             }
+        }
+        IconCache.shared.onAppIconStored = { [weak model] pkg in
+            guard let model, model.isSpotlightAppsEnabled,
+                  let installed = model.phoneInstalledApps.first(where: { $0.pkg == pkg })
+            else { return }
+            SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: model.deviceName ?? "Android")
         }
         model.onMirrorDisplayPower = { [weak self] on, delay in
             self?.mirrorSession.setDisplayPower(on: on, after: delay)
@@ -378,16 +877,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         observeMenuIcon()
-        observeActiveCall()
-        observeTransfer()
+        previousActiveWidgetIDs = Set(ActivityWidget.activeIDs(in: model))
+        observeWidgets()
         observeMirrorState()
         #if !NO_LIVE_ACTIVITIES
         if #available(macOS 27.3, *) {
             let manager = LiveActivityManager(model: model)
-            manager.onStateChanged = { [weak self] in
-                self?.refreshCallPill()
-                self?.refreshTransferPill()
-            }
             liveActivities = manager
             manager.start()
         }
@@ -413,11 +908,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         }
         setupDistributedNotifications()
+        registerMasterHotKeys()
         // Register UNUserNotificationCenter delegate and categories on launch so
-        // native banner actions work even before any clipboard alert fires.
+        // native banner actions work even before any clipboard notification fires.
         _ = MacNotificationHub.shared
         apkIcons.start()
         claimAPKDefaultHandler()
+        // First launch with no registered phone opens onboarding in the floating wizard.
+        model.setup.startIfNeeded()
+        showWhatsNewIfNeeded()
         observeMirrorPocketAlways()
         if model.isMirrorPocketAlwaysEnabled {
             DispatchQueue.main.async { [weak self] in
@@ -445,6 +944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        unregisterMasterHotKeys()
         // Stop scrcpy first: a mirror process must not outlive the app.
         mirrorPanel?.shutdown()
         // Drop the GATT link so the Android stops believing the Mac is still
@@ -466,6 +966,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.mount"), object: nil, queue: .main) { [weak self] _ in
             self?.model.toggleStorageMount()
         }
+    }
+
+    func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        if let pkg = SpotlightAppIndexer.package(from: userActivity) {
+            showMirrorWindow(targetPackage: pkg)
+            return true
+        }
+        return false
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -535,6 +1047,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pocketed: Bool = false,
         idlePocket: Bool = false
     ) {
+        if let targetPackage, !targetPackage.isEmpty {
+            Task { [weak model] in
+                _ = await model?.loadMirrorAppIcon(package: targetPackage)
+            }
+        }
         let wantsPocket = pocketed
         // Always-on pocket mode attaches the pocket wedge on launch without
         // starting ADB or scrcpy; mirror starts only when the user opens it.
@@ -683,9 +1200,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     ) {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
-            self?.popover?.performClose(nil)
+            self?.closePopover()
         }
         mirrorPanel = controller
+        if !idlePocket, let targetPackage, !targetPackage.isEmpty {
+            model.recordMirrorLaunch(targetPackage)
+        }
         controller.show(
             targetPackage: targetPackage,
             pocketOnPresent: pocketed,
@@ -704,189 +1224,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// The call pill follows `activeCall` through ringing → answered → ended.
-    private func observeActiveCall() {
+    /// Single edge-triggered watcher driving auto-open and auto-close for
+    /// every widget registered in `ActivityWidget.all` with `autoOpen == true`.
+    private func observeWidgets() {
         withObservationTracking {
-            _ = model.activeCall
+            _ = ActivityWidget.activeIDs(in: model)
         } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.observeActiveCall()
-                self?.refreshCallPill()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleWidgetActivityChange()
+                self.observeWidgets()
             }
         }
     }
 
-    /// Pills are pre-27.3 fallback UI only; on 27.3+ Live Activities own
-    /// call/transfer UI even when the system has them disabled/refused.
-    private var pillsEnabled: Bool {
-        #if NO_LIVE_ACTIVITIES
-        return true
-        #else
-        if #available(macOS 27.3, *) { return false }
-        return true
-        #endif
-    }
+    private func handleWidgetActivityChange() {
+        let currentOrdered = ActivityWidget.activeIDs(in: model)
+        let current = Set(currentOrdered)
+        let entered = current.subtracting(previousActiveWidgetIDs)
+        previousActiveWidgetIDs = current
 
-    private func refreshCallPill() {
-        guard let call = model.activeCall, call.state != "ended" else {
-            dismissCallPill()
-            return
-        }
-        guard pillsEnabled else {
-            dismissCallPill()
-            return
-        }
-        // The pill is the only call UI; the popover never opens during a call.
-        if popover?.isShown == true {
-            popover?.performClose(nil)
-            return
-        }
-        let controller = callPill ?? CallPillPanelController(
-            anchor: { [weak self] in
-                self?.statusItem?.button?.window?.frame
-            },
-            onSwipe: { [weak self] in
-                self?.dismissCallPill()
-            }
-        )
-        callPill = controller
-        controller.show(
-            call: call,
-            onAccept: { [weak self] in self?.model.respondToCall("accept") },
-            onDecline: { [weak self] in self?.model.respondToCall("reject") },
-            loadAvatar: { [weak self] hash in
-                guard let self else { return nil }
-                return await self.model.loadCallAvatar(hash: hash)
-            }
-        )
-        // Move any active transfer pill to top-center while the call pill owns the status item.
-        refreshTransferPill()
-    }
-
-    /// True only when the call pill itself is on screen, so a transfer
-    /// pill centers only then (never on 27.3+, where pills are off).
-    private var isCallPillVisible: Bool {
-        guard pillsEnabled, model.activeCall != nil else { return false }
-        return true
-    }
-
-    private func dismissCallPill() {
-        callPill?.hide { [weak self] in
-            self?.callPill = nil
-        }
-        refreshTransferPill()
-    }
-
-    /// The transfer pill follows `model.transfer` through progress → result.
-    private func observeTransfer() {
-        withObservationTracking {
-            _ = model.transfer
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.observeTransfer()
-                self?.refreshTransferPill()
-            }
-        }
-    }
-
-    private func refreshTransferPill() {
-        guard let transfer = model.transfer else {
-            // A drag hovering the icon owns the capsule until it drops or leaves.
-            if transferPill?.isShowingDropHint != true {
-                dismissTransferPill()
+        let autoOpenIDs = ActivityWidget.autoOpenIDs
+        if let targetID = currentOrdered.first(where: { entered.contains($0) && autoOpenIDs.contains($0) }) {
+            widgetFocus.requestedWidgetID = targetID
+            if !isMenuBarPanelShown {
+                wasAutoOpenedPopover = true
+                showPopover(mode: .widgets)
             }
             return
         }
-        // The drop landed: the "Release to send" hint has done its job. Clear
-        // it here, before the hand-over below, or the capsule stays on the
-        // hint forever when the Live Activity takes the transfer instead of
-        // the pill (the pill's show() is the only other place that clears it).
-        if transferPill?.isShowingDropHint == true {
-            transferPill?.endDropHint()
+
+        if wasAutoOpenedPopover && popoverMode == .widgets && current.isEmpty {
+            wasAutoOpenedPopover = false
+            widgetFocus.requestedWidgetID = nil
+            closePopover()
         }
-        // 27.3+: Live Activities own transfer UI unconditionally (no pill
-        // fallback when disabled/refused). Pre-27.3: pill below.
-        guard pillsEnabled else {
-            dismissTransferPill()
-            return
-        }
-        transferPillPanel().show(
-            transfer: transfer,
-            centered: isCallPillVisible,
-            onCancel: { [weak self] in
-                Task { @MainActor in self?.model.cancelTransfer() }
-            },
-            onAccept: { [weak self] in
-                Task { @MainActor in self?.model.acceptPendingShares() }
-            },
-            onReject: { [weak self] in
-                Task { @MainActor in self?.model.rejectPendingShares() }
-            },
-            onRetry: { [weak self] in
-                Task { @MainActor in self?.model.retryTransfer() }
-            },
-            onShowInFinder: { [weak self] in
-                Task { @MainActor in self?.model.revealTransferInFinder() }
-            },
-            onInstall: { [weak self] in
-                Task { @MainActor in self?.model.installSharedAPK() }
-            },
-            onDismiss: { [weak self] in
-                Task { @MainActor in self?.model.dismissTransfer() }
-            }
-        )
-    }
-
-    private func dismissTransferPill() {
-        transferPill?.hide { [weak self] in
-            self?.transferPill = nil
-        }
-    }
-
-    private func transferPillPanel() -> TransferPillPanelController {
-        if let transferPill { return transferPill }
-        let controller = TransferPillPanelController(
-            anchor: { [weak self] in
-                self?.statusItem?.button?.window?.frame
-            }
-        )
-        transferPill = controller
-        return controller
-    }
-
-    /// A Finder drag is over the status item: preview the share so the drop has
-    /// a visible destination. Letting go turns this capsule into the transfer.
-    private func showDropHint(_ urls: [URL]) {
-        guard pillsEnabled else { return }
-        // Busy: no hint pill (the drop would be ignored), but re-show the
-        // active transfer so the drop visibly lands somewhere.
-        guard model.transfer?.isActive != true else { refreshTransferPill(); return }
-        let name = urls.count == 1
-            ? (urls.first?.lastPathComponent ?? "Share")
-            : "\(urls.count) items"
-        transferPillPanel().showDropHint(
-            TransferDropHint(
-                name: name,
-                isFolder: AppModel.isFolderSend(urls),
-                itemCount: urls.count
-            ),
-            centered: model.activeCall != nil,
-            tint: model.phoneTheme?.adaptivePrimary(for: .dark) ?? .accentColor
-        )
-    }
-
-    private func endDropHint() {
-        guard transferPill?.isShowingDropHint == true else { return }
-        transferPill?.endDropHint()
-        refreshTransferPill()
     }
 
     /// Menu bar treatment:
-    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE alerts > 0);
-    ///   with phone DND on, a yellow moon overlaps the glyph's top-right corner
-    /// - Basic BLE without battery telemetry + unread BLE alerts: bell.badge + unread count
+    /// - transient sound-profile notification when ringer/DND changes
+    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE notifications > 0);
+    ///   with phone DND on, a purple moon overlaps the glyph's top-right corner
+    /// - Basic BLE without battery telemetry + unread BLE notifications: bell.badge + unread count
     /// - no telemetry yet: the connection glyph only
     private func applyStatusItem() {
         guard let button = statusItem?.button else { return }
+        updateSoundProfileNotice()
+
+        if let notice = activeSoundNotice {
+            stopSymbolAnimation()
+            let config = NSImage.SymbolConfiguration(paletteColors: [notice.tint])
+            let image = NSImage(
+                systemSymbolName: notice.symbol,
+                accessibilityDescription: notice.title
+            )?.withSymbolConfiguration(config)
+            image?.isTemplate = false
+            button.image = image
+            button.appearsDisabled = false
+            button.imagePosition = .imageLeading
+            button.attributedTitle = NSAttributedString(
+                string: notice.title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                    .foregroundColor: notice.tint,
+                ]
+            )
+            updateProfileBadgeOverlay(on: button, badge: nil)
+            return
+        }
+
         let style = MenuBarIconStyle.resolve(for: model)
         let image = staticImage(for: style)
 
@@ -904,46 +1311,194 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
 
         button.appearsDisabled = style.dimmed
-        button.imagePosition = .imageLeading
 
-        if let title = style.title {
-            var attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                .baselineOffset: 0.5,
-            ]
-            if let tint = style.tintColor {
-                attrs[.foregroundColor] = tint
-            }
-            // Breathing room around the DND moon overlay on its right side.
-            let paddedTitle = style.showsDndMoon ? "\u{00A0}\u{00A0}" + title : title
-            button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
-        } else {
+        let showActivePill = isStatusTitleHiddenForFlight && style.title != nil
+        if showActivePill {
+            // Keep natural variableLength so AppKit doesn't add extra status-item
+            // padding that shoves neighboring icons left.
+            statusItem?.length = NSStatusItem.variableLength
+            button.image = Self.activePillImage(base: image)
+            button.imagePosition = .imageOnly
             button.attributedTitle = NSAttributedString()
+        } else {
+            statusItem?.length = NSStatusItem.variableLength
+            updateStatusActivePill(on: button, show: false)
+            button.imagePosition = .imageLeading
+
+            if let title = style.title {
+                var attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+                    .baselineOffset: 0.5,
+                ]
+                if let tint = style.tintColor {
+                    attrs[.foregroundColor] = tint
+                }
+                // Breathing room around the DND/Silent badge overlay on its right side.
+                let paddedTitle = style.profileBadge != nil ? "\u{00A0}\u{00A0}" + title : title
+                button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
+            } else {
+                button.attributedTitle = NSAttributedString()
+            }
         }
 
         // Deferred one turn so the status item has laid out the new
-        // image/title before the moon is anchored to the glyph's rect.
-        let showsDndMoon = style.showsDndMoon
+        // image/title before the badge and active pill are anchored to its rect.
+        let profileBadge = style.profileBadge
         DispatchQueue.main.async { [weak self, weak button] in
-            self?.updateDndMoonOverlay(on: button, show: showsDndMoon)
+            if let button {
+                self?.updateStatusActivePill(on: button, show: showActivePill)
+            }
+            self?.updateProfileBadgeOverlay(on: button, badge: profileBadge)
         }
     }
 
-    /// Yellow crescent overlapping the battery glyph's top-right corner
-    /// while phone DND is on. An overlay subview, so the glyph keeps its
-    /// template tint and the moon stays yellow on top of it.
-    private func updateDndMoonOverlay(on button: NSStatusBarButton?, show: Bool) {
-        guard let button else { return }
+    /// Renders the battery glyph and a subtle upward chevron side-by-side,
+    /// vertically centered, for the open menu bar pill state.
+    private static func activePillImage(base: NSImage?) -> NSImage? {
+        let chevronCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [NSColor.labelColor.withAlphaComponent(0.78)]))
+        guard let chevron = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: "Close")?
+            .withSymbolConfiguration(chevronCfg) else {
+            return base
+        }
+        guard let base else { return chevron }
+
+        let gap: CGFloat = 5
+        let baseSize = base.size
+        let chevSize = chevron.size
+        let totalSize = NSSize(
+            width: ceil(baseSize.width + gap + chevSize.width),
+            height: ceil(max(baseSize.height, chevSize.height))
+        )
+        let composed = NSImage(size: totalSize, flipped: false) { _ in
+            let baseY = (totalSize.height - baseSize.height) / 2
+            let chevY = (totalSize.height - chevSize.height) / 2
+            let baseRect = NSRect(x: 0, y: baseY, width: baseSize.width, height: baseSize.height)
+            if base.isTemplate {
+                let tinted = base.copy() as? NSImage ?? base
+                tinted.isTemplate = false
+                NSColor.labelColor.setFill()
+                if let ctx = NSGraphicsContext.current?.cgContext,
+                   let cg = tinted.cgImage(forProposedRect: nil, context: NSGraphicsContext.current, hints: nil) {
+                    ctx.saveGState()
+                    ctx.clip(to: baseRect, mask: cg)
+                    ctx.fill(baseRect)
+                    ctx.restoreGState()
+                } else {
+                    base.draw(in: baseRect)
+                }
+            } else {
+                base.draw(in: baseRect)
+            }
+            chevron.draw(in: NSRect(x: baseSize.width + gap, y: chevY, width: chevSize.width, height: chevSize.height))
+            return true
+        }
+        composed.isTemplate = false
+        return composed
+    }
+
+    /// Keeps a subtle translucent rounded capsule behind the status item while
+    /// the panel is open, matching macOS Control Center / active menu bar pills.
+    private func updateStatusActivePill(on button: NSStatusBarButton, show: Bool) {
         guard show else {
+            statusActivePillView?.removeFromSuperview()
+            statusActivePillView = nil
+            return
+        }
+        let pill: NSView
+        if let existing = statusActivePillView {
+            pill = existing
+        } else {
+            let v = PassthroughView()
+            v.wantsLayer = true
+            v.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+            v.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            v.layer?.borderWidth = 0.5
+            v.layer?.cornerRadius = 11
+            if #available(macOS 10.15, *) {
+                v.layer?.cornerCurve = .continuous
+            }
+            button.addSubview(v, positioned: .below, relativeTo: nil)
+            statusActivePillView = v
+            pill = v
+        }
+        let bounds = button.bounds
+        let pillHeight = min(22, max(18, bounds.height - 2))
+        let pillFrame = NSRect(
+            x: 1,
+            y: (bounds.height - pillHeight) / 2,
+            width: max(0, bounds.width - 2),
+            height: pillHeight
+        )
+        pill.frame = pillFrame
+        pill.layer?.cornerRadius = pillHeight / 2
+    }
+
+    private func updateSoundProfileNotice() {
+        guard model.isGattConnected else {
+            soundNoticeWork?.cancel()
+            soundNoticeWork = nil
+            activeSoundNotice = nil
+            lastObservedRingerMode = nil
+            lastObservedDndOn = nil
+            return
+        }
+
+        let dnd = model.isPhoneDndOn
+        let ringer = model.ringerMode
+
+        var pending: MenuBarIconStyle.SoundNotice?
+        if let prevDnd = lastObservedDndOn, prevDnd != dnd {
+            if dnd {
+                pending = .dnd
+            } else if let ringer {
+                pending = MenuBarIconStyle.SoundNotice.forRinger(ringer)
+            }
+        }
+        lastObservedDndOn = dnd
+
+        if let ringer {
+            if let prevRinger = lastObservedRingerMode, prevRinger != ringer, !dnd {
+                pending = MenuBarIconStyle.SoundNotice.forRinger(ringer)
+            }
+            lastObservedRingerMode = ringer
+        }
+
+        if let pending {
+            showSoundNotice(pending)
+        }
+    }
+
+    private func showSoundNotice(_ notice: MenuBarIconStyle.SoundNotice) {
+        soundNoticeWork?.cancel()
+        activeSoundNotice = notice
+        let work = DispatchWorkItem { [weak self] in
+            self?.soundNoticeWork = nil
+            self?.activeSoundNotice = nil
+            self?.applyStatusItem()
+        }
+        soundNoticeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+    }
+
+    /// Purple crescent (DND) or orange slashed speaker (Silent) overlapping the
+    /// battery glyph's top-right corner. DND always takes precedence. An overlay
+    /// subview, so the glyph keeps its template tint and the badge keeps its color.
+    private func updateProfileBadgeOverlay(
+        on button: NSStatusBarButton?,
+        badge: MenuBarIconStyle.ProfileBadge?
+    ) {
+        guard let button else { return }
+        guard let badge else {
             dndMoonView?.removeFromSuperview()
             dndMoonView = nil
             return
         }
-        let moon = Self.dndMoonImage()
+        let image = Self.profileBadgeImage(for: badge)
         let view = dndMoonView ?? PassthroughImageView()
-        view.image = moon
+        view.image = image
         view.imageScaling = .scaleNone
-        view.toolTip = "Do Not Disturb on phone"
+        view.toolTip = badge == .dnd ? "Do Not Disturb on phone" : "Silent mode on phone"
         if view.superview !== button {
             button.addSubview(view)
         }
@@ -951,27 +1506,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         guard let cell = button.cell else { return }
         let rect = cell.imageRect(forBounds: button.bounds)
-        let moonSize = moon.size
+        let badgeSize = image.size
         // Status buttons are flipped (origin top-left): the glyph's top is
-        // rect.minY. Anchor the moon at that corner, lifted above the glyph
+        // rect.minY. Anchor the badge at that corner, lifted above the glyph
         // line and nudged right so it keeps a gap from glyph and digits.
         let y = button.isFlipped
-            ? rect.minY - moonSize.height * 0.65
-            : rect.maxY - moonSize.height * 0.35
+            ? rect.minY - badgeSize.height * 0.65
+            : rect.maxY - badgeSize.height * 0.35
         view.frame = NSRect(
-            x: rect.maxX - moonSize.width * 0.05,
+            x: rect.maxX - badgeSize.width * 0.05,
             y: y,
-            width: moonSize.width,
-            height: moonSize.height
+            width: badgeSize.width,
+            height: badgeSize.height
         )
     }
 
-    private static func dndMoonImage() -> NSImage {
+    private static func profileBadgeImage(for badge: MenuBarIconStyle.ProfileBadge) -> NSImage {
+        let symbol: String
+        let tint: NSColor
+        let description: String
+        switch badge {
+        case .dnd:
+            symbol = "moon.fill"
+            tint = .systemPurple
+            description = "Do Not Disturb on phone"
+        case .silent:
+            symbol = "speaker.slash.fill"
+            tint = .systemOrange
+            description = "Silent mode on phone"
+        }
         let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemYellow]))
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
         let image = NSImage(
-            systemSymbolName: "moon.fill",
-            accessibilityDescription: "Do Not Disturb on phone"
+            systemSymbolName: symbol,
+            accessibilityDescription: description
         )?.withSymbolConfiguration(config) ?? NSImage()
         image.isTemplate = false
         return image
@@ -1041,66 +1609,332 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
-        if let popover = self.popover, popover.isShown {
+        toggleMenuBarPane()
+    }
+
+    private var isMenuBarPanelShown: Bool {
+        menuBarPanel?.isVisible == true || popover?.isShown == true
+    }
+
+    private var flightBatteryTint: Color {
+        guard let pct = model.batteryPct else { return .secondary }
+        if model.isCharging { return .green }
+        if pct <= 10 { return .red }
+        if pct <= 20 { return .orange }
+        return .primary
+    }
+
+    private var canFlyBatteryPct: Bool {
+        model.isGattConnected && model.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.isNotificationsPresented
+    }
+
+    /// Same as clicking the menu bar icon: show the pane, or close it when open.
+    private func toggleMenuBarPane() {
+        if isMenuBarPanelShown {
             closePopover()
             return
         }
         if Date().timeIntervalSince(lastCloseTime) < 0.2 {
             return
         }
-        // Opens the app and dismisses the floating call pill (showPopover does).
+        wasAutoOpenedPopover = false
         showPopover()
     }
 
-    private func showPopover() {
+    private func showPopover(mode: PopoverMode = .full, openNotifications: Bool = false) {
         guard let button = statusItem?.button else { return }
+
+        spotlightClipboard?.hide()
+        popoverMode = mode
+        menuBarPanel?.forceCloseImmediate()
 
         let screen = button.window?.screen
             ?? button.window.flatMap { win in NSScreen.screens.first { $0.frame.intersects(win.frame) } }
             ?? NSScreen.main
 
-        let hosting = NSHostingController(
-            rootView: MenuBarView(
-                model: model,
-                screenHeight: screen?.visibleFrame.height,
-                onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) }
-            )
-        )
-        hosting.sizingOptions = .preferredContentSize
-        hosting.view.layoutSubtreeIfNeeded()
-
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
-        popover.contentViewController = hosting
-        let initialSize = hosting.view.fittingSize
-        if initialSize.width > 0, initialSize.height > 0 {
-            popover.contentSize = initialSize
-        }
-
-        self.popover = popover
-        dismissCallPill()
-        if model.selectedTab == .alerts {
-            model.clearMenuBarAlerts()
+        if openNotifications {
+            model.isNotificationsPresented = true
+        } else if model.isNotificationsPresented {
+            model.clearMenuBarNotifications()
         }
         if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
             Task { @MainActor [model] in
                 _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
         }
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+
+        let shadeState = ShadeAnimationState()
+        let flightState = MenuBarBatteryFlightState()
+        let rootView = MenuBarView(
+            model: model,
+            screenHeight: screen?.visibleFrame.height,
+            shadeState: shadeState,
+            batteryFlightState: flightState,
+            mode: mode,
+            widgetFocus: widgetFocus,
+            onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
+            onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
+            onHeightChange: { [weak self] height, contentHeight in
+                guard let self else { return }
+                if Thread.isMainThread {
+                    self.resizePopover(toHeight: height, contentHeight: contentHeight)
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.resizePopover(toHeight: height, contentHeight: contentHeight)
+                    }
+                }
+            }
+        )
+
+        let controller = MenuBarPanelController(
+            rootView: rootView,
+            shadeState: shadeState,
+            flightState: flightState,
+            anchorButton: button,
+            onStatusTitleHidden: { [weak self] hidden in
+                guard let self else { return }
+                self.isStatusTitleHiddenForFlight = hidden
+                self.applyStatusItem()
+            },
+            onDidClose: { [weak self] in
+                guard let self else { return }
+                self.lastCloseTime = Date()
+                self.menuBarPanel = nil
+                self.popoverMode = .full
+                self.wasAutoOpenedPopover = false
+                self.model.isNotificationsPresented = false
+            }
+        )
+        menuBarPanel = controller
+        controller.show(
+            pctText: model.batteryPct.map(String.init),
+            tint: flightBatteryTint,
+            allowFlight: canFlyBatteryPct
+        )
+    }
+
+    private func resizePopover(toHeight height: CGFloat, contentHeight: CGFloat) {
+        guard height > 0 else { return }
+        menuBarPanel?.resize(toHeight: height, contentHeight: contentHeight)
     }
 
     private func closePopover() {
         // Debounce from close start, not didClose: rapid reopen must not race
-        // the pending popoverDidClose (it would clobber the new popover).
+        // the pending close callback.
         lastCloseTime = Date()
-        // Content nilled in popoverDidClose only; nil-ing here blanks the
-        // closing animation and orphans the window if reopened fast.
+        if let menuBarPanel {
+            menuBarPanel.close(
+                pctText: model.batteryPct.map(String.init),
+                tint: flightBatteryTint,
+                allowFlight: canFlyBatteryPct
+            )
+            return
+        }
         popover?.performClose(nil)
+    }
+
+    /// Opens the same Spotlight clipboard panel as the global clipboard hotkey.
+    private func openSpotlightClipboard() {
+        let controller = spotlightClipboard ?? SpotlightClipboardController(model: model)
+        spotlightClipboard = controller
+        closePopover()
+        controller.show()
+    }
+
+    private func toggleSpotlightClipboard() {
+        let controller = spotlightClipboard ?? SpotlightClipboardController(model: model)
+        spotlightClipboard = controller
+        if controller.isVisible {
+            controller.hide()
+        } else {
+            closePopoverIfShown()
+            controller.show()
+        }
+    }
+
+    private func closePopoverIfShown() {
+        guard isMenuBarPanelShown else { return }
+        closePopover()
+    }
+
+    // MARK: - Global hotkeys (configurable in Settings → Shortcuts)
+
+    private func toggleNotificationsPopover() {
+        wasAutoOpenedPopover = false
+        if isMenuBarPanelShown {
+            if popoverMode == .full {
+                if model.isNotificationsPresented {
+                    closePopover()
+                } else {
+                    model.isNotificationsPresented = true
+                }
+                return
+            }
+        }
+        showPopover(openNotifications: true)
+    }
+
+    private func toggleMountPopover() {
+        wasAutoOpenedPopover = false
+        model.toggleStorageMount()
+        if isMenuBarPanelShown && popoverMode == .mount {
+            // Keep open so the user sees the card morph between mount/eject.
+            return
+        }
+        showPopover(mode: .mount)
+    }
+
+    private func toggleWidgetsPopover() {
+        wasAutoOpenedPopover = false
+        if isMenuBarPanelShown && popoverMode == .widgets {
+            closePopover()
+            return
+        }
+        showPopover(mode: .widgets)
+    }
+
+    private func masterHotKeyID(from event: EventRef) -> EventHotKeyID? {
+        var fired = EventHotKeyID()
+        let status = GetEventParameter(
+            event,
+            EventParamName(kEventParamDirectObject),
+            EventParamType(typeEventHotKeyID),
+            nil,
+            MemoryLayout<EventHotKeyID>.size,
+            nil,
+            &fired
+        )
+        return status == noErr ? fired : nil
+    }
+
+    private func registerMasterHotKeys() {
+        guard masterHotKeyHandler == nil else { return }
+        var spec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let handlerStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData in
+                guard let userData, let event else { return noErr }
+                let delegate = Unmanaged<AppDelegate>
+                    .fromOpaque(userData).takeUnretainedValue()
+                guard let firedID = delegate.masterHotKeyID(from: event),
+                      firedID.signature == masterHotKeySignature else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                DispatchQueue.main.async { [weak delegate] in
+                    guard let delegate, !delegate.model.shortcuts.isRecording else { return }
+                    if let action = ShortcutAction.allCases.first(where: { hotKeyNumber(for: $0) == firedID.id }) {
+                        delegate.handleHotKey(action)
+                    }
+                }
+                return noErr
+            },
+            1,
+            &spec,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &masterHotKeyHandler
+        )
+        if handlerStatus != noErr {
+            PersistentLogStore.shared.log("master hotkey handler failed \(handlerStatus)")
+        }
+        refreshMasterHotKeys()
+        observeShortcuts()
+    }
+
+    /// (Re)registers every configured shortcut. Called at launch and whenever
+    /// the shared ShortcutStore changes; paused while a recorder captures keys.
+    private func refreshMasterHotKeys() {
+        for (_, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        guard !model.shortcuts.isRecording else { return }
+        var used = Set<ShortcutChord>()
+        for action in ShortcutAction.allCases {
+            let chord = model.shortcuts.chord(for: action)
+            // Duplicate chords: only the first action registers; Settings shows a warning.
+            guard used.insert(chord).inserted else { continue }
+            let id = hotKeyNumber(for: action)
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                chord.keyCode,
+                chord.modifiers,
+                EventHotKeyID(signature: masterHotKeySignature, id: id),
+                GetApplicationEventTarget(),
+                0,
+                &ref
+            )
+            if status == noErr, let ref {
+                hotKeyRefs[id] = ref
+            } else {
+                PersistentLogStore.shared.log(
+                    "hotkey \(action.rawValue) failed register=\(status) chord=\(chord.display)"
+                )
+            }
+        }
+    }
+
+    /// Immediate, event-driven sync: any ShortcutStore change re-registers
+    /// Carbon hotkeys on the next main-actor turn (no polling).
+    private func observeShortcuts() {
+        guard !shortcutsObserved else { return }
+        shortcutsObserved = true
+        withObservationTracking {
+            _ = model.shortcuts.revision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.shortcutsObserved = false
+                self.refreshMasterHotKeys()
+                self.observeShortcuts()
+            }
+        }
+    }
+
+    private func handleHotKey(_ action: ShortcutAction) {
+        switch action {
+        case .menuBarPane:
+            toggleMenuBarPane()
+        case .notifications:
+            toggleNotificationsPopover()
+        case .mount:
+            toggleMountPopover()
+        case .widgets:
+            toggleWidgetsPopover()
+        case .mirror:
+            // Same as the Device tab mirror tile: opens the mirror, or toggles
+            // the pocket (Mirror / Remove) when Always on pocket mode is on.
+            handleMirrorAction(targetPackage: nil)
+        case .stream:
+            toggleStreamHotkey()
+        case .clipboard:
+            toggleSpotlightClipboard()
+        }
+    }
+
+    /// Same as the Device tab stream button: Stop while a local stream runs,
+    /// else offer the Mac's current video. While the mirror window is key,
+    /// ⌃⌘S stays the mirror's phone-screenshot shortcut.
+    private func toggleStreamHotkey() {
+        if mirrorPanel?.isPanelKeyWindow == true { return }
+        if model.isLocalStreamActive {
+            model.stopStream()
+        } else {
+            model.streamCurrentVideo()
+        }
+    }
+
+    private func unregisterMasterHotKeys() {
+        for (_, ref) in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        if let masterHotKeyHandler {
+            RemoveEventHandler(masterHotKeyHandler)
+            self.masterHotKeyHandler = nil
+        }
     }
 
     /// Right-click / Control-click on the menu bar icon: native paired-phone
@@ -1112,7 +1946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             switcher.performClose(nil)
             return
         }
-        if popover?.isShown == true {
+        if isMenuBarPanelShown {
             closePopover()
         }
         let hosting = NSHostingController(
@@ -1146,6 +1980,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         deviceSwitcherPopover?.performClose(nil)
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        if isMenuBarPanelShown {
+            closePopover()
+        }
+        if deviceSwitcherPopover?.isShown == true {
+            closeDeviceSwitcher()
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
         // Stale close of a replaced popover must not touch the current one.
         guard let closed = notification.object as? NSPopover else { return }
@@ -1158,7 +2001,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         lastCloseTime = Date()
         closed.contentViewController = nil
         popover = nil
-        refreshCallPill()
+        popoverMode = .full
+        wasAutoOpenedPopover = false
+        model.isNotificationsPresented = false
     }
 }
 
@@ -1168,10 +2013,46 @@ private final class PassthroughImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class PassthroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 // MARK: - Menu bar icon rules
 
 /// Maps telemetry to the status-item glyph and optional title.
 private enum MenuBarIconStyle {
+    struct SoundNotice: Equatable {
+        let symbol: String
+        let title: String
+        let tint: NSColor
+
+        static let dnd = SoundNotice(symbol: "moon.fill", title: "DND", tint: .systemPurple)
+
+        static func forRinger(_ mode: RingerMode) -> SoundNotice {
+            switch mode {
+            case .normal:
+                return SoundNotice(symbol: "speaker.wave.2.fill", title: "Ring", tint: .systemGreen)
+            case .vibrate:
+                return SoundNotice(symbol: "iphone.radiowaves.left.and.right", title: "Vibrate", tint: .systemIndigo)
+            case .silent:
+                return SoundNotice(symbol: "speaker.slash.fill", title: "Silent", tint: .systemOrange)
+            }
+        }
+    }
+
+    enum ProfileBadge: Equatable {
+        case dnd
+        case silent
+    }
+
+    /// DND always takes precedence over Silent; both respect `showSoundProfileBadge`.
+    static func activeProfileBadge(for model: AppModel) -> ProfileBadge? {
+        guard model.showSoundProfileBadge else { return nil }
+        if model.isPhoneDndOn { return .dnd }
+        if model.ringerMode == .silent { return .silent }
+        return nil
+    }
+
     struct Style {
         let symbol: String
         let title: String?
@@ -1179,19 +2060,19 @@ private enum MenuBarIconStyle {
         /// Native dimmed look (button.appearsDisabled) for waiting states —
         /// macOS menu-bar convention, no custom tint/animation needed.
         let dimmed: Bool
-        /// Yellow DND crescent overlapping the battery glyph's top-right.
+        /// Small DND/Silent badge overlapping the battery glyph's top-right.
         /// Only set when the glyph is the battery itself.
-        let showsDndMoon: Bool
+        let profileBadge: ProfileBadge?
 
         init(
             symbol: String, title: String?, tintColor: NSColor? = nil,
-            dimmed: Bool = false, showsDndMoon: Bool = false
+            dimmed: Bool = false, profileBadge: ProfileBadge? = nil
         ) {
             self.symbol = symbol
             self.title = title
             self.tintColor = tintColor
             self.dimmed = dimmed
-            self.showsDndMoon = showsDndMoon
+            self.profileBadge = profileBadge
         }
     }
 
@@ -1247,7 +2128,7 @@ private enum MenuBarIconStyle {
             )
         }
 
-        let unread = model.isNotifForwardEnabled ? model.menuBarAlertCount : 0
+        let unread = model.isNotifForwardEnabled ? model.menuBarNotificationCount : 0
 
         guard model.isGattConnected else {
             return unread > 0
@@ -1266,7 +2147,7 @@ private enum MenuBarIconStyle {
                 : "bell.badge.fill"
             return Style(
                 symbol: symbol, title: title, tintColor: tint,
-                showsDndMoon: isBatterySymbol && model.isPhoneDndOn
+                profileBadge: isBatterySymbol ? activeProfileBadge(for: model) : nil
             )
         }
 
@@ -1275,7 +2156,7 @@ private enum MenuBarIconStyle {
                 symbol: "battery.100percent.bolt",
                 title: unread > 0 ? "\(unread)" : nil,
                 tintColor: .systemGreen,
-                showsDndMoon: model.isPhoneDndOn
+                profileBadge: activeProfileBadge(for: model)
             )
         }
 

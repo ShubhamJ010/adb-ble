@@ -3,7 +3,7 @@
 | Document | Covers |
 |----------|--------|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Roles/reliability/modules/state |
-| [FLOWS.md](FLOWS.md) | Discovery/keepalive/states/ADB/clipboard/images |
+| [FLOWS.md](FLOWS.md) | Discovery/keepalive/states/ADB/clipboard/images/widgets/notifications |
 | [PROTOCOL.md](PROTOCOL.md) | UUIDs/CB01-CB07/opcodes/telemetry/token |
 | [PERFORMANCE.md](PERFORMANCE.md) | Size/memory/CPU/battery/latency |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Link/ADB/clipboard/notifications/build |
@@ -12,7 +12,7 @@
 | [ROADMAP.md](ROADMAP.md) | Planned/parked TODOs |
 | [spec/adb-integration.md](../spec/adb-integration.md) | ADB lifecycle/statuses/validation |
 | [spec/scrcpy-integration.md](../spec/scrcpy-integration.md) | Mirror contract/verification |
-| [decisions/](decisions/) | ADR-001 to ADR-016 |
+| [decisions/](decisions/) | ADR-001 to ADR-018 |
 | [rfcs/](rfcs/) | RFC-0001, ghost files |
 | [skills/adbble/SKILL.md](../skills/adbble/SKILL.md) | `adbble` CLI reference |
 | [AGENTS.md](../AGENTS.md) | Rules/verification |

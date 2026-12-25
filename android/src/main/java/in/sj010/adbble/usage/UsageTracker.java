@@ -62,7 +62,7 @@ public class UsageTracker {
     private static final long POST_OPEN_MAX_MS = 45_000L;
     private static final int MAX_TRACKED_PKGS = 120;
     public static final int DEFAULT_MAX_TOP_APPS = 5;
-    private static final int MIN_TOP_APPS = 1;
+    private static final int MIN_TOP_APPS = 0;
     private static final int MAX_TOP_APPS_CAP = 12;
 
     private static final class PkgStat {
@@ -426,42 +426,44 @@ public class UsageTracker {
         });
 
         List<String> ranked = new ArrayList<>();
-        for (String pkg : eligible) {
-            PkgStat st = statsMap.get(pkg);
-            if (st.effectiveScore() <= 0 && !st.interactiveHint) continue;
-            ranked.add(pkg);
-            if (ranked.size() >= limit) break;
-        }
-
-        // Fill remaining slots from the already-ranked eligible pool before
-        // falling back to known installed messaging apps.
-        if (ranked.size() < limit) {
+        if (limit > 0) {
             for (String pkg : eligible) {
-                if (ranked.size() >= limit) break;
-                if (ranked.contains(pkg)) continue;
+                PkgStat st = statsMap.get(pkg);
+                if (st.effectiveScore() <= 0 && !st.interactiveHint) continue;
                 ranked.add(pkg);
-            }
-        }
-
-        if (ranked.size() < limit) {
-            for (String pkg : commonMessagingPackages()) {
                 if (ranked.size() >= limit) break;
-                if (pkg.equals(skipPkg) || ranked.contains(pkg)) continue;
-                try {
-                    ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-                    if (!isGameApp(ai)) {
-                        ranked.add(pkg);
-                    }
-                } catch (PackageManager.NameNotFoundException ignored) {}
+            }
+
+            // Fill remaining slots from the already-ranked eligible pool before
+            // falling back to known installed messaging apps.
+            if (ranked.size() < limit) {
+                for (String pkg : eligible) {
+                    if (ranked.size() >= limit) break;
+                    if (ranked.contains(pkg)) continue;
+                    ranked.add(pkg);
+                }
+            }
+
+            if (ranked.size() < limit) {
+                for (String pkg : commonMessagingPackages()) {
+                    if (ranked.size() >= limit) break;
+                    if (pkg.equals(skipPkg) || ranked.contains(pkg)) continue;
+                    try {
+                        ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                        if (!isGameApp(ai)) {
+                            ranked.add(pkg);
+                        }
+                    } catch (PackageManager.NameNotFoundException ignored) {}
+                }
             }
         }
 
-        // Ensure pinned apps are included
+        // Ensure pinned apps are always included (even when limit == 0).
         Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
         for (String p : pinned) {
             if (p.equals(skipPkg)) continue;
             if (!ranked.contains(p)) {
-                if (ranked.size() >= limit) {
+                if (limit > 0 && ranked.size() >= limit) {
                     for (int i = ranked.size() - 1; i >= 0; i--) {
                         if (!pinned.contains(ranked.get(i))) {
                             ranked.remove(i);
@@ -469,9 +471,7 @@ public class UsageTracker {
                         }
                     }
                 }
-                if (ranked.size() < limit) {
-                    ranked.add(0, p);
-                }
+                ranked.add(0, p);
             }
         }
 
@@ -705,6 +705,9 @@ public class UsageTracker {
 
     public synchronized boolean isAppAllowed(String pkg) {
         if (pkg == null || pkg.equals(context.getPackageName())) return false;
+        Set<String> pinned = prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet());
+        if (pinned.contains(pkg)) return true;
+        if (maxTopApps <= 0) return false;
         if (currentApps.isEmpty()) return !isLauncherOrSystemUi(pkg);
         for (AppEntry e : currentApps) {
             if (e.pkg.equals(pkg)) return e.enabled;
@@ -728,6 +731,12 @@ public class UsageTracker {
     public synchronized void setAppPinned(int appHash, boolean pin) {
         String pkg = hashToPkg.get(appHash);
         if (pkg == null) return;
+        setPackagePinned(pkg, pin);
+    }
+
+    /** Pins or unpins a package by name even if it is not currently in the top-N list. */
+    public synchronized void setPackagePinned(String pkg, boolean pin) {
+        if (pkg == null || pkg.isEmpty() || pkg.equals(context.getPackageName())) return;
         Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
         if (pin) pinned.add(pkg); else pinned.remove(pkg);
         prefs.edit().putStringSet(KEY_PINNED_PKGS, pinned).apply();

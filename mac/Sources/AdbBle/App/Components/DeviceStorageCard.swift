@@ -16,13 +16,11 @@ struct DeviceStorageCard: View {
     /// Pointer position inside the card, for the accent glow that follows it.
     @State private var hoverPoint: CGPoint?
     @State private var isHoveringCard = false
+    @State private var syncHistoryShown = false
+    @State private var syncAnchorHover = false
+    @State private var syncPopoverHover = false
 
     private var mounted: Bool { model.isStorageMounted }
-    /// Headless transfers are running or just finished. The card morphs to the
-    /// sync face for those, and back to the compact mount row once settled.
-    private var syncVisible: Bool {
-        model.isStorageHeadless && (model.storageSyncActive || model.storageSyncDone)
-    }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The mount section borrows Finder's Folder colour: buttons read darker,
@@ -53,21 +51,6 @@ struct DeviceStorageCard: View {
                         insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
                         removal: .opacity
                     ))
-                } else if syncVisible {
-                    HeadlessSyncCard(
-                        bytes: model.storageSyncBytes,
-                        folder: model.storageSyncFolder.map { model.storageSyncMulti ? "\($0)…" : $0 },
-                        download: model.storageSyncDownload,
-                        rate: model.storageSyncRate,
-                        isDone: model.storageSyncDone,
-                        url: model.storageServer?.loopbackURL,
-                        isBusy: model.isStorageBusy,
-                        onStop: { model.unmountStorage() })
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
-                            removal: .opacity
-                        ))
                 } else {
                     compactMountButton
                         .frame(maxWidth: .infinity)
@@ -79,11 +62,17 @@ struct DeviceStorageCard: View {
                 }
             }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.75))
+            .overlay(
+                shape.strokeBorder(
+                    Color.primary.opacity(isHoveringCard ? 0.14 : 0.08),
+                    lineWidth: 0.75
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHoveringCard)
+            )
             .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted || syncVisible)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             finderFolderTint = Self.readFinderFolderTint()
@@ -97,19 +86,12 @@ struct DeviceStorageCard: View {
 
     // MARK: - Surface
 
-    /// Neutral card wash plus the folder tint, with a soft accent glow under the
-    /// pointer behind the clear glass surface so the glass refracts it.
+    /// Neutral card fill matching the cards above, with a soft accent glow
+    /// under the pointer behind the clear glass surface.
     private var cardBackground: some View {
         GeometryReader { geo in
             ZStack {
-                LinearGradient(
-                    colors: [
-                        finderFolderTint.opacity(mounted ? 0.16 : 0.10),
-                        Color.primary.opacity(0.02)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                Color.primary.opacity(0.04)
                 if let point = hoverPoint {
                     RadialGradient(
                         colors: [
@@ -298,10 +280,7 @@ struct DeviceStorageCard: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(accentLight)
                     .lineLimit(1)
-                Text("/sdcard · Ready")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                idleSubtitle
             }
 
             Spacer(minLength: 4)
@@ -347,6 +326,40 @@ struct DeviceStorageCard: View {
             .accessibilityLabel(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
         }
         .padding(.horizontal, 10)
+    }
+
+    @ViewBuilder
+    private var idleSubtitle: some View {
+        if let latest = model.headlessSyncHistory.first {
+            Button {
+                syncHistoryShown.toggle()
+            } label: {
+                Text(latest.subtitleText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(syncHistoryShown || syncAnchorHover ? .primary : .secondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .onHover { syncAnchorHover = $0 }
+            .popover(isPresented: $syncHistoryShown, arrowEdge: .bottom) {
+                HeadlessSyncHistoryPopover(records: model.headlessSyncHistory)
+                    .onHover { syncPopoverHover = $0 }
+            }
+            .task(id: syncAnchorHover || syncPopoverHover) {
+                if syncAnchorHover || syncPopoverHover {
+                    syncHistoryShown = true
+                } else {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if !syncAnchorHover && !syncPopoverHover { syncHistoryShown = false }
+                }
+            }
+            .accessibilityLabel("Recent headless syncs")
+        } else {
+            Text("/sdcard · Ready")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 
     private var mountButton: some View {
@@ -556,7 +569,7 @@ struct DeviceStorageCard: View {
 /// Storage card face while rclone transfers run over the headless server.
 /// Percent is unknowable here, rclone owns the totals, so the morph shows
 /// bytes moved this session and the live rate instead.
-private struct HeadlessSyncCard: View {
+struct HeadlessSyncCard: View {
     let bytes: Int64
     let folder: String?
     /// True when the phone sent the file, so data moved phone to Mac.
@@ -722,6 +735,29 @@ private struct HeadlessSyncCard: View {
 
 /// Hover detail for the subtitle row. Paths get room here, so the row itself
 /// can stay one short line.
+private struct HeadlessSyncHistoryPopover: View {
+    let records: [HeadlessSyncRecord]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(records) { record in
+                HStack(spacing: 12) {
+                    Text(record.date, format: .dateTime.month(.abbreviated).day())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Text(record.resultText)
+                        .fontWeight(.medium)
+                        .foregroundStyle(record.failed ? Color.red : Color.primary)
+                }
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+            }
+        }
+        .padding(10)
+        .frame(minWidth: 152, alignment: .leading)
+    }
+}
+
 private struct StorageSyncPopover: View {
     let fromText: String
     let toText: String

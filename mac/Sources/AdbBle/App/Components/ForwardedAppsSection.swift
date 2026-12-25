@@ -13,6 +13,7 @@ struct ForwardedAppsList: View {
                         sound: model.sound(forPkg: app.pkg),
                         epoch: model.iconCacheEpoch,
                         onSoundChange: { model.setSound($0, forPkg: app.pkg) },
+                        onTogglePin: { model.pinAppNotifications(pkg: app.pkg, allow: !app.pinned) },
                         onReset: { model.resetTopAppStats(app) }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -37,6 +38,7 @@ struct ForwardedAppRow: View {
     let sound: NotifSound
     let epoch: Int
     let onSoundChange: (NotifSound) -> Void
+    let onTogglePin: () -> Void
     let onReset: () -> Void
 
     var body: some View {
@@ -56,6 +58,15 @@ struct ForwardedAppRow: View {
 
             Spacer(minLength: 4)
 
+            Button(action: onTogglePin) {
+                Image(systemName: app.pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(app.pinned ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(app.pinned ? "Unpin \(app.label)" : "Pin \(app.label)")
+            .accessibilityLabel(app.pinned ? "Unpin \(app.label)" : "Pin \(app.label)")
+
             Picker("", selection: Binding(get: { sound }, set: onSoundChange)) {
                 ForEach(NotifSound.allCases) { s in
                     Text(s.rawValue).tag(s)
@@ -74,14 +85,19 @@ struct ForwardedAppRow: View {
     }
 }
 
-/// "2 interactions · 4m" usage summary for a forwarded app.
+/// "Pinned · 2 interactions · 4m" usage summary for a forwarded app.
 func topAppSubtitle(_ app: TopAppInfo) -> String? {
     let ix = app.interactions > 0 ? "\(app.interactions) interaction\(app.interactions == 1 ? "" : "s")" : nil
     let mins = app.foregroundMinutes > 0 ? "\(app.foregroundMinutes)m" : nil
+    let usage: String?
     switch (ix, mins) {
-    case (let i?, let m?): return "\(i) · \(m)"
-    case (let i?, nil): return i
-    case (nil, let m?): return "\(m) / wk"
-    case (nil, nil): return nil
+    case (let i?, let m?): usage = "\(i) · \(m)"
+    case (let i?, nil): usage = i
+    case (nil, let m?): usage = "\(m) / wk"
+    case (nil, nil): usage = nil
     }
+    if app.pinned {
+        return usage.map { "Pinned · \($0)" } ?? "Pinned"
+    }
+    return usage
 }

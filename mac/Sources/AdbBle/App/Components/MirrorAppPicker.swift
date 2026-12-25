@@ -26,12 +26,14 @@ private struct MirrorAppPickerPalette {
 struct MirrorAppPickerButton: View {
     let pinnedPackage: String?
     let pinnedLabel: String?
-    let usedApps: [PhoneUsedApp]
+    let mirroredApps: [AppModel.MirroredAppEntry]
+    var showTopApps: Bool = true
     let iconEpoch: Int
     let isEnabled: Bool
     var theme: PhoneTheme? = nil
     var onOpen: (() -> Void)? = nil
     let onPick: (String) -> Void
+    var onTogglePin: ((String) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isPresented = false
@@ -49,17 +51,17 @@ struct MirrorAppPickerButton: View {
             isPresented.toggle()
             if isPresented { onOpen?() }
         } label: {
-            // Same 38pt circle + caption layout as ScrcpyLaunchTile so the
+            // Same 46pt circle + caption layout as ScrcpyLaunchTile so the
             // two circles (and captions) align side by side.
-            VStack(spacing: 3) {
+            VStack(spacing: 4) {
                 Image(systemName: "apps.iphone")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(
                         isEnabled ? symbolFrame : Color.secondary,
                         isEnabled ? symbolDots : Color.secondary.opacity(0.7)
                     )
-                    .frame(width: 38, height: 38)
+                    .frame(width: 46, height: 46)
                     .background {
                         Circle()
                             .fill(
@@ -71,7 +73,7 @@ struct MirrorAppPickerButton: View {
                                     ],
                                     center: .center,
                                     startRadius: 1,
-                                    endRadius: 20
+                                    endRadius: 24
                                 )
                             )
                     }
@@ -91,7 +93,7 @@ struct MirrorAppPickerButton: View {
                         color: deepPrimary.opacity(isHovered ? 0.38 : 0.16),
                         radius: isHovered ? 7 : 3, y: 1)
                 Text("Apps")
-                    .font(.system(size: 8.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -110,12 +112,13 @@ struct MirrorAppPickerButton: View {
             MirrorAppPickerList(
                 pinnedPackage: pinnedPackage,
                 pinnedLabel: pinnedLabel,
-                usedApps: usedApps,
+                mirroredApps: showTopApps ? mirroredApps : [],
                 iconEpoch: iconEpoch,
                 onPick: { package in
                     isPresented = false
                     onPick(package)
-                }
+                },
+                onTogglePin: onTogglePin
             )
         }
     }
@@ -194,11 +197,14 @@ struct MirrorPocketAppsButton: View {
             MirrorAppPickerList(
                 pinnedPackage: model.mirrorTargetPackage,
                 pinnedLabel: model.mirrorTargetLabel,
-                usedApps: model.phoneTopUsedApps,
+                mirroredApps: model.isMirrorTopAppsEnabled ? model.topMirroredApps() : [],
                 iconEpoch: model.iconCacheEpoch,
                 onPick: { package in
                     isPresented = false
                     onPick(package)
+                },
+                onTogglePin: { pkg in
+                    model.togglePinMirrorApp(pkg)
                 }
             )
         }
@@ -208,31 +214,34 @@ struct MirrorPocketAppsButton: View {
 struct MirrorAppPickerList: View {
     let pinnedPackage: String?
     let pinnedLabel: String?
-    let usedApps: [PhoneUsedApp]
+    let mirroredApps: [AppModel.MirroredAppEntry]
     let iconEpoch: Int
     let onPick: (String) -> Void
+    var onTogglePin: ((String) -> Void)? = nil
 
-    private var mostUsedRows: [PhoneUsedApp] {
-        usedApps.filter { $0.package != pinnedPackage }
+    private var topMirroredRows: [AppModel.MirroredAppEntry] {
+        mirroredApps.filter { $0.package != pinnedPackage || $0.isPinned }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let pinnedPackage {
+                let isPinned = mirroredApps.first(where: { $0.package == pinnedPackage })?.isPinned ?? false
                 sectionHeader("Last opened", systemImage: "app.fill")
                 appRow(
                     package: pinnedPackage,
                     label: pinnedLabel ?? BatteryStatusText.shortAppName(forPackage: pinnedPackage),
-                    minutes: nil
+                    subtitle: nil,
+                    isPinned: isPinned
                 )
-                if !mostUsedRows.isEmpty {
+                if !topMirroredRows.isEmpty {
                     Divider().padding(.vertical, 4)
                 }
             }
 
-            sectionHeader("Most used", systemImage: "chart.bar.fill")
-            if mostUsedRows.isEmpty {
-                Text("Turn on Usage Access on the phone to list most-used apps.")
+            sectionHeader("Top mirrored", systemImage: "chart.bar.fill")
+            if topMirroredRows.isEmpty {
+                Text("Apps you open in Mirror will appear here, sorted by opens.")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -241,20 +250,21 @@ struct MirrorAppPickerList: View {
             } else {
                 ScrollView {
                     VStack(spacing: 1) {
-                        ForEach(mostUsedRows) { app in
+                        ForEach(topMirroredRows) { app in
                             appRow(
                                 package: app.package,
                                 label: app.label,
-                                minutes: app.foregroundMinutes
+                                subtitle: formattedCount(app.count, isPinned: app.isPinned),
+                                isPinned: app.isPinned
                             )
                         }
                     }
                 }
-                .frame(height: min(CGFloat(mostUsedRows.count) * 32, 286))
+                .frame(height: min(CGFloat(topMirroredRows.count) * 32, 286))
             }
         }
         .padding(10)
-        .frame(width: 236)
+        .frame(width: 244)
     }
 
     private func sectionHeader(_ title: String, systemImage: String) -> some View {
@@ -270,40 +280,58 @@ struct MirrorAppPickerList: View {
         .padding(.bottom, 3)
     }
 
-    private func appRow(package: String, label: String, minutes: Int?) -> some View {
-        Button {
-            onPick(package)
-        } label: {
-            HStack(spacing: 8) {
-                AppIconBadge(
-                    appHash: CborCodec.appHash16(package),
-                    epoch: iconEpoch,
-                    size: 22
-                )
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let minutes, minutes > 0 {
-                        Text(formattedMinutes(minutes))
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
+    private func appRow(package: String, label: String, subtitle: String?, isPinned: Bool) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                onPick(package)
+            } label: {
+                HStack(spacing: 8) {
+                    AppIconBadge(
+                        appHash: CborCodec.appHash16(package),
+                        epoch: iconEpoch,
+                        size: 22
+                    )
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(label)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .buttonStyle(PickerRowButtonStyle())
+
+            if let onTogglePin {
+                Button {
+                    onTogglePin(package)
+                } label: {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isPinned ? Color.accentColor : Color.secondary.opacity(0.6))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isPinned ? "Unpin \(label)" : "Pin \(label) to top mirrored")
+                .accessibilityLabel(isPinned ? "Unpin \(label)" : "Pin \(label)")
+            }
         }
-        .buttonStyle(PickerRowButtonStyle())
+        .padding(.horizontal, 6)
     }
 
-    private func formattedMinutes(_ minutes: Int) -> String {
-        let hours = minutes / 60
-        let mins = minutes % 60
-        return hours > 0 ? "\(hours)h \(mins)m" : "\(mins)m"
+    private func formattedCount(_ count: Int, isPinned: Bool) -> String? {
+        if count > 0 {
+            return count == 1 ? "1 open" : "\(count) opens"
+        }
+        return isPinned ? "Pinned" : nil
     }
 }
 

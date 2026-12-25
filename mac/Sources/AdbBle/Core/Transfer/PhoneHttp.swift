@@ -45,7 +45,7 @@ enum PhoneHttp {
     /// the slower L2CAP transport, which carries the same token) reset the
     /// breaker. Transport errors (nil status) and 5xx count as failures.
     static func recordHttpStatus(_ key: String, status: Int?, now: Date = Date()) {
-        let reachable = status.map { (200...299).contains($0) || $0 == 404 || $0 == 401 } ?? false
+        let reachable = status.map { (200...299).contains($0) || $0 == 304 || $0 == 404 || $0 == 401 } ?? false
         recordHttp(key, reachable: reachable, now: now)
     }
 

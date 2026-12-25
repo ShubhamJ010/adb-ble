@@ -83,6 +83,10 @@ final class MirrorSession {
     /// True when closing a single-app mirror should close the app instead of
     /// returning it to the phone's main display.
     @ObservationIgnored private let closeAppOnExit: () -> Bool
+    /// Folder for `⌃⌘S` screenshots; nil falls back to macOS screenshot folder.
+    @ObservationIgnored private let screenshotDirectory: () -> URL
+    /// True when a saved screenshot should be revealed in Finder.
+    @ObservationIgnored private let screenshotReveal: () -> Bool
     /// True when Android Keyguard is currently locked.
     @ObservationIgnored private let isLocked: () -> Bool
     /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
@@ -153,6 +157,8 @@ final class MirrorSession {
         screenOff: @escaping () -> Bool = { true },
         micForwarding: @escaping () -> Bool = { false },
         closeAppOnExit: @escaping () -> Bool = { true },
+        screenshotDirectory: @escaping () -> URL = { MirrorSession.macScreenshotDirectory() },
+        screenshotReveal: @escaping () -> Bool = { false },
         isLocked: @escaping () -> Bool = { false },
         phoneClipboard: @escaping (String) -> Void = { _ in }
     ) {
@@ -163,6 +169,8 @@ final class MirrorSession {
         self.screenOff = screenOff
         self.micForwarding = micForwarding
         self.closeAppOnExit = closeAppOnExit
+        self.screenshotDirectory = screenshotDirectory
+        self.screenshotReveal = screenshotReveal
         self.isLocked = isLocked
         self.phoneClipboard = phoneClipboard
     }
@@ -734,16 +742,23 @@ final class MirrorSession {
     }
 
     /// ⌃⌘S screenshot shortcut: saves the phone screen (PNG via
-    /// `adb exec-out screencap -p`) to macOS's configured screenshot folder
-    /// (falling back to ~/Desktop). Never writes to the phone.
+    /// `adb exec-out screencap -p`) to the configured folder (macOS screenshot
+    /// folder by default). Never writes to the phone.
     func takeScreenshot() {
         guard phase == .live, let serial = serial() else { return }
         PersistentLogStore.shared.log("mirror · screenshot")
+        let directory = screenshotDirectory()
+        let reveal = screenshotReveal()
         Task { [adb] in
             do {
                 let png = try await adb.screenshot(serial: serial)
-                let url = try Self.writeScreenshot(png)
+                let url = try Self.writeScreenshot(png, directory: directory)
                 PersistentLogStore.shared.log("mirror · screenshot saved \(url.path)")
+                if reveal {
+                    await MainActor.run {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
             } catch {
                 PersistentLogStore.shared.log(
                     "mirror · screenshot failed \(error.localizedDescription)")

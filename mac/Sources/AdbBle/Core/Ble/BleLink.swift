@@ -11,6 +11,7 @@ enum BleError: LocalizedError {
     case serviceNotFound
     case characteristicNotFound
     case writeFailed(String)
+    case invalidPayload(String)
     case adbFailed(String)
 
     var errorDescription: String? {
@@ -29,6 +30,8 @@ enum BleError: LocalizedError {
             return "Required clipboard characteristic not found"
         case .writeFailed(let msg):
             return "Failed writing clipboard to Android: \(msg)"
+        case .invalidPayload(let msg):
+            return "Invalid payload from Android: \(msg)"
         case .adbFailed(let msg):
             return msg
         }
@@ -46,8 +49,8 @@ final class BleLink: NSObject {
     var onEndpoint: ((Endpoint, Int, String?) -> Void)?
     var onTimeout: (() -> Void)?
     var onStateChange: ((CBManagerState) -> Void)?
-    var onPhoneClipReceived: ((String) -> Void)?
-    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String, _ psm: Int) -> Void)?
+    var onPhoneClipReceived: ((ClipTextEnvelope) -> Void)?
+    var onPhoneImageAvailable: ((_ port: Int, _ size: Int, _ sha256: String, _ psm: Int, _ seq: Int64, _ lastCopiedAtMs: Int64) -> Void)?
     var onImagePushPortReady: ((_ port: Int, _ psm: Int) -> Void)?
     var onMacImageDetected: ((_ data: Data, _ mimeType: String) -> Void)?
     var onMacClipCopied: ((String) -> Void)?
@@ -57,6 +60,8 @@ final class BleLink: NSObject {
     /// Hands a detected clip back to the owner so it can be held.
     var onClipHeld: ((String) -> Void)?
     var onAutoWriteFailed: ((String, Error) -> Void)?
+    /// Optional transform for outgoing Mac -> phone clips (e.g. stamping copied browser video URLs).
+    var prepareOutgoingClip: ((String, @escaping (String) -> Void) -> Void)?
     var onGattStatusChange: ((Bool) -> Void)?
     /// Fired when the GATT link drops while live sync is active. The owner decides
     /// whether to retry now, back off, or sleep.
@@ -75,7 +80,7 @@ final class BleLink: NSObject {
     /// Phone ack: stream offer opened (false) or dismissed via Copy (true).
     var onStreamOpened: ((Bool) -> Void)?
     var onPhoneScreenState: ((Bool) -> Void)?
-    var onPhoneBatteryAlert: ((Int, Bool) -> Void)?
+    var onPhoneBatteryNotification: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
     var onAdbState: ((AdbState, String?) -> Void)?
 
@@ -83,11 +88,15 @@ final class BleLink: NSObject {
 
     private var central: CBCentralManager?
     private(set) var activePeripheral: CBPeripheral?
+    /// Bluetooth peripheral name as reported by CoreBluetooth (e.g. "SJ's OnePlus 8T").
+    var activePeripheralName: String? {
+        let name = activePeripheral?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name?.isEmpty == false) ? name : nil
+    }
 
     // MARK: - GATT Characteristics
 
     private var charLatest: CBCharacteristic?
-    private var charHistory: CBCharacteristic?
     private var charWrite: CBCharacteristic?
     private var charControl: CBCharacteristic?
     private var charImage: CBCharacteristic?
@@ -107,7 +116,7 @@ final class BleLink: NSObject {
     private var isLinkProbe = false
 
     private(set) var isLiveSyncing = false
-    private(set) var isPasteboardAlertEnabled = false
+    private(set) var isPasteboardNotificationEnabled = false
     /// Mirror live: native scrcpy clipboard owns sync (ADR-0014). The
     /// pasteboard watcher keeps running but routes Mac copies to the
     /// mirror instead of BLE; CB01-notify phone clips are not dispatched.
@@ -122,7 +131,7 @@ final class BleLink: NSObject {
     }
     /// Gates whether Mac pasteboard image changes are read & pushed.
     var syncClipboardImagesEnabled = true
-    /// `CB01` is watched for alerts even when the two-way bridge is off.
+    /// `CB01` is watched for notifications even when the two-way bridge is off.
     private(set) var isClipboardNotifySubscribed = false
     /// Android's pending Share Sheet count, pushed on `CB04` 0x0A (ADR-008).
     var onShareManifest: ((Int) -> Void)?
@@ -145,8 +154,6 @@ final class BleLink: NSObject {
     private var pendingL2capOpens: [PendingL2capOpen] = []
     /// Android's active L2CAP PSM for the current GATT connection (0 when unavailable).
     private(set) var phoneL2capPsm: Int = 0
-    /// 1-byte CB01 payload sent by Android when clip text exceeds ATT MTU / 512B.
-    private static let clipOverflowMarker = Data([0x00])
     /// Automatically connects to Android GATT server when discovered
     var autoGattConnect = false
     /// Optional phone filter while switching paired devices. Nil accepts any
@@ -214,8 +221,7 @@ final class BleLink: NSObject {
 
     // Queued callbacks
     private var connectCompletionQueue: [(Result<Void, Error>) -> Void] = []
-    private var pendingReadLatest = PendingQueue<String>()
-    private var pendingReadHistory = PendingQueue<[String]>()
+    private var pendingReadLatest = PendingQueue<ClipTextEnvelope>()
     private var pendingWrite = PendingQueue<Void>()
     private var pendingAdbPort = PendingQueue<(ip: String?, port: Int)>()
     private var pendingImagePort = PendingQueue<(port: Int, psm: Int)>()
@@ -324,7 +330,6 @@ final class BleLink: NSObject {
         connectCallbacks.forEach { $0(.failure(error)) }
 
         pendingReadLatest.failAll(error)
-        pendingReadHistory.failAll(error)
         pendingWrite.failAll(error)
         pendingAdbPort.failAll(error)
         pendingImagePort.failAll(error)
@@ -356,7 +361,6 @@ final class BleLink: NSObject {
     private func clearDiscoveredCharacteristics() {
         pairWriteInFlight = false
         charLatest = nil
-        charHistory = nil
         charWrite = nil
         charControl = nil
         charImage = nil
@@ -706,43 +710,12 @@ final class BleLink: NSObject {
 
     // MARK: - Clipboard Operations
 
-    func readLatestClip(completion: @escaping (Result<String, Error>) -> Void) {
+    func readLatestClip(completion: @escaping (Result<ClipTextEnvelope, Error>) -> Void) {
         // Background sync read: a slow reply (screen off) must not tear
         // down an otherwise healthy link right after connect.
         linkOp(\.charLatest, park: \.pendingReadLatest, .read, deadline: 4,
                timeout: "reading clipboard", invalidatesLink: false, completion: completion)
     }
-
-    func readHistory(completion: @escaping (Result<[String], Error>) -> Void) {
-        ensureGattConnected { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                completion(.failure(err))
-            case .success:
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let raw = await self.fetchTextViaL2cap(path: "/clip/history") {
-                        completion(.success(Self.parseHistoryLines(raw)))
-                        return
-                    }
-                    self.readHistoryViaGatt(completion: completion)
-                }
-            }
-        }
-    }
-
-    private func readHistoryViaGatt(completion: @escaping (Result<[String], Error>) -> Void) {
-        linkOp(\.charHistory, park: \.pendingReadHistory, .read, deadline: 4,
-               timeout: "reading history", invalidatesLink: false, completion: completion)
-    }
-
-    static func parseHistoryLines(_ raw: String) -> [String] {
-        raw.components(separatedBy: "\u{1E}")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && $0 != "[Empty]" }
-    }
-
 
     func writeClip(_ text: String, completion: @escaping (Result<Void, Error>) -> Void) {
         guard !text.isEmpty else {
@@ -925,8 +898,8 @@ final class BleLink: NSObject {
         }
     }
 
-    func setPasteboardAlertEnabled(_ enabled: Bool) {
-        isPasteboardAlertEnabled = enabled
+    func setPasteboardNotificationEnabled(_ enabled: Bool) {
+        isPasteboardNotificationEnabled = enabled
         syncPasteboardWatcher()
     }
 
@@ -993,14 +966,6 @@ final class BleLink: NSObject {
         guard let psm = portInfo?.psm, psm > 0 else { return nil }
         phoneL2capPsm = psm
         return UInt16(psm)
-    }
-
-    @MainActor
-    private func fetchTextViaL2cap(path: String) async -> String? {
-        guard let psm = await ensureL2capPsm(),
-              let data = await fetchViaL2cap(psm: psm, path: path)
-        else { return nil }
-        return String(decoding: data, as: UTF8.self)
     }
 
     /// Uploads `/clip/image` over BLE L2CAP CoC when Wi-Fi HTTP is unavailable.
@@ -1076,7 +1041,7 @@ final class BleLink: NSObject {
     }
 
     private var wantsPasteboardWatcher: Bool {
-        isLiveSyncing || isPasteboardAlertEnabled || isMirrorClipboardPaused
+        isLiveSyncing || isPasteboardNotificationEnabled || isMirrorClipboardPaused
     }
 
     private func syncPasteboardWatcher() {
@@ -1124,7 +1089,7 @@ final class BleLink: NSObject {
               !text.isEmpty
         else { return }
 
-        if isPasteboardAlertEnabled {
+        if isPasteboardNotificationEnabled {
             onMacClipCopied?(text)
         }
 
@@ -1137,10 +1102,18 @@ final class BleLink: NSObject {
             return
         }
 
-        writeClip(text) { [weak self] result in
-            if case .failure(let err) = result {
-                self?.onAutoWriteFailed?(text, err)
+        let send: (String) -> Void = { [weak self] outgoing in
+            guard let self else { return }
+            self.writeClip(outgoing) { [weak self] result in
+                if case .failure(let err) = result {
+                    self?.onAutoWriteFailed?(outgoing, err)
+                }
             }
+        }
+        if let prepareOutgoingClip {
+            prepareOutgoingClip(text, send)
+        } else {
+            send(text)
         }
     }
 
@@ -1199,7 +1172,11 @@ extension BleLink: CBCentralManagerDelegate {
         let hasResponseUuid = serviceUUIDs.contains(BleProtocol.response)
         guard matchedEndpoint != nil || hasResponseUuid else { return }
         let endpoint = matchedEndpoint ?? Endpoint(ip: "0.0.0.0", port: 0)
-        let devName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name
+        let advertisedName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let peripheralName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let devName = (peripheralName?.isEmpty == false ? peripheralName : nil)
+            ?? (advertisedName?.isEmpty == false ? advertisedName : nil)
         if let filter = advertisementFilter, !filter(endpoint, devName) { return }
 
         if let old = self.activePeripheral, old.identifier != peripheral.identifier {
@@ -1218,7 +1195,7 @@ extension BleLink: CBCentralManagerDelegate {
             onEndpoint?(endpoint, RSSI.intValue, devName)
         }
 
-        // If any GATT requests are waiting, live sync or clip alerts,
+        // If any GATT requests are waiting, live sync or clip notifications,
         // notif forwarding, or auto GATT connect need us, connect!
         if !connectCompletionQueue.isEmpty || isLiveSyncing || isClipboardNotifySubscribed || isNotifForwardSubscribed || autoGattConnect {
             if peripheral.state == .connected {
@@ -1304,7 +1281,6 @@ extension BleLink: CBPeripheralDelegate {
         for service in services where service.uuid == BleProtocol.clipboardService {
             peripheral.discoverCharacteristics([
                 BleProtocol.charClipLatest,
-                BleProtocol.charClipHistory,
                 BleProtocol.charClipWrite,
                 BleProtocol.charAdbControl,
                 BleProtocol.charClipImage,
@@ -1331,8 +1307,6 @@ extension BleLink: CBPeripheralDelegate {
         for char in chars {
             if char.uuid == BleProtocol.charClipLatest {
                 charLatest = char
-            } else if char.uuid == BleProtocol.charClipHistory {
-                charHistory = char
             } else if char.uuid == BleProtocol.charClipWrite {
                 charWrite = char
             } else if char.uuid == BleProtocol.charAdbControl {
@@ -1392,19 +1366,18 @@ extension BleLink: CBPeripheralDelegate {
         callbacks.forEach { $0(.success(())) }
     }
 
-    private func completeLatestClip(_ text: String, ops: [PendingOp<String>]) {
-        lastKnownClipText = text
-        ops.forEach { $0.completion(.success(text)) }
+    private func completeLatestClip(_ envelope: ClipTextEnvelope, ops: [PendingOp<ClipTextEnvelope>]) {
+        lastKnownClipText = envelope.text
+        ops.forEach { $0.completion(.success(envelope)) }
         // Auto-sync dispatch only: an explicit pull still completes above.
         if !isMirrorClipboardPaused {
-            onPhoneClipReceived?(text)
+            onPhoneClipReceived?(envelope)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         switch characteristic.uuid {
         case BleProtocol.charClipLatest: handleLatestClipValue(characteristic, error: error)
-        case BleProtocol.charClipHistory: handleHistoryValue(characteristic, error: error)
         case BleProtocol.charAdbControl: handleControlValue(characteristic, error: error)
         case BleProtocol.charTelemetry: handleTelemetryValue(characteristic, error: error)
         case BleProtocol.charClipImage: handleClipImageValue(characteristic, error: error)
@@ -1423,33 +1396,27 @@ extension BleLink: CBPeripheralDelegate {
         }
 
         let data = characteristic.value ?? Data()
-        if data == Self.clipOverflowMarker {
+        // 1-byte 0x00 is the overflow marker; real envelopes start with an
+        // 8-byte seq plus 8-byte timestamp (always >= 16 bytes).
+        if data.count == 1, data.first == 0 {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard let text = await self.fetchTextViaL2cap(path: "/clip/latest") else {
+                guard let psm = await self.ensureL2capPsm(),
+                      let raw = await self.fetchViaL2cap(psm: psm, path: "/clip/latest"),
+                      let envelope = ClipTextEnvelope.parse(raw) else {
                     ops.forEach { $0.completion(.failure(BleError.timeout("reading large clipboard"))) }
                     return
                 }
-                self.completeLatestClip(text, ops: ops)
+                self.completeLatestClip(envelope, ops: ops)
             }
             return
         }
 
-        let text = String(decoding: data, as: UTF8.self)
-        completeLatestClip(text, ops: ops)
-    }
-
-    private func handleHistoryValue(_ characteristic: CBCharacteristic, error: Error?) {
-        let ops = pendingReadHistory.takeAll()
-        ops.forEach { $0.workItem.cancel() }
-
-        if let error = error {
-            ops.forEach { $0.completion(.failure(error)) }
+        guard let envelope = ClipTextEnvelope.parse(data) else {
+            ops.forEach { $0.completion(.failure(BleError.invalidPayload("CB01"))) }
             return
         }
-
-        let raw = characteristic.value.map { String(decoding: $0, as: UTF8.self) } ?? ""
-        ops.forEach { $0.completion(.success(Self.parseHistoryLines(raw))) }
+        completeLatestClip(envelope, ops: ops)
     }
 
     private func handleControlValue(_ characteristic: CBCharacteristic, error: Error?) {
@@ -1549,13 +1516,15 @@ extension BleLink: CBPeripheralDelegate {
         guard let data = characteristic.value, !data.isEmpty else { return }
         let bytes = [UInt8](data)
         let action = bytes[0]
-        if action == 0x01 && bytes.count >= 41 { // Image Available
+        if action == 0x01 && bytes.count >= 57 { // Image Available (57B frame)
             let port = Int(bytes[1]) << 8 | Int(bytes[2])
             let size = Int(bytes[3]) << 24 | Int(bytes[4]) << 16 | Int(bytes[5]) << 8 | Int(bytes[6])
             let shaHex = bytes[7..<39].map { String(format: "%02x", $0) }.joined()
             let psm = Int(bytes[39]) << 8 | Int(bytes[40])
+            let seq = bytes[41..<49].reduce(Int64(0)) { ($0 << 8) | Int64($1) }
+            let ts = bytes[49..<57].reduce(Int64(0)) { ($0 << 8) | Int64($1) }
             phoneL2capPsm = psm
-            onPhoneImageAvailable?(port, size, shaHex, psm)
+            onPhoneImageAvailable?(port, size, shaHex, psm, seq, ts)
         } else if action == 0x03 && bytes.count >= 5 + PhoneHttp.tokenLength { // Server Ready
             let port = Int(bytes[1]) << 8 | Int(bytes[2])
             let psm = Int(bytes[3]) << 8 | Int(bytes[4])
@@ -1643,7 +1612,7 @@ extension BleLink: CBPeripheralDelegate {
             if let dict = decoded as? [String: Any] {
                 let pct = (dict["pct"] as? Int64).map(Int.init) ?? 0
                 let charging = (dict["charging"] as? Bool) ?? false
-                onPhoneBatteryAlert?(pct, charging)
+                onPhoneBatteryNotification?(pct, charging)
             }
         case 0x20:
             if let dict = decoded as? [String: Any] {
