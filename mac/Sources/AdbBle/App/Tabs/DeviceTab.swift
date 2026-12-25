@@ -102,13 +102,17 @@ extension MenuBarView {
                             MirrorAppPickerButton(
                                 pinnedPackage: model.mirrorTargetPackage,
                                 pinnedLabel: model.mirrorTargetLabel,
-                                usedApps: model.phoneTopUsedApps,
+                                mirroredApps: model.topMirroredApps(),
+                                showTopApps: model.isMirrorTopAppsEnabled,
                                 iconEpoch: model.iconCacheEpoch,
                                 isEnabled: model.isAdbConnected,
                                 theme: model.phoneTheme,
                                 onOpen: { model.refreshTopApps() },
                                 onPick: { package in
                                     onMirror?(package)
+                                },
+                                onTogglePin: { package in
+                                    model.togglePinMirrorApp(package)
                                 }
                             )
                             ScrcpyLaunchTile(

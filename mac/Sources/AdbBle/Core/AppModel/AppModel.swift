@@ -74,6 +74,12 @@ final class AppModel {
         static let appSounds = "appSounds"
         static let notifHistory = "notifHistory"
         static let topAppLimit = "topAppLimit"
+        static let topAppsNotifEnabled = "topAppsNotifEnabled"
+        static let mirrorTopAppsEnabled = "mirrorTopAppsEnabled"
+        static let mirrorTopAppLimit = "mirrorTopAppLimit"
+        static let mirrorLaunchCounts = "mirrorLaunchCounts"
+        static let pinnedMirrorPackages = "pinnedMirrorPackages"
+        static let spotlightAppsEnabled = "spotlightAppsEnabled"
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let headlessSyncNotify = "headlessSyncNotifyEnabled"
@@ -853,7 +859,94 @@ final class AppModel {
     }
 
     var topAppLimit: Int = 5
+    var isTopAppsNotifEnabled: Bool = true
+    var isMirrorTopAppsEnabled: Bool = true {
+        didSet { defaults.set(isMirrorTopAppsEnabled, forKey: Keys.mirrorTopAppsEnabled) }
+    }
+    var mirrorTopAppLimit: Int = 10
+    var mirrorLaunchCounts: [String: Int] = [:]
+    var pinnedMirrorPackages: Set<String> = []
+
+    struct MirroredAppEntry: Identifiable, Equatable {
+        let package: String
+        let label: String
+        let count: Int
+        let isPinned: Bool
+        var id: String { package }
+    }
+
+    func setMirrorTopAppLimit(_ limit: Int) {
+        let clamped = min(12, max(1, limit))
+        guard clamped != mirrorTopAppLimit else { return }
+        mirrorTopAppLimit = clamped
+        defaults.set(clamped, forKey: Keys.mirrorTopAppLimit)
+    }
+
+    func recordMirrorLaunch(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        mirrorLaunchCounts[pkg, default: 0] += 1
+        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+    }
+
+    func resetMirrorAppStats(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        mirrorLaunchCounts.removeValue(forKey: pkg)
+        pinnedMirrorPackages.remove(pkg)
+        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+    }
+
+    func togglePinMirrorApp(_ pkg: String) {
+        guard !pkg.isEmpty else { return }
+        if pinnedMirrorPackages.contains(pkg) {
+            pinnedMirrorPackages.remove(pkg)
+        } else {
+            pinnedMirrorPackages.insert(pkg)
+        }
+        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+    }
+
+    /// Top mirrored apps. Pinned apps are placed first and count inside `limit`.
+    func topMirroredApps(limit: Int? = nil) -> [MirroredAppEntry] {
+        let cap = limit ?? mirrorTopAppLimit
+        guard cap > 0 else { return [] }
+        let allPackages = Set(mirrorLaunchCounts.keys).union(pinnedMirrorPackages)
+        let entries = allPackages.map { pkg -> MirroredAppEntry in
+            let label = phoneInstalledApps.first(where: { $0.pkg == pkg })?.label
+                ?? topApps.first(where: { $0.pkg == pkg })?.label
+                ?? phoneTopUsedApps.first(where: { $0.package == pkg })?.label
+                ?? BatteryStatusText.shortAppName(forPackage: pkg)
+            return MirroredAppEntry(
+                package: pkg,
+                label: label,
+                count: mirrorLaunchCounts[pkg] ?? 0,
+                isPinned: pinnedMirrorPackages.contains(pkg)
+            )
+        }
+        let sorted = entries.sorted { a, b in
+            if a.isPinned != b.isPinned { return a.isPinned }
+            if a.count != b.count { return a.count > b.count }
+            return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
+        }
+        return Array(sorted.prefix(cap))
+    }
+    var isSpotlightAppsEnabled: Bool = true {
+        didSet {
+            defaults.set(isSpotlightAppsEnabled, forKey: Keys.spotlightAppsEnabled)
+            if isSpotlightAppsEnabled {
+                if isGattConnected {
+                    SpotlightAppIndexer.shared.sync(apps: phoneInstalledApps, deviceName: deviceName ?? "Android")
+                    if phoneInstalledApps.isEmpty { syncInstalledApps() }
+                }
+            } else {
+                SpotlightAppIndexer.shared.clear()
+            }
+        }
+    }
     var topApps: [TopAppInfo] = []
+    var phoneInstalledApps: [PhoneInstalledApp] = []
+    @ObservationIgnored var installedAppsVersion: String?
+    @ObservationIgnored var isSyncingInstalledApps = false
     var notifHistory: [NotifEntry] = []
     var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
@@ -889,7 +982,13 @@ final class AppModel {
     }
     var phoneNotifPermGranted = true
     var phoneUsagePermGranted = true
-    var phoneHttpPort = 0
+    var phoneHttpPort = 0 {
+        didSet {
+            if phoneHttpPort > 0 && oldValue != phoneHttpPort && phoneInstalledApps.isEmpty {
+                syncInstalledApps()
+            }
+        }
+    }
     /// Android `NotificationManager` interruption filter (1 = ALL).
     var phoneDndFilter = 1
     /// True for PRIORITY (2), NONE (3), and ALARMS (4) — every DND mode.
@@ -1232,6 +1331,13 @@ final class AppModel {
         quietEndHour = qe ?? 7
         let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
         topAppLimit = min(12, max(1, storedLimit ?? 5))
+        isTopAppsNotifEnabled = defaults.object(forKey: Keys.topAppsNotifEnabled) as? Bool ?? true
+        isMirrorTopAppsEnabled = defaults.object(forKey: Keys.mirrorTopAppsEnabled) as? Bool ?? true
+        let storedMirrorLimit = defaults.object(forKey: Keys.mirrorTopAppLimit) as? Int
+        mirrorTopAppLimit = min(12, max(1, storedMirrorLimit ?? 10))
+        mirrorLaunchCounts = (defaults.dictionary(forKey: Keys.mirrorLaunchCounts) as? [String: Int]) ?? [:]
+        pinnedMirrorPackages = Set(defaults.stringArray(forKey: Keys.pinnedMirrorPackages) ?? [])
+        isSpotlightAppsEnabled = defaults.object(forKey: Keys.spotlightAppsEnabled) as? Bool ?? true
         clipRetentionHours = initialRetention
         self.clipStore.setRetentionHours(initialRetention)
         appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]

@@ -527,7 +527,7 @@ extension AppModel {
         return routes.isEmpty ? nil : routes
     }
 
-    private func requestImagePort() async -> (port: Int, psm: Int)? {
+    func requestImagePort() async -> (port: Int, psm: Int)? {
         await withCheckedContinuation { continuation in
             ble.requestImagePushPort { result in
                 continuation.resume(returning: try? result.get())

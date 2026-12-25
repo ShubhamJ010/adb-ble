@@ -1954,12 +1954,19 @@ public class AdbBleService extends Service {
                 broadcastNotifConfig();
             }
             return;
-        } else if (opcode == 0x05 && map != null) { // Pin/unpin app
+        } else if (opcode == 0x05 && map != null) { // Pin/unpin app (pkg allows non-top-N apps)
+            Object pkgObj = map.get("pkg");
             Object hObj = map.get("h");
             Object pinObj = map.get("pin");
-            if (hObj instanceof Number && pinObj instanceof Boolean && usageTracker != null) {
-                usageTracker.setAppPinned(((Number) hObj).intValue(), (Boolean) pinObj);
-                broadcastNotifConfig();
+            if (pinObj instanceof Boolean && usageTracker != null) {
+                boolean pin = (Boolean) pinObj;
+                if (pkgObj instanceof String && !((String) pkgObj).isEmpty()) {
+                    usageTracker.setPackagePinned((String) pkgObj, pin);
+                    broadcastNotifConfig();
+                } else if (hObj instanceof Number) {
+                    usageTracker.setAppPinned(((Number) hObj).intValue(), pin);
+                    broadcastNotifConfig();
+                }
             }
             return;
         } else if (opcode == 0x06 && map != null) { // Update config flags
@@ -2400,6 +2407,12 @@ public class AdbBleService extends Service {
                 if (intent == null || intent.getData() == null) return;
                 String pkg = intent.getData().getSchemeSpecificPart();
                 if (pkg == null || pkg.isEmpty() || pkg.equals(getPackageName())) return;
+                boolean isRemove = Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction());
+                boolean isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
+                if (assetStore != null && !(isRemove && isReplacing)) {
+                    assetStore.invalidateAppList();
+                }
+                if (isRemove) return;
                 String installer = null;
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2430,6 +2443,7 @@ public class AdbBleService extends Service {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
         filter.addDataScheme("package");
         registerNotExported(packageInstallReceiver, filter);
     }

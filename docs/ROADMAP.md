@@ -7,7 +7,7 @@ Ex-README roadmap + old TODO. Order changes, no dates.
 - [x] scrcpy from menu bar: mirror/control via existing ADB session, no second tool.
 - [x] Finder mount via local WebDAV, no MTP client.
 - [ ] Tasker/MacroDroid actions/events: send clip, toggle ADB, read link/device state, ping phone (ring + notification), create notification.
-- [ ] Apple Shortcuts / App Intents: Shortcuts actions for ping phone, start/stop mirror, send clip, read device state (`AppIntents` + `AppShortcutsProvider`); none today.
+- ~~**Apple Shortcuts / App Intents**~~: dropped for ad-hoc/self-signed builds — `linkd` requires a real Apple `TeamIdentifier` (`Unable to get teamId from in.sj010.adbble.mac`), so Spotlight/Shortcuts actions fail to execute without the $99 Apple Developer certificate (see [ARCHITECTURE](ARCHITECTURE.md)). `CoreSpotlight` app search works without a Team ID; custom notification pinning lives in Settings → Notifications & Media instead.
 - [x] Agent skills/CLI: `adbble` socket (Claude/Codex/other) for link/clipboard/notifications/ADB. No MCP.
 
 Want one sooner? Open an issue.

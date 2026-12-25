@@ -283,6 +283,11 @@ for plist in "$APP"/Contents/PlugIns/*.appex/Contents/Info.plist; do
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $MAC_BUILD" "$plist" >/dev/null
 done
 
+mkdir -p "$ROOT/build"
+touch "$ROOT/build/.metadata_never_index"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+[[ -x "$LSREG" ]] && "$LSREG" -u "$ROOT/build/mac/AdbBle.app" >/dev/null 2>&1 || true
+
 resolve_sign_identity() {
   if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     echo "$SIGN_IDENTITY"

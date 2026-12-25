@@ -15,6 +15,7 @@ final class IconCache {
     }
 
     private let appIconsDir: URL
+    private let spotlightIconsDir: URL
     private let contactPhotosDir: URL
     private let notifImagesDir: URL
     private let albumArtDir: URL
@@ -31,6 +32,8 @@ final class IconCache {
 
     private var nsImageCache: [String: NSImage] = [:]
     private var marbleIconCache: [String: MarbleIconData] = [:]
+    /// Fired on the main queue whenever an app icon PNG is stored (single or sprite batch).
+    var onAppIconStored: ((String) -> Void)?
     /// Decoded contact photos / notification images, so SwiftUI row bodies do not
     /// re-read PNGs from disk on every render pass.
     private let imageMemoryCache = NSCache<NSString, NSImage>()
@@ -39,12 +42,14 @@ final class IconCache {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let root = caches.appendingPathComponent("in.sj010.adbble.mac", isDirectory: true)
         appIconsDir = root.appendingPathComponent("AppIcons", isDirectory: true)
+        spotlightIconsDir = root.appendingPathComponent("SpotlightIcons", isDirectory: true)
         contactPhotosDir = root.appendingPathComponent("ContactPhotos", isDirectory: true)
         notifImagesDir = root.appendingPathComponent("NotifImages", isDirectory: true)
         albumArtDir = root.appendingPathComponent("AlbumArt", isDirectory: true)
         manifestURL = appIconsDir.appendingPathComponent("manifest.json")
 
         try? FileManager.default.createDirectory(at: appIconsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: spotlightIconsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: contactPhotosDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: notifImagesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: albumArtDir, withIntermediateDirectories: true)
@@ -420,7 +425,8 @@ final class IconCache {
               png.count > 16
         else { return nil }
 
-        return queue.sync {
+        var didWrite = false
+        let storedURL = queue.sync {
             let fileURL = appIconsDir.appendingPathComponent("\(key).png")
             // Coalesced caller already stored this fetch; don't rewrite + re-save manifest.
             if FileManager.default.fileExists(atPath: fileURL.path),
@@ -428,12 +434,17 @@ final class IconCache {
                 return fileURL
             }
             try? png.write(to: fileURL, options: .atomic)
+            didWrite = true
             manifest[key] = ManifestEntry(pkg: pkg, label: label, versionCode: versionCode, fetchedAt: Date())
             nsImageCache.removeValue(forKey: key)
             marbleIconCache.removeValue(forKey: key)
             saveManifest()
             return fileURL
         }
+        if didWrite, let onAppIconStored {
+            DispatchQueue.main.async { onAppIconStored(pkg) }
+        }
+        return storedURL
     }
 
     func ensureContactPhoto(
@@ -535,6 +546,91 @@ final class IconCache {
         }
     }
 
+    /// Returns a clean PNG for Spotlight: the cached app icon directly when available
+    /// (Spotlight already stamps the AdbBle mini-icon badge automatically), or a
+    /// shared rounded placeholder PNG for uncached apps.
+    func spotlightThumbnailURL(for hash: UInt16, expectedVersion: Int64 = 0) -> URL? {
+        queue.sync {
+            let key = Self.hexKey(hash)
+            let rawURL = appIconsDir.appendingPathComponent("\(key).png")
+            let hasValidRaw: Bool = {
+                guard FileManager.default.fileExists(atPath: rawURL.path) else { return false }
+                // Cached icons fetched with versionCode 0 (e.g. from Mirror picker)
+                // are still valid until explicitly replaced by a newer version.
+                if expectedVersion > 0, let entry = manifest[key],
+                   entry.versionCode > 0, entry.versionCode != expectedVersion {
+                    return false
+                }
+                return true
+            }()
+            if hasValidRaw {
+                return rawURL
+            }
+            let placeholderURL = spotlightIconsDir.appendingPathComponent("placeholder.png")
+            if !FileManager.default.fileExists(atPath: placeholderURL.path),
+               let data = Self.renderSpotlightPlaceholderPNG() {
+                try? data.write(to: placeholderURL, options: .atomic)
+            }
+            return FileManager.default.fileExists(atPath: placeholderURL.path) ? placeholderURL : nil
+        }
+    }
+
+    private static func renderSpotlightPlaceholderPNG() -> Data? {
+        let size = 128
+        let rect = CGRect(x: 0, y: 0, width: size, height: size)
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: size,
+            pixelsHigh: size,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = rect.size
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = nsCtx
+
+        let cg = nsCtx.cgContext
+        cg.clear(rect)
+
+        let iconRect = rect.insetBy(dx: 8, dy: 8)
+        let bgPath = NSBezierPath(roundedRect: iconRect, xRadius: 24, yRadius: 24)
+        let gradient = NSGradient(colors: [
+            NSColor(calibratedRed: 0.24, green: 0.44, blue: 0.62, alpha: 1.0),
+            NSColor(calibratedRed: 0.14, green: 0.24, blue: 0.36, alpha: 1.0),
+        ])
+        gradient?.draw(in: bgPath, angle: -90)
+        NSColor(calibratedWhite: 1.0, alpha: 0.18).setStroke()
+        bgPath.lineWidth = 2.0
+        bgPath.stroke()
+
+        if let appSymbol = NSImage(systemSymbolName: "apps.iphone", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 54, weight: .medium)) {
+            let tinted = appSymbol.copy() as? NSImage ?? appSymbol
+            tinted.lockFocus()
+            NSColor(calibratedWhite: 1.0, alpha: 0.92).set()
+            NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
+            tinted.unlockFocus()
+            let symSize = tinted.size
+            let symRect = CGRect(
+                x: (CGFloat(size) - symSize.width) / 2,
+                y: (CGFloat(size) - symSize.height) / 2,
+                width: symSize.width,
+                height: symSize.height
+            )
+            tinted.draw(in: symRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        }
+
+        return rep.representation(using: .png, properties: [:])
+    }
+
     /// Prunes app icons not in active top-5 that haven't been refreshed in 30 days.
     func pruneStale(activeHashes: Set<UInt16>) {
         queue.async { [weak self] in
@@ -631,6 +727,7 @@ final class IconCache {
         let count = Int(bytes[4]) << 8 | Int(bytes[5])
         var pos = 6
         var stored = 0
+        var storedPkgs: [String] = []
         let labelByPkg = Dictionary(uniqueKeysWithValues: metadata.map { ($0.pkg, $0.label) })
 
         queue.sync {
@@ -662,8 +759,14 @@ final class IconCache {
                 nsImageCache.removeValue(forKey: key)
                 marbleIconCache.removeValue(forKey: key)
                 stored += 1
+                storedPkgs.append(pkg)
             }
             if stored > 0 { saveManifest() }
+        }
+        if !storedPkgs.isEmpty, let onAppIconStored {
+            DispatchQueue.main.async {
+                for pkg in storedPkgs { onAppIconStored(pkg) }
+            }
         }
         return stored
     }

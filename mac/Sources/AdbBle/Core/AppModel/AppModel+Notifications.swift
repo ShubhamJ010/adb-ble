@@ -67,6 +67,66 @@ extension AppModel {
         syncPhoneNotifSettings()
     }
 
+    func setTopAppsNotifEnabled(_ enabled: Bool) {
+        guard enabled != isTopAppsNotifEnabled else { return }
+        isTopAppsNotifEnabled = enabled
+        defaults.set(enabled, forKey: Keys.topAppsNotifEnabled)
+        syncPhoneNotifSettings()
+    }
+
+    func pinAppNotifications(pkg: String, allow: Bool) {
+        guard !pkg.isEmpty else { return }
+        ble.writeNotifCommand(opcode: 0x05, body: [
+            "h": Int(CborCodec.appHash16(pkg)),
+            "pkg": pkg,
+            "pin": allow,
+        ])
+        appendLog("notifications \(allow ? "allowed" : "unpinned") for \(pkg)")
+    }
+
+    func syncInstalledApps(force: Bool = false) {
+        guard isGattConnected, !isSyncingInstalledApps else { return }
+        isSyncingInstalledApps = true
+        let lastVersion = force ? nil : installedAppsVersion
+        let ep = endpoint
+        let port = phoneHttpPort
+        let fetcher = makeL2capFetcher()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingInstalledApps = false }
+            var activePort = port
+            if activePort <= 0, let info = await self.requestImagePort(), info.port > 0 {
+                activePort = info.port
+                self.phoneHttpPort = info.port
+            }
+            let result = await SpotlightAppIndexer.fetchAppList(
+                lastVersion: lastVersion,
+                endpoint: self.endpoint,
+                httpPort: activePort,
+                l2capFetcher: fetcher
+            )
+            guard self.isGattConnected else { return }
+            switch result {
+            case .updated(let version, let apps):
+                self.installedAppsVersion = version
+                self.phoneInstalledApps = apps
+                let installedHashes = Set(apps.map { CborCodec.appHash16($0.pkg) })
+                IconCache.shared.pruneStale(activeHashes: installedHashes)
+                self.appendLog("spotlight · fetched \(apps.count) phone apps (v=\(version))")
+                if self.isSpotlightAppsEnabled {
+                    SpotlightAppIndexer.shared.sync(apps: apps, deviceName: self.deviceName ?? "Android")
+                }
+            case .unchanged:
+                self.appendLog("spotlight · phone app list unchanged")
+                if self.isSpotlightAppsEnabled && !self.phoneInstalledApps.isEmpty {
+                    SpotlightAppIndexer.shared.sync(apps: self.phoneInstalledApps, deviceName: self.deviceName ?? "Android")
+                }
+            case .failed:
+                self.appendLog("spotlight · failed to fetch /app/list (port=\(port))")
+            }
+        }
+    }
+
     func sound(forPkg pkg: String) -> NotifSound {
         guard let raw = appSounds[pkg], let val = NotifSound(rawValue: raw) else {
             return .default
@@ -228,7 +288,7 @@ extension AppModel {
             "forwarding": isNotifForwardEnabled,
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
-            "maxApps": topAppLimit,
+            "maxApps": isTopAppsNotifEnabled ? topAppLimit : 0,
             "clipRetentionHours": clipRetentionHours,
         ])
     }
@@ -275,7 +335,9 @@ extension AppModel {
             }
             topApps = parsed
 
-            let activeHashes = Set(topApps.map(\.hash))
+            let activeHashes = phoneInstalledApps.isEmpty
+                ? Set(topApps.map(\.hash))
+                : Set(phoneInstalledApps.map { CborCodec.appHash16($0.pkg) })
             IconCache.shared.pruneStale(activeHashes: activeHashes)
 
             // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
@@ -477,8 +539,15 @@ extension AppModel {
     /// while the mirror window shows that app.
     func loadMirrorAppIcon(package: String) async -> NSImage? {
         let hash = CborCodec.appHash16(package)
-        if let cached = IconCache.shared.cachedAppIconImage(for: hash) { return cached }
-        let label = mirrorTargetLabel ?? package
+        if let cached = IconCache.shared.cachedAppIconImage(for: hash) {
+            if isSpotlightAppsEnabled,
+               let installed = phoneInstalledApps.first(where: { $0.pkg == package }) {
+                SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: deviceName ?? "Android")
+            }
+            return cached
+        }
+        let label = phoneInstalledApps.first(where: { $0.pkg == package })?.label
+            ?? mirrorTargetLabel ?? package
         let ep = endpoint
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()

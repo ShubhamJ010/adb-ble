@@ -210,6 +210,7 @@ struct SettingsWindowView: View {
             aboutCategory
         case .mirror:
             mirrorWindowCategory
+            mirrorAppsCategory
             mirrorBehaviorCategory
             mirrorScreenshotCategory
         case .notifications:
@@ -537,6 +538,75 @@ struct SettingsWindowView: View {
         }
     }
 
+    var mirrorAppsCategory: some View {
+        let mirroredList = model.topMirroredApps()
+        return VStack(alignment: .leading, spacing: 6) {
+            SettingSectionHeader(title: "Apps & Spotlight", icon: "magnifyingglass")
+            SettingCard {
+                SettingToggle(
+                    title: "Show top mirrored apps",
+                    subtitle: "Lists your most-opened and pinned apps in the mirror picker.",
+                    isOn: $model.isMirrorTopAppsEnabled
+                )
+                if model.isMirrorTopAppsEnabled {
+                    SettingDivider()
+                    SettingRow(
+                        title: "Top mirrored apps",
+                        subtitle: "Maximum apps shown in picker"
+                    ) {
+                        Stepper(
+                            value: Binding(
+                                get: { model.mirrorTopAppLimit },
+                                set: { model.setMirrorTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.mirrorTopAppLimit)")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.regular)
+                    }
+                }
+                SettingDivider()
+                MirrorPinPhoneAppRow(model: model)
+                if !mirroredList.isEmpty {
+                    SettingDivider()
+                    Text("Mirrored apps")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
+                    GlassGroup(spacing: 12) {
+                        VStack(spacing: 0) {
+                            ForEach(mirroredList) { app in
+                                MirroredAppSettingsRow(
+                                    app: app,
+                                    epoch: model.iconCacheEpoch,
+                                    onTogglePin: { model.togglePinMirrorApp(app.package) },
+                                    onReset: { model.resetMirrorAppStats(app.package) }
+                                )
+                            }
+                        }
+                    }
+                }
+                SettingDivider()
+                SettingToggle(
+                    title: "Search phone apps in Spotlight",
+                    subtitle: "Type any phone app name in Spotlight to open it in Mirror.",
+                    isOn: $model.isSpotlightAppsEnabled
+                )
+                Text("Icons load the first time you open an app. Spotlight shows the AdbBle badge on them.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                    .padding(.bottom, 8)
+            }
+        }
+    }
+
     var mirrorBehaviorCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Behavior", icon: "slider.horizontal.3")
@@ -820,23 +890,40 @@ struct SettingsWindowView: View {
         VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Apps & Sounds", icon: "app.badge")
             SettingCard {
-                SettingRow(
-                    title: "Top apps",
-                    subtitle: "Most-used Android apps included"
-                ) {
-                    Stepper(
-                        value: Binding(
-                            get: { model.topAppLimit },
-                            set: { model.setTopAppLimit($0) }
-                        ),
-                        in: 1...12
+                SettingToggle(
+                    title: "Forward top apps",
+                    subtitle: "Automatically forward your most-used apps. Turn off to forward only pinned apps.",
+                    isOn: Binding(
+                        get: { model.isTopAppsNotifEnabled },
+                        set: { model.setTopAppsNotifEnabled($0) }
+                    )
+                )
+
+                if model.isTopAppsNotifEnabled {
+                    SettingDivider()
+
+                    SettingRow(
+                        title: "Top apps",
+                        subtitle: "Most-used Android apps included"
                     ) {
-                        Text("\(model.topAppLimit)")
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
+                        Stepper(
+                            value: Binding(
+                                get: { model.topAppLimit },
+                                set: { model.setTopAppLimit($0) }
+                            ),
+                            in: 1...12
+                        ) {
+                            Text("\(model.topAppLimit)")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                        }
+                        .controlSize(.regular)
                     }
-                    .controlSize(.regular)
                 }
+
+                SettingDivider()
+
+                PinPhoneAppRow(model: model)
 
                 SettingDivider()
 

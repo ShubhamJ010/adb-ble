@@ -838,6 +838,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.mirrorPanel?.hide()
             }
         }
+        IconCache.shared.onAppIconStored = { [weak model] pkg in
+            guard let model, model.isSpotlightAppsEnabled,
+                  let installed = model.phoneInstalledApps.first(where: { $0.pkg == pkg })
+            else { return }
+            SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: model.deviceName ?? "Android")
+        }
         model.onMirrorDisplayPower = { [weak self] on, delay in
             self?.mirrorSession.setDisplayPower(on: on, after: delay)
         }
@@ -941,6 +947,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    func application(
+        _ application: NSApplication,
+        continue userActivity: NSUserActivity,
+        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
+    ) -> Bool {
+        if let pkg = SpotlightAppIndexer.package(from: userActivity) {
+            showMirrorWindow(targetPackage: pkg)
+            return true
+        }
+        return false
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             // Finder double-click on an .apk: install it on the phone.
@@ -1008,6 +1026,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pocketed: Bool = false,
         idlePocket: Bool = false
     ) {
+        if let targetPackage, !targetPackage.isEmpty {
+            Task { [weak model] in
+                _ = await model?.loadMirrorAppIcon(package: targetPackage)
+            }
+        }
         let wantsPocket = pocketed
         // Always-on pocket mode attaches the pocket wedge on launch without
         // starting ADB or scrcpy; mirror starts only when the user opens it.
@@ -1159,6 +1182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.closePopover()
         }
         mirrorPanel = controller
+        if !idlePocket, let targetPackage, !targetPackage.isEmpty {
+            model.recordMirrorLaunch(targetPackage)
+        }
         controller.show(
             targetPackage: targetPackage,
             pocketOnPresent: pocketed,

@@ -253,10 +253,13 @@ extension AppModel {
                     "clipRetentionHours": clipRetentionHours,
                 ])
             }
+            syncInstalledApps()
         } else {
             if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
                 onMirrorDisplayPower?(true, 0)
             }
+            SpotlightAppIndexer.shared.clear()
+            installedAppsVersion = nil
             phoneHttpPort = 0
             isPhoneScreenOn = false
             isPhoneLocked = false
