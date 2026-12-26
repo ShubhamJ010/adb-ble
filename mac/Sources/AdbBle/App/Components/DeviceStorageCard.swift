@@ -16,9 +16,7 @@ struct DeviceStorageCard: View {
     /// Pointer position inside the card, for the accent glow that follows it.
     @State private var hoverPoint: CGPoint?
     @State private var isHoveringCard = false
-    @State private var syncHistoryShown = false
-    @State private var syncAnchorHover = false
-    @State private var syncPopoverHover = false
+    @State private var syncListShown = false
 
     private var mounted: Bool { model.isStorageMounted }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
@@ -31,45 +29,45 @@ struct DeviceStorageCard: View {
     var body: some View {
         GlassGroup(spacing: 8) {
             ZStack {
-                cardBackground
-                if mounted {
-                    VStack(alignment: .leading, spacing: 11) {
-                        HStack(alignment: .top, spacing: 10) {
-                            capacity
-                            Spacer(minLength: 8)
-                            HStack(spacing: 6) {
-                                revealButton
-                                    .liquidGlassMatchedTransition()
-                                mountButton
+                    cardBackground
+                    if mounted {
+                        VStack(alignment: .leading, spacing: 11) {
+                            HStack(alignment: .top, spacing: 10) {
+                                capacity
+                                Spacer(minLength: 8)
+                                HStack(spacing: 6) {
+                                    revealButton
+                                        .liquidGlassMatchedTransition()
+                                    mountButton
+                                }
                             }
+                            footer
                         }
-                        footer
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
-                        removal: .opacity
-                    ))
-                } else {
-                    compactMountButton
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 56)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .transition(.asymmetric(
-                            insertion: .opacity,
-                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)),
+                            removal: .opacity
                         ))
+                    } else {
+                        compactMountButton
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 56)
+                            .transition(.asymmetric(
+                                insertion: .opacity,
+                                removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .leading))
+                            ))
+                    }
                 }
-            }
-            .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(
-                    Color.primary.opacity(isHoveringCard ? 0.14 : 0.08),
-                    lineWidth: 0.75
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
+                        Color.primary.opacity(isHoveringCard ? 0.14 : 0.08),
+                        lineWidth: 0.75
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHoveringCard)
                 )
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isHoveringCard)
-            )
-            .onContinuousHover(coordinateSpace: .local, perform: trackHover)
+                .onContinuousHover(coordinateSpace: .local, perform: trackHover)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
@@ -330,30 +328,48 @@ struct DeviceStorageCard: View {
 
     @ViewBuilder
     private var idleSubtitle: some View {
-        if let latest = model.headlessSyncHistory.first {
+        if !model.folderSyncRules.isEmpty {
+            let count = model.folderSyncRules.count
             Button {
-                syncHistoryShown.toggle()
+                syncListShown.toggle()
             } label: {
-                Text(latest.subtitleText)
+                Text(count == 1 ? "/sdcard · 1 folder synced" : "/sdcard · \(count) folders synced")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(syncHistoryShown || syncAnchorHover ? .primary : .secondary)
+                    .foregroundStyle(syncListShown ? .primary : .secondary)
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
-            .onHover { syncAnchorHover = $0 }
-            .popover(isPresented: $syncHistoryShown, arrowEdge: .bottom) {
-                HeadlessSyncHistoryPopover(records: model.headlessSyncHistory)
-                    .onHover { syncPopoverHover = $0 }
-            }
-            .task(id: syncAnchorHover || syncPopoverHover) {
-                if syncAnchorHover || syncPopoverHover {
-                    syncHistoryShown = true
-                } else {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    if !syncAnchorHover && !syncPopoverHover { syncHistoryShown = false }
+            .popover(isPresented: $syncListShown, arrowEdge: .bottom) {
+                VStack(spacing: 4) {
+                    ForEach(model.folderSyncRules) { rule in
+                        FolderSyncRow(
+                            rule: rule,
+                            isSyncing: model.activeFolderSyncId == rule.id,
+                            canSync: model.isGattConnected && model.activeFolderSyncId == nil,
+                            onRun: {
+                                syncListShown = false
+                                Task { await model.runFolderSync(id: rule.id, reason: "manual") }
+                            },
+                            onPreview: {
+                                syncListShown = false
+                                Task { await model.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
+                            },
+                            onTogglePause: {
+                                _ = model.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
+                            },
+                            onReveal: {
+                                NSWorkspace.shared.open(URL(fileURLWithPath: rule.macPath))
+                            },
+                            onRemove: {
+                                _ = model.removeFolderSyncRule(id: rule.id)
+                            }
+                        )
+                    }
                 }
+                .padding(8)
+                .frame(width: 308)
             }
-            .accessibilityLabel("Recent headless syncs")
+            .accessibilityLabel("Synced folders")
         } else {
             Text("/sdcard · Ready")
                 .font(.system(size: 10, weight: .medium))
@@ -578,6 +594,10 @@ struct HeadlessSyncCard: View {
     let isDone: Bool
     let url: String?
     let isBusy: Bool
+    var statusText: String?
+    var tintOverride: Color?
+    var actionTitle: String = "Stop"
+    var isBidirectional: Bool = false
     let onStop: () -> Void
 
     @State private var copied = false
@@ -586,7 +606,7 @@ struct HeadlessSyncCard: View {
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var tint: Color { isDone ? .green : .teal }
+    private var tint: Color { tintOverride ?? (isDone ? .green : .teal) }
     private var folderText: String { folder ?? "/sdcard" }
     private var fromText: String { download ? folderText : "This Mac" }
     private var toText: String { download ? "This Mac" : folderText }
@@ -594,8 +614,8 @@ struct HeadlessSyncCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Text(isDone ? "Done" : Self.bytes(bytes))
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                Text(statusText ?? (isDone ? "Done" : Self.bytes(bytes)))
+                    .font(.system(size: statusText == nil ? 22 : 16, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .foregroundStyle(tint)
@@ -619,8 +639,8 @@ struct HeadlessSyncCard: View {
     private var stopButton: some View {
         Button(action: onStop) {
             HStack(spacing: 5) {
-                Image(systemName: "eject.fill")
-                Text("Stop").lineLimit(1)
+                Image(systemName: actionTitle == "Stop" ? "eject.fill" : "xmark")
+                Text(actionTitle).lineLimit(1)
             }
             .font(.system(size: 10.5, weight: .semibold))
             .fixedSize(horizontal: true, vertical: false)
@@ -632,15 +652,15 @@ struct HeadlessSyncCard: View {
         }
         .buttonStyle(.plain)
         .disabled(isBusy)
-        .help("Stop the headless server")
-        .accessibilityLabel("Stop headless sync")
+        .help(actionTitle == "Stop" ? "Stop the headless server" : "Dismiss sync banner")
+        .accessibilityLabel(actionTitle == "Stop" ? "Stop headless sync" : "Dismiss sync banner")
     }
 
     /// Full width row under the header. Hover opens the path and direction detail.
     private var subtitleRow: some View {
         HStack(spacing: 6) {
             Text(fromText).lineLimit(1)
-            Image(systemName: "arrow.right")
+            Image(systemName: isBidirectional ? "arrow.left.arrow.right" : "arrow.right")
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(tint.opacity(0.85))
             Text(toText).lineLimit(1)
@@ -668,26 +688,30 @@ struct HeadlessSyncCard: View {
 
     private var footerRow: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Image(systemName: download ? "arrow.down" : "arrow.up")
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(tint.opacity(0.9))
-                Text(rateText)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(tint.opacity(0.9))
-                    .monospacedDigit()
-                    .lineLimit(1)
+            if statusText == nil || rate != nil {
+                HStack(spacing: 4) {
+                    Image(systemName: download ? "arrow.down" : "arrow.up")
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(tint.opacity(0.9))
+                    Text(rateText)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(tint.opacity(0.9))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .liquidGlass(tint: nil, in: Capsule())
+                .help("Current transfer speed")
             }
-            .padding(.horizontal, 7)
-            .frame(height: 20)
-            .liquidGlass(tint: nil, in: Capsule())
-            .help("Current transfer speed")
             Spacer(minLength: 0)
-            Text("Headless")
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-            copyButton
+            if url != nil {
+                Text("Headless")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                copyButton
+            }
         }
     }
 
@@ -733,28 +757,121 @@ struct HeadlessSyncCard: View {
     }
 }
 
-/// Hover detail for the subtitle row. Paths get room here, so the row itself
-/// can stay one short line.
-private struct HeadlessSyncHistoryPopover: View {
-    let records: [HeadlessSyncRecord]
+struct FolderSyncRow: View {
+    let rule: FolderSyncRule
+    let isSyncing: Bool
+    let canSync: Bool
+    let onRun: () -> Void
+    let onPreview: () -> Void
+    let onTogglePause: () -> Void
+    let onReveal: () -> Void
+    let onRemove: () -> Void
+
+    private var effectiveStatus: FolderSyncRule.Status {
+        if isSyncing { return .syncing }
+        if rule.paused { return .paused }
+        return rule.lastStatus
+    }
+
+    private var dotColor: Color {
+        Color(nsColor: effectiveStatus.nsColor)
+    }
+
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    private var statusText: String {
+        if isSyncing { return "Syncing…" }
+        if rule.paused { return "Paused" }
+        if effectiveStatus == .waitingPhone { return "Waiting" }
+        if effectiveStatus == .error { return "Error" }
+        if let date = rule.lastRunAt {
+            return Self.relativeDateFormatter.localizedString(for: date, relativeTo: Date())
+        }
+        return rule.lastDetail ?? "Ready"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(records) { record in
-                HStack(spacing: 12) {
-                    Text(record.date, format: .dateTime.month(.abbreviated).day())
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    Text(record.resultText)
-                        .fontWeight(.medium)
-                        .foregroundStyle(record.failed ? Color.red : Color.primary)
-                }
-                .font(.system(size: 10.5))
-                .monospacedDigit()
+        HStack(spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .shadow(color: dotColor.opacity(isSyncing ? 0.8 : 0.35), radius: isSyncing ? 4 : 1.5)
+
+            HStack(spacing: 4) {
+                Text(rule.displayName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Image(systemName: rule.mode == .bisync ? "arrow.left.arrow.right" : "arrow.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
+
+            HStack(spacing: 3) {
+                if rule.onConnect {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.secondary)
+                        .help("Syncs on phone connect")
+                }
+                if rule.intervalMinutes > 0 {
+                    Text(FolderSyncRule.formatInterval(rule.intervalMinutes))
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+
+            Spacer(minLength: 4)
+
+            Text(statusText)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(effectiveStatus == .error ? Color.red : .secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+
+            Button(action: onRun) {
+                Group {
+                    if isSyncing {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(.primary)
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+                .liquidGlass(tint: nil, interactive: true, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSync || isSyncing)
+            .opacity(canSync || isSyncing ? 1 : 0.4)
+            .help("Sync \(rule.displayName) now")
         }
-        .padding(10)
-        .frame(minWidth: 152, alignment: .leading)
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+        )
+        .contextMenu {
+            Button("Sync Now", action: onRun).disabled(!canSync || isSyncing)
+            Button("Preview Changes (Dry Run)", action: onPreview).disabled(!canSync || isSyncing)
+            Divider()
+            Button(rule.paused ? "Resume Sync" : "Pause Sync", action: onTogglePause)
+            Button("Show in Finder", action: onReveal)
+            Divider()
+            Button("Remove Sync Rule", role: .destructive, action: onRemove)
+        }
     }
 }
 

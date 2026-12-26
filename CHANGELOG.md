@@ -4,6 +4,14 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+1. **Folder Sync**: Add scheduled and on-connect `adbble sync` rules over headless WebDAV with Finder tags/icons, `--dry-run` preview, and shared `HeadlessSyncCard` status banners.
+
+### Fixes
+
+1. **WebDAV and FsServer**: Preserve literal `+` names, bypass stale `PhoneFs` cache, emit canonical hrefs and `ETag`s, abort bad chunked/write errors, and rename atomically on Android.
+
 ## 0.1.0 (26 Dec 2026)
 
 ### Breaking changes

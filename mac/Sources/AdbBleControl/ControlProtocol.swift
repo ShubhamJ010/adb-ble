@@ -428,6 +428,72 @@ public enum ControlCommandSchema {
             destructive: true,
             result: "{mounted:false}"
         ),
+        ControlCommandDescriptor(
+            method: "sync.list",
+            cli: "adbble sync list",
+            summary: "List registered folder sync rules and their live state",
+            mutating: false,
+            result: "{count, activeId?, registryPath, rules[]}"
+        ),
+        ControlCommandDescriptor(
+            method: "sync.add",
+            cli: "adbble sync add <mac-path> <phone-path> [--name N] [--mode copy|bisync] [--every 3h] [--on-connect|--no-on-connect] [--read-only] [--no-visuals] [--dry-run]",
+            summary: "Register a Mac<->Android folder sync rule (central registry, Finder Tag + icon, timer + on-connect triggers)",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "macPath", type: "string", required: true, summary: "Local Mac folder path"),
+                ControlCommandParam(name: "phonePath", type: "string", required: true, summary: "Android folder path under /sdcard"),
+                ControlCommandParam(name: "name", type: "string", required: false, summary: "Optional rule slug id"),
+                ControlCommandParam(name: "mode", type: "string", required: false, summary: "copy or bisync (default bisync)", defaultValue: .string("bisync"), enumValues: ["copy", "bisync"]),
+                ControlCommandParam(name: "every", type: "string", required: false, summary: "Interval like 3h, 30m, or 0 for manual (default 3h)", defaultValue: .string("3h")),
+                ControlCommandParam(name: "onConnect", type: "bool", required: false, summary: "Also sync automatically on BLE connect (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "readOnly", type: "bool", required: false, summary: "Never delete or write back to Mac (forces copy)"),
+                ControlCommandParam(name: "visuals", type: "bool", required: false, summary: "Apply colored Android Sync Finder Tag and folder icon (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "dryRun", type: "bool", required: false, summary: "Validate paths and check iCloud evicted files without saving")
+            ],
+            result: "{rule, warnings[], evictedCloudFiles}"
+        ),
+        ControlCommandDescriptor(
+            method: "sync.run",
+            cli: "adbble sync run <name> [--dry-run] [--resync]",
+            summary: "Run one folder sync rule through the serialized queue (reuses live WebDAV server if present)",
+            mutating: true,
+            requiresBle: true,
+            params: [
+                ControlCommandParam(name: "name", type: "string", required: true, summary: "Rule id from `adbble sync list`"),
+                ControlCommandParam(name: "dryRun", type: "bool", required: false, summary: "Preview changes without writing"),
+                ControlCommandParam(name: "resync", type: "bool", required: false, summary: "Pass --resync for first-time bisync seed")
+            ],
+            result: "{id, ok, dryRun, status, detail, output?, rule?}"
+        ),
+        ControlCommandDescriptor(
+            method: "sync.pause",
+            cli: "adbble sync pause <name>",
+            summary: "Pause scheduled and on-connect runs for a folder sync rule",
+            mutating: true,
+            params: [ControlCommandParam(name: "name", type: "string", required: true, summary: "Rule id")],
+            result: "{rule}"
+        ),
+        ControlCommandDescriptor(
+            method: "sync.resume",
+            cli: "adbble sync resume <name>",
+            summary: "Resume scheduled and on-connect runs for a folder sync rule",
+            mutating: true,
+            params: [ControlCommandParam(name: "name", type: "string", required: true, summary: "Rule id")],
+            result: "{rule}"
+        ),
+        ControlCommandDescriptor(
+            method: "sync.remove",
+            cli: "adbble sync remove <name> [--keep-tag]",
+            summary: "Remove a folder sync rule and strip Finder visuals (never deletes files)",
+            mutating: true,
+            destructive: true,
+            params: [
+                ControlCommandParam(name: "name", type: "string", required: true, summary: "Rule id"),
+                ControlCommandParam(name: "keepTag", type: "bool", required: false, summary: "Keep Finder tag and icon on the Mac folder")
+            ],
+            result: "{removed, macPath, filesDeleted:false}"
+        ),
 
         ControlCommandDescriptor(
             method: "logs",

@@ -16,6 +16,9 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(dir?.name, "DCIM")
         XCTAssertEqual(dir?.isDirectory, true)
 
+        let plus = PhoneFs.parseEntry("f|10|1700000000000|a%2Bb+c.mp4")
+        XCTAssertEqual(plus?.name, "a+b c.mp4")
+
         XCTAssertNil(PhoneFs.parseEntry("garbage"))
     }
 
@@ -115,10 +118,27 @@ final class StorageTests: XCTestCase {
         XCTAssertTrue(xml.contains("<D:getcontentlength>5</D:getcontentlength>"), xml)
         XCTAssertTrue(xml.contains("<D:href>/sub/</D:href>"), xml)
 
+        var canonicalProp = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/HELLO.TXT")!)
+        canonicalProp.httpMethod = "PROPFIND"
+        canonicalProp.setValue("0", forHTTPHeaderField: "Depth")
+        let (canonicalData, canonicalResp) = try await URLSession.shared.data(for: canonicalProp)
+        XCTAssertEqual((canonicalResp as? HTTPURLResponse)?.statusCode, 207)
+        XCTAssertTrue(String(decoding: canonicalData, as: UTF8.self).contains("<D:href>/hello.txt</D:href>"))
+
+        var head = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/hello.txt")!)
+        head.httpMethod = "HEAD"
+        let (_, headResp) = try await URLSession.shared.data(for: head)
+        let headEtag = try XCTUnwrap((headResp as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"))
+        XCTAssertTrue(String(decoding: canonicalData, as: UTF8.self).contains("<D:getetag>\(headEtag)</D:getetag>"))
+
+        XCTAssertEqual(server.destinationPath(["destination": "http://127.0.0.1:8080/My Folder/a #1 100%.txt"]), "/My Folder/a #1 100%.txt")
+        XCTAssertEqual(server.destinationPath(["destination": "http://127.0.0.1:8080/My%20Folder/file.txt"]), "/My Folder/file.txt")
+
         var ranged = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/hello.txt")!)
         ranged.setValue("bytes=1-3", forHTTPHeaderField: "Range")
         let (body, getResponse) = try await URLSession.shared.data(for: ranged)
         XCTAssertEqual((getResponse as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual((getResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"), headEtag)
         XCTAssertEqual(String(decoding: body, as: UTF8.self), "ell")
 
         var noise = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/.DS_Store")!)
@@ -339,6 +359,35 @@ final class StorageTests: XCTestCase {
         conn.cancel()
         XCTAssertTrue(statusLine.contains("201 Created"), statusLine)
         XCTAssertEqual(stub.lastUploadedData, expected)
+    }
+
+    func testMalformedChunkedPutAbortsAndCloses() async throws {
+        let stub = try StubPhoneFs()
+        defer { stub.stop() }
+        let server = WebDavServer(fs: PhoneFs(ip: "127.0.0.1", port: Int(stub.port), token: "test-token"))
+        try server.start()
+        defer { server.stop() }
+
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: server.port)!, using: .tcp)
+        defer { connection.cancel() }
+        let ready = expectation(description: "tcp ready")
+        connection.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        connection.start(queue: .global())
+        await fulfillment(of: [ready], timeout: 3)
+
+        let raw = "PUT /bad.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n"
+        connection.send(content: Data(raw.utf8), completion: .contentProcessed { _ in })
+        let received = expectation(description: "response received")
+        var reply = ""
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+            reply = String(decoding: data ?? Data(), as: UTF8.self)
+            received.fulfill()
+        }
+        await fulfillment(of: [received], timeout: 3)
+
+        XCTAssertTrue(reply.hasPrefix("HTTP/1.1 400 "), reply)
+        XCTAssertTrue(reply.lowercased().contains("connection: close"), reply)
+        XCTAssertEqual(stub.lastUploadedData, Data())
     }
 
     /// Missing entries must return 404 rather than 500 so Finder and ditto handle negative stats cleanly.

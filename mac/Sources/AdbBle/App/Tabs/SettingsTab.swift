@@ -1147,8 +1147,43 @@ struct SettingsWindowView: View {
 
     var headlessWebDavCategory: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Headless WebDAV (rclone)", icon: "arrow.triangle.2.circlepath")
+            SettingSectionHeader(title: "Folder Sync", icon: "arrow.triangle.2.circlepath")
             SettingCard {
+                if model.folderSyncRules.isEmpty {
+                    SettingRow(
+                        title: "No synced folders",
+                        subtitle: "Add via adbble sync add <mac-path> <phone-path>"
+                    ) {
+                        EmptyView()
+                    }
+                } else {
+                    ForEach(Array(model.folderSyncRules.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 { SettingDivider() }
+                        FolderSyncRow(
+                            rule: rule,
+                            isSyncing: model.activeFolderSyncId == rule.id,
+                            canSync: model.isGattConnected && model.activeFolderSyncId == nil,
+                            onRun: {
+                                Task { await model.runFolderSync(id: rule.id, reason: "manual") }
+                            },
+                            onPreview: {
+                                Task { await model.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
+                            },
+                            onTogglePause: {
+                                _ = model.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
+                            },
+                            onReveal: {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: rule.macPath)])
+                            },
+                            onRemove: {
+                                _ = model.removeFolderSyncRule(id: rule.id)
+                            }
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    }
+                }
+                SettingDivider()
                 SettingToggle(
                     title: "Sync notifications",
                     subtitle: "Notify on start, complete, check, and failure",

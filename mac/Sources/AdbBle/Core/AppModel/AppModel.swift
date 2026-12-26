@@ -264,7 +264,14 @@ final class AppModel {
     var storageSyncActive = false
     var storageSyncDone = false
     var headlessSyncHistory: [HeadlessSyncRecord] = HeadlessSyncRecord.load()
+    var folderSyncRules: [FolderSyncRule] = FolderSyncStore.load()
+    var activeFolderSyncId: String?
+    /// Ephemeral widget banner shown in ActivityWidgetPanel while syncing or briefly after completion.
+    var folderSyncBanner: FolderSyncBanner?
     // Mount plumbing: not UI state, so it stays out of observation.
+    @ObservationIgnored var folderSyncTimer: Timer?
+    @ObservationIgnored var folderSyncConnectTask: Task<Void, Never>?
+    @ObservationIgnored var folderSyncBannerTask: Task<Void, Never>?
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
     @ObservationIgnored var phoneFs: PhoneFs?

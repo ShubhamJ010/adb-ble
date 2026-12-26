@@ -16,8 +16,9 @@ protocol WebDavBackend: AnyObject {
 
 extension PhoneFs: WebDavBackend {
     // Witnesses pin the unlabeled/defaulted variants to protocol shape.
+    // WebDavServer owns its own short listingCacheTTL, so bypass PhoneFs's 5 min cache.
     func list(_ path: String) async throws -> [FsEntry] {
-        try await list(path, useCache: true)
+        try await list(path, useCache: false)
     }
 
     func write(_ path: String, fromFile file: URL) async throws {
@@ -507,8 +508,15 @@ final class WebDavServer {
 
     private func propfind(path: String, depth: Int, connection: NWConnection) async throws {
         let self_ = try await stat(path)
+        let parent = (path as NSString).deletingLastPathComponent
+        let selfHref = Self.href(
+            prefix: mountPrefix,
+            path: path == "/" ? "/" : (parent.isEmpty ? "/" : parent),
+            name: path == "/" ? nil : self_.name,
+            isDirectory: self_.isDirectory
+        )
         var results = [Self.responseXML(
-            href: Self.href(prefix: mountPrefix, path: path, name: nil, isDirectory: self_.isDirectory),
+            href: selfHref,
             entry: self_
         )]
         if depth > 0, self_.isDirectory {
@@ -539,10 +547,20 @@ final class WebDavServer {
     }
 
     /// MOVE destination header as a path this mount owns, or nil.
-    private func destinationPath(_ headers: [String: String]) -> String? {
-        guard let destination = headers["destination"],
-              let target = URL(string: destination) else { return nil }
-        return stripPrefix(Self.decodePath(target.path))
+    /// Extracts the path directly when `Destination` contains raw spaces,
+    /// `#`, `%`, or Unicode so `URL(string:)` never drops or truncates it.
+    func destinationPath(_ headers: [String: String]) -> String? {
+        guard let destination = headers["destination"]?.trimmingCharacters(in: .whitespaces),
+              !destination.isEmpty else { return nil }
+        let rawPath: String
+        if let schemeRange = destination.range(of: "://") {
+            let afterScheme = destination[schemeRange.upperBound...]
+            guard let slash = afterScheme.firstIndex(of: "/") else { return nil }
+            rawPath = String(afterScheme[slash...])
+        } else {
+            rawPath = destination
+        }
+        return stripPrefix(Self.decodePath(rawPath))
     }
 
     private static let xmlType = "application/xml; charset=utf-8"
@@ -564,7 +582,11 @@ final class WebDavServer {
         var offset: Int64 = 0
         var length = entry.size
         var status = 200
-        var extra = ["Content-Type": Self.mime(entry.name), "Accept-Ranges": "bytes"]
+        var extra = [
+            "Content-Type": Self.mime(entry.name),
+            "Accept-Ranges": "bytes",
+            "ETag": Self.etag(entry),
+        ]
         if let requested = headers["range"], let range = Self.parseRange(requested, size: entry.size) {
             offset = range.lowerBound
             length = range.upperBound - range.lowerBound + 1
@@ -836,8 +858,12 @@ final class WebDavServer {
                     guard let lineEnd = buffer.range(of: Data("\r\n".utf8)) else { return }
                     let line = String(decoding: buffer[..<lineEnd.lowerBound], as: UTF8.self)
                     buffer.removeSubrange(..<lineEnd.upperBound)
-                    let hex = line.split(separator: ";").first.map(String.init) ?? ""
-                    let size = Int(hex.trimmingCharacters(in: .whitespaces), radix: 16) ?? 0
+                    let hex = (line.split(separator: ";").first.map(String.init) ?? "")
+                        .trimmingCharacters(in: .whitespaces)
+                    guard let size = Int(hex, radix: 16), size >= 0 else {
+                        abort()
+                        return
+                    }
                     if size == 0 {
                         finish()
                         return
@@ -910,14 +936,23 @@ final class WebDavServer {
         private func write(_ data: Data) {
             guard !data.isEmpty else { return }
             let descriptor = handle.fileDescriptor
+            var failed = false
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 var offset = 0
                 while offset < raw.count {
                     let count = Darwin.write(descriptor, base.advanced(by: offset), raw.count - offset)
-                    if count <= 0 { break }
+                    if count < 0 && errno == EINTR { continue }
+                    if count <= 0 {
+                        failed = true
+                        break
+                    }
                     offset += count
                 }
+            }
+            if failed {
+                abort(status: 500)
+                return
             }
             server.noteActivity()
         }
@@ -957,14 +992,14 @@ final class WebDavServer {
             }
         }
 
-        private func abort() {
+        private func abort(status: Int = 400) {
             guard !finished else { return }
             finished = true
             server.retire(self)
             server.onLog?("dav PUT \(path) aborted at \(buffer.count) buffered bytes")
             try? handle.close()
             try? FileManager.default.removeItem(at: file)
-            server.respond(connection, status: 400)
+            server.respond(connection, status: status, closeAfterSend: true)
         }
     }
 
@@ -1056,10 +1091,14 @@ final class WebDavServer {
         } else {
             props += "<D:resourcetype/>"
             props += "<D:getcontentlength>\(entry.size)</D:getcontentlength>"
-            props += "<D:getetag>\"\(entry.size)-\(Int(entry.modified.timeIntervalSince1970))\"</D:getetag>"
+            props += "<D:getetag>\(etag(entry))</D:getetag>"
         }
         return "<D:response><D:href>\(href)</D:href><D:propstat><D:prop>\(props)</D:prop>"
             + "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+    }
+
+    private static func etag(_ entry: FsEntry) -> String {
+        "\"\(entry.size)-\(Int(entry.modified.timeIntervalSince1970))\""
     }
 
     private func stripPrefix(_ decodedPath: String) -> String? {

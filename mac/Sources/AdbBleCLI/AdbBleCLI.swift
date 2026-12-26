@@ -118,6 +118,13 @@ struct AdbBleCLI {
             rejectUnexpectedArgs(Array(parsed.args.dropFirst()), usage: "adbble unmount", format: parsed.format)
             runRequest(ControlRequest(method: "unmount"), parsed: parsed)
 
+        case "sync":
+            if wantsHelp(parsed.args) {
+                printSubcommandHelp("sync", format: parsed.format)
+                exit(0)
+            }
+            handleSyncCommand(parsed)
+
         case "logs":
             if wantsHelp(parsed.args) {
                 printSubcommandHelp("logs", format: parsed.format)
@@ -539,6 +546,118 @@ struct AdbBleCLI {
     }
 
     // MARK: - Socket Transport
+
+    private static func handleSyncCommand(_ parsed: ParsedCLI) {
+        let args = Array(parsed.args.dropFirst())
+        guard let sub = args.first else {
+            runRequest(ControlRequest(method: "sync.list"), parsed: parsed)
+            return
+        }
+        let rest = Array(args.dropFirst())
+        switch sub {
+        case "list":
+            rejectUnexpectedArgs(rest, usage: "adbble sync list", format: parsed.format)
+            runRequest(ControlRequest(method: "sync.list"), parsed: parsed)
+        case "add":
+            var positionals: [String] = []
+            var params: [String: JSONValue] = [:]
+            var idx = 0
+            while idx < rest.count {
+                let arg = rest[idx]
+                switch arg {
+                case "--name":
+                    guard idx + 1 < rest.count else {
+                        failLocal(code: "invalid_params", message: "--name requires a value", format: parsed.format, exitCode: 1)
+                    }
+                    params["name"] = .string(rest[idx + 1]); idx += 2
+                case "--mode":
+                    guard idx + 1 < rest.count else {
+                        failLocal(code: "invalid_params", message: "--mode requires 'copy' or 'bisync'", format: parsed.format, exitCode: 1)
+                    }
+                    params["mode"] = .string(rest[idx + 1]); idx += 2
+                case "--every":
+                    guard idx + 1 < rest.count else {
+                        failLocal(code: "invalid_params", message: "--every requires an interval like 3h, 30m, or 0", format: parsed.format, exitCode: 1)
+                    }
+                    params["every"] = .string(rest[idx + 1]); idx += 2
+                case "--on-connect":
+                    params["onConnect"] = .bool(true); idx += 1
+                case "--no-on-connect":
+                    params["onConnect"] = .bool(false); idx += 1
+                case "--read-only":
+                    params["readOnly"] = .bool(true); idx += 1
+                case "--no-visuals":
+                    params["visuals"] = .bool(false); idx += 1
+                case "--dry-run":
+                    params["dryRun"] = .bool(true); idx += 1
+                default:
+                    if arg.hasPrefix("-") {
+                        failLocal(code: "invalid_params", message: "Unknown flag '\(arg)'", format: parsed.format, exitCode: 1)
+                    }
+                    positionals.append(arg); idx += 1
+                }
+            }
+            guard positionals.count == 2 else {
+                failLocal(
+                    code: "invalid_params",
+                    message: "Usage: adbble sync add <mac-path> <phone-path> [--name ID] [--mode copy|bisync] [--every 3h] [--on-connect|--no-on-connect] [--read-only] [--no-visuals] [--dry-run]",
+                    format: parsed.format,
+                    exitCode: 1
+                )
+            }
+            params["macPath"] = .string(positionals[0])
+            params["phonePath"] = .string(positionals[1])
+            runRequest(ControlRequest(method: "sync.add", params: params), parsed: parsed)
+        case "run":
+            var name: String?
+            var params: [String: JSONValue] = [:]
+            for arg in rest {
+                if arg == "--dry-run" {
+                    params["dryRun"] = .bool(true)
+                } else if arg == "--resync" {
+                    params["resync"] = .bool(true)
+                } else if arg.hasPrefix("-") {
+                    failLocal(code: "invalid_params", message: "Unknown flag '\(arg)'", format: parsed.format, exitCode: 1)
+                } else if name == nil {
+                    name = arg
+                } else {
+                    failLocal(code: "invalid_params", message: "Unexpected argument '\(arg)'", format: parsed.format, exitCode: 1)
+                }
+            }
+            guard let name else {
+                failLocal(code: "invalid_params", message: "Usage: adbble sync run <id> [--dry-run] [--resync]", format: parsed.format, exitCode: 1)
+            }
+            params["name"] = .string(name)
+            runRequest(ControlRequest(method: "sync.run", params: params), parsed: parsed)
+        case "pause", "resume":
+            guard rest.count == 1 else {
+                failLocal(code: "invalid_params", message: "Usage: adbble sync \(sub) <id>", format: parsed.format, exitCode: 1)
+            }
+            runRequest(ControlRequest(method: "sync.\(sub)", params: ["name": .string(rest[0])]), parsed: parsed)
+        case "remove":
+            var name: String?
+            var keepTag = false
+            for arg in rest {
+                if arg == "--keep-tag" {
+                    keepTag = true
+                } else if arg.hasPrefix("-") {
+                    failLocal(code: "invalid_params", message: "Unknown flag '\(arg)'", format: parsed.format, exitCode: 1)
+                } else if name == nil {
+                    name = arg
+                } else {
+                    failLocal(code: "invalid_params", message: "Unexpected argument '\(arg)'", format: parsed.format, exitCode: 1)
+                }
+            }
+            guard let name else {
+                failLocal(code: "invalid_params", message: "Usage: adbble sync remove <id> [--keep-tag] [--yes]", format: parsed.format, exitCode: 1)
+            }
+            var params: [String: JSONValue] = ["name": .string(name)]
+            if keepTag { params["keepTag"] = .bool(true) }
+            runRequest(ControlRequest(method: "sync.remove", params: params), parsed: parsed)
+        default:
+            failLocal(code: "unknown_command", message: "Unknown sync subcommand '\(sub)'. Run 'adbble sync --help'.", format: parsed.format, exitCode: 1)
+        }
+    }
 
     private static func runRequest(_ base: ControlRequest, parsed: ParsedCLI) {
         let descriptor = ControlCommandSchema.descriptor(for: base.method)
@@ -1020,6 +1139,7 @@ struct AdbBleCLI {
           adbble files find pan --ext jpg,pdf               # search phone photos by name/extension
           adbble files download /Download/report.pdf        # -> ~/Downloads/report.pdf
           adbble mount --headless                           # loopback WebDAV URL for rclone, no Finder mount
+          adbble sync add "~/MySyncFolder" /MySyncFolder --every 3h --on-connect
           adbble --setup                                    # install + link the attached phone (default intent add)
           adbble --setup --intent reinstall --yes           # fresh phone app install (erases phone app settings)
           adbble shizuku                                    # install/start Shizuku for wireless ADB wake
@@ -1067,6 +1187,8 @@ struct AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("files.") }
+            case "sync":
+                filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("sync.") }
             case "mount", "unmount", "status", "logs", "schema", "stream", "mirror", "setup", "--setup", "shizuku":
                 let method = group == "--setup" ? "setup" : (group == "shizuku" ? "shizuku.setup" : group)
                 filtered = ControlCommandSchema.all.filter { $0.method == method }
@@ -1145,6 +1267,18 @@ struct AdbBleCLI {
             print("""
             USAGE:
               adbble unmount [--yes]   Unmount phone storage from Finder (destructive)
+            """)
+        case "sync":
+            print("""
+            USAGE:
+              adbble sync list                                   List registered folder sync rules
+              adbble sync add <mac-path> <phone-path> [options]  Register folder sync (default: bisync, every 3h, on-connect)
+                --name ID --mode copy|bisync --every 3h|30m|0
+                --on-connect | --no-on-connect --read-only --no-visuals --dry-run
+              adbble sync run <id> [--dry-run] [--resync]        Run one folder sync (--dry-run runs rclone preview)
+              adbble sync pause <id>                             Pause scheduled + on-connect sync
+              adbble sync resume <id>                            Resume scheduled + on-connect sync
+              adbble sync remove <id> [--keep-tag] [--yes]       Remove rule + Finder tag/icon (keeps files)
             """)
         case "status":
             print("""

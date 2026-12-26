@@ -119,7 +119,7 @@ extension AppModel {
             )
         }
 
-        if request.dryRun {
+        if request.dryRun && request.method != "sync.add" && request.method != "sync.run" {
             if let failure = validateControlRequest(request, descriptor: descriptor) {
                 return failure
             }
@@ -414,6 +414,8 @@ extension AppModel {
         case "status", "doctor", "schema", "logs": return await executeControlQuery(request)
         case "adb.fetch_port", "adb.connect", "adb.disconnect": return await executeControlAdb(request)
         case "mount", "unmount": return await executeControlMount(request)
+        case "sync.list", "sync.add", "sync.run", "sync.pause", "sync.resume", "sync.remove":
+            return await executeControlSync(request)
         case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
         case "caffeinate.on", "stream", "stream.stop", "caffeinate.off": return await executeControlMedia(request)
         case "mirror": return executeControlMirror(request)

@@ -453,12 +453,8 @@ public final class FsServer {
                 res.send(409, "Conflict", "text/plain", "Is a directory\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            if (target.exists() && !target.delete()) {
-                //noinspection ResultOfMethodCallIgnored
-                temp.delete();
-                res.send(409, "Conflict", "text/plain", "Cannot replace\n".getBytes(StandardCharsets.UTF_8));
-                return;
-            }
+            // Same-directory rename(2) replaces atomically without deleting
+            // the existing file first, so a failed rename keeps the old copy.
             if (!temp.renameTo(target)) {
                 //noinspection ResultOfMethodCallIgnored
                 temp.delete();

@@ -941,6 +941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.ensureControlServer()
+        model.startFolderSyncScheduler()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -159,7 +159,9 @@ final class PhoneFs {
     static func parseEntry(_ line: Substring) -> FsEntry? {
         let parts = line.split(separator: "|", omittingEmptySubsequences: false)
         guard let kind = parts.first?.first, let rawName = parts.last,
-              let name = rawName.removingPercentEncoding?.replacingOccurrences(of: "+", with: " ")
+              // Android uses URLEncoder (space -> '+', literal '+' -> '%2B'),
+              // so '+' must become space before percent-decoding.
+              let name = rawName.replacingOccurrences(of: "+", with: " ").removingPercentEncoding
         else { return nil }
         switch kind {
         case "d":
