@@ -75,12 +75,37 @@ struct ActivityWidget: Identifiable {
             id: "headlessSync",
             autoOpen: true,
             isActive: { model in
-                model.isGattConnected
-                    && model.isStorageHeadless
-                    && (model.storageSyncActive || model.storageSyncDone)
+                model.folderSyncBanner != nil
+                    || (model.isGattConnected
+                        && model.isStorageHeadless
+                        && (model.storageSyncActive || model.storageSyncDone))
             },
-            tint: { model in model.storageSyncDone ? .green : .teal },
+            tint: { model in
+                if let banner = model.folderSyncBanner {
+                    return Color(nsColor: banner.status.nsColor)
+                }
+                return model.storageSyncDone ? .green : .teal
+            },
             makeView: { model in
+                if let banner = model.folderSyncBanner {
+                    return AnyView(
+                        HeadlessSyncCard(
+                            bytes: Int64(banner.fileCount ?? 0),
+                            folder: banner.name,
+                            download: banner.mode == .pull,
+                            rate: nil,
+                            isDone: banner.status != .syncing,
+                            url: nil,
+                            isBusy: false,
+                            statusText: banner.detail,
+                            tintOverride: Color(nsColor: banner.status.nsColor),
+                            actionTitle: "Dismiss",
+                            isBidirectional: banner.mode == .bisync,
+                            onStop: { model.dismissFolderSyncBanner() }
+                        )
+                        .widgetCardSurface(cornerRadius: 16)
+                    )
+                }
                 guard model.isGattConnected,
                       model.isStorageHeadless && (model.storageSyncActive || model.storageSyncDone) else {
                     return nil

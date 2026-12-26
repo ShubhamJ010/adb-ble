@@ -136,7 +136,7 @@ Settings opens in its own window with `⌘,` or the gear, and closes with the wi
 | Notifications & Media | Forwarding, screen gate, DND sync, quiet hours, `Apps & Sounds` (pins + sounds), `Media` (`Mirror Android Media`, `Sync to Mac Now Playing`, `Mirror Mac Media`) |
 | Clipboard | `Clipboard Sync` |
 | Connections | `Auto-connect ADB`, auto-update, Bluetooth |
-| Files | Incoming Shares (`Auto-copy shared images`, auto-mount), APKs, Quick Look, `Headless WebDAV (rclone)` |
+| Files | Incoming Shares (`Auto-copy shared images`, auto-mount), APKs, Quick Look, `Folder Sync` |
 | Stream | Local video `Smart Stream`, resume timestamp, cancel on resume, offer TTL, idle timeout |
 | About | App name and version |
 
@@ -229,23 +229,27 @@ Shizuku is needed for wireless ADB, background clipboard and silent grants.
 
 Linking, notifications, calls, media, screenshots through `MediaStore`/`READ_MEDIA_IMAGES`, unlocked pull and push (with overlay permission), the tile, share sheet and offline queue still work.
 
-## Sync a folder with rclone
+## Sync folders with rclone
 
-`adbble mount --headless` serves loopback WebDAV at `/sdcard` without a Finder mount, so rclone scripts can copy whole folders. Enable Local Agent Control in Settings → General → AI Agentic and install rclone (`brew install rclone`). This example copies phone `Music` to Mac `~/Music` and leaves the phone unchanged:
+Use `adbble sync` to manage scheduled and on-connect folder sync rules over headless WebDAV (also visible in **Settings → Files → Folder Sync**). Enable Local Agent Control in Settings → General → AI Agentic and install rclone (`brew install rclone`).
 
 ```bash
-set -euo pipefail
-OUT=$(adbble mount --headless --output json)
-URL=$(printf '%s' "$OUT" | python3 -c "import sys,json;d=json.load(sys.stdin);assert d['ok'] and d['result'].get('url'),d;print(d['result']['url'])")
-ALREADY=$(printf '%s' "$OUT" | python3 -c "import sys,json;print(json.load(sys.stdin)['result']['alreadyServing'])")
-rclone copy :webdav:/Music ~/Music --config /dev/null --webdav-url "$URL" --webdav-vendor other --transfers 4 --size-only --exclude '._*'
-if [ "$ALREADY" = "False" ]; then adbble unmount --yes; fi
+# Pull phone Music to Mac (one-way, never deletes)
+adbble sync add ~/Music /Music --name music --mode pull --every 24h --no-on-connect
+
+# Two-way sync Ardia Sync with /Ardia on the phone
+adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h --on-connect
+
+# Preview or run manually
+adbble sync run ardia-sync --dry-run
+adbble sync run ardia-sync
+adbble sync list
 ```
 
-The port changes per run: capture it, never save it. Stop the mount only when `alreadyServing` is false. Reverse sync, exact-case matching and mandatory flags are covered in [docs/RCLONE-SYNC.md](docs/RCLONE-SYNC.md).
+Raw `rclone` commands, exact-case matching and mandatory flags are covered in [docs/RCLONE-SYNC.md](docs/RCLONE-SYNC.md).
 
 > [!WARNING]
-> `rclone copy` never deletes files. `sync` and `bisync` delete destination files. Run `--dry-run` first and check direction and paths.
+> `copy` (Mac → phone) and `pull` (phone → Mac) never delete files. `bisync` can delete destination files. Run `--dry-run` first and check direction and paths.
 
 ## Docs and development
 

@@ -222,6 +222,9 @@ extension AppModel {
         if connected, !wasConnected, isRefreshing {
             appendLog("link up · reading history…")
         }
+        if connected, !wasConnected {
+            triggerOnConnectFolderSyncs()
+        }
         if connected, isSmartAutoSync {
             pullLatestPhoneClipOnReconnect()
         }

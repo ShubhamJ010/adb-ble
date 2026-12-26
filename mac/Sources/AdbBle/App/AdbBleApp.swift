@@ -432,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             )
         ])
         let size = NSSize(width: 820, height: 920)
-        let view = SettingsWindowView(model: model, initialPane: pane)
+        let view = SettingsWindowView(model: model, navigation: SettingsNavigationState(selection: pane))
             .frame(width: size.width, height: size.height)
             .background(
                 LinearGradient(
@@ -748,7 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Opens the on-demand Settings window. The window and its SwiftUI tree
     /// are built only on first open; closing it frees them (`settingsWindow`
     /// returns to nil and the app goes back to menu-bar-only).
-    private func showSettingsWindow() {
+    private func showSettingsWindow(initialPane: SettingsPane = .general) {
         if isMenuBarPanelShown {
             closePopover()
         }
@@ -757,7 +757,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             self?.settingsWindowDidClose(closed)
         }
         settingsWindow = controller
-        controller.show()
+        controller.show(initialPane: initialPane)
     }
 
     private func settingsWindowDidClose(_ controller: SettingsWindowController) {
@@ -941,6 +941,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.ensureControlServer()
+        model.startFolderSyncScheduler()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -1086,6 +1087,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// Mirror tile action. With "Always on pocket mode" on, the tile removes
     /// the mirror window while it is shown, and reopens it when it is gone.
     private func handleMirrorAction(targetPackage: String?) {
+        mirrorSession.requestedAudioOnly = false
+        if mirrorSession.isAudioOnly && mirrorSession.isMirroring {
+            mirrorSession.stop()
+        }
         if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
             if mirrorPanel?.isVisible == true || model.isMirrorLive
                 || model.isMirrorLaunching || mirrorAfterAdb {
@@ -1096,6 +1101,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         showMirrorWindow(targetPackage: targetPackage)
+    }
+
+    private func handleAudioOnlyAction() {
+        if (mirrorSession.isAudioOnly && mirrorSession.isMirroring)
+            || (mirrorSession.requestedAudioOnly && mirrorSession.phase == .checking) {
+            mirrorSession.requestedAudioOnly = false
+            mirrorSession.startWhenReady = false
+            mirrorSession.stop()
+            return
+        }
+        guard model.isAdbConnected else {
+            model.enableAdb()
+            model.mirrorErrorText = "Connect ADB, then click audio only"
+            return
+        }
+        if model.isMirrorPocketAlwaysEnabled {
+            if mirrorPanel?.isVisible == true {
+                if !model.isMirrorPocketed {
+                    mirrorPanel?.setPocketed(true)
+                }
+            }
+            if mirrorSession.isMirroring {
+                mirrorSession.stop()
+            }
+        } else {
+            if mirrorPanel?.isVisible == true {
+                mirrorPanel?.hide()
+            } else if mirrorSession.isMirroring {
+                mirrorSession.stop()
+            }
+        }
+        mirrorSession.requestedAudioOnly = true
+        mirrorSession.startWhenReady = true
+        mirrorSession.start(audioOnly: true)
     }
 
     private func removePocketMirror() {
@@ -1133,8 +1172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func syncMirrorLaunchState() {
         let phase = mirrorSession.phase
-        model.setMirrorLive(phase == .live)
-        model.isMirrorLaunching = mirrorAfterAdb || phase == .checking || phase == .starting
+        let isAudioOnly = mirrorSession.isAudioOnly
+        model.isAudioOnlyActive = isAudioOnly && (phase == .live || phase == .starting || phase == .checking)
+        model.setMirrorLive(phase == .live && !isAudioOnly)
+        model.isMirrorLaunching = !isAudioOnly && (mirrorAfterAdb || phase == .checking || phase == .starting)
         switch phase {
         case .failed(let message):
             model.mirrorErrorText = message
@@ -1201,6 +1242,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let controller = mirrorPanel ?? MirrorPanelController(session: mirrorSession, model: model)
         controller.onReadyToShow = { [weak self] in
             self?.closePopover()
+        }
+        controller.onOpenMirrorSettings = { [weak self] in
+            self?.showSettingsWindow(initialPane: .mirror)
         }
         mirrorPanel = controller
         if !idlePocket, let targetPackage, !targetPackage.isEmpty {
@@ -1673,6 +1717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             mode: mode,
             widgetFocus: widgetFocus,
             onMirror: { [weak self] target in self?.handleMirrorAction(targetPackage: target) },
+            onAudioOnly: { [weak self] in self?.handleAudioOnlyAction() },
             onClipboardHistory: { [weak self] in self?.openSpotlightClipboard() },
             onHeightChange: { [weak self] height, contentHeight in
                 guard let self else { return }

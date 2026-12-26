@@ -30,6 +30,8 @@ struct MenuBarView: View {
     /// Opens the floating scrcpy mirror window. Nil in snapshot builds.
     /// The package selects single-app mode; nil opens classic full mirror.
     let onMirror: ((String?) -> Void)?
+    /// Toggles audio-only phone → Mac passthrough (no mirror window).
+    let onAudioOnly: (() -> Void)?
     /// Opens the same Spotlight clipboard panel as `⌃⌘V`. Nil in snapshot builds.
     let onClipboardHistory: (() -> Void)?
     /// Which surface the popover renders: full pane, mount-only (`⌃⌘M`), or widgets-only (`⌃⌘W`).
@@ -66,6 +68,7 @@ struct MenuBarView: View {
         mode: PopoverMode = .full,
         widgetFocus: WidgetFocusState = WidgetFocusState(),
         onMirror: ((String?) -> Void)? = nil,
+        onAudioOnly: (() -> Void)? = nil,
         onClipboardHistory: (() -> Void)? = nil,
         onHeightChange: ((CGFloat, CGFloat) -> Void)? = nil
     ) {
@@ -76,6 +79,7 @@ struct MenuBarView: View {
         self.mode = mode
         self.widgetFocus = widgetFocus
         self.onMirror = onMirror
+        self.onAudioOnly = onAudioOnly
         self.onClipboardHistory = onClipboardHistory
         self.onHeightChange = onHeightChange
     }

@@ -81,7 +81,7 @@ Restart awaits prior cleanup pre-listen/reverse/launch (old `pkill` cannot kill 
 
 ## Sockets
 
-Exactly 3, order video/audio/control. 4th+ cancelled. Parser state per socket, unshared (interleaving corrupts framing).
+Full mirror uses 3 sockets in order (video, audio, control; 4th+ cancelled). Audio-only (`audcpy`) uses 1 socket (`video=false control=false send_dummy_byte=false send_device_meta=false`). Parser state per socket, unshared (interleaving corrupts framing).
 
 | Socket | Classification | Failure owner |
 |--------|---------------|---------------|
@@ -101,7 +101,7 @@ Per-callback generation token. Stale events ignored, cannot kill newer run.
 
 ## Audio wire + playback
 
-Raw s16le stereo 48kHz PCM only (`MirrorAudioPlayer`, AVAudioEngine); AAC from scrcpy is decoded to PCM before playback. Silent sans packets. Non-raw discarded, no playback. Full-display uses the default `output` source (REMOTE_SUBMIX): phone audio flows to the Mac only and device playback stays disabled. Single-app uses `audio_source=playback` without `audio_dup` (loopback only): virtual-display audio is not silenced by REMOTE_SUBMIX, so playback capture is the workaround to send phone playback to the Mac and keep the phone speaker silent. Playback capture needs Android 13+; on older Android scrcpy disables audio and video continues. Apps that opt out of playback capture may stay silent. Stock scrcpy 5.0.1 has no per-app virtual-display audio isolation.
+PCM playback (`MirrorAudioPlayer`, AVAudioEngine): AAC from scrcpy is decoded to PCM, raw s16le stereo 48kHz PCM is the fallback, and both the scrcpy audio lane and the concurrent VoIP raw-PCM lane run on separate `AVAudioPlayerNode`s into `mainMixerNode`. Each lane has its own ~160ms pending cap/flush token (`maxPendingBuffers = 8`). When raw-PCM VoIP frames arrive, the duplicate scrcpy `audio` lane is suppressed for 350ms (monotonic uptime) to prevent echo. Both full-display and single-app (and audio-only) use `audio_source=playback` without `audio_dup` (loopback only) so `USAGE_GAME`/AAudio and virtual-display playback flow to the Mac and keep the phone speaker silent. Playback capture needs Android 13+; on older Android scrcpy disables audio and video continues. Apps that opt out of playback capture may stay silent. Stock scrcpy 5.0.1 has no per-app virtual-display audio isolation.
 
 ## Microphone forwarding (Mac mic → phone)
 
@@ -111,7 +111,7 @@ Stock scrcpy 5.0.1 has no client-mic injection (`audio_source=mic` is phone→Ma
 
 - Launch: installed APK path from `pm path in.sj010.adbble`, `app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_<hex>`. Runs as shell UID; no Android service, BLE work, timers or new UUID/opcode.
 - Tunnel: separate `adb reverse localabstract:adbble_mic_<hex> tcp:<micPort>` and second Mac `NWListener`; independent of the 3 scrcpy sockets, so accept order and classification never change.
-- Wire: `[BE u32 byte count][payload]` Mac → phone (interleaved s16le stereo 48 kHz PCM, ~21 ms frames from `MirrorMicCapture`, ~192 KB/s, no Opus dependency; Mac send queue capped at 16 frames), and 1-byte demand signals phone → Mac (`0x01` = Android app recording on a mic preset, `0x00` = idle).
+- Wire: `[BE u32 byte count][payload]` Mac → phone (interleaved s16le stereo 48 kHz PCM, ~10.7 ms frames from `MirrorMicCapture`, ~192 KB/s, no Opus dependency; Mac send queue capped at 6 frames, `TCP_NODELAY`), and 1-byte demand signals phone → Mac (`0x01` = Android app recording on a mic preset, `0x00` = idle).
 - Mac capture (`MirrorMicCapture`): gated on `0x01`/`0x00` demand from `MicInjector` so the Mac mic is only open while an Android app is recording. `AVAudioEngine` input tap copies buffers off CoreAudio's real-time thread onto a serial queue, `AVAudioConverter` resamples continuously to s16le stereo 48 kHz (mono mapped to both channels, multichannel uses 0/1), and computes a ~30 Hz perceptual RMS level (`0...1`) driving the dark-orange upper-rim `MirrorMicGlowOverlay` (widening sideways with mic beats). Requires `NSMicrophoneUsageDescription`; denial or failure logs and closes only the mic lane.
 - Phone injection (`MicInjector`, Android 13+): registers an AudioPolicy injector mix (`MIX_ROLE_INJECTOR`, `ROUTE_FLAG_LOOP_BACK`, PCM16/48k/stereo) matching capture presets `DEFAULT`, `MIC`, `VOICE_COMMUNICATION`, `UNPROCESSED`, plus optional `CAMCORDER`, `VOICE_RECOGNITION`, `VOICE_PERFORMANCE`; watches active non-silenced recordings via `AudioManager.AudioRecordingCallback` to send `0x01`/`0x00` demand; pre-rolls ~60 ms before `track.play()`, buffers up to ~240 ms (4-byte frame-aligned), and applies a ~4 ms linear fade-out/in across underruns. Shell system-context setup mirrors scrcpy's `Workarounds`; uses reflection only.
 - Scope note: works for recorders, voice notes, and VoIP app calls (`VOICE_COMMUNICATION`/`MIC`); carrier/cellular calls (`TELEPHONY_TX`) bypass `AudioRecord` in the vendor HAL and are not intercepted on unrooted devices.
@@ -123,7 +123,7 @@ Same setting/gate as mic forwarding above (off by default; applies when a mirror
 
 - Launch: `app_process / in.sj010.adbble.mirror.VoipAudioSink adbble_voip_<hex>` over its own `adb reverse localabstract:adbble_voip_<hex> tcp:<port>` + Mac `NWListener` (scid-scoped `pkill`/reverse-remove on cleanup, like the mic lane).
 - Phone (`VoipAudioSink`, Android 13+): registers an AudioPolicy players mix (`MIX_ROLE_PLAYERS`, `RULE_MATCH_ATTRIBUTE_USAGE` = `USAGE_VOICE_COMMUNICATION` + `..._SIGNALLING`, PCM16/48k/stereo) with `ROUTE_FLAG_RENDER|ROUTE_FLAG_LOOP_BACK`, falling back to loop-back only — render+loop-back keeps the call audible on the phone while the Mac gets a copy. Reads the policy `AudioRecord` sink and streams `[BE u32 byte count][payload]` s16le stereo 48 kHz frames (~20 ms), suppressing all-zero frames. Carrier `TELEPHONY_TX` calls bypass this path as with the mic injector.
-- Mac: `ScrcpyStreamEngine.drainVoipFrames` extracts frames into `MirrorSession`'s VoIP callback → `MirrorAudioPlayer.enqueue` (raw PCM path, bypassing the scrcpy AAC decoder that `enqueuePacket` would wrongly apply). Bad frame length clears the buffer; buffered bytes are capped.
+- Mac: `ScrcpyStreamEngine.drainVoipFrames` extracts frames into `MirrorSession`'s VoIP callback → `MirrorAudioPlayer.enqueue` (raw-PCM lane with its own `AVAudioPlayerNode`, bypassing the scrcpy AAC decoder that `enqueuePacket` would wrongly apply; shares the engine/output with scrcpy audio and mixes concurrently). Bad frame length clears the buffer; buffered bytes are capped.
 - Verified on OnePlus 8T (KB2001, Android 14): `VoipAudioSink <socket> selftest` plays a 1 kHz `VOICE_COMMUNICATION` tone for 2 s and the captured stream measured peak 12000 / RMS 8451 over exactly 2.00 s. OEM HALs that route communication audio through a DSP-only path may still deliver silence — that fails soft (lane silent, call unaffected on the phone).
 
 ## Control wire formats

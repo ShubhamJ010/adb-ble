@@ -2,7 +2,15 @@
 
 `adbble mount --headless` serves `/sdcard` via loopback WebDAV, no Finder mount. rclone copies folders either way from scripts, faster/cleaner than Finder mount (numbers: [PERFORMANCE.md](PERFORMANCE.md), Headless WebDAV for rclone).
 
-Headless sync progress/result appears as the auto-opening `headlessSync` activity widget (Device tab carousel and `⌃⌘W`), not a morph of the storage card. It switches to Done after 5 s without new bytes (`headlessSettleSeconds` default) and disappears 10 s later; the next transfer starts a new session.
+Headless sync progress/result appears as the auto-opening `headlessSync` activity widget (Device tab carousel and `⌃⌘W`), not a morph of the storage card. It switches to Done after quiet time (`headlessSettleSeconds` default 5 s) and clears 10 s later; the next transfer starts a new session. Saved folder rules (`adbble sync add|list|run|pause|resume|remove`, modes `copy` / `pull` / `bisync`, stored in `Application Support/AdbBle/folder-sync.json`) show in **Settings → Files → Folder Sync** and reuse the same card as a dismissible banner.
+
+## Quick start (`adbble sync`)
+
+```bash
+adbble sync add ~/Music /Music --name music --mode pull --every 24h --no-on-connect
+adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h --on-connect
+adbble sync run ardia-sync --dry-run
+```
 
 ## Before you start
 

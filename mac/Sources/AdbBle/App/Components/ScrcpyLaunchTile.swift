@@ -8,10 +8,12 @@ import SwiftUI
 struct ScrcpyLaunchTile: View {
     let isEnabled: Bool
     let isLoading: Bool
+    var isAudioOnlyActive: Bool = false
     let theme: PhoneTheme?
     let errorText: String?
     let isPocketAlways: Bool
     let isPocketVisible: Bool
+    var onAudioOnly: (() -> Void)? = nil
     let onOpen: () -> Void
 
     private var isRemoveAction: Bool { isPocketAlways && isPocketVisible }
@@ -22,34 +24,91 @@ struct ScrcpyLaunchTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
+    @State private var isAudioHovered = false
 
     private let size: CGFloat = 46
 
     var body: some View {
-        Button(action: onOpen) {
-            VStack(spacing: 4) {
-                tileBody()
+        let base = theme?.adaptivePrimary(for: colorScheme) ?? .teal
+        let showAudioButton = onAudioOnly != nil && (isHovered || isAudioOnlyActive)
 
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 96)
+        ZStack(alignment: .topTrailing) {
+            Button(action: onOpen) {
+                VStack(spacing: 4) {
+                    tileBody()
+
+                    Text(title)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(maxWidth: 96)
+                }
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help(helpText)
+            .opacity(isEnabled || isLoading ? 1 : 0.48)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(title)
+            .accessibilityValue(isLoading ? "Starting" : (isEnabled ? "Ready" : "ADB disconnected"))
+            .accessibilityHint(accessibilityHint)
+
+            if let onAudioOnly {
+                GlassGroup(spacing: 0) {
+                    Button(action: onAudioOnly) {
+                        Image(systemName: isAudioOnlyActive ? "waveform" : "headphones")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isAudioOnlyActive ? .white : base)
+                            .symbolReplaceTransition()
+                            .frame(width: 24, height: 24)
+                            .background(
+                                Circle().fill(isAudioOnlyActive ? base.opacity(0.62) : Color.clear)
+                            )
+                            .liquidGlass(
+                                tint: base,
+                                tintOpacity: isAudioOnlyActive ? 0.52 : (isAudioHovered ? 0.42 : 0.28),
+                                interactive: true,
+                                clear: false,
+                                in: Circle()
+                            )
+                            .overlay(
+                                Circle().strokeBorder(
+                                    (isAudioOnlyActive ? Color.white : base).opacity(
+                                        isAudioHovered || isAudioOnlyActive ? 0.70 : 0.48
+                                    ),
+                                    lineWidth: 0.85
+                                )
+                            )
+                            .shadow(color: .black.opacity(0.30), radius: 5, y: 2)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .compositingGroup()
+                .scaleEffect(showAudioButton ? (isAudioHovered ? 1.08 : 1.0) : 0.55)
+                .opacity(showAudioButton ? 1.0 : 0.0)
+                .padding(.top, -7)
+                .padding(.trailing, -9)
+                .allowsHitTesting(showAudioButton)
+                .onHover { hovering in
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78)) {
+                        isAudioHovered = hovering
+                    }
+                }
+                .help(isAudioOnlyActive ? "Stop audio passthrough" : "Audio only (phone → Mac)")
+                .accessibilityLabel(
+                    isAudioOnlyActive ? "Stop audio passthrough" : "Audio only passthrough"
+                )
+                .accessibilityHidden(!showAudioButton)
+                .zIndex(10)
+            }
         }
-        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78), value: showAudioButton)
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78)) {
                 isHovered = hovering
             }
         }
-        .help(helpText)
-        .opacity(isEnabled || isLoading ? 1 : 0.48)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(title)
-        .accessibilityValue(isLoading ? "Starting" : (isEnabled ? "Ready" : "ADB disconnected"))
-        .accessibilityHint(accessibilityHint)
     }
 
     private func tileBody() -> some View {

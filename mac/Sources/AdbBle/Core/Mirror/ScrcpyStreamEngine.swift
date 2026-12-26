@@ -47,25 +47,34 @@ final class ScrcpyStreamEngine {
     /// `destroyContentOnClose` (default true) closes the app when the
     /// virtual display is destroyed; false moves its task back to the
     /// main display.
-    /// Single-app uses `audio_source=playback` (loopback only, no audio_dup):
-    /// default `output` (REMOTE_SUBMIX) does not silence virtual-display audio,
-    /// so it keeps playing on the phone. Playback capture sends phone playback
-    /// to the Mac and keeps the phone silent. Needs Android 13+; on older
-    /// Android scrcpy disables audio and video continues.
+    /// Both full-display and single-app use `audio_source=playback` (loopback
+    /// only, no audio_dup): default `output` (REMOTE_SUBMIX) leaks virtual-display
+    /// and AAudio/USAGE_GAME audio to the phone speaker on Android 14. Playback
+    /// capture sends phone playback to the Mac and keeps the phone silent.
+    /// Needs Android 13+; on older Android scrcpy disables audio and video continues.
     static func serverCommand(
         version: String,
         scidHex: String,
         bitRate: Int,
         maxFps: Int,
         singleApp: Bool,
-        destroyContentOnClose: Bool = true
+        destroyContentOnClose: Bool = true,
+        audioOnly: Bool = false
     ) -> String {
-        let audioSource = singleApp ? " audio_source=playback" : ""
+        if audioOnly {
+            return """
+            CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
+            scid=\(scidHex) log_level=info \
+            video=false audio=true audio_codec=aac audio_source=playback \
+            control=false stay_awake=false send_dummy_byte=false send_device_meta=false \
+            > \(remoteLog) 2>&1 & echo started
+            """
+        }
         let base = """
         CLASSPATH=\(remoteJar) app_process / com.genymobile.scrcpy.Server \(version) \
         scid=\(scidHex) log_level=info \
         video_codec=h265 video_bit_rate=\(bitRate) \
-        audio=true audio_codec=aac\(audioSource) control=true \
+        audio=true audio_codec=aac audio_source=playback control=true \
         max_size=1080 max_fps=\(maxFps) stay_awake=\(singleApp ? "false" : "true") \
         clipboard_autosync=true
         """
@@ -128,13 +137,14 @@ final class ScrcpyStreamEngine {
     private var micCapture: MirrorMicCapture?
     private var micPendingSends = 0
     private var micForwardingEnabled = false
-    private static let maxPendingMicFrames = 16
+    private static let maxPendingMicFrames = 6
     /// Optional VoIP downlink tunnel (phone call audio -> Mac), same gate as
     /// mic forwarding: a third listener/reverse pair, framed PCM in.
     private var voipListener: NWListener?
     private var voipConnection: NWConnection?
     private var voipBuffer = Data()
     private var voipForwardingEnabled = false
+    private var audioOnly = false
     private static let maxVoipFrameBytes = 1 << 20
     private static let maxVoipBufferedBytes = 1 << 19
     /// True when this run changed `show_ime_with_hard_keyboard` and should
@@ -265,6 +275,7 @@ final class ScrcpyStreamEngine {
         micForwarding: Bool = false,
         singleAppPackage: String? = nil,
         destroyContentOnClose: Bool = true,
+        audioOnly: Bool = false,
         onExit: @escaping (String?) -> Void,
         onFrame: @escaping (CVPixelBuffer) -> Void,
         onVideoSize: @escaping (CGSize) -> Void = { _ in },
@@ -303,8 +314,9 @@ final class ScrcpyStreamEngine {
         generation &+= 1
         exitReported = false
         didTurnDisplayOff = false
-        startScreenOff = screenOff && singleAppPackage == nil
-        micForwardingEnabled = micForwarding
+        self.audioOnly = audioOnly
+        startScreenOff = !audioOnly && screenOff && singleAppPackage == nil
+        micForwardingEnabled = !audioOnly && micForwarding
         voipForwardingEnabled = false
         let run = generation
         let priorCleanup = cleanupTask
@@ -330,7 +342,7 @@ final class ScrcpyStreamEngine {
                 guard self.isCurrent(run) else { return }
                 var micReady = false
                 var voipReady = false
-                if micForwarding {
+                if micForwarding, !audioOnly {
                     do {
                         let micPort = try await self.listenMic(run: run)
                         guard self.isCurrent(run) else { return }
@@ -365,11 +377,16 @@ final class ScrcpyStreamEngine {
                     bitRate: bitRate,
                     maxFps: maxFps,
                     singleApp: singleAppPackage != nil,
-                    destroyContentOnClose: self.destroyContentOnClose)
+                    destroyContentOnClose: self.destroyContentOnClose,
+                    audioOnly: audioOnly)
                 _ = try await adb.shell([command], serial: serial)
-                if micForwarding, micReady {
+                if micForwarding, !audioOnly, micReady {
+                    // Keep pkill in its own shell call: if chained with the launch
+                    // command, `[a]dbble_mic_` matches `adbble_mic_<scid>` in the
+                    // shell's own command line and kills itself (exit 143).
+                    _ = try? await adb.shell(["pkill -f '[a]dbble_mic_' || true"], serial: serial)
+                    guard self.isCurrent(run) else { return }
                     let micCommand = """
-                    pkill -f '[a]dbble_mic_' || true; \
                     APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
                     if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-mic.log; \
                     else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.MicInjector \(micAbstract) \
@@ -377,9 +394,10 @@ final class ScrcpyStreamEngine {
                     """
                     _ = try? await adb.shell([micCommand], serial: serial)
                 }
-                if micForwarding, voipReady {
+                if micForwarding, !audioOnly, voipReady {
+                    _ = try? await adb.shell(["pkill -f '[a]dbble_voip_' || true"], serial: serial)
+                    guard self.isCurrent(run) else { return }
                     let voipCommand = """
-                    pkill -f '[a]dbble_voip_' || true; \
                     APK=$(pm path \(SetupConfig.package) | head -n 1 | cut -d: -f2); \
                     if [ -z "$APK" ]; then echo "AdbBle APK not installed" > /data/local/tmp/adbble-voip.log; \
                     else (CLASSPATH="$APK" app_process / in.sj010.adbble.mirror.VoipAudioSink \(voipAbstract) \
@@ -392,38 +410,40 @@ final class ScrcpyStreamEngine {
                 // keyboard stays available with the mirror's hardware keyboard.
                 // Only override when the prior value is known and restore it on exit.
                 guard self.isCurrent(run) else { return }
-                if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
-                   let current = try? await adb.shell(
-                    ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
-                    guard self.isCurrent(run) else { return }
-                    let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmed.isEmpty {
-                        self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
-                    }
-                }
-                if let prior = self.defaults.string(forKey: Self.imeRestoreKey), !prior.isEmpty {
-                    guard self.isCurrent(run) else { return }
-                    let imeValue = Self.targetImeValue(singleApp: singleAppPackage != nil)
-                    let applied = (try? await adb.shell(
-                        ["settings put secure show_ime_with_hard_keyboard \(imeValue)"],
-                        serial: serial)) != nil
-                    if applied {
-                        self.stateLock.lock()
-                        let stillCurrent = self.generation == run
-                        if stillCurrent { self.changedImeSetting = true }
-                        self.stateLock.unlock()
-                        guard stillCurrent else {
-                            await Self.restoreIme(
-                                prior: prior, adb: adb, serial: serial, defaults: self.defaults)
-                            return
+                if !audioOnly {
+                    if self.defaults.string(forKey: Self.imeRestoreKey) == nil,
+                       let current = try? await adb.shell(
+                        ["settings get secure show_ime_with_hard_keyboard"], serial: serial) {
+                        guard self.isCurrent(run) else { return }
+                        let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            self.defaults.set(trimmed, forKey: Self.imeRestoreKey)
                         }
                     }
+                    if let prior = self.defaults.string(forKey: Self.imeRestoreKey), !prior.isEmpty {
+                        guard self.isCurrent(run) else { return }
+                        let imeValue = Self.targetImeValue(singleApp: singleAppPackage != nil)
+                        let applied = (try? await adb.shell(
+                            ["settings put secure show_ime_with_hard_keyboard \(imeValue)"],
+                            serial: serial)) != nil
+                        if applied {
+                            self.stateLock.lock()
+                            let stillCurrent = self.generation == run
+                            if stillCurrent { self.changedImeSetting = true }
+                            self.stateLock.unlock()
+                            guard stillCurrent else {
+                                await Self.restoreIme(
+                                    prior: prior, adb: adb, serial: serial, defaults: self.defaults)
+                                return
+                            }
+                        }
+                    }
+                    guard self.isCurrent(run) else { return }
+                    if singleAppPackage == nil {
+                        await self.dismissSoftKeyboardIfShown(run: run)
+                    }
                 }
-                guard self.isCurrent(run) else { return }
-                if singleAppPackage == nil {
-                    await self.dismissSoftKeyboardIfShown(run: run)
-                }
-                // Server launched: 10s to first video packet from here.
+                // Server launched: 10s to first video (or audio-only) packet from here.
                 // Pre-launch hangs are bounded by the adb timeouts above instead.
                 guard self.isCurrent(run) else { return }
                 self.armWatchdog(run: run)
@@ -656,10 +676,16 @@ final class ScrcpyStreamEngine {
 
     // MARK: - Listener
 
+    private static func makeLowLatencyParameters() -> NWParameters {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        return NWParameters(tls: nil, tcp: tcp)
+    }
+
     private func listen() async throws -> UInt16 {
         // Ephemeral port: the reverse tunnel is registered with it before
         // the server launches, so readiness never races the mapping.
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try NWListener(using: Self.makeLowLatencyParameters(), on: .any)
         self.listener = listener
         listener.newConnectionHandler = { [weak self] connection in
             self?.accept(connection)
@@ -690,7 +716,7 @@ final class ScrcpyStreamEngine {
     /// Second listener for the Mac-mic tunnel (separate from the scrcpy
     /// listener). The phone injector connects through its own adb reverse.
     private func listenMic(run: Int) async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try NWListener(using: Self.makeLowLatencyParameters(), on: .any)
         stateLock.lock()
         micListener = listener
         stateLock.unlock()
@@ -861,7 +887,7 @@ final class ScrcpyStreamEngine {
     /// Third listener for the VoIP downlink tunnel (separate from the scrcpy
     /// and mic listeners). The phone sink connects through its own reverse.
     private func listenVoip(run: Int) async throws -> UInt16 {
-        let listener = try NWListener(using: .tcp, on: .any)
+        let listener = try NWListener(using: Self.makeLowLatencyParameters(), on: .any)
         stateLock.lock()
         voipListener = listener
         stateLock.unlock()
@@ -992,12 +1018,20 @@ final class ScrcpyStreamEngine {
         return generation
     }
 
+    private func currentIsAudioOnly() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return audioOnly
+    }
+
     private func accept(_ connection: NWConnection) {
         let run = currentGeneration()
         // scrcpy opens exactly three sockets (video + audio + control).
         // Each gets its own parser — shared framing let the silent control
         // socket's bytes corrupt video. Anything beyond three: not ours.
-        guard connections.count < 3 else {
+        let isAudioOnly = currentIsAudioOnly()
+        let maxConnections = isAudioOnly ? 1 : 3
+        guard connections.count < maxConnections else {
             connection.cancel()
             return
         }
@@ -1006,7 +1040,7 @@ final class ScrcpyStreamEngine {
         let order = connections.count
         let state = ConnState(connection: connection)
         connections.append(state)
-        if order == 2 {
+        if !isAudioOnly, order == 2 {
             state.kind = .control
             stateLock.lock()
             controlConnection = connection
@@ -1112,10 +1146,8 @@ final class ScrcpyStreamEngine {
             }
             return
         }
-        // Startup proof is a video packet only: audio/config packets flow
-        // even when the video encoder stalls, and counting them disarms
-        // the watchdog while the session sits in `starting` forever.
-        if state.kind == .video, !packets.isEmpty { touchPacket() }
+        // Startup proof is a video packet (or audio packet in audio-only mode).
+        if (state.kind == .video || (currentIsAudioOnly() && state.kind == .audio)), !packets.isEmpty { touchPacket() }
         switch state.kind {
         case .video:
             for packet in packets { handle(packet, run: run) }

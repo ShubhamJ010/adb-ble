@@ -29,6 +29,14 @@ struct ShortcutChord: Codable, Equatable, Hashable {
         modifiers & UInt32(cmdKey | optionKey | controlKey | shiftKey) != 0
     }
 
+    /// True when `event` matches this chord's key code and ⌃⌥⇧⌘ modifiers
+    /// (ignoring Caps Lock, numeric pad, and Fn flags).
+    func matches(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        return UInt32(event.keyCode) == keyCode
+            && Self.carbonModifiers(from: flags) == modifiers
+    }
+
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var carbon: UInt32 = 0
         if flags.contains(.control) { carbon |= UInt32(controlKey) }
@@ -175,15 +183,123 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// Every shortcut active inside the Mirror window. Stored separately from
+/// `ShortcutAction` because these are window-local (except `close`, which is
+/// also registered as a Carbon hotkey while the mirror is visible).
+enum MirrorShortcutAction: String, CaseIterable, Identifiable {
+    case pocket
+    case restart
+    case close
+    case home
+    case recents
+    case shade
+    case rotate
+    case power
+    case screenshot
+    case toggleSingleApp
+    case volumeUp
+    case volumeDown
+    case mute
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pocket: return "Pocket Mode"
+        case .restart: return "Restart Mirror"
+        case .close: return "Close / Pocket"
+        case .home: return "Home"
+        case .recents: return "Recents"
+        case .shade: return "Notification Shade"
+        case .rotate: return "Rotate Screen"
+        case .power: return "Power"
+        case .screenshot: return "Screenshot"
+        case .toggleSingleApp: return "Toggle App Mirror"
+        case .volumeUp: return "Volume Up"
+        case .volumeDown: return "Volume Down"
+        case .mute: return "Mute"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .pocket: return "Toggle pocket corner wedge"
+        case .restart: return "Restart the active mirror session"
+        case .close: return "Close mirror or return to pocket"
+        case .home: return "Go to phone Home screen"
+        case .recents: return "Open Android app switcher"
+        case .shade: return "Toggle shade; press again for quick tiles"
+        case .rotate: return "Toggle portrait and landscape"
+        case .power: return "Tap to toggle screen, hold for menu"
+        case .screenshot: return "Save a PNG of the phone screen"
+        case .toggleSingleApp: return "Switch between full and single-app mode"
+        case .volumeUp: return "Increase phone volume"
+        case .volumeDown: return "Decrease phone volume"
+        case .mute: return "Toggle phone mute"
+        }
+    }
+
+    var defaultChord: ShortcutChord {
+        let cmd = UInt32(cmdKey)
+        let opt = UInt32(optionKey)
+        let ctrlCmd = UInt32(controlKey | cmdKey)
+        switch self {
+        case .pocket: return ShortcutChord(keyCode: UInt32(kVK_ANSI_P), modifiers: opt)
+        case .restart: return ShortcutChord(keyCode: UInt32(kVK_ANSI_R), modifiers: cmd)
+        case .close: return ShortcutChord(keyCode: UInt32(kVK_Escape), modifiers: cmd)
+        case .home: return ShortcutChord(keyCode: UInt32(kVK_ANSI_W), modifiers: opt)
+        case .recents: return ShortcutChord(keyCode: UInt32(kVK_Tab), modifiers: opt)
+        case .shade: return ShortcutChord(keyCode: UInt32(kVK_ANSI_E), modifiers: opt)
+        case .rotate: return ShortcutChord(keyCode: UInt32(kVK_ANSI_O), modifiers: ctrlCmd)
+        case .power: return ShortcutChord(keyCode: UInt32(kVK_ANSI_P), modifiers: ctrlCmd)
+        case .screenshot: return ShortcutChord(keyCode: UInt32(kVK_ANSI_S), modifiers: ctrlCmd)
+        case .toggleSingleApp: return ShortcutChord(keyCode: UInt32(kVK_ANSI_A), modifiers: ctrlCmd)
+        case .volumeUp: return ShortcutChord(keyCode: UInt32(kVK_ANSI_Equal), modifiers: ctrlCmd)
+        case .volumeDown: return ShortcutChord(keyCode: UInt32(kVK_ANSI_Minus), modifiers: ctrlCmd)
+        case .mute: return ShortcutChord(keyCode: UInt32(kVK_ANSI_0), modifiers: ctrlCmd)
+        }
+    }
+}
+
+/// Identifies either a global shortcut or a mirror-window shortcut for the
+/// shared recorder UI.
+enum ShortcutTarget: Hashable {
+    case global(ShortcutAction)
+    case mirror(MirrorShortcutAction)
+
+    var title: String {
+        switch self {
+        case .global(let action): return action.title
+        case .mirror(let action): return action.title
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .global(let action): return action.subtitle
+        case .mirror(let action): return action.subtitle
+        }
+    }
+
+    var defaultChord: ShortcutChord {
+        switch self {
+        case .global(let action): return action.defaultChord
+        case .mirror(let action): return action.defaultChord
+        }
+    }
+}
+
 /// Shared, observable shortcut store. UserDefaults is the single source of
 /// truth; the Settings window and the background process share one instance,
 /// so an edit re-registers Carbon hotkeys immediately through `revision`.
 @Observable
 final class ShortcutStore {
     private static let storageKey = "shortcuts.v1"
+    private static let mirrorStorageKey = "mirrorShortcuts.v1"
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var overrides: [String: ShortcutChord]
+    @ObservationIgnored private var mirrorOverrides: [String: ShortcutChord]
     /// Bumped on every change, including recording state.
     private(set) var revision = 0
     /// True while a recorder field is capturing keys; global hotkeys pause so
@@ -197,12 +313,8 @@ final class ShortcutStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if let data = defaults.data(forKey: Self.storageKey),
-           let decoded = try? JSONDecoder().decode([String: ShortcutChord].self, from: data) {
-            overrides = decoded
-        } else {
-            overrides = [:]
-        }
+        overrides = Self.load(key: Self.storageKey, from: defaults)
+        mirrorOverrides = Self.load(key: Self.mirrorStorageKey, from: defaults)
     }
 
     func chord(for action: ShortcutAction) -> ShortcutChord {
@@ -214,34 +326,148 @@ final class ShortcutStore {
     }
 
     func set(_ chord: ShortcutChord?, for action: ShortcutAction) {
-        if let chord, chord != action.defaultChord {
-            overrides[action.rawValue] = chord
-        } else {
-            overrides.removeValue(forKey: action.rawValue)
-        }
-        persist()
-        revision &+= 1
+        updateOverride(
+            &overrides, key: action.rawValue, chord: chord,
+            defaultChord: action.defaultChord, storageKey: Self.storageKey
+        )
     }
 
     func reset(_ action: ShortcutAction) {
-        guard overrides.removeValue(forKey: action.rawValue) != nil else { return }
-        persist()
-        revision &+= 1
+        resetOverride(&overrides, key: action.rawValue, storageKey: Self.storageKey)
     }
 
     func resetAll() {
-        guard !overrides.isEmpty else { return }
-        overrides.removeAll()
-        persist()
-        revision &+= 1
+        resetAllOverrides(&overrides, storageKey: Self.storageKey)
     }
 
     func conflictingActions(with chord: ShortcutChord, excluding action: ShortcutAction) -> [ShortcutAction] {
         ShortcutAction.allCases.filter { $0 != action && self.chord(for: $0) == chord }
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(overrides) else { return }
-        defaults.set(data, forKey: Self.storageKey)
+    func mirrorChord(for action: MirrorShortcutAction) -> ShortcutChord {
+        mirrorOverrides[action.rawValue] ?? action.defaultChord
+    }
+
+    func isMirrorDefault(_ action: MirrorShortcutAction) -> Bool {
+        mirrorOverrides[action.rawValue] == nil
+    }
+
+    func setMirror(_ chord: ShortcutChord?, for action: MirrorShortcutAction) {
+        updateOverride(
+            &mirrorOverrides, key: action.rawValue, chord: chord,
+            defaultChord: action.defaultChord, storageKey: Self.mirrorStorageKey
+        )
+    }
+
+    func resetMirror(_ action: MirrorShortcutAction) {
+        resetOverride(&mirrorOverrides, key: action.rawValue, storageKey: Self.mirrorStorageKey)
+    }
+
+    func resetAllMirror() {
+        resetAllOverrides(&mirrorOverrides, storageKey: Self.mirrorStorageKey)
+    }
+
+    func conflictingMirrorActions(
+        with chord: ShortcutChord,
+        excluding action: MirrorShortcutAction
+    ) -> [MirrorShortcutAction] {
+        MirrorShortcutAction.allCases.filter { $0 != action && self.mirrorChord(for: $0) == chord }
+    }
+
+    func chord(for target: ShortcutTarget) -> ShortcutChord {
+        switch target {
+        case .global(let action): return chord(for: action)
+        case .mirror(let action): return mirrorChord(for: action)
+        }
+    }
+
+    func isDefault(_ target: ShortcutTarget) -> Bool {
+        switch target {
+        case .global(let action): return isDefault(action)
+        case .mirror(let action): return isMirrorDefault(action)
+        }
+    }
+
+    func set(_ chord: ShortcutChord?, for target: ShortcutTarget) {
+        switch target {
+        case .global(let action): set(chord, for: action)
+        case .mirror(let action): setMirror(chord, for: action)
+        }
+    }
+
+    func reset(_ target: ShortcutTarget) {
+        switch target {
+        case .global(let action): reset(action)
+        case .mirror(let action): resetMirror(action)
+        }
+    }
+
+    func conflictTitles(for target: ShortcutTarget) -> [String] {
+        switch target {
+        case .global(let action):
+            return conflictingActions(with: chord(for: action), excluding: action).map(\.title)
+        case .mirror(let action):
+            let current = mirrorChord(for: action)
+            var titles = conflictingMirrorActions(with: current, excluding: action).map(\.title)
+            let fixedMirrorChords: [(ShortcutChord, String)] = [
+                (ShortcutChord(keyCode: UInt32(kVK_ANSI_Comma), modifiers: UInt32(cmdKey)), "Quick Settings (fixed)"),
+                (ShortcutChord(keyCode: UInt32(kVK_ANSI_Slash), modifiers: UInt32(cmdKey)), "Shortcut Guide (fixed)"),
+                (ShortcutChord(keyCode: UInt32(kVK_ANSI_Slash), modifiers: UInt32(cmdKey | shiftKey)),
+                 "Shortcut Guide (fixed)"),
+                (ShortcutChord(keyCode: UInt32(kVK_ANSI_Q), modifiers: UInt32(cmdKey)), "Quit App (fixed)")
+            ]
+            for (chord, label) in fixedMirrorChords where chord == current {
+                titles.append(label)
+            }
+            if action == .close {
+                let globalConflicts = ShortcutAction.allCases
+                    .filter { self.chord(for: $0) == current }
+                    .map { "\($0.title) (Global)" }
+                titles.append(contentsOf: globalConflicts)
+            }
+            return titles
+        }
+    }
+
+    private static func load(key: String, from defaults: UserDefaults) -> [String: ShortcutChord] {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode([String: ShortcutChord].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func updateOverride(
+        _ map: inout [String: ShortcutChord],
+        key: String,
+        chord: ShortcutChord?,
+        defaultChord: ShortcutChord,
+        storageKey: String
+    ) {
+        if let chord, chord != defaultChord {
+            map[key] = chord
+        } else {
+            map.removeValue(forKey: key)
+        }
+        persist(map, key: storageKey)
+        revision &+= 1
+    }
+
+    private func resetOverride(_ map: inout [String: ShortcutChord], key: String, storageKey: String) {
+        guard map.removeValue(forKey: key) != nil else { return }
+        persist(map, key: storageKey)
+        revision &+= 1
+    }
+
+    private func resetAllOverrides(_ map: inout [String: ShortcutChord], storageKey: String) {
+        guard !map.isEmpty else { return }
+        map.removeAll()
+        persist(map, key: storageKey)
+        revision &+= 1
+    }
+
+    private func persist(_ map: [String: ShortcutChord], key: String) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        defaults.set(data, forKey: key)
     }
 }

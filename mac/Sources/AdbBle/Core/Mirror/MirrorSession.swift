@@ -61,6 +61,10 @@ final class MirrorSession {
     /// Snapshotted into `singleAppPackage` when the run starts, so a phone
     /// foreground change never retargets a running mirror.
     @ObservationIgnored var requestedSingleAppPackage: String?
+    /// True when the active session forwards phone audio only (no video/control).
+    private(set) var isAudioOnly = false
+    /// Intent for the next deferred start once `scrcpy` finishes locating.
+    @ObservationIgnored var requestedAudioOnly = false
     /// Package this run shows on a virtual display, nil for full mirror.
     private(set) var singleAppPackage: String?
     /// Sampled top-edge color of the active frame in single-app mode, used to
@@ -213,21 +217,22 @@ final class MirrorSession {
             self.phase = found == nil ? .needsScrcpy : .idle
             self.locateTask = nil
             if self.startWhenReady, self.phase == .idle {
-                self.start()
+                self.start(audioOnly: self.requestedAudioOnly)
             }
         }
     }
 
     // MARK: - Mirror lifecycle
 
-    func start() {
+    func start(audioOnly: Bool = false) {
         guard !isMirroring else { return }
         guard let serial = serial() else {
             phase = .failed("ADB is not connected. Connect the phone, then start the mirror.")
             return
         }
         guard let install else {
-            phase = .needsScrcpy
+            requestedAudioOnly = audioOnly
+            if locateTask == nil { prepareIfNeeded() }
             return
         }
 
@@ -237,7 +242,9 @@ final class MirrorSession {
 
         let run = UUID()
         runID = run
-        singleAppPackage = requestedSingleAppPackage
+        isAudioOnly = audioOnly
+        requestedAudioOnly = audioOnly
+        singleAppPackage = audioOnly ? nil : requestedSingleAppPackage
         mirrorClipSent = ""
         mirrorClipReceived = ""
         latestFrame = nil
@@ -249,7 +256,15 @@ final class MirrorSession {
         phase = .starting
 
         let onAudio: (Data) -> Void = { [weak self] data in
-            self?.audioPlayer.enqueuePacket(data)
+            guard let self else { return }
+            self.audioPlayer.enqueuePacket(data)
+            if audioOnly {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.runID == run, self.phase == .starting else { return }
+                    self.phase = .live
+                    self.startupRetryUsed = false
+                }
+            }
         }
         let onAudioConfig: (Data) -> Void = { [weak self] data in
             self?.audioPlayer.configureAac(data)
@@ -276,6 +291,8 @@ final class MirrorSession {
             self.micLevel = 0
             self.isRotating = false
             self.engine = nil
+            self.isAudioOnly = false
+            self.requestedAudioOnly = false
             self.singleAppPackage = nil
             self.topEdgeColor = nil
             self.audioPlayer.stop()
@@ -289,7 +306,7 @@ final class MirrorSession {
                error?.contains("timed out starting") == true {
                 self.startupRetryUsed = true
                 PersistentLogStore.shared.log("mirror · startup timed out, retrying once")
-                self.start()
+                self.start(audioOnly: audioOnly)
             }
         }
         let onVideoSize: (CGSize) -> Void = { [weak self] size in
@@ -333,7 +350,7 @@ final class MirrorSession {
             try engine.start(
                 install: install, serial: serial, lowPower: lowPower(), screenOff: screenOff(),
                 micForwarding: micForwarding(), singleAppPackage: singleAppPackage,
-                destroyContentOnClose: closeAppOnExit(),
+                destroyContentOnClose: closeAppOnExit(), audioOnly: audioOnly,
                 onExit: onExit, onFrame: onFrame, onVideoSize: onVideoSize,
                 onAudio: onAudio, onAudioConfig: onAudioConfig, onClipboard: onClipboard,
                 onMicStateChange: onMicStateChange, onMicLevel: onMicLevel,
@@ -379,6 +396,8 @@ final class MirrorSession {
         topEdgeColor = nil
         engine?.stop()
         engine = nil
+        isAudioOnly = false
+        requestedAudioOnly = false
         singleAppPackage = nil
         requestedSingleAppPackage = nil
     }

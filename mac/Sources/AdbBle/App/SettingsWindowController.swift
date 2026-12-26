@@ -1,5 +1,17 @@
 import AppKit
+import Observation
 import SwiftUI
+
+/// Drives the selected pane in `SettingsWindowView` so reopening Settings
+/// with a target pane switches immediately even when the window is already open.
+@Observable
+final class SettingsNavigationState {
+    var selection: SettingsPane
+
+    init(selection: SettingsPane = .general) {
+        self.selection = selection
+    }
+}
 
 /// On-demand Settings window. Nothing here exists until the user opens
 /// Settings: the window, its SwiftUI view tree and the tab content are built
@@ -8,6 +20,7 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let onClosed: (SettingsWindowController) -> Void
+    private let navigation = SettingsNavigationState()
     private var window: NSWindow?
 
     init(model: AppModel, onClosed: @escaping (SettingsWindowController) -> Void) {
@@ -20,7 +33,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.isVisible == true
     }
 
-    func show() {
+    func show(initialPane: SettingsPane = .general) {
+        navigation.selection = initialPane
         if window == nil {
             makeWindow()
         }
@@ -48,7 +62,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         window.collectionBehavior = [.fullScreenAuxiliary]
 
-        let hosting = NSHostingView(rootView: SettingsWindowView(model: model))
+        let hosting = NSHostingView(rootView: SettingsWindowView(model: model, navigation: navigation))
         hosting.sizingOptions = []
         window.contentView = hosting
 

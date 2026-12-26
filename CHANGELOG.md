@@ -4,6 +4,18 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+## 0.1.1 (27 Dec 2026)
+
+### Features
+
+1. **Folder Sync**: Add scheduled and on-connect `adbble sync` rules over headless WebDAV with Finder tags/icons, `pull` mode, day intervals, `--dry-run` preview, and a minimal Settings Folders UI.
+2. **Mirror shortcuts and Quick Settings**: Configure mirror shortcuts in Settings -> Shortcuts, open the Liquid Glass Quick Settings sheet with `Cmd+,`, and add hover audio-only passthrough.
+
+### Fixes
+
+1. **WebDAV and FsServer**: Preserve literal `+` names, bypass stale `PhoneFs` cache, emit canonical hrefs and `ETag`s, abort bad chunked/write errors, and rename atomically on Android.
+2. **Mirror audio**: Mix concurrent scrcpy and VoIP playback on separate player nodes with per-lane buffers so mic forwarding no longer serializes audio and lags.
+
 ## 0.1.0 (26 Dec 2026)
 
 ### Breaking changes

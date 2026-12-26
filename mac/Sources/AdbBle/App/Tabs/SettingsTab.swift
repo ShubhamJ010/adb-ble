@@ -103,11 +103,17 @@ struct SettingsPaneBadge: View {
 /// releases the whole view tree.
 struct SettingsWindowView: View {
     @Bindable var model: AppModel
-    @State private var selection: SettingsPane
+    @Bindable var navigation: SettingsNavigationState
+    @State private var showAddFolderSync = false
 
-    init(model: AppModel, initialPane: SettingsPane = .general) {
+    private var selection: SettingsPane {
+        get { navigation.selection }
+        nonmutating set { navigation.selection = newValue }
+    }
+
+    init(model: AppModel, navigation: SettingsNavigationState) {
         self.model = model
-        _selection = State(initialValue: initialPane)
+        self.navigation = navigation
     }
 
     var body: some View {
@@ -323,32 +329,62 @@ struct SettingsWindowView: View {
 
     // MARK: - Shortcuts
 
-    /// Shortcut recorder list: every global hotkey the menu bar process owns.
+    /// Shortcut recorder lists: global hotkeys and mirror-window shortcuts.
     var shortcutsCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
-                Spacer(minLength: 0)
-                Button("Reset All") {
-                    model.shortcuts.resetAll()
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
+                    Spacer(minLength: 0)
+                    Button("Reset All") {
+                        model.shortcuts.resetAll()
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 86)
+                    .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
                 }
-                .buttonStyle(FlowActionButtonStyle(tint: .secondary))
-                .frame(width: 86)
-                .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
+
+                Text("Click a shortcut, then press new keys. Esc cancels.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 2)
+                    .padding(.bottom, 2)
+
+                SettingCard {
+                    ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                        if index > 0 {
+                            SettingDivider()
+                        }
+                        ShortcutSettingRow(store: model.shortcuts, action: action)
+                    }
+                }
             }
 
-            Text("Click a shortcut, then press new keys. Esc cancels.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 2)
-                .padding(.bottom, 2)
-
-            SettingCard {
-                ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
-                    if index > 0 {
-                        SettingDivider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    SettingSectionHeader(title: "Mirror Shortcuts", icon: "iphone.gen3")
+                    Spacer(minLength: 0)
+                    Button("Reset All") {
+                        model.shortcuts.resetAllMirror()
                     }
-                    ShortcutSettingRow(store: model.shortcuts, action: action)
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 86)
+                    .disabled(MirrorShortcutAction.allCases.allSatisfy { model.shortcuts.isMirrorDefault($0) })
+                }
+
+                Text("Active while Mirror is focused (Close / Pocket works whenever Mirror is visible). Esc sends Back unless Quick Settings is open.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 2)
+                    .padding(.bottom, 2)
+
+                SettingCard {
+                    ForEach(Array(MirrorShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                        if index > 0 {
+                            SettingDivider()
+                        }
+                        ShortcutSettingRow(store: model.shortcuts, mirrorAction: action)
+                    }
                 }
             }
         }
@@ -1146,8 +1182,62 @@ struct SettingsWindowView: View {
     }
 
     var headlessWebDavCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingSectionHeader(title: "Headless WebDAV (rclone)", icon: "arrow.triangle.2.circlepath")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                SettingSectionHeader(title: "Folder Sync", icon: "arrow.triangle.2.circlepath")
+                Spacer(minLength: 0)
+                Button {
+                    showAddFolderSync = true
+                } label: {
+                    Label("Add Folder…", systemImage: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .sheet(isPresented: $showAddFolderSync) {
+                    AddFolderSyncSheet(
+                        existingIds: showAddFolderSync ? Set(model.folderSyncRules.map(\.id)) : []
+                    ) { rule in
+                        model.updateFolderSyncRule(rule)
+                    }
+                }
+            }
+
+            SettingCard {
+                if model.folderSyncRules.isEmpty {
+                    SettingRow(
+                        title: "No synced folders",
+                        subtitle: "Click Add Folder… or run adbble sync add <mac-path> <phone-path>"
+                    ) {
+                        EmptyView()
+                    }
+                } else {
+                    ForEach(Array(model.folderSyncRules.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 { SettingDivider() }
+                        FolderSyncSettingsRow(
+                            rule: rule,
+                            isSyncing: model.activeFolderSyncId == rule.id,
+                            canSync: model.isGattConnected && model.activeFolderSyncId == nil,
+                            onRun: {
+                                Task { await model.runFolderSync(id: rule.id, reason: "manual") }
+                            },
+                            onPreview: {
+                                Task { await model.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
+                            },
+                            onTogglePause: {
+                                _ = model.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
+                            },
+                            onReveal: {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: rule.macPath)])
+                            },
+                            onRemove: {
+                                _ = model.removeFolderSyncRule(id: rule.id)
+                            }
+                        )
+                    }
+                }
+            }
+
             SettingCard {
                 SettingToggle(
                     title: "Sync notifications",
@@ -1449,6 +1539,217 @@ private struct MacShareEndpointRow: View {
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1.5))
             if isPass { copiedPass = false } else { copiedHost = false }
+        }
+    }
+}
+
+private struct FolderSyncSettingsRow: View {
+    let rule: FolderSyncRule
+    let isSyncing: Bool
+    let canSync: Bool
+    let onRun: () -> Void
+    let onPreview: () -> Void
+    let onTogglePause: () -> Void
+    let onReveal: () -> Void
+    let onRemove: () -> Void
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    private var effectiveStatus: FolderSyncRule.Status {
+        rule.effectiveStatus(isSyncing: isSyncing)
+    }
+
+    private var modeSymbol: String {
+        rule.mode.symbolName
+    }
+
+    private var subtitle: String {
+        let arrow = rule.mode.arrowGlyph
+        let phone = FolderSyncRule.normalizedPhonePath(rule.phonePath)
+        let status: String
+        if isSyncing {
+            status = "Syncing…"
+        } else if rule.paused {
+            status = "Paused"
+        } else if effectiveStatus == .error {
+            status = rule.lastDetail ?? "Error"
+        } else if let last = rule.lastRunAt {
+            status = Self.relativeFormatter.localizedString(for: last, relativeTo: Date())
+        } else {
+            status = rule.lastDetail ?? "Ready"
+        }
+        return "\(arrow) \(phone) · \(status)"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(Color(nsColor: effectiveStatus.nsColor))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(rule.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                    Image(systemName: modeSymbol)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("\(rule.onConnect ? "⚡ " : "")\(FolderSyncRule.formatInterval(rule.intervalMinutes))")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(effectiveStatus == .error ? .red : .secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                iconButton("arrow.triangle.2.circlepath", help: "Sync now", disabled: !canSync, action: onRun)
+                Menu {
+                    Button("Preview (--dry-run)", action: onPreview)
+                        .disabled(!canSync)
+                    Button(rule.paused ? "Resume schedule" : "Pause schedule", action: onTogglePause)
+                    Button("Reveal in Finder", action: onReveal)
+                    Divider()
+                    Button("Remove rule", role: .destructive, action: onRemove)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More actions")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private func iconButton(
+        _ symbol: String,
+        help: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : Color.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+private struct AddFolderSyncSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let existingIds: Set<String>
+    let onSave: (FolderSyncRule) -> Void
+
+    @State private var macPath = ""
+    @State private var phonePath = ""
+    @State private var mode: FolderSyncRule.Mode = .pull
+    @State private var intervalMinutes = 180
+
+    private static let intervals: [(String, Int)] = [
+        ("Manual", 0), ("30 min", 30), ("1 hour", 60),
+        ("3 hours", 180), ("12 hours", 720), ("24 hours", 1440), ("3 days", 4320)
+    ]
+
+    private var canSave: Bool {
+        let trimmedPhone = phonePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !macPath.isEmpty && !trimmedPhone.isEmpty && !trimmedPhone.split(separator: "/").contains("..")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add Synced Folder")
+                .font(.headline)
+
+            Form {
+                HStack {
+                    TextField("Mac folder", text: $macPath)
+                        .lineLimit(1)
+                        .disabled(true)
+                    Button("Choose…") { pickFolder() }
+                }
+                TextField("Phone path", text: $phonePath, prompt: Text("/Pictures/Folder"))
+                Picker("Mode", selection: $mode) {
+                    Text("Pull (Phone → Mac)").tag(FolderSyncRule.Mode.pull)
+                    Text("Copy (Mac → Phone)").tag(FolderSyncRule.Mode.copy)
+                    Text("Two-way (Bisync)").tag(FolderSyncRule.Mode.bisync)
+                }
+                Picker("Schedule", selection: $intervalMinutes) {
+                    ForEach(Self.intervals, id: \.1) { label, mins in
+                        Text(label).tag(mins)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    let cleanPhone = FolderSyncRule.normalizedPhonePath(
+                        phonePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    let rule = FolderSyncRule(
+                        id: FolderSyncRule.uniqueSlug(from: macPath, existingIds: existingIds),
+                        macPath: macPath,
+                        phonePath: cleanPhone,
+                        mode: mode,
+                        intervalMinutes: intervalMinutes,
+                        onConnect: true,
+                        paused: false,
+                        readOnly: false,
+                        applyVisuals: true,
+                        lastRunAt: nil,
+                        lastStatus: .waitingPhone,
+                        lastDetail: "Ready",
+                        lastFileCount: nil,
+                        lastBytes: nil
+                    )
+                    onSave(rule)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSave)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+    }
+
+    private func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            macPath = url.path
+            if phonePath.isEmpty {
+                phonePath = "/\(url.lastPathComponent)"
+            }
         }
     }
 }

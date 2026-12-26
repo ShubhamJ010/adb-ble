@@ -151,4 +151,17 @@ Metadata only: targeted `--root`, not `/`. `download --dest`: stay `~/Downloads`
 
 ## Exit Codes
 
+## Folder sync (`adbble sync`)
+
+Saved Mac ↔ Android rules over headless WebDAV (`Application Support/AdbBle/folder-sync.json`, also listed in `Settings > Folder Sync`). Missing rclone `bisync` state auto-resyncs once.
+
+```bash
+adbble sync list --output json
+adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --on-connect --dry-run
+adbble sync run <id> --dry-run        # preview only (no state/tag mutation)
+adbble sync run <id>                  # copy (Mac->phone), pull (phone->Mac), or bisync
+adbble sync pause <id> | resume <id>
+adbble sync remove <id> --yes         # removes rule only; never deletes files
+```
+
 `0` ok · `1` command/validation (incl. `partial_failure`, `confirmation_required`, `wifi_ip_missing`): route on `error.code` · `2` app down/control off · `3` BLE down. Follow `hint`/`next`.
