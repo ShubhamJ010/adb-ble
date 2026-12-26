@@ -4,6 +4,8 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+## 0.1.1 (27 Dec 2026)
+
 ### Features
 
 1. **Folder Sync**: Add scheduled and on-connect `adbble sync` rules over headless WebDAV with Finder tags/icons, `pull` mode, day intervals, `--dry-run` preview, and a minimal Settings Folders UI.
