@@ -34,19 +34,31 @@ extension AppModel {
             let modeRaw = request.params["mode"]?.stringValue ?? FolderSyncRule.Mode.bisync.rawValue
             guard let mode = FolderSyncRule.Mode(rawValue: modeRaw) else {
                 return .failure(id: request.id, method: request.method, code: "invalid_params",
-                                message: "Param 'mode' must be 'copy' or 'bisync'", exitCode: 1, retryable: false)
+                                message: "Param 'mode' must be 'copy', 'pull', or 'bisync'", exitCode: 1, retryable: false)
             }
             let intervalRaw = request.params["every"]?.stringValue ?? "3h"
             guard let intervalMinutes = FolderSyncRule.parseInterval(intervalRaw) else {
                 return .failure(id: request.id, method: request.method, code: "invalid_params",
-                                message: "Param 'every' must be like '3h', '30m', or '0'", exitCode: 1, retryable: false)
+                                message: "Param 'every' must be like '3d', '3h', '30m', or '0'", exitCode: 1, retryable: false)
             }
             let onConnect = request.params["onConnect"]?.boolValue ?? true
             let readOnly = request.params["readOnly"]?.boolValue ?? false
+            if readOnly && mode == .pull {
+                return .failure(id: request.id, method: request.method, code: "invalid_params",
+                                message: "readOnly cannot be combined with mode 'pull' (pull writes to Mac)",
+                                exitCode: 1, retryable: false)
+            }
             let applyVisuals = request.params["visuals"]?.boolValue ?? true
             let dryRun = request.dryRun || (request.params["dryRun"]?.boolValue ?? false)
-            let id = request.params["name"]?.stringValue.map { FolderSyncRule.slug(from: $0) }
-                ?? FolderSyncRule.slug(from: macPath)
+            let id: String
+            if let explicitName = request.params["name"]?.stringValue, !explicitName.isEmpty {
+                id = FolderSyncRule.slug(from: explicitName)
+            } else {
+                id = FolderSyncRule.uniqueSlug(
+                    from: macPath,
+                    existingIds: Set(folderSyncRules.map(\.id))
+                )
+            }
 
             // Canonicalize phone path casing when BLE is live so WebDAV/rclone match verbatim.
             var phonePath = FolderSyncRule.normalizedPhonePath(rawPhone)

@@ -24,7 +24,24 @@ struct FolderSyncOutcome: Sendable {
 struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
     enum Mode: String, Codable, CaseIterable, Sendable {
         case copy
+        case pull
         case bisync
+
+        var symbolName: String {
+            switch self {
+            case .bisync: return "arrow.left.arrow.right"
+            case .pull: return "arrow.left"
+            case .copy: return "arrow.right"
+            }
+        }
+
+        var arrowGlyph: String {
+            switch self {
+            case .bisync: return "⇄"
+            case .pull: return "←"
+            case .copy: return "→"
+            }
+        }
     }
 
     enum Status: String, Codable, Sendable {
@@ -88,9 +105,28 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         return collapsed.isEmpty ? "folder" : collapsed
     }
 
+    static func uniqueSlug(from path: String, existingIds: Set<String>) -> String {
+        let base = slug(from: path)
+        if !existingIds.contains(base) { return base }
+        var index = 2
+        while existingIds.contains("\(base)-\(index)") {
+            index += 1
+        }
+        return "\(base)-\(index)"
+    }
+
+    func effectiveStatus(isSyncing: Bool) -> Status {
+        if isSyncing { return .syncing }
+        if paused { return .paused }
+        return lastStatus
+    }
+
     static func parseInterval(_ raw: String) -> Int? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed == "0" || trimmed == "manual" || trimmed == "off" { return 0 }
+        if trimmed.hasSuffix("d"), let days = Int(trimmed.dropLast()), days >= 0 {
+            return days * 24 * 60
+        }
         if trimmed.hasSuffix("h"), let hours = Int(trimmed.dropLast()), hours >= 0 {
             return hours * 60
         }
@@ -105,6 +141,7 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
 
     static func formatInterval(_ minutes: Int) -> String {
         if minutes <= 0 { return "manual" }
+        if minutes % (24 * 60) == 0 { return "\(minutes / (24 * 60))d" }
         if minutes % 60 == 0 { return "\(minutes / 60)h" }
         return "\(minutes)m"
     }

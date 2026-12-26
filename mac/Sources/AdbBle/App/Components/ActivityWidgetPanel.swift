@@ -92,7 +92,7 @@ struct ActivityWidget: Identifiable {
                         HeadlessSyncCard(
                             bytes: Int64(banner.fileCount ?? 0),
                             folder: banner.name,
-                            download: false,
+                            download: banner.mode == .pull,
                             rate: nil,
                             isDone: banner.status != .syncing,
                             url: nil,

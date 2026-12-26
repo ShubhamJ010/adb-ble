@@ -8,18 +8,24 @@ struct FolderSyncTests {
     func slugNormalization() {
         #expect(FolderSyncRule.slug(from: "/Users/sj/Library/Mobile Documents/com~apple~CloudDocs/Notes Sync") == "notes-sync")
         #expect(FolderSyncRule.slug(from: "/tmp/My_Docs (2026)") == "my-docs-2026")
+        #expect(FolderSyncRule.uniqueSlug(from: "/tmp/Docs", existingIds: ["docs"]) == "docs-2")
+        #expect(FolderSyncRule.uniqueSlug(from: "/tmp/Docs", existingIds: ["docs", "docs-2"]) == "docs-3")
+        #expect(FolderSyncRule.uniqueSlug(from: "/tmp/Notes", existingIds: ["docs"]) == "notes")
     }
 
     @Test("interval parses and formats cleanly")
     func intervalRoundTrip() {
+        #expect(FolderSyncRule.parseInterval("3d") == 4320)
         #expect(FolderSyncRule.parseInterval("3h") == 180)
         #expect(FolderSyncRule.parseInterval("45m") == 45)
         #expect(FolderSyncRule.parseInterval("0") == 0)
         #expect(FolderSyncRule.parseInterval("manual") == 0)
         #expect(FolderSyncRule.parseInterval("abc") == nil)
+        #expect(FolderSyncRule.formatInterval(4320) == "3d")
         #expect(FolderSyncRule.formatInterval(180) == "3h")
         #expect(FolderSyncRule.formatInterval(45) == "45m")
         #expect(FolderSyncRule.formatInterval(0) == "manual")
+        #expect(FolderSyncRule.Mode(rawValue: "pull") == .pull)
     }
 
     @Test("isDueByTime honors paused and interval")

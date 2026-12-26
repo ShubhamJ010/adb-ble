@@ -768,9 +768,7 @@ struct FolderSyncRow: View {
     let onRemove: () -> Void
 
     private var effectiveStatus: FolderSyncRule.Status {
-        if isSyncing { return .syncing }
-        if rule.paused { return .paused }
-        return rule.lastStatus
+        rule.effectiveStatus(isSyncing: isSyncing)
     }
 
     private var dotColor: Color {
@@ -806,7 +804,7 @@ struct FolderSyncRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Image(systemName: rule.mode == .bisync ? "arrow.left.arrow.right" : "arrow.right")
+                Image(systemName: rule.mode.symbolName)
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }

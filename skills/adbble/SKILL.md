@@ -157,9 +157,9 @@ Saved Mac ↔ Android rules over headless WebDAV (`Application Support/AdbBle/fo
 
 ```bash
 adbble sync list --output json
-adbble sync add <mac-path> <phone-path> --mode bisync --every 3h --on-connect --dry-run
+adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --on-connect --dry-run
 adbble sync run <id> --dry-run        # preview only (no state/tag mutation)
-adbble sync run <id>                  # runs copy or bisync
+adbble sync run <id>                  # copy (Mac->phone), pull (phone->Mac), or bisync
 adbble sync pause <id> | resume <id>
 adbble sync remove <id> --yes         # removes rule only; never deletes files
 ```

@@ -238,16 +238,24 @@ extension AppModel {
         let effectivePhone = FolderSyncRule.normalizedPhonePath(rule.phonePath)
         let remoteSpec = ":webdav:\(effectivePhone)"
         var args: [String] = []
-        if rule.mode == .bisync && !rule.readOnly {
-            args.append("bisync")
-            args.append(rule.macPath)
-            args.append(remoteSpec)
+        switch rule.mode {
+        case .bisync where !rule.readOnly:
+            args.append(contentsOf: ["bisync", rule.macPath, remoteSpec])
             if resync { args.append("--resync") }
             args.append(contentsOf: ["--max-delete", "25"])
-        } else {
-            args.append("copy")
-            args.append(rule.macPath)
-            args.append(remoteSpec)
+        case .pull:
+            if rule.readOnly {
+                let msg = "Pull skipped: readOnly rules cannot write to Mac"
+                if dryRun {
+                    showFolderSyncBanner(rule: rule, status: .error, detail: msg, autoDismiss: true)
+                } else {
+                    finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
+                }
+                return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: rule)
+            }
+            args.append(contentsOf: ["copy", remoteSpec, rule.macPath])
+        case .copy, .bisync:
+            args.append(contentsOf: ["copy", rule.macPath, remoteSpec])
         }
         args.append(contentsOf: [
             "--config", "/dev/null",
