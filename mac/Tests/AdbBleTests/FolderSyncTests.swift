@@ -6,7 +6,7 @@ import Testing
 struct FolderSyncTests {
     @Test("slug normalizes spaces and punctuation")
     func slugNormalization() {
-        #expect(FolderSyncRule.slug(from: "/Users/sj/Library/Mobile Documents/com~apple~CloudDocs/Notes Sync") == "notes-sync")
+        #expect(FolderSyncRule.slug(from: "/tmp/iCloud/Notes Sync") == "notes-sync")
         #expect(FolderSyncRule.slug(from: "/tmp/My_Docs (2026)") == "my-docs-2026")
         #expect(FolderSyncRule.uniqueSlug(from: "/tmp/Docs", existingIds: ["docs"]) == "docs-2")
         #expect(FolderSyncRule.uniqueSlug(from: "/tmp/Docs", existingIds: ["docs", "docs-2"]) == "docs-3")
