@@ -662,6 +662,30 @@ struct SettingsWindowView: View {
                 )
                 SettingDivider()
                 SettingToggle(
+                    title: "Auto-hide pocket",
+                    subtitle: "Hide wedge when idle; reveal near edge",
+                    isOn: $model.isMirrorPocketAutoHideEnabled
+                )
+                if model.isMirrorPocketAutoHideEnabled {
+                    SettingDivider()
+                    SettingRow(
+                        title: "Hide pocket after",
+                        subtitle: "Idle time before hiding the wedge"
+                    ) {
+                        Picker("", selection: $model.mirrorPocketAutoHideDelay) {
+                            ForEach(AppModel.mirrorPocketAutoHideDelayOptions, id: \.self) { seconds in
+                                Text("\(seconds) s")
+                                    .tag(seconds)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 96)
+                        .accessibilityLabel("Auto-hide pocket delay")
+                    }
+                }
+                SettingDivider()
+                SettingToggle(
                     title: "Close app on exit",
                     subtitle: "Single-app mirror",
                     isOn: $model.isMirrorCloseAppOnExitEnabled
@@ -1184,7 +1208,7 @@ struct SettingsWindowView: View {
     var headlessWebDavCategory: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                SettingSectionHeader(title: "Folder Sync", icon: "arrow.triangle.2.circlepath")
+                SettingSectionHeader(title: "Rclone Sync", icon: "arrow.triangle.2.circlepath")
                 Spacer(minLength: 0)
                 Button {
                     showAddFolderSync = true
@@ -1205,12 +1229,22 @@ struct SettingsWindowView: View {
 
             SettingCard {
                 if model.folderSyncRules.isEmpty {
-                    SettingRow(
-                        title: "No synced folders",
-                        subtitle: "Click Add Folder… or run adbble sync add <mac-path> <phone-path>"
-                    ) {
-                        EmptyView()
+                    VStack(spacing: 6) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.7))
+                        Text("No synced folders")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.92))
+                        Text("Click Add Folder… or run adbble sync add <mac-path> <phone-path>")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 18)
                 } else {
                     ForEach(Array(model.folderSyncRules.enumerated()), id: \.element.id) { index, rule in
                         if index > 0 { SettingDivider() }
@@ -1563,97 +1597,99 @@ private struct FolderSyncSettingsRow: View {
         rule.effectiveStatus(isSyncing: isSyncing)
     }
 
-    private var modeSymbol: String {
-        rule.mode.symbolName
+    private var phonePath: String {
+        FolderSyncRule.normalizedPhonePath(rule.phonePath)
     }
 
-    private var subtitle: String {
-        let arrow = rule.mode.arrowGlyph
-        let phone = FolderSyncRule.normalizedPhonePath(rule.phonePath)
-        let status: String
-        if isSyncing {
-            status = "Syncing…"
-        } else if rule.paused {
-            status = "Paused"
-        } else if effectiveStatus == .error {
-            status = rule.lastDetail ?? "Error"
-        } else if let last = rule.lastRunAt {
-            status = Self.relativeFormatter.localizedString(for: last, relativeTo: Date())
-        } else {
-            status = rule.lastDetail ?? "Ready"
+    private var statusText: String {
+        if isSyncing { return "Syncing…" }
+        if rule.paused { return "Paused" }
+        if effectiveStatus == .waitingPhone { return "Waiting for phone" }
+        if effectiveStatus == .error { return rule.lastDetail ?? "Error" }
+        if let last = rule.lastRunAt {
+            return Self.relativeFormatter.localizedString(for: last, relativeTo: Date())
         }
-        return "\(arrow) \(phone) · \(status)"
+        return rule.lastDetail ?? "Ready"
+    }
+
+    private var triggerIcon: String? {
+        if rule.onConnect { return "link" }
+        return rule.intervalMinutes > 0 ? "clock" : nil
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(Color(nsColor: effectiveStatus.nsColor))
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .center, spacing: 11) {
+            ZStack(alignment: .bottomTrailing) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(effectiveStatus.uiColor.opacity(0.14))
+                    .frame(width: 28, height: 28)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(effectiveStatus.uiColor.opacity(0.24), lineWidth: 0.75)
+                    )
+                Image(systemName: isSyncing ? "arrow.triangle.2.circlepath" : "folder.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(effectiveStatus.uiColor)
+                    .frame(width: 28, height: 28)
+                Image(systemName: effectiveStatus.symbolName)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(effectiveStatus.uiColor)
+                    .padding(1)
+                    .background(Color(nsColor: .windowBackgroundColor), in: Circle())
+                    .offset(x: 3, y: 3)
+            }
+            .help(effectiveStatus.displayName)
+
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(rule.displayName)
                         .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.96))
                         .lineLimit(1)
-                    Image(systemName: modeSymbol)
+                    Image(systemName: rule.mode.symbolName)
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text("\(rule.onConnect ? "⚡ " : "")\(FolderSyncRule.formatInterval(rule.intervalMinutes))")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .foregroundStyle(.tertiary)
+                    SettingTag(
+                        icon: triggerIcon,
+                        text: rule.triggerLabel
+                    )
+                    .help(rule.triggerDescription)
                 }
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(effectiveStatus == .error ? .red : .secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(phonePath)
+                        .foregroundStyle(.secondary)
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                    Text(statusText)
+                        .foregroundStyle(effectiveStatus == .error ? Color.red : Color.secondary)
+                }
+                .font(.system(size: 11))
+                .lineLimit(1)
+                .truncationMode(.middle)
             }
+            .help("\(rule.mode.displayName) · \(rule.macPath) ↔ \(phonePath)")
+
             Spacer(minLength: 8)
-            HStack(spacing: 4) {
-                iconButton("arrow.triangle.2.circlepath", help: "Sync now", disabled: !canSync, action: onRun)
-                Menu {
+
+            HStack(spacing: 2) {
+                SettingIconButton(
+                    symbol: "arrow.triangle.2.circlepath",
+                    help: "Sync now",
+                    isDisabled: !canSync,
+                    action: onRun
+                )
+                SettingIconMenu(symbol: "ellipsis") {
                     Button("Preview (--dry-run)", action: onPreview)
                         .disabled(!canSync)
                     Button(rule.paused ? "Resume schedule" : "Pause schedule", action: onTogglePause)
                     Button("Reveal in Finder", action: onReveal)
                     Divider()
                     Button("Remove rule", role: .destructive, action: onRemove)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("More actions")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-    }
-
-    private func iconButton(
-        _ symbol: String,
-        help: String,
-        disabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : Color.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(help)
     }
 }
 
@@ -1677,65 +1713,121 @@ private struct AddFolderSyncSheet: View {
         return !macPath.isEmpty && !trimmedPhone.isEmpty && !trimmedPhone.split(separator: "/").contains("..")
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Add Synced Folder")
-                .font(.headline)
+    private var modeSubtitle: String {
+        switch mode {
+        case .pull: return "Copies new files from the phone to the Mac"
+        case .copy: return "Copies new files from the Mac to the phone"
+        case .bisync: return "Two-way sync between both folders"
+        }
+    }
 
-            Form {
-                HStack {
-                    TextField("Mac folder", text: $macPath)
-                        .lineLimit(1)
-                        .disabled(true)
-                    Button("Choose…") { pickFolder() }
-                }
-                TextField("Phone path", text: $phonePath, prompt: Text("/Pictures/Folder"))
-                Picker("Mode", selection: $mode) {
-                    Text("Pull (Phone → Mac)").tag(FolderSyncRule.Mode.pull)
-                    Text("Copy (Mac → Phone)").tag(FolderSyncRule.Mode.copy)
-                    Text("Two-way (Bisync)").tag(FolderSyncRule.Mode.bisync)
-                }
-                Picker("Schedule", selection: $intervalMinutes) {
-                    ForEach(Self.intervals, id: \.1) { label, mins in
-                        Text(label).tag(mins)
-                    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.gradient)
+                    )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Add Synced Folder")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Pair a folder on this Mac with a folder on your phone.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
-            .formStyle(.grouped)
 
-            HStack {
+            SettingCard {
+                SettingRow(
+                    title: "Mac folder",
+                    subtitle: macPath.isEmpty ? "Choose a folder on this Mac" : macPath
+                ) {
+                    Button("Choose…") { pickFolder() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                SettingDivider()
+                SettingRow(
+                    title: "Phone folder",
+                    subtitle: "Path on the phone, for example /Pictures/Sync"
+                ) {
+                    TextField("/Pictures/Folder", text: $phonePath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 168)
+                        .accessibilityLabel("Phone folder")
+                }
+                SettingDivider()
+                SettingRow(title: "Mode", subtitle: modeSubtitle) {
+                    Picker("Mode", selection: $mode) {
+                        Text("Pull (Phone → Mac)").tag(FolderSyncRule.Mode.pull)
+                        Text("Copy (Mac → Phone)").tag(FolderSyncRule.Mode.copy)
+                        Text("Two-way (Bisync)").tag(FolderSyncRule.Mode.bisync)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 165)
+                    .accessibilityLabel("Mode")
+                }
+                SettingDivider()
+                SettingRow(
+                    title: "Schedule",
+                    subtitle: "Also runs when the phone connects"
+                ) {
+                    Picker("Schedule", selection: $intervalMinutes) {
+                        ForEach(Self.intervals, id: \.1) { label, mins in
+                            Text(label).tag(mins)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 100)
+                    .accessibilityLabel("Schedule")
+                }
+            }
+
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Add") {
-                    let cleanPhone = FolderSyncRule.normalizedPhonePath(
-                        phonePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                    let rule = FolderSyncRule(
-                        id: FolderSyncRule.uniqueSlug(from: macPath, existingIds: existingIds),
-                        macPath: macPath,
-                        phonePath: cleanPhone,
-                        mode: mode,
-                        intervalMinutes: intervalMinutes,
-                        onConnect: true,
-                        paused: false,
-                        readOnly: false,
-                        applyVisuals: true,
-                        lastRunAt: nil,
-                        lastStatus: .waitingPhone,
-                        lastDetail: "Ready",
-                        lastFileCount: nil,
-                        lastBytes: nil
-                    )
-                    onSave(rule)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canSave)
+                Button("Add Folder") { save() }
+                    .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
+                    .frame(width: 96)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+                    .opacity(canSave ? 1 : 0.45)
             }
         }
-        .padding(18)
-        .frame(width: 440)
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private func save() {
+        let cleanPhone = FolderSyncRule.normalizedPhonePath(
+            phonePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        let rule = FolderSyncRule(
+            id: FolderSyncRule.uniqueSlug(from: macPath, existingIds: existingIds),
+            macPath: macPath,
+            phonePath: cleanPhone,
+            mode: mode,
+            intervalMinutes: intervalMinutes,
+            onConnect: true,
+            paused: false,
+            readOnly: false,
+            applyVisuals: true,
+            lastRunAt: nil,
+            lastStatus: .waitingPhone,
+            lastDetail: "Ready",
+            lastFileCount: nil,
+            lastBytes: nil
+        )
+        onSave(rule)
+        dismiss()
     }
 
     private func pickFolder() {

@@ -307,6 +307,17 @@ resolve_sign_identity() {
   echo "-"
 }
 
+# Release binaries carry ~65% local symbols in __LINKEDIT; strip before signing
+# so the app, CLI helper, and extensions stay lean.
+if [[ "$CONFIG" == "release" ]]; then
+  for bin in \
+    "$APP/Contents/MacOS/AdbBle" \
+    "$APP/Contents/Helpers/adbble" \
+    "$APP"/Contents/PlugIns/*.appex/Contents/MacOS/*; do
+    [[ -f "$bin" ]] && strip -x "$bin"
+  done
+fi
+
 IDENTITY="$(resolve_sign_identity)"
 # PlugInKit refuses an appex that is not sandboxed, so it is signed on its own
 # with entitlements before the app. Do not use --deep after this: it would

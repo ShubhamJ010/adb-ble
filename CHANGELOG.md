@@ -4,6 +4,17 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+1. **Settings Folder Sync**: Use shared settings primitives, SF Symbol status icons, hover row actions, a card-style add form, and keep the Finder `Android Sync` tag permanently Green.
+2. **Storage card sync subtitle**: Show folder count and last sync time instead of `/sdcard`, restore hover-to-open folder list, and fix `Two-way sync` direction and `From` truncation in popovers.
+
+### Fixes
+
+1. **Android accept-loop CPU spin**: Guard `MiniHttpServer` and `L2capAssetServer` accept loops with a restart generation token and error cap, and make `FsServer` transfer count atomic.
+2. **Mac footprint and bundle size**: Replace the 61 MB `swift-frontend` MediaRemote helper with an 8 MB Python `ctypes` helper with stall recovery, and `strip -x` release binaries (23 MB -> 11 MB).
+3. **Folder Sync bisync errors**: Raise `--max-delete` from 25 to 50 to match rclone default for app chunk rotation, and strip rclone timestamp prefixes from error banners.
+
 ## 0.1.1 (27 Dec 2026)
 
 ### Features

@@ -231,7 +231,7 @@ Linking, notifications, calls, media, screenshots through `MediaStore`/`READ_MED
 
 ## Sync folders with rclone
 
-Use `adbble sync` to manage scheduled and on-connect folder sync rules over headless WebDAV (also visible in **Settings → Files → Folder Sync**). Enable Local Agent Control in Settings → General → AI Agentic and install rclone (`brew install rclone`).
+Use `adbble sync` to manage scheduled and on-connect folder sync rules over headless WebDAV (also visible in **Settings → Files → Rclone Sync**). Enable Local Agent Control in Settings → General → AI Agentic and install rclone (`brew install rclone`).
 
 ```bash
 # Pull phone Music to Mac (one-way, never deletes)
@@ -240,9 +240,12 @@ adbble sync add ~/Music /Music --name music --mode pull --every 24h --no-on-conn
 # Two-way sync Ardia Sync with /Ardia on the phone
 adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h --on-connect
 
-# Preview or run manually
-adbble sync run ardia-sync --dry-run
-adbble sync run ardia-sync
+# Two-way sync an Obsidian vault with /Documents/Obsidian
+adbble sync add ~/Documents/Obsidian /Documents/Obsidian --name obsidian --mode bisync --every 3h --on-connect
+
+# Preview or run manually (add --resync on first bisync seed)
+adbble sync run obsidian --dry-run --resync
+adbble sync run obsidian --resync
 adbble sync list
 ```
 

@@ -146,6 +146,24 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         return "\(minutes)m"
     }
 
+    var triggerLabel: String {
+        if intervalMinutes > 0 { return "Every \(Self.formatInterval(intervalMinutes))" }
+        return onConnect ? "On connect" : "Manual"
+    }
+
+    var triggerDescription: String {
+        if onConnect && intervalMinutes > 0 {
+            return "Syncs when the phone connects and every \(Self.formatInterval(intervalMinutes))"
+        }
+        if onConnect {
+            return "Syncs when the phone connects"
+        }
+        if intervalMinutes > 0 {
+            return "Syncs every \(Self.formatInterval(intervalMinutes))"
+        }
+        return "Manual sync only"
+    }
+
     static func normalizedPhonePath(_ raw: String) -> String {
         raw.hasPrefix("/") ? raw : "/\(raw)"
     }
@@ -181,17 +199,10 @@ enum FolderSyncStore {
 /// SF Symbol glyph via `NSWorkspace.setIcon` (rclone excludes `Icon\r`).
 enum FolderSyncVisuals {
     static let tagName = "Android Sync"
+    // Keep the global Finder "Android Sync" tag permanently Green (2);
+    // the folder icon badge carries per-state status color.
+    private static let tagColorCode = 2
     private static let tagXattr = "com.apple.metadata:_kMDItemUserTags"
-
-    private static func tagColorCode(for status: FolderSyncRule.Status) -> Int {
-        // Finder label indices: 0 none, 1 gray, 2 green, 3 purple, 4 blue, 5 yellow, 6 red, 7 orange
-        switch status {
-        case .synced, .upToDate: return 2   // Green
-        case .syncing: return 4             // Blue
-        case .waitingPhone, .paused: return 5 // Yellow / Amber
-        case .error: return 6               // Red
-        }
-    }
 
     private static func symbolName(for status: FolderSyncRule.Status) -> String {
         switch status {
@@ -226,9 +237,8 @@ enum FolderSyncVisuals {
     }
 
     static func applyFinderTag(to path: String, status: FolderSyncRule.Status) {
-        let code = tagColorCode(for: status)
         var tags = readFinderTags(at: path).filter { !$0.hasPrefix("\(tagName)\n") && $0 != tagName }
-        tags.append("\(tagName)\n\(code)")
+        tags.append("\(tagName)\n\(tagColorCode)")
         writeFinderTags(tags, to: path)
     }
 

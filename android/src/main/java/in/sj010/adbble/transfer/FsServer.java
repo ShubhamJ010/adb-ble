@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Android storage over the shared HTTP routes (ADR-007).
@@ -65,7 +66,7 @@ public final class FsServer {
     private final Context context;
     private final MiniHttpServer server;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private volatile int activeTransfers;
+    private final AtomicInteger activeTransfers = new AtomicInteger();
     private volatile String bindIp;
     private Listener listener;
     private volatile TransferListener transferListener;
@@ -164,7 +165,7 @@ public final class FsServer {
     private final Runnable idleStop = new Runnable() {
         @Override
         public void run() {
-            if (activeTransfers > 0) {
+            if (activeTransfers.get() > 0) {
                 handler.postDelayed(this, IDLE_STOP_MS);
                 return;
             }
@@ -569,19 +570,19 @@ public final class FsServer {
             res.send(403, "Forbidden", "text/plain", PERMISSION_DENIED.getBytes(StandardCharsets.UTF_8));
             return false;
         }
-        activeTransfers++;
+        activeTransfers.incrementAndGet();
         scheduleIdleStop();
         return true;
     }
 
     private void endTransfer() {
-        activeTransfers--;
+        activeTransfers.updateAndGet(v -> Math.max(0, v - 1));
         scheduleIdleStop();
     }
 
     /** Share routes live in another file but share this idle window. */
     void beginShareTransfer() {
-        activeTransfers++;
+        activeTransfers.incrementAndGet();
         scheduleIdleStop();
     }
 

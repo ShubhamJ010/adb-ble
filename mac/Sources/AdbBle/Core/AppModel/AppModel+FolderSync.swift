@@ -242,7 +242,8 @@ extension AppModel {
         case .bisync where !rule.readOnly:
             args.append(contentsOf: ["bisync", rule.macPath, remoteSpec])
             if resync { args.append("--resync") }
-            args.append(contentsOf: ["--max-delete", "25"])
+            // rclone default: tolerates normal app/browser chunk rotation while blocking >50% wipes.
+            args.append(contentsOf: ["--max-delete", "50"])
         case .pull:
             if rule.readOnly {
                 let msg = "Pull skipped: readOnly rules cannot write to Mac"
@@ -267,6 +268,8 @@ extension AppModel {
             "--exclude", ".DS_Store",
             "--exclude", "._*",
             "--exclude", "Icon\r",
+            "--exclude", "Icon\u{240D}",
+            "--exclude", ".git/**",
             "--stats", "0",
             "--log-level", "NOTICE"
         ])
@@ -314,11 +317,22 @@ extension AppModel {
             }
             return FolderSyncOutcome(ok: true, status: status, detail: detail, output: runResult.output, rule: folderSyncRules.first { $0.id == id })
         } else {
-            let shortError = runResult.output
-                .split(separator: "\n")
-                .map(String.init)
-                .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-                ?? "rclone exited with code \(runResult.exitCode)"
+            let shortError: String
+            if dryRun, rule.mode == .bisync, !resync,
+               runResult.output.contains("cannot find prior Path") {
+                shortError = "No bisync baseline yet; re-run with --resync"
+            } else {
+                let rawError = runResult.output
+                    .split(separator: "\n")
+                    .map(String.init)
+                    .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+                    ?? "rclone exited with code \(runResult.exitCode)"
+                shortError = rawError.replacingOccurrences(
+                    of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+:\s*"#,
+                    with: "",
+                    options: .regularExpression
+                )
+            }
             if dryRun {
                 showFolderSyncBanner(rule: rule, status: .error, detail: shortError, autoDismiss: true)
             } else {

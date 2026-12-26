@@ -40,6 +40,7 @@ public class L2capAssetServer {
     private Thread acceptThread;
     private ExecutorService pool;
     private volatile boolean running = false;
+    private volatile int generation = 0;
     private volatile int psm = 0;
 
     public L2capAssetServer(Context context, TransferRoutes routes) {
@@ -57,13 +58,15 @@ public class L2capAssetServer {
             serverSocket = adapter.listenUsingInsecureL2capChannel();
             psm = serverSocket.getPsm();
             running = true;
+            final int expectedGen = ++generation;
+            final BluetoothServerSocket listener = serverSocket;
             ThreadPoolExecutor exec = new ThreadPoolExecutor(
                     TRANSFER_THREADS, TRANSFER_THREADS, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
             exec.allowCoreThreadTimeOut(true);
             pool = exec;
             // Accepting must not share the transfer pool: a blocked accept() used
             // to starve every transfer thread and end the listen loop.
-            acceptThread = new Thread(this::acceptLoop, TAG + "-accept");
+            acceptThread = new Thread(() -> acceptLoop(listener, expectedGen), TAG + "-accept");
             acceptThread.setDaemon(true);
             acceptThread.start();
             Log.i(TAG, "L2CAP server listening on PSM=" + psm);
@@ -79,17 +82,27 @@ public class L2capAssetServer {
         return running ? psm : 0;
     }
 
-    private void acceptLoop() {
-        while (running) {
-            BluetoothServerSocket listener = serverSocket;
-            if (listener == null) break;
+    private void acceptLoop(BluetoothServerSocket listener, int expectedGen) {
+        int consecutiveErrors = 0;
+        while (running && generation == expectedGen && serverSocket == listener) {
             try {
                 BluetoothSocket client = listener.accept();
+                consecutiveErrors = 0;
                 ExecutorService executor = pool;
-                if (executor != null) executor.execute(() -> handleSocket(client));
+                if (executor != null && generation == expectedGen) {
+                    executor.execute(() -> handleSocket(client));
+                } else {
+                    client.close();
+                }
             } catch (Throwable t) {
-                if (!running || serverSocket == null) break;
-                Log.w(TAG, "L2CAP accept failed: " + t.getMessage());
+                if (!running || generation != expectedGen || serverSocket != listener) break;
+                String msg = t.getMessage();
+                if (t instanceof java.io.IOException && msg != null && msg.toLowerCase(java.util.Locale.US).contains("socket closed")) break;
+                if (++consecutiveErrors >= MiniHttpServer.MAX_ACCEPT_ERRORS) {
+                    Log.e(TAG, "L2CAP accept failed repeatedly, stopping loop: " + msg);
+                    break;
+                }
+                Log.w(TAG, "L2CAP accept failed: " + msg);
             }
         }
     }
@@ -175,6 +188,7 @@ public class L2capAssetServer {
 
     public synchronized void stop() {
         running = false;
+        generation++;
         psm = 0;
         if (serverSocket != null) {
             try { serverSocket.close(); } catch (Exception ignored) {}

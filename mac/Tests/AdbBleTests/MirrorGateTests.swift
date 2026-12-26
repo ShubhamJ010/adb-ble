@@ -270,6 +270,25 @@ final class MirrorGateTests: XCTestCase {
         // Sleep flow: 15 s asleep -> pocket, then 15 s pocketed -> hard release.
         XCTAssertEqual(MirrorPanelController.autoPocketDelay, 15)
         XCTAssertEqual(MirrorPanelController.pocketHardReleaseDelay, 15)
+
+        // Edge reveal proximity check for both left and right pocketed sides.
+        let edge = MirrorPanelController.pocketEdgeRevealDistance
+        XCTAssertTrue(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.maxX - edge, y: visible.midY), side: .right, visibleFrame: visible))
+        XCTAssertTrue(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.maxX, y: visible.midY), side: .right, visibleFrame: visible))
+        XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.maxX - edge - 1, y: visible.midY), side: .right, visibleFrame: visible))
+        XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.maxX - 1, y: visible.midY), side: .left, visibleFrame: visible))
+        XCTAssertTrue(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.minX + edge, y: visible.midY), side: .left, visibleFrame: visible))
+        XCTAssertTrue(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.minX, y: visible.midY), side: .left, visibleFrame: visible))
+        XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.minX + edge + 1, y: visible.midY), side: .left, visibleFrame: visible))
+        XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
+            NSPoint(x: visible.maxX, y: visible.maxY + 10), side: .right, visibleFrame: visible))
     }
 
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {
@@ -283,6 +302,8 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertEqual(model.mirrorSizeRaw, "m")
         XCTAssertTrue(model.isMirrorAutoPocketEnabled)
         XCTAssertFalse(model.isMirrorPocketAlwaysEnabled)
+        XCTAssertTrue(model.isMirrorPocketAutoHideEnabled)
+        XCTAssertEqual(model.mirrorPocketAutoHideDelay, 5)
         XCTAssertFalse(model.isMirrorPocketed)
         XCTAssertEqual(model.mirrorWindowHeight, 540)
         XCTAssertFalse(model.isMirrorLowPower)
@@ -301,9 +322,13 @@ final class MirrorGateTests: XCTestCase {
         // New pocket settings persist across a reload.
         model.isMirrorAutoPocketEnabled = false
         model.isMirrorPocketAlwaysEnabled = true
+        model.isMirrorPocketAutoHideEnabled = false
+        model.mirrorPocketAutoHideDelay = 15
         let reloaded = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
         XCTAssertFalse(reloaded.isMirrorAutoPocketEnabled)
         XCTAssertTrue(reloaded.isMirrorPocketAlwaysEnabled)
+        XCTAssertFalse(reloaded.isMirrorPocketAutoHideEnabled)
+        XCTAssertEqual(reloaded.mirrorPocketAutoHideDelay, 15)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations

@@ -89,6 +89,146 @@ struct SettingDivider: View {
     }
 }
 
+/// Status symbol for a setting row. The SF Symbol shape and tint carry the
+/// state instead of a plain colored dot.
+struct SettingStatusIcon: View {
+    let symbol: String
+    var tint: Color = .secondary
+    var size: CGFloat = 20
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.85, weight: .semibold))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Small capsule tag with an optional leading SF Symbol.
+struct SettingTag: View {
+    var icon: String? = nil
+    let text: String
+    var tint: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .frame(height: 18)
+        .background(tint.opacity(0.12), in: Capsule())
+    }
+}
+
+/// 26×26 circular icon button with a hover fill, used for row actions.
+struct SettingIconButton: View {
+    let symbol: String
+    let help: String
+    var isDisabled = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: 26, height: 26)
+                .background(
+                    Color.primary.opacity(isHovered && !isDisabled ? 0.09 : 0),
+                    in: Circle()
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var iconColor: Color {
+        if isDisabled { return Color.secondary.opacity(0.35) }
+        return isHovered ? Color.primary.opacity(0.92) : Color.secondary
+    }
+}
+
+/// Ellipsis-style menu that looks like `SettingIconButton`.
+struct SettingIconMenu<Content: View>: View {
+    let symbol: String
+    var help: String = "More actions"
+    @ViewBuilder let content: Content
+    @State private var isHovered = false
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? Color.primary.opacity(0.92) : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    Color.primary.opacity(isHovered ? 0.09 : 0),
+                    in: Circle()
+                )
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+// MARK: - Folder Sync presentation
+
+extension FolderSyncRule.Status {
+    var uiColor: Color { Color(nsColor: nsColor) }
+
+    /// SF Symbol for the status (replaces plain colored dots).
+    var symbolName: String {
+        switch self {
+        case .synced, .upToDate: return "checkmark.circle.fill"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .waitingPhone: return "clock.circle.fill"
+        case .paused: return "pause.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .synced, .upToDate: return "Synced"
+        case .syncing: return "Syncing"
+        case .waitingPhone: return "Waiting for phone"
+        case .paused: return "Paused"
+        case .error: return "Error"
+        }
+    }
+}
+
+extension FolderSyncRule.Mode {
+    var displayName: String {
+        switch self {
+        case .copy: return "Copy"
+        case .pull: return "Pull"
+        case .bisync: return "Two-way"
+        }
+    }
+}
+
 /// Switch row with optional subtitle and tooltip.
 struct SettingToggle: View {
     let title: String

@@ -17,6 +17,8 @@ struct DeviceStorageCard: View {
     @State private var hoverPoint: CGPoint?
     @State private var isHoveringCard = false
     @State private var syncListShown = false
+    @State private var syncAnchorHover = false
+    @State private var syncPopoverHover = false
 
     private var mounted: Bool { model.isStorageMounted }
     private var info: PhoneFs.DeviceInfo? { model.storageInfo }
@@ -330,15 +332,24 @@ struct DeviceStorageCard: View {
     private var idleSubtitle: some View {
         if !model.folderSyncRules.isEmpty {
             let count = model.folderSyncRules.count
+            let folderLabel = count == 1 ? "1 folder" : "\(count) folders"
+            let latestRun = model.folderSyncRules.compactMap(\.lastRunAt).max()
+            let labelText: String = {
+                guard let latestRun else { return folderLabel }
+                let ago = Self.relativeSyncFormatter.localizedString(for: latestRun, relativeTo: Date())
+                return "\(folderLabel) · \(ago)"
+            }()
             Button {
                 syncListShown.toggle()
             } label: {
-                Text(count == 1 ? "/sdcard · 1 folder synced" : "/sdcard · \(count) folders synced")
+                Text(labelText)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(syncListShown ? .primary : .secondary)
+                    .foregroundStyle(syncListShown || syncAnchorHover ? .primary : .secondary)
+                    .monospacedDigit()
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
+            .onHover { syncAnchorHover = $0 }
             .popover(isPresented: $syncListShown, arrowEdge: .bottom) {
                 VStack(spacing: 4) {
                     ForEach(model.folderSyncRules) { rule in
@@ -368,10 +379,19 @@ struct DeviceStorageCard: View {
                 }
                 .padding(8)
                 .frame(width: 308)
+                .onHover { syncPopoverHover = $0 }
+            }
+            .task(id: syncAnchorHover || syncPopoverHover) {
+                if syncAnchorHover || syncPopoverHover {
+                    syncListShown = true
+                } else {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if !syncAnchorHover && !syncPopoverHover { syncListShown = false }
+                }
             }
             .accessibilityLabel("Synced folders")
         } else {
-            Text("/sdcard · Ready")
+            Text("Ready")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -540,6 +560,12 @@ struct DeviceStorageCard: View {
         )
     }
 
+    private static let relativeSyncFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
     private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useGB, .useMB]
@@ -670,8 +696,14 @@ struct HeadlessSyncCard: View {
         .foregroundStyle(.secondary)
         .onHover { anchorHover = $0 }
         .popover(isPresented: $shown, arrowEdge: .bottom) {
-            StorageSyncPopover(fromText: fromText, toText: toText, download: download, tint: tint)
-                .onHover { popoverHover = $0 }
+            StorageSyncPopover(
+                fromText: fromText,
+                toText: toText,
+                download: download,
+                isBidirectional: isBidirectional,
+                tint: tint
+            )
+            .onHover { popoverHover = $0 }
         }
         .task(id: anchorHover || popoverHover) {
             if anchorHover || popoverHover {
@@ -683,7 +715,7 @@ struct HeadlessSyncCard: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: "\(fromText), \(download ? "Phone to Mac" : "Mac to Phone"), \(toText)"))
+        .accessibilityLabel(Text(verbatim: "\(fromText), \(isBidirectional ? "Two-way sync" : (download ? "Phone to Mac" : "Mac to Phone")), \(toText)"))
     }
 
     private var footerRow: some View {
@@ -771,10 +803,6 @@ struct FolderSyncRow: View {
         rule.effectiveStatus(isSyncing: isSyncing)
     }
 
-    private var dotColor: Color {
-        Color(nsColor: effectiveStatus.nsColor)
-    }
-
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
@@ -794,10 +822,12 @@ struct FolderSyncRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .shadow(color: dotColor.opacity(isSyncing ? 0.8 : 0.35), radius: isSyncing ? 4 : 1.5)
+            SettingStatusIcon(
+                symbol: effectiveStatus.symbolName,
+                tint: effectiveStatus.uiColor,
+                size: 13
+            )
+            .help(effectiveStatus.displayName)
 
             HStack(spacing: 4) {
                 Text(rule.displayName)
@@ -811,21 +841,24 @@ struct FolderSyncRow: View {
 
             HStack(spacing: 3) {
                 if rule.onConnect {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 8))
+                    Image(systemName: "link")
+                        .font(.system(size: 7.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .help("Syncs on phone connect")
                 }
                 if rule.intervalMinutes > 0 {
-                    Text(FolderSyncRule.formatInterval(rule.intervalMinutes))
-                        .font(.system(size: 8.5, weight: .medium))
+                    Image(systemName: "clock")
+                        .font(.system(size: 7.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .monospacedDigit()
                 }
+                Text(rule.triggerLabel)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 6)
             .frame(height: 16)
             .background(Color.primary.opacity(0.06), in: Capsule())
+            .help(rule.triggerDescription)
 
             Spacer(minLength: 4)
 
@@ -877,22 +910,33 @@ private struct StorageSyncPopover: View {
     let fromText: String
     let toText: String
     let download: Bool
+    var isBidirectional: Bool = false
     let tint: Color
+
+    private var directionSymbol: String {
+        if isBidirectional { return "arrow.left.arrow.right.circle.fill" }
+        return download ? "arrow.left.circle.fill" : "arrow.right.circle.fill"
+    }
+
+    private var directionLabel: String {
+        if isBidirectional { return "Two-way sync" }
+        return download ? "Phone to Mac" : "Mac to Phone"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             row(label: "From", symbol: download ? "iphone" : "desktopcomputer", value: fromText)
             row(label: "To", symbol: download ? "desktopcomputer" : "iphone", value: toText)
             HStack(spacing: 7) {
-                Image(systemName: download ? "arrow.left.circle.fill" : "arrow.right.circle.fill")
+                Image(systemName: directionSymbol)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tint)
-                Text(download ? "Phone to Mac" : "Mac to Phone")
+                Text(directionLabel)
                     .font(.system(size: 11, weight: .semibold))
             }
         }
         .padding(10)
-        .frame(width: 242, alignment: .leading)
+        .frame(width: 248, alignment: .leading)
     }
 
     private func row(label: LocalizedStringKey, symbol: String, value: String) -> some View {
@@ -900,7 +944,9 @@ private struct StorageSyncPopover: View {
             Label(label, systemImage: symbol)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 46, alignment: .leading)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 56, alignment: .leading)
             Text(value)
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .lineLimit(1)

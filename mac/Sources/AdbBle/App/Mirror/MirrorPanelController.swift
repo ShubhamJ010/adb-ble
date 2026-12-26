@@ -78,6 +78,8 @@ final class MirrorPanelController: NSObject {
     /// Depth of the visible corner wedge and phone tilt while pocketed.
     static let pocketPeekWidth: CGFloat = 48
     static let pocketAngleDegrees: CGFloat = 15
+    /// Cursor distance from the pocketed screen edge that reveals a hidden wedge.
+    static let pocketEdgeRevealDistance: CGFloat = 12
     /// Compact upright Apps button shown above the peeking pocket corner.
     static let pocketAppsPanelSize: CGFloat = 46
     /// Shared smooth, quick motion for pocket, snap and resize.
@@ -100,7 +102,9 @@ final class MirrorPanelController: NSObject {
     private var isPocketAppsPopoverOpen = false
     private var pocketMouseMonitor: Any?
     private var autoPocketWork: DispatchWorkItem?
+    private var pocketAutoHideWork: DispatchWorkItem?
     private var pocketReleaseWork: DispatchWorkItem?
+    private var isPocketEdgeHidden = false
     private var isPocketSoftReleased = false
     private var isPocketHardReleased = false
     private var isObservingAutoPocket = false
@@ -1258,7 +1262,9 @@ final class MirrorPanelController: NSObject {
             }
             pocketPhoneSize = size
             isPocketed = true
+            isPocketEdgeHidden = false
             cancelAutoPocketWork()
+            cancelPocketAutoHideWork()
             pendingMirrorStart = false
             pendingMirrorStartPackage = nil
             if !isPocketHardReleased {
@@ -1266,6 +1272,7 @@ final class MirrorPanelController: NSObject {
             }
             applyPocketLayout(
                 phoneSize: size, side: side, visibleFrame: visible, animated: animated)
+            schedulePocketAutoHideIfNeeded()
             PersistentLogStore.shared.log(
                 "mirror · pocket in side=\(side == .left ? "left" : "right")")
         } else {
@@ -1277,10 +1284,13 @@ final class MirrorPanelController: NSObject {
             pocketSingleAppPackage = nil
             isPocketSoftReleased = false
             isPocketHardReleased = false
+            isPocketEdgeHidden = false
             cancelPocketReleaseWork()
+            cancelPocketAutoHideWork()
             isPocketed = false
             pocketPhoneSize = nil
             hidePocketAppsButton()
+            panel.ignoresMouseEvents = false
             let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
             restoreFromPocket(
                 phoneSize: size, origin: origin, animated: animated)
@@ -1339,6 +1349,8 @@ final class MirrorPanelController: NSObject {
             guard let self, self.pocketAnimationGeneration == generation, self.isPocketed else { return }
             self.panel.minSize = NSSize(width: 1, height: 1)
             self.panel.maxSize = NSSize(width: 4000, height: 4000)
+            self.panel.ignoresMouseEvents = false
+            self.isPocketEdgeHidden = false
             self.model.isMirrorPocketed = true
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
@@ -1460,6 +1472,8 @@ final class MirrorPanelController: NSObject {
         guard let phoneSize = pocketPhoneSize else { return }
         pocketPhoneSize = nil
         pocketAnimationGeneration &+= 1
+        isPocketEdgeHidden = false
+        panel.ignoresMouseEvents = false
         panel.alphaValue = 1
         panel.hasShadow = true
         panel.minSize = NSSize(width: 1, height: 1)
@@ -1551,6 +1565,86 @@ final class MirrorPanelController: NSObject {
         return NSPoint(x: x, y: y)
     }
 
+    /// True when the cursor is close to the screen edge holding the pocket wedge.
+    static func isCursorNearPocketEdge(
+        _ point: NSPoint,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        threshold: CGFloat = pocketEdgeRevealDistance
+    ) -> Bool {
+        guard point.y >= visibleFrame.minY, point.y <= visibleFrame.maxY else {
+            return false
+        }
+        switch side {
+        case .right:
+            return point.x >= visibleFrame.maxX - threshold && point.x <= visibleFrame.maxX + 2
+        case .left:
+            return point.x <= visibleFrame.minX + threshold && point.x >= visibleFrame.minX - 2
+        }
+    }
+
+    private func setPocketEdgeHidden(_ hidden: Bool, animated: Bool) {
+        guard isPocketed, panel.isVisible, hidden != isPocketEdgeHidden else { return }
+        guard let screen = panel.screen ?? activeScreen() else { return }
+        let visible = screen.visibleFrame
+        let phoneSize = pocketPhoneSize ?? panel.frame.size
+        let layout = Self.pocketLayout(phoneSize: phoneSize, side: pocketSide, visibleFrame: visible)
+        let clippedFrame = Self.pocketClippedFrame(layout: layout, visibleFrame: visible)
+        let hiddenOriginX: CGFloat = pocketSide == .right
+            ? visible.maxX
+            : visible.minX - clippedFrame.width
+        let hiddenFrame = NSRect(
+            x: hiddenOriginX,
+            y: clippedFrame.minY,
+            width: clippedFrame.width,
+            height: clippedFrame.height
+        )
+        isPocketEdgeHidden = hidden
+        pocketAnimationGeneration &+= 1
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        if hidden {
+            cancelPocketAutoHideWork()
+            pocketAppsVisible = false
+            if let buttonPanel = pocketAppsPanel {
+                updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
+                buttonPanel.ignoresMouseEvents = true
+                buttonPanel.alphaValue = 0
+            }
+            panel.ignoresMouseEvents = true
+            if animated && !reduceMotion {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 1.0, 1.0)
+                    context.allowsImplicitAnimation = true
+                    panel.animator().setFrame(hiddenFrame, display: false)
+                    panel.animator().alphaValue = 0
+                }
+            } else {
+                panel.setFrame(hiddenFrame, display: false, animate: false)
+                panel.alphaValue = 0
+            }
+        } else {
+            panel.ignoresMouseEvents = false
+            pocketAppsPanel?.ignoresMouseEvents = false
+            pocketAppsPanel?.alphaValue = 1
+            if animated && !reduceMotion {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    context.allowsImplicitAnimation = true
+                    panel.animator().setFrame(clippedFrame, display: true)
+                    panel.animator().alphaValue = 1
+                }
+            } else {
+                panel.setFrame(clippedFrame, display: true, animate: false)
+                panel.alphaValue = 1
+            }
+            PersistentLogStore.shared.log(
+                "mirror · pocket edge revealed side=\(pocketSide == .left ? "left" : "right")")
+        }
+    }
+
     private func showPocketAppsButton(
         phoneSize: NSSize,
         side: SnapSide,
@@ -1559,6 +1653,8 @@ final class MirrorPanelController: NSObject {
         let size = Self.pocketAppsPanelSize
         let buttonPanel = pocketAppsPanel ?? makePocketAppsPanel(size: size)
         pocketAppsPanel = buttonPanel
+        buttonPanel.alphaValue = 1
+        buttonPanel.ignoresMouseEvents = false
         updatePocketAppsRootView(on: buttonPanel, side: side)
         buttonPanel.level = panel.level
         let origin = Self.pocketAppsOrigin(
@@ -1589,13 +1685,30 @@ final class MirrorPanelController: NSObject {
     private func updatePocketHoverFromCursor() {
         guard isPocketed, panel.isVisible else { return }
         let mouse = NSEvent.mouseLocation
+        let screen = panel.screen ?? activeScreen()
+        let nearEdge = screen.map {
+            Self.isCursorNearPocketEdge(mouse, side: pocketSide, visibleFrame: $0.visibleFrame)
+        } ?? false
+        if isPocketEdgeHidden {
+            if nearEdge {
+                setPocketEdgeHidden(false, animated: true)
+                cancelPocketAutoHideWork()
+            }
+            return
+        }
         let overEdge = panel.frame.contains(mouse)
         let overButton = pocketAppsPanel?.frame.contains(mouse) ?? false
         isHovering = overEdge
         if overEdge || overButton {
+            cancelPocketAutoHideWork()
             revealPocketAppsButton()
         } else {
             schedulePocketAppsHideIfNeeded()
+            if nearEdge || isHoveringPocketApps || isPocketAppsPopoverOpen {
+                cancelPocketAutoHideWork()
+            } else if pocketAutoHideWork == nil {
+                schedulePocketAutoHideIfNeeded()
+            }
         }
     }
 
@@ -1608,16 +1721,21 @@ final class MirrorPanelController: NSObject {
                 guard let self else { return }
                 self.isHoveringPocketApps = hovering
                 if hovering {
+                    self.cancelPocketAutoHideWork()
                     self.revealPocketAppsButton()
                 } else {
                     self.schedulePocketAppsHideIfNeeded()
+                    self.schedulePocketAutoHideIfNeeded()
                 }
             },
             onPopoverChanged: { [weak self] open in
                 guard let self else { return }
                 self.isPocketAppsPopoverOpen = open
-                if !open {
+                if open {
+                    self.cancelPocketAutoHideWork()
+                } else {
                     self.schedulePocketAppsHideIfNeeded()
+                    self.schedulePocketAutoHideIfNeeded()
                 }
             },
             onPick: { [weak self] package in
@@ -1834,7 +1952,9 @@ final class MirrorPanelController: NSObject {
     private func resetPresentationState() {
         cancelHoverState()
         cancelAutoPocketWork()
+        cancelPocketAutoHideWork()
         cancelPocketReleaseWork()
+        isPocketEdgeHidden = false
         isPocketSoftReleased = false
         isPocketHardReleased = false
         pocketSingleAppPackage = nil
@@ -1847,6 +1967,7 @@ final class MirrorPanelController: NSObject {
         panelState.isQuickSettingsOpen = false
         isPocketed = false
         model.isMirrorPocketed = false
+        panel.ignoresMouseEvents = false
         resetPocketLayout()
         appIconTask?.cancel()
         appIconTask = nil
@@ -1920,9 +2041,11 @@ final class MirrorPanelController: NSObject {
         guard !isPocketed else {
             isHovering = inside
             if inside {
+                cancelPocketAutoHideWork()
                 revealPocketAppsButton()
             } else {
                 schedulePocketAppsHideIfNeeded()
+                schedulePocketAutoHideIfNeeded()
             }
             return
         }
@@ -2009,6 +2132,42 @@ final class MirrorPanelController: NSObject {
         autoPocketWork = nil
     }
 
+    private func cancelPocketAutoHideWork() {
+        pocketAutoHideWork?.cancel()
+        pocketAutoHideWork = nil
+    }
+
+    private func schedulePocketAutoHideIfNeeded() {
+        cancelPocketAutoHideWork()
+        guard panel.isVisible, isPocketed, !isPocketEdgeHidden,
+              model.isMirrorPocketAutoHideEnabled,
+              !isHovering, !isHoveringPocketApps, !isPocketAppsPopoverOpen else { return }
+        if let screen = panel.screen ?? activeScreen(),
+           Self.isCursorNearPocketEdge(
+               NSEvent.mouseLocation, side: pocketSide, visibleFrame: screen.visibleFrame) {
+            return
+        }
+        let delay = TimeInterval(model.mirrorPocketAutoHideDelay)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pocketAutoHideWork = nil
+            guard self.panel.isVisible, self.isPocketed, !self.isPocketEdgeHidden,
+                  self.model.isMirrorPocketAutoHideEnabled,
+                  !self.isHovering, !self.isHoveringPocketApps,
+                  !self.isPocketAppsPopoverOpen else { return }
+            if let screen = self.panel.screen ?? self.activeScreen(),
+               Self.isCursorNearPocketEdge(
+                   NSEvent.mouseLocation, side: self.pocketSide, visibleFrame: screen.visibleFrame) {
+                return
+            }
+            self.setPocketEdgeHidden(true, animated: true)
+            PersistentLogStore.shared.log(
+                "mirror · pocket auto-hid after \(Int(delay))s idle")
+        }
+        pocketAutoHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     private func cancelPocketReleaseWork() {
         pocketReleaseWork?.cancel()
         pocketReleaseWork = nil
@@ -2070,6 +2229,8 @@ final class MirrorPanelController: NSObject {
             _ = model.isMirrorAlwaysOnTop
             _ = model.mirrorSizeRaw
             _ = model.isMirrorDockIconEnabled
+            _ = model.isMirrorPocketAutoHideEnabled
+            _ = model.mirrorPocketAutoHideDelay
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -2077,6 +2238,16 @@ final class MirrorPanelController: NSObject {
                 self.pocketAppsPanel?.level = self.panel.level
                 if self.panel.isVisible {
                     await self.fitToDevice(animated: !self.isPocketed)
+                }
+                if self.isPocketed {
+                    if self.model.isMirrorPocketAutoHideEnabled {
+                        self.schedulePocketAutoHideIfNeeded()
+                    } else {
+                        self.cancelPocketAutoHideWork()
+                        if self.isPocketEdgeHidden {
+                            self.setPocketEdgeHidden(false, animated: true)
+                        }
+                    }
                 }
                 // Dock icon toggled live: off drops it now; on (re)shows
                 // the single-app target's icon, full mirror stays bare.

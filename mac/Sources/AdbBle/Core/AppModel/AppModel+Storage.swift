@@ -328,6 +328,9 @@ extension AppModel {
     /// Flushes a headless summary on unmount so fast scripts (which unmount
     /// before the 5s settle timer) and 0-byte checks still record and notify.
     private func flushHeadlessSyncSummary() {
+        // Folder sync rules emit their own real status/error summary; skipping here
+        // avoids a false "up to date" log when a dry-run or failed rule tears down WebDAV.
+        guard activeFolderSyncId == nil else { return }
         if storageSyncBytes > 0 {
             let folder = storageSyncFolder ?? "storage"
             let total = Self.syncBytesText(storageSyncBytes)

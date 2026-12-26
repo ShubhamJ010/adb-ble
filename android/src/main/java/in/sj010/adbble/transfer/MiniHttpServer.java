@@ -12,6 +12,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,6 +30,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class MiniHttpServer {
     private static final int MAX_HEADER_LINE_BYTES = 8 * 1024;
+    /** Cap consecutive accept errors so a broken socket never spins CPU/logcat. */
+    static final int MAX_ACCEPT_ERRORS = 5;
     /** Idle/slow client guard: without it two stalled sockets pin every worker. */
     private static final int CLIENT_READ_TIMEOUT_MS = 10_000;
 
@@ -41,6 +44,8 @@ public final class MiniHttpServer {
     private ExecutorService pool;
     private int port = 0;
     private volatile boolean running = false;
+    /** Bumped on every start/stop so a stale accept thread never outlives its restart. */
+    private volatile int generation = 0;
     /** When set, every request must carry {@link #authToken} in its header. */
     private volatile String authToken;
 
@@ -63,6 +68,7 @@ public final class MiniHttpServer {
         if (running && !sockets.isEmpty()) return port;
         String[] targets = bindAddresses.length > 0 ? bindAddresses : new String[]{null};
         running = true;
+        final int expectedGen = ++generation;
         ThreadPoolExecutor exec = new ThreadPoolExecutor(
                 threadCount, threadCount, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
         exec.allowCoreThreadTimeOut(true);
@@ -75,7 +81,7 @@ public final class MiniHttpServer {
                 socket.bind(new InetSocketAddress(resolve(target), sockets.isEmpty() ? 0 : port), 50);
                 if (sockets.isEmpty()) port = socket.getLocalPort();
                 sockets.add(socket);
-                Thread thread = new Thread(() -> acceptLoop(socket), tag + "-accept");
+                Thread thread = new Thread(() -> acceptLoop(socket, expectedGen), tag + "-accept");
                 thread.setDaemon(true);
                 thread.start();
                 acceptThreads.add(thread);
@@ -97,16 +103,28 @@ public final class MiniHttpServer {
         return address == null ? null : InetAddress.getByName(address);
     }
 
-    private void acceptLoop(ServerSocket listener) {
-        while (running && !listener.isClosed()) {
+    private void acceptLoop(ServerSocket listener, int expectedGen) {
+        int consecutiveErrors = 0;
+        while (running && generation == expectedGen && !listener.isClosed()) {
             try {
                 Socket client = listener.accept(); // NOPMD - closed by handleClient's try-with-resources
+                consecutiveErrors = 0;
                 client.setSoTimeout(CLIENT_READ_TIMEOUT_MS);
                 ExecutorService executor = pool;
-                if (executor != null) executor.execute(() -> handleClient(client));
+                if (executor != null && generation == expectedGen) {
+                    executor.execute(() -> handleClient(client));
+                } else {
+                    client.close();
+                }
             } catch (Exception e) {
-                if (!running) break;
-                Log.w(tag, "accept failed: " + e.getMessage());
+                if (!running || generation != expectedGen || listener.isClosed()) break;
+                String msg = e.getMessage();
+                if (e instanceof SocketException && msg != null && msg.toLowerCase(java.util.Locale.US).contains("socket closed")) break;
+                if (++consecutiveErrors >= MAX_ACCEPT_ERRORS) {
+                    Log.e(tag, "accept failed repeatedly, stopping loop: " + msg);
+                    break;
+                }
+                Log.w(tag, "accept failed: " + msg);
             }
         }
     }
@@ -241,6 +259,7 @@ public final class MiniHttpServer {
 
     public synchronized void stop() {
         running = false;
+        generation++;
         for (ServerSocket socket : sockets) { // NOPMD - this loop is the close path
             try {
                 socket.close(); // NOPMD - this loop is the close path

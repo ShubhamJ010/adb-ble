@@ -808,12 +808,23 @@ extension AppModel {
 
     // MARK: - Client
 
+    /// Fetches the phone FsServer endpoint, retrying once after 400 ms if port == 0
+    /// (covers back-to-back teardown/wake races without falsely reporting missing permission).
+    @MainActor
+    private func resolvedFsEndpoint() async throws -> (ip: String, port: Int, token: String) {
+        let first = try await ble.fsEndpoint()
+        if first.port > 0 { return first }
+        try? await Task.sleep(for: .milliseconds(400))
+        let retry = try await ble.fsEndpoint()
+        guard retry.port > 0 else { throw FsError.needsPermission }
+        return retry
+    }
+
     /// Wakes `FsServer` (CB04 `0x08`) and returns the shared client. One wake
     /// serves the manifest, the prompt and the transfer that follows it.
     @MainActor
     private func shareClient() async throws -> PhoneFs {
-        let endpoint = try await ble.fsEndpoint()
-        guard endpoint.port > 0 else { throw FsError.needsPermission }
+        let endpoint = try await resolvedFsEndpoint()
         let fs: PhoneFs
         if let existing = shareFs {
             existing.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
@@ -832,8 +843,7 @@ extension AppModel {
     @MainActor
     func fsClient() async throws -> PhoneFs {
         if let phoneFs {
-            let endpoint = try await ble.fsEndpoint()
-            guard endpoint.port > 0 else { throw FsError.needsPermission }
+            let endpoint = try await resolvedFsEndpoint()
             phoneFs.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
             return phoneFs
         }

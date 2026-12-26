@@ -60,6 +60,8 @@ final class AppModel {
         static let mirrorAutoPocket = "mirrorAutoPocket"
         static let mirrorPocketAlways = "mirrorPocketAlways"
         static let mirrorAutoPocketDelay = "mirrorAutoPocketDelay"
+        static let mirrorPocketAutoHide = "mirrorPocketAutoHide"
+        static let mirrorPocketAutoHideDelay = "mirrorPocketAutoHideDelay"
         static let mirrorScreenshotFolder = "mirrorScreenshotFolder"
         static let mirrorScreenshotCustomPath = "mirrorScreenshotCustomPath"
         static let mirrorScreenshotReveal = "mirrorScreenshotReveal"
@@ -448,6 +450,21 @@ final class AppModel {
         }
     }
     static let mirrorAutoPocketDelayOptions = [15, 30, 60, 120]
+
+    /// Auto-hide the pocket wedge after idle time; moving the mouse near that screen edge reveals it.
+    var isMirrorPocketAutoHideEnabled: Bool {
+        didSet {
+            defaults.set(isMirrorPocketAutoHideEnabled, forKey: Keys.mirrorPocketAutoHide)
+        }
+    }
+
+    /// Seconds idle before the pocket wedge auto-hides. Default 5.
+    var mirrorPocketAutoHideDelay: Int {
+        didSet {
+            defaults.set(mirrorPocketAutoHideDelay, forKey: Keys.mirrorPocketAutoHideDelay)
+        }
+    }
+    static let mirrorPocketAutoHideDelayOptions = [3, 5, 10, 15, 30]
 
     /// Save location for `⌃⌘S` mirror screenshots.
     enum MirrorScreenshotFolder: String, CaseIterable, Identifiable {
@@ -1277,6 +1294,8 @@ final class AppModel {
             Keys.mirrorAutoPocket: true,
             Keys.mirrorPocketAlways: false,
             Keys.mirrorAutoPocketDelay: 15,
+            Keys.mirrorPocketAutoHide: true,
+            Keys.mirrorPocketAutoHideDelay: 5,
             Keys.mirrorScreenshotFolder: MirrorScreenshotFolder.system.rawValue,
             Keys.mirrorScreenshotReveal: false,
             Keys.macShareEnabled: false,
@@ -1312,6 +1331,11 @@ final class AppModel {
         mirrorAutoPocketDelay = Self.mirrorAutoPocketDelayOptions.contains(storedPocketDelay)
             ? storedPocketDelay
             : 15
+        isMirrorPocketAutoHideEnabled = defaults.object(forKey: Keys.mirrorPocketAutoHide) as? Bool ?? true
+        let storedPocketAutoHideDelay = defaults.object(forKey: Keys.mirrorPocketAutoHideDelay) as? Int ?? 5
+        mirrorPocketAutoHideDelay = Self.mirrorPocketAutoHideDelayOptions.contains(storedPocketAutoHideDelay)
+            ? storedPocketAutoHideDelay
+            : 5
         let storedShotFolder = defaults.string(forKey: Keys.mirrorScreenshotFolder) ?? ""
         mirrorScreenshotFolderRaw = MirrorScreenshotFolder(rawValue: storedShotFolder)?.rawValue
             ?? MirrorScreenshotFolder.system.rawValue
