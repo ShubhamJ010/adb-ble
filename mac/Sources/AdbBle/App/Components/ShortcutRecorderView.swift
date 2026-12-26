@@ -9,14 +9,14 @@ import SwiftUI
 @Observable
 final class ShortcutRecorderSession {
     let store: ShortcutStore
-    let action: ShortcutAction
+    let target: ShortcutTarget
     private(set) var isRecording = false
     private(set) var needsModifier = false
     @ObservationIgnored private var monitor: Any?
 
-    init(store: ShortcutStore, action: ShortcutAction) {
+    init(store: ShortcutStore, target: ShortcutTarget) {
         self.store = store
-        self.action = action
+        self.target = target
     }
 
     deinit {
@@ -73,7 +73,7 @@ final class ShortcutRecorderSession {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isRecording else { return }
-            self.store.set(chord, for: self.action)
+            self.store.set(chord, for: self.target)
             self.stop()
         }
         return nil
@@ -98,15 +98,15 @@ final class ShortcutRecorderSession {
 /// combination lands here instead of firing the old action.
 struct ShortcutRecorderButton: View {
     @Bindable var store: ShortcutStore
-    let action: ShortcutAction
+    let target: ShortcutTarget
 
     @State private var session: ShortcutRecorderSession
     @State private var isHovered = false
 
-    init(store: ShortcutStore, action: ShortcutAction) {
+    init(store: ShortcutStore, target: ShortcutTarget) {
         self.store = store
-        self.action = action
-        _session = State(initialValue: ShortcutRecorderSession(store: store, action: action))
+        self.target = target
+        _session = State(initialValue: ShortcutRecorderSession(store: store, target: target))
     }
 
     private var isRecording: Bool { session.isRecording }
@@ -126,7 +126,7 @@ struct ShortcutRecorderButton: View {
                         .foregroundStyle(session.needsModifier ? Color.orange : Color.accentColor)
                         .lineLimit(1)
                 } else {
-                    Text(store.chord(for: action).display)
+                    Text(store.chord(for: target).display)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary.opacity(0.94))
                         .lineLimit(1)
@@ -154,8 +154,8 @@ struct ShortcutRecorderButton: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help("Click, then press a new key combination with ⌃ ⌥ ⇧ or ⌘. Esc cancels.")
-        .accessibilityLabel("\(action.title) shortcut")
-        .accessibilityValue(store.chord(for: action).display)
+        .accessibilityLabel("\(target.title) shortcut")
+        .accessibilityValue(store.chord(for: target).display)
         .accessibilityHint("Press to record a new key combination")
         .onDisappear {
             session.stop()
@@ -163,34 +163,44 @@ struct ShortcutRecorderButton: View {
     }
 }
 
-/// Settings row for one global shortcut: title, description or conflict note,
-/// reset button when customized, and the recorder keycap.
+/// Settings row for one shortcut (global or mirror-window): title, description
+/// or conflict note, reset button when customized, and the recorder keycap.
 struct ShortcutSettingRow: View {
     @Bindable var store: ShortcutStore
-    let action: ShortcutAction
+    let target: ShortcutTarget
 
-    private var conflicts: [ShortcutAction] {
-        store.conflictingActions(with: store.chord(for: action), excluding: action)
+    init(store: ShortcutStore, action: ShortcutAction) {
+        self.store = store
+        self.target = .global(action)
+    }
+
+    init(store: ShortcutStore, mirrorAction: MirrorShortcutAction) {
+        self.store = store
+        self.target = .mirror(mirrorAction)
+    }
+
+    private var conflicts: [String] {
+        store.conflictTitles(for: target)
     }
 
     private var subtitle: String {
-        guard !conflicts.isEmpty else { return action.subtitle }
-        let names = conflicts.map(\.title).joined(separator: ", ")
+        guard !conflicts.isEmpty else { return target.subtitle }
+        let names = conflicts.joined(separator: ", ")
         return "Also used by \(names). Only the first one fires."
     }
 
     var body: some View {
-        SettingRow(title: action.title, subtitle: subtitle) {
+        SettingRow(title: target.title, subtitle: subtitle) {
             HStack(spacing: 6) {
                 if !conflicts.isEmpty {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.orange)
-                        .help("This key combination is also assigned to \(conflicts.map(\.title).joined(separator: ", "))")
+                        .help("This key combination is also assigned to \(conflicts.joined(separator: ", "))")
                 }
-                if !store.isDefault(action) {
+                if !store.isDefault(target) {
                     Button {
-                        store.reset(action)
+                        store.reset(target)
                     } label: {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -199,10 +209,10 @@ struct ShortcutSettingRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Reset to \(action.defaultChord.display)")
-                    .accessibilityLabel("Reset \(action.title) shortcut")
+                    .help("Reset to \(target.defaultChord.display)")
+                    .accessibilityLabel("Reset \(target.title) shortcut")
                 }
-                ShortcutRecorderButton(store: store, action: action)
+                ShortcutRecorderButton(store: store, target: target)
             }
         }
     }

@@ -118,10 +118,12 @@ extension MenuBarView {
                             ScrcpyLaunchTile(
                                 isEnabled: model.isAdbConnected,
                                 isLoading: model.isMirrorLaunching,
+                                isAudioOnlyActive: model.isAudioOnlyActive,
                                 theme: model.phoneTheme,
                                 errorText: model.mirrorErrorText,
                                 isPocketAlways: model.isMirrorPocketAlwaysEnabled,
-                                isPocketVisible: model.isMirrorPocketed || model.isMirrorLive || model.isMirrorLaunching
+                                isPocketVisible: model.isMirrorPocketed || model.isMirrorLive || model.isMirrorLaunching,
+                                onAudioOnly: onAudioOnly
                             ) {
                                 onMirror?(nil)
                             }

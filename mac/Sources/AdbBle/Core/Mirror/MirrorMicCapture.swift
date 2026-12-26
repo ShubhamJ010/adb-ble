@@ -181,7 +181,7 @@ final class MirrorMicCapture {
         }
         let sink = onPCM
         let levelSink = onLevel
-        input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 512, format: inputFormat) { [weak self] buffer, _ in
             // Copy out of CoreAudio's real-time callback so conversion, locks,
             // and network sends never block the audio IO thread.
             guard let copied = Self.copyBuffer(buffer) else { return }

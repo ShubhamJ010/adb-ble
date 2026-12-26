@@ -8,6 +8,7 @@ import SwiftUI
 struct MirrorWindowView: View {
     @Bindable var session: MirrorSession
     @Bindable var model: AppModel
+    @Bindable var panelState: MirrorPanelState
     var pocketSide: MirrorPanelController.SnapSide = .right
     /// Unrotated phone-content size while pocketed.
     var pocketPhoneSize: CGSize? = nil
@@ -15,6 +16,7 @@ struct MirrorWindowView: View {
     /// hard-release clears the live session until the mirror is unpocketed.
     var pocketedPackage: String? = nil
     var onExitSingleApp: (() -> Void)? = nil
+    var quickSettingsActions: MirrorQuickSettingsActions = .init()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
@@ -52,16 +54,15 @@ struct MirrorWindowView: View {
         let theme = model.phoneTheme
         let frameTint = theme?.adaptivePrimary(for: colorScheme) ?? .teal
         let secondaryTint = theme?.secondaryColor ?? frameTint
-        let tertiaryTint = theme?.tertiaryColor ?? secondaryTint
         let rimHighlight = colorScheme == .dark
-            ? (theme?.primaryContainerColor ?? theme?.surfaceColor ?? frameTint)
+            ? (theme?.primaryContainerColor ?? frameTint)
             : frameTint
-        let innerBezel = theme?.primaryDarkColor ?? theme?.primaryContainerColor ?? frameTint
 
         let isPocketed = model.isMirrorPocketed
         let activePackage = session.singleAppPackage ?? session.requestedSingleAppPackage
             ?? (isPocketed ? pocketedPackage : nil)
         let isPocketFocused = isPocketed && appearsActive
+        let isQuickSettingsVisible = panelState.isQuickSettingsOpen && !isPocketed
 
         return ZStack {
             VStack(spacing: 0) {
@@ -98,8 +99,7 @@ struct MirrorWindowView: View {
             if let overlay = activeOverlay {
                 MirrorStateOverlay(
                     state: overlay,
-                    theme: theme,
-                    fallbackTint: frameTint,
+                    tint: frameTint,
                     typedCount: session.lockedTypedCount,
                     hoverToWake: model.isMirrorHoverFocusEnabled,
                     iconEpoch: model.iconCacheEpoch
@@ -108,55 +108,86 @@ struct MirrorWindowView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
+
+            GeometryReader { geo in
+                let isLandscape = geo.size.width > geo.size.height
+                let sheetHeight = isLandscape
+                    ? min(geo.size.height - 12, max(164, geo.size.height * 0.62))
+                    : geo.size.height * 0.60
+                if isQuickSettingsVisible {
+                    ZStack(alignment: .bottom) {
+                        Color.black.opacity(0.30)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                quickSettingsActions.onClose()
+                            }
+                            .transition(.opacity)
+
+                        MirrorQuickSettingsSheet(
+                            model: model,
+                            state: panelState,
+                            accentTint: frameTint,
+                            isSingleAppMode: activePackage != nil,
+                            isLandscape: isLandscape,
+                            actions: quickSettingsActions
+                        )
+                        .frame(height: sheetHeight)
+                        .padding(.horizontal, isLandscape ? 8 : 6)
+                        .padding(.bottom, 6)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: .bottom).combined(with: .opacity)
+                        )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+            }
+            .clipShape(videoShape)
+            .allowsHitTesting(isQuickSettingsVisible)
+            .zIndex(2)
         }
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+            value: isQuickSettingsVisible
+        )
         .overlay(
             videoShape.strokeBorder(
                 isPocketed
                     ? Color.clear
-                    : (appearsActive ? innerBezel : secondaryTint).opacity(appearsActive ? 0.65 : 0.20),
-                lineWidth: 1
+                    : (appearsActive ? frameTint : secondaryTint).opacity(appearsActive ? 0.45 : 0.16),
+                lineWidth: 0.75
             )
         )
         .animation(.easeOut(duration: 0.18), value: activeOverlay)
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            if isPocketed {
-                shape.fill(
-                    (isPocketFocused ? frameTint : secondaryTint).opacity(isPocketFocused ? 0.16 : 0.12)
-                )
-            } else {
-                shape.fill(
-                    LinearGradient(
-                        colors: appearsActive
-                            ? [frameTint.opacity(0.46), secondaryTint.opacity(0.40)]
-                            : [secondaryTint.opacity(0.24), secondaryTint.opacity(0.18)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
+            shape.fill(
+                (isPocketed ? (isPocketFocused ? frameTint : secondaryTint) : (appearsActive ? frameTint : secondaryTint))
+                    .opacity(isPocketed ? (isPocketFocused ? 0.14 : 0.09) : (appearsActive ? 0.16 : 0.09))
+            )
         }
         .liquidGlass(
             tint: isPocketed
                 ? (isPocketFocused ? frameTint : secondaryTint)
                 : (appearsActive ? frameTint : secondaryTint),
             tintOpacity: isPocketed
-                ? (isPocketFocused ? 0.50 : 0.24)
-                : (appearsActive ? 0.42 : 0.18),
+                ? (isPocketFocused ? 0.34 : 0.18)
+                : (appearsActive ? 0.28 : 0.14),
             clear: false,
             in: shape
         )
         .overlay {
             if isPocketed {
                 shape
-                    .inset(by: 0.75)
+                    .inset(by: 0.5)
                     .strokeBorder(
-                        (isPocketFocused ? rimHighlight : secondaryTint).opacity(isPocketFocused ? 0.70 : 0.42),
-                        lineWidth: isPocketFocused ? 1.5 : 1.0
+                        (isPocketFocused ? rimHighlight : secondaryTint).opacity(isPocketFocused ? 0.58 : 0.30),
+                        lineWidth: isPocketFocused ? 1.0 : 0.75
                     )
             } else {
-                shape.strokeBorder(Color.black.opacity(0.32), lineWidth: 1)
+                shape.strokeBorder(Color.black.opacity(0.28), lineWidth: 1)
             }
         }
         .overlay {
@@ -164,14 +195,8 @@ struct MirrorWindowView: View {
                 shape
                     .inset(by: 0.75)
                     .strokeBorder(
-                        LinearGradient(
-                            colors: appearsActive
-                                ? [rimHighlight.opacity(0.90), tertiaryTint.opacity(0.70)]
-                                : [secondaryTint.opacity(0.38), secondaryTint.opacity(0.32)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: appearsActive ? 1.75 : 1.0
+                        (appearsActive ? rimHighlight : secondaryTint).opacity(appearsActive ? 0.65 : 0.28),
+                        lineWidth: appearsActive ? 1.25 : 0.75
                     )
             }
         }
@@ -184,7 +209,21 @@ struct MirrorWindowView: View {
             )
         )
         .overlay(alignment: pocketSide == .right ? .topLeading : .topTrailing) {
-            if isPocketed, let activePackage {
+            if isPocketed, model.isAudioOnlyActive {
+                Image(systemName: "headphones")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(frameTint)
+                    .frame(width: 22, height: 22)
+                    .liquidGlass(tint: frameTint, tintOpacity: 0.24, clear: true, in: Circle())
+                    .rotationEffect(.degrees(
+                        pocketSide == .right
+                            ? MirrorPanelController.pocketAngleDegrees
+                            : -MirrorPanelController.pocketAngleDegrees
+                    ))
+                    .padding(.top, 8)
+                    .padding(pocketSide == .right ? .leading : .trailing, 8)
+                    .allowsHitTesting(false)
+            } else if isPocketed, let activePackage {
                 NotifAppIcon(
                     hash: CborCodec.appHash16(activePackage),
                     label: model.appLabel(forPackage: activePackage),
@@ -264,9 +303,9 @@ private enum MirrorOverlayState: Equatable {
     case privateScreen
 }
 
-/// Dark-orange privacy-indicator glow along the upper rim of the glass
-/// bezel while the Mac microphone is actively linked to Android. Stays slim
-/// vertically and widens sideways along the rim with incoming mic beats.
+/// Prominent Liquid Glass privacy indicator shown along the top bezel while
+/// the Mac microphone is actively forwarded to Android. Combines a pulsing
+/// upper-rim glow with a compact Liquid Glass `mic.fill` + live level pill.
 private struct MirrorMicGlowOverlay: View {
     let isActive: Bool
     let level: Double
@@ -281,12 +320,12 @@ private struct MirrorMicGlowOverlay: View {
 
     var body: some View {
         let clamped = min(1.0, max(0.0, level))
-        let spread = 0.28 + 0.70 * clamped
+        let spread = 0.36 + 0.64 * clamped
         let leftEdge = max(0.0, 0.5 - spread * 0.5)
         let rightEdge = min(1.0, 0.5 + spread * 0.5)
-        let washOpacity = (0.26 + 0.22 * clamped) * (appearsActive ? 1.0 : 0.55)
-        let rimOpacity = min(1.0, (0.80 + 0.20 * clamped) * (appearsActive ? 1.0 : 0.55))
-        let bloomOpacity = (0.40 + 0.45 * clamped) * (appearsActive ? 1.0 : 0.50)
+        let washOpacity = (0.34 + 0.24 * clamped) * (appearsActive ? 1.0 : 0.65)
+        let rimOpacity = min(1.0, (0.88 + 0.12 * clamped) * (appearsActive ? 1.0 : 0.65))
+        let bloomOpacity = (0.50 + 0.45 * clamped) * (appearsActive ? 1.0 : 0.60)
 
         let horizontalMask = LinearGradient(
             stops: [
@@ -298,36 +337,71 @@ private struct MirrorMicGlowOverlay: View {
             endPoint: .trailing
         )
 
-        return ZStack {
-            LinearGradient(
-                colors: [
-                    micOrange.opacity(washOpacity),
-                    micOrange.opacity(washOpacity * 0.30),
-                    .clear
-                ],
-                startPoint: .top,
-                endPoint: UnitPoint(x: 0.5, y: 0.09)
-            )
-            shape
-                .inset(by: 0.75)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            micOrange.opacity(rimOpacity),
-                            micOrange.opacity(rimOpacity * 0.28),
-                            .clear
-                        ],
-                        startPoint: .top,
-                        endPoint: UnitPoint(x: 0.5, y: 0.11)
-                    ),
-                    lineWidth: 2.75
+        return ZStack(alignment: .top) {
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        micOrange.opacity(washOpacity),
+                        micOrange.opacity(washOpacity * 0.32),
+                        .clear
+                    ],
+                    startPoint: .top,
+                    endPoint: UnitPoint(x: 0.5, y: 0.11)
                 )
-                .shadow(color: micOrange.opacity(bloomOpacity), radius: 7 + 4 * clamped, y: 1)
+                shape
+                    .inset(by: 0.75)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                micOrange.opacity(rimOpacity),
+                                micOrange.opacity(rimOpacity * 0.32),
+                                .clear
+                            ],
+                            startPoint: .top,
+                            endPoint: UnitPoint(x: 0.5, y: 0.14)
+                        ),
+                        lineWidth: 3.25
+                    )
+                    .shadow(color: micOrange.opacity(bloomOpacity), radius: 8 + 5 * clamped, y: 1)
+            }
+            .mask(horizontalMask)
+            .opacity(isActive ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: clamped)
+
+            if isActive {
+                HStack(spacing: 5) {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(micOrange)
+                    HStack(spacing: 2) {
+                        ForEach(0..<3, id: \.self) { idx in
+                            let weight = idx == 1 ? 1.0 : 0.72
+                            Capsule()
+                                .fill(micOrange)
+                                .frame(
+                                    width: 2.2,
+                                    height: max(3.5, (4.0 + 9.0 * clamped) * weight)
+                                )
+                        }
+                    }
+                    .frame(height: 12)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: clamped)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Color.black.opacity(0.32)))
+                .liquidGlass(tint: micOrange, tintOpacity: 0.28, clear: false, in: Capsule())
+                .overlay(Capsule().strokeBorder(micOrange.opacity(0.60), lineWidth: 0.75))
+                .shadow(color: micOrange.opacity(0.42), radius: 6, y: 1)
+                .padding(.top, 10)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .scale(scale: 0.85, anchor: .top).combined(with: .opacity)
+                )
+            }
         }
-        .mask(horizontalMask)
-        .opacity(isActive ? 1 : 0)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: clamped)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: isActive)
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: isActive)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -335,49 +409,20 @@ private struct MirrorMicGlowOverlay: View {
 
 private struct MirrorStateOverlay: View {
     let state: MirrorOverlayState
-    let theme: PhoneTheme?
-    let fallbackTint: Color
+    let tint: Color
     let typedCount: Int
     let hoverToWake: Bool
     let iconEpoch: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var primary: Color {
-        theme?.adaptivePrimary(for: colorScheme) ?? fallbackTint
-    }
-
-    private var secondary: Color {
-        theme?.secondaryColor ?? primary.opacity(0.8)
-    }
-
-    private var tertiary: Color {
-        theme?.tertiaryColor ?? primary.opacity(0.6)
-    }
 
     var body: some View {
         ZStack {
-            MirrorWallpaperBackdrop(
-                primary: primary,
-                secondary: secondary,
-                tertiary: tertiary
-            )
+            MirrorGlassBackdrop(tint: tint)
 
             GlassGroup(spacing: 14) {
                 VStack(spacing: 14) {
                     ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [primary.opacity(0.28), primary.opacity(0.06)],
-                                    center: .center,
-                                    startRadius: 2,
-                                    endRadius: 30
-                                )
-                            )
-                            .frame(width: 58, height: 58)
-
                         // Static symbol (or target app icon while loading): no
                         // repeating pulse, so idle states do no continuous work.
                         if case .loading(_, _, let package?) = state {
@@ -388,13 +433,14 @@ private struct MirrorStateOverlay: View {
                             )
                         } else {
                             Image(systemName: symbolName)
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(primary, secondary)
-                                .symbolRenderingMode(.palette)
+                                .font(.system(size: 23, weight: .medium))
+                                .foregroundStyle(tint)
                         }
                     }
                     .frame(width: 58, height: 58)
-                    .liquidGlass(tint: primary, tintOpacity: 0.30, in: Circle())
+                    .background(Circle().fill(tint.opacity(0.12)))
+                    .liquidGlass(tint: tint, tintOpacity: 0.20, clear: false, in: Circle())
+                    .overlay(Circle().strokeBorder(tint.opacity(0.32), lineWidth: 0.75))
                     .scaleEffect(state == .lockedPin && typedCount > 0 ? 0.96 : 1.0)
                     .animation(
                         reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.7),
@@ -408,7 +454,7 @@ private struct MirrorStateOverlay: View {
 
                         Text(subtitle)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.70))
+                            .foregroundStyle(.white.opacity(0.66))
                             .multilineTextAlignment(.center)
                     }
 
@@ -428,7 +474,7 @@ private struct MirrorStateOverlay: View {
                 .colorScheme(.dark)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+                .liquidGlass(tint: tint, tintOpacity: 0.14, clear: true, in: Capsule())
 
         case .asleep:
             Label(
@@ -436,31 +482,31 @@ private struct MirrorStateOverlay: View {
                 systemImage: hoverToWake ? "cursorarrow.motionlines" : "hand.tap"
             )
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.white.opacity(0.80))
+            .foregroundStyle(.white.opacity(0.78))
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
-            .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+            .liquidGlass(tint: tint, tintOpacity: 0.14, clear: true, in: Capsule())
 
         case .lockedPin:
             if typedCount > 0 {
-                MirrorPinDotsPill(count: typedCount, primary: primary, secondary: secondary)
+                MirrorPinDotsPill(count: typedCount, tint: tint)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             } else {
                 Text("Type on Mac · ⏎ to unlock")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .foregroundStyle(.white.opacity(0.74))
                     .padding(.horizontal, 11)
                     .padding(.vertical, 5)
-                    .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+                    .liquidGlass(tint: tint, tintOpacity: 0.14, clear: true, in: Capsule())
             }
 
         case .privateScreen:
             Text("Biometrics on phone · Esc Back")
                 .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(.white.opacity(0.74))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5)
-                .liquidGlass(tint: primary, tintOpacity: 0.16, in: Capsule())
+                .liquidGlass(tint: tint, tintOpacity: 0.14, clear: true, in: Capsule())
         }
     }
 
@@ -496,49 +542,32 @@ private struct MirrorStateOverlay: View {
     }
 }
 
-/// Static Material You wallpaper aura behind the mirror overlay. Plain
-/// gradients instead of a MeshGradient keep idle/sleep states cheap.
-private struct MirrorWallpaperBackdrop: View {
-    let primary: Color
-    let secondary: Color
-    let tertiary: Color
+/// Flat Material You-tinted dark glass backdrop behind mirror state overlays (no gradients).
+private struct MirrorGlassBackdrop: View {
+    let tint: Color
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [primary.opacity(0.30), Color.black.opacity(0.82), secondary.opacity(0.24)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            RadialGradient(
-                colors: [tertiary.opacity(0.20), .clear],
-                center: .center,
-                startRadius: 10,
-                endRadius: 250
-            )
-
-            Rectangle()
-                .fill(Color.black.opacity(0.30))
-        }
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .overlay(Color.black.opacity(0.62))
+            .overlay(tint.opacity(0.08))
+            .environment(\.colorScheme, .dark)
     }
 }
 
 /// Spring-animated masked PIN/password dots pill for blind lockscreen typing.
 private struct MirrorPinDotsPill: View {
     let count: Int
-    let primary: Color
-    let secondary: Color
+    let tint: Color
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 7) {
-            ForEach(0..<min(count, 16), id: \.self) { index in
+            ForEach(0..<min(count, 16), id: \.self) { _ in
                 Circle()
-                    .fill(index.isMultiple(of: 2) ? primary : secondary)
-                    .overlay(Circle().fill(Color.white.opacity(0.55)).padding(1.5))
-                    .frame(width: 8, height: 8)
+                    .fill(tint)
+                    .frame(width: 7, height: 7)
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
             }
             if count > 16 {
@@ -549,7 +578,7 @@ private struct MirrorPinDotsPill: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .liquidGlass(tint: primary, tintOpacity: 0.24, in: Capsule())
+        .liquidGlass(tint: tint, tintOpacity: 0.18, clear: true, in: Capsule())
         .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.68), value: count)
     }
 }

@@ -1,23 +1,36 @@
 import AVFoundation
 import Foundation
 
-/// Plays the scrcpy audio socket: raw s16le stereo PCM at 48kHz
-/// (`audio_codec=raw` — no decoder library needed on the Mac side).
-/// Packets arrive realtime on the stream engine's queue; each becomes
-/// one scheduled buffer, so the player node paces playback itself.
-/// A backlog cap drops packets instead of letting latency grow without
-/// bound when consumption stalls (e.g. output device changes).
+/// Plays the scrcpy audio socket (AAC decoded here, raw s16le stereo PCM
+/// fallback at 48kHz) and the concurrent VoIP raw-PCM lane. Each stream
+/// gets its own `AVAudioPlayerNode` so two realtime inputs mix at the
+/// engine instead of serializing onto one timeline and doubling latency.
+/// Per-lane backlog caps drop stale packets instead of letting latency
+/// grow without bound when consumption stalls (e.g. output device changes).
 final class MirrorAudioPlayer {
     static let sampleRate = 48000.0
     static let channels: AVAudioChannelCount = 2
-    /// ~20ms packets; 25 buffered ≈ 0.5s of latency before we start dropping.
-    private static let maxPendingBuffers = 25
+    /// ~20ms packets; 8 buffered ≈ 160ms ceiling before flushing back to live.
+    private static let maxPendingBuffers = 8
+    /// Suppress duplicate scrcpy `audio` lane briefly while raw-PCM VoIP flows.
+    private static let voipEchoSuppressionSeconds: TimeInterval = 0.35
+
+    /// One independent playback lane; counters are confined to `queue`.
+    private final class Channel {
+        let player = AVAudioPlayerNode()
+        var pendingCount = 0
+        var scheduleToken = 0
+    }
 
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let audio = Channel()
+    private let voip = Channel()
     private let queue = DispatchQueue(label: "adbble.mirror-audio")
-    private var pendingCount = 0
     private var isRunning = false
+    /// Monotonic uptime of the last raw-PCM VoIP frame; suppresses the
+    /// duplicate scrcpy `audio` lane briefly so concurrent voice never echoes.
+    private var lastVoipFrameAt: TimeInterval = 0
+    private var wasSuppressingAudio = false
     private var aacFormat: AVAudioFormat?
     private var aacConverter: AVAudioConverter?
 
@@ -32,12 +45,15 @@ final class MirrorAudioPlayer {
     }
 
     init() {
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: Self.outputFormat)
+        engine.attach(audio.player)
+        engine.attach(voip.player)
+        engine.connect(audio.player, to: engine.mainMixerNode, format: Self.outputFormat)
+        engine.connect(voip.player, to: engine.mainMixerNode, format: Self.outputFormat)
     }
 
     deinit {
-        player.stop()
+        audio.player.stop()
+        voip.player.stop()
         engine.stop()
     }
 
@@ -94,11 +110,20 @@ final class MirrorAudioPlayer {
     func enqueuePacket(_ data: Data) {
         queue.async { [weak self] in
             guard let self else { return }
+            if self.lastVoipFrameAt > 0,
+               ProcessInfo.processInfo.systemUptime - self.lastVoipFrameAt < Self.voipEchoSuppressionSeconds {
+                self.wasSuppressingAudio = true
+                return
+            }
+            if self.wasSuppressingAudio {
+                self.wasSuppressingAudio = false
+                self.aacConverter?.reset()
+            }
             if let aacFormat = self.aacFormat, let aacConverter = self.aacConverter {
                 guard let buffer = Self.decodeAac(data, format: aacFormat, converter: aacConverter) else { return }
-                self.scheduleBufferOnQueue(buffer)
+                self.scheduleBufferOnQueue(buffer, channel: self.audio)
             } else if let buffer = Self.pcmBuffer(fromS16Le: data) {
-                self.scheduleBufferOnQueue(buffer)
+                self.scheduleBufferOnQueue(buffer, channel: self.audio)
             }
         }
     }
@@ -147,15 +172,16 @@ final class MirrorAudioPlayer {
     func enqueue(_ data: Data) {
         guard let buffer = Self.pcmBuffer(fromS16Le: data) else { return }
         queue.async { [weak self] in
-            self?.scheduleBufferOnQueue(buffer)
+            guard let self else { return }
+            self.lastVoipFrameAt = ProcessInfo.processInfo.systemUptime
+            self.scheduleBufferOnQueue(buffer, channel: self.voip)
         }
     }
 
-    private func scheduleBufferOnQueue(_ buffer: AVAudioPCMBuffer) {
+    private func scheduleBufferOnQueue(_ buffer: AVAudioPCMBuffer, channel: Channel) {
         if !isRunning {
             do {
                 try engine.start()
-                player.play()
                 isRunning = true
             } catch {
                 // No usable output device: audio stays silent, video
@@ -163,20 +189,39 @@ final class MirrorAudioPlayer {
                 return
             }
         }
-        guard pendingCount < Self.maxPendingBuffers else { return }
-        pendingCount += 1
-        player.scheduleBuffer(buffer, completionHandler: { [weak self] in
-            self?.queue.async { self?.pendingCount = max(0, (self?.pendingCount ?? 1) - 1) }
+        if !channel.player.isPlaying {
+            channel.player.play()
+        }
+        if channel.pendingCount >= Self.maxPendingBuffers {
+            // Flush stale delayed audio so playback snaps back to real time.
+            channel.player.stop()
+            channel.player.play()
+            channel.pendingCount = 0
+            channel.scheduleToken &+= 1
+        }
+        let token = channel.scheduleToken
+        channel.pendingCount += 1
+        channel.player.scheduleBuffer(buffer, completionHandler: { [weak self, weak channel] in
+            guard let self, let channel else { return }
+            self.queue.async { [weak channel] in
+                guard let channel, channel.scheduleToken == token else { return }
+                channel.pendingCount = max(0, channel.pendingCount - 1)
+            }
         })
     }
 
     func stop() {
         queue.async { [weak self] in
             guard let self else { return }
-            self.player.stop()
+            for channel in [self.audio, self.voip] {
+                channel.player.stop()
+                channel.pendingCount = 0
+                channel.scheduleToken &+= 1
+            }
             self.engine.stop()
-            self.pendingCount = 0
             self.isRunning = false
+            self.lastVoipFrameAt = 0
+            self.wasSuppressingAudio = false
             self.aacFormat = nil
             self.aacConverter = nil
         }

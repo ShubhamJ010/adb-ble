@@ -27,7 +27,11 @@ final class MirrorPanelController: NSObject {
     private let session: MirrorSession
     private let model: AppModel
     private let usagePanel: MirrorUsagePanelController
+    private let panelState = MirrorPanelState()
     private weak var hosting: MirrorHostingView?
+    private var isObservingShortcuts = false
+    private var lastRegisteredCloseChord: ShortcutChord?
+    private var lastRegisteredRecordingState: Bool?
     /// App that was frontmost before hover-focus activated the mirror, restored on exit.
     private var previousApp: NSRunningApplication?
     private var hoverWork: DispatchWorkItem?
@@ -44,6 +48,7 @@ final class MirrorPanelController: NSObject {
     private var rotateGeneration = 0
     private var resignObserver: NSObjectProtocol?
     var onReadyToShow: (() -> Void)?
+    var onOpenMirrorSettings: (() -> Void)?
     /// Local scroll monitor: every trackpad scroll over the panel becomes a
     /// phone scroll. Installed while shown, removed on hide/quit.
     private var scrollMonitor: Any?
@@ -199,16 +204,14 @@ final class MirrorPanelController: NSObject {
         super.init()
         panel.delegate = self
         let hosting = MirrorHostingView(
-            rootView: MirrorWindowView(
-                session: session,
-                model: model,
-                onExitSingleApp: { [weak self] in
-                    self?.switchMirrorMode(to: nil)
-                }
-            )
+            rootView: makeRootView()
         )
         hosting.sizingOptions = []
         hosting.onRestart = { [weak self] in self?.session.restart() }
+        hosting.onRestartChordMatches = { [weak self] event in
+            guard let self else { return false }
+            return self.model.shortcuts.mirrorChord(for: .restart).matches(event)
+        }
         hosting.onHoverChanged = { [weak self] inside in self?.handleHover(inside) }
         hosting.onDragMoved = { [weak self] in self?.hasUserMoved = true }
         hosting.onThreeFingerTap = { [weak self] in
@@ -241,6 +244,60 @@ final class MirrorPanelController: NSObject {
         }
         observeMirrorSettings()
         observeAutoPocket()
+        observeMirrorShortcuts()
+    }
+
+    private func makeRootView(
+        pocketSide: SnapSide = .right,
+        pocketPhoneSize: CGSize? = nil,
+        pocketedPackage: String? = nil
+    ) -> MirrorWindowView {
+        MirrorWindowView(
+            session: session,
+            model: model,
+            panelState: panelState,
+            pocketSide: pocketSide,
+            pocketPhoneSize: pocketPhoneSize,
+            pocketedPackage: pocketedPackage,
+            onExitSingleApp: { [weak self] in
+                self?.switchMirrorMode(to: nil)
+            },
+            quickSettingsActions: MirrorQuickSettingsActions(
+                onSetSnapSide: { [weak self] side in
+                    self?.snapMirror(to: side)
+                },
+                onClose: { [weak self] in
+                    self?.setQuickSettingsOpen(false)
+                },
+                onPocket: { [weak self] in
+                    self?.setQuickSettingsOpen(false)
+                    self?.setPocketed(true)
+                },
+                onRotate: { [weak self] in
+                    self?.session.rotateDevice()
+                },
+                onScreenshot: { [weak self] in
+                    self?.session.takeScreenshot()
+                },
+                onOpenAllSettings: { [weak self] in
+                    self?.setQuickSettingsOpen(false)
+                    self?.onOpenMirrorSettings?()
+                }
+            )
+        )
+    }
+
+    private func setQuickSettingsOpen(_ open: Bool) {
+        let next = open && !isPocketed
+        guard panelState.isQuickSettingsOpen != next else { return }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            panelState.isQuickSettingsOpen = next
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                panelState.isQuickSettingsOpen = next
+            }
+        }
     }
 
     deinit {
@@ -395,6 +452,10 @@ final class MirrorPanelController: NSObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isObservingSession = false
+                if self.session.isAudioOnly || self.session.requestedAudioOnly {
+                    self.observeSessionVisibility()
+                    return
+                }
                 switch self.session.phase {
                 case .live:
                     if self.session.latestFrame != nil, !self.panel.isVisible {
@@ -407,7 +468,9 @@ final class MirrorPanelController: NSObject {
                     }
                     self.observeSessionVisibility()
                 case .idle, .needsScrcpy, .failed:
-                    if self.isPocketed, self.isPocketHardReleased, self.session.phase == .idle {
+                    if self.isPocketed,
+                       self.isPocketHardReleased || self.model.isMirrorPocketAlwaysEnabled,
+                       self.session.phase == .idle {
                         self.observeSessionVisibility()
                         return
                     }
@@ -427,6 +490,7 @@ final class MirrorPanelController: NSObject {
         guard scrollMonitor == nil else { return }
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            if self.panelState.isQuickSettingsOpen { return event }
             self.hosting?.cancelTwoFingerHold()
             self.handleScroll(event)
             return nil
@@ -454,6 +518,10 @@ final class MirrorPanelController: NSObject {
                 // Click on the peek wedge brings the mirror back (no phone tap).
                 if event.type == .leftMouseDown { self.setPocketed(false) }
                 return nil
+            }
+            if self.panelState.isQuickSettingsOpen {
+                // Let SwiftUI handle quick settings controls and backdrop dismissal.
+                return event
             }
             self.handleMouse(event)
             // Not consumed: AppKit still makes the panel key on click, and
@@ -495,19 +563,24 @@ final class MirrorPanelController: NSObject {
     }
 
     /// System keys handled here (both edges consumed, no HID leak, unless
-    /// noted): Esc = Android Back (hide when not live), ⌘Esc = quit session,
-    /// ⌥W = phone Home, ⌥E = notification shade toggle, ⌥E then E = quick tiles.
-    /// ⌘R stays local via hosting performKeyEquivalent (down only;
-    /// its up is swallowed here). ⌘Q passes through on down (up swallowed)
-    /// so the app-menu Quit equivalent fires normal app quit. Everything
-    /// else → UHID HID reports.
+    /// noted): Esc = close Quick Settings or Android Back, Q/⌘Q passthrough
+    /// for app quit, and remaining chords come from `ShortcutStore` (with
+    /// `⌘,` Quick Settings and `⌘/`/`⌘?` Guide fixed). Everything else → UHID.
     /// Modifier-only changes arrive as flagsChanged (never keyDown).
     /// ⌘Esc as a Carbon system hotkey (no Accessibility permission, fires
     /// whether or not AdbBle is active). Registered while shown, removed
     /// in removeInputMonitors. The local monitor's ⌘Esc pre-guard stays
     /// as a second path; hide() is idempotent if both ever fire.
     private func registerQuitHotKey() {
-        guard quitHotKey == nil else { return }
+        let closeChord = model.shortcuts.mirrorChord(for: .close)
+        let recording = model.shortcuts.isRecording
+        if lastRegisteredCloseChord == closeChord, lastRegisteredRecordingState == recording {
+            return
+        }
+        unregisterQuitHotKey()
+        lastRegisteredCloseChord = closeChord
+        lastRegisteredRecordingState = recording
+        guard !recording else { return }
         var spec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
             eventKind: UInt32(kEventHotKeyPressed))
@@ -515,7 +588,7 @@ final class MirrorPanelController: NSObject {
             GetApplicationEventTarget(),
             { _, event, userData in
                 guard let userData, let event else { return noErr }
-                // Only react to our own ⌘Esc hotkey; another Carbon hotkey
+                // Only react to our own close hotkey; another Carbon hotkey
                 // (e.g. ⌃⌘V clipboard) also lands on the app event target.
                 var fired = EventHotKeyID()
                 let paramStatus = GetEventParameter(
@@ -533,8 +606,9 @@ final class MirrorPanelController: NSObject {
                 let controller = Unmanaged<MirrorPanelController>
                     .fromOpaque(userData).takeUnretainedValue()
                 DispatchQueue.main.async { [weak controller] in
-                    guard let controller, controller.panel.isVisible else { return }
-                    PersistentLogStore.shared.log("mirror · cmd-esc quit (hotkey)")
+                    guard let controller, controller.panel.isVisible,
+                          !controller.model.shortcuts.isRecording else { return }
+                    PersistentLogStore.shared.log("mirror · close shortcut (hotkey)")
                     controller.closeMirrorByShortcut()
                 }
                 return noErr
@@ -542,16 +616,35 @@ final class MirrorPanelController: NSObject {
             1, &spec,
             Unmanaged.passUnretained(self).toOpaque(),
             &quitHotKeyHandler)
-        var hotKeyID = EventHotKeyID(signature: 0x4144_424C, id: 1) // "ADBL"
+        let hotKeyID = EventHotKeyID(signature: 0x4144_424C, id: 1) // "ADBL"
         let registerStatus = RegisterEventHotKey(
-            53, UInt32(cmdKey), hotKeyID, GetApplicationEventTarget(), 0, &quitHotKey)
+            closeChord.keyCode, closeChord.modifiers, hotKeyID, GetApplicationEventTarget(), 0, &quitHotKey)
         if handlerStatus != noErr || registerStatus != noErr {
             PersistentLogStore.shared.log(
-                "mirror · cmd-esc hotkey failed handler=\(handlerStatus) register=\(registerStatus)")
+                "mirror · close hotkey failed handler=\(handlerStatus) register=\(registerStatus)")
+        }
+    }
+
+    private func observeMirrorShortcuts() {
+        guard !isObservingShortcuts else { return }
+        isObservingShortcuts = true
+        withObservationTracking {
+            _ = model.shortcuts.revision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isObservingShortcuts = false
+                if self.panel.isVisible {
+                    self.registerQuitHotKey()
+                }
+                self.observeMirrorShortcuts()
+            }
         }
     }
 
     private func unregisterQuitHotKey() {
+        lastRegisteredCloseChord = nil
+        lastRegisteredRecordingState = nil
         if let quitHotKey {
             UnregisterEventHotKey(quitHotKey)
             self.quitHotKey = nil
@@ -568,19 +661,16 @@ final class MirrorPanelController: NSObject {
         keyMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
-            // ⌘Esc first, any AdbBle window: while mirror visible it quits the
-            // session. No menu equivalent exists for ⌘Esc, so nothing to beat.
-            // (Local path only — dead while another app is frontmost; the
-            // Carbon hotkey above is the system-wide path.)
-            if event.type != .flagsChanged {
-                let preFlags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                if preFlags.isOnlyCommand, event.keyCode == 53, self.panel.isVisible {
-                    if event.type == .keyDown {
-                        PersistentLogStore.shared.log("mirror · cmd-esc quit (local monitor)")
-                        self.closeMirrorByShortcut()
-                    }
-                    return nil
+            let shortcuts = self.model.shortcuts
+            // Close shortcut first, any AdbBle window while mirror visible.
+            // Skip while a shortcut recorder is capturing a new binding.
+            if event.type != .flagsChanged, !shortcuts.isRecording,
+               shortcuts.mirrorChord(for: .close).matches(event), self.panel.isVisible {
+                if event.type == .keyDown {
+                    PersistentLogStore.shared.log("mirror · close shortcut (local monitor)")
+                    self.closeMirrorByShortcut()
                 }
+                return nil
             }
             guard event.window === self.panel else { return event }
             if event.type == .flagsChanged {
@@ -589,23 +679,42 @@ final class MirrorPanelController: NSObject {
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let isDown = event.type == .keyDown
-            if flags.isPlain, event.keyCode == 53 { // Esc -> Android Back
-                if self.session.phase == .live {
+            if flags.isPlain, event.keyCode == 53 { // Esc -> close Quick Settings, else Android Back
+                if self.panelState.isQuickSettingsOpen {
+                    if isDown { self.setQuickSettingsOpen(false) }
+                } else if self.session.phase == .live {
                     self.session.pressBack(isDown: isDown)
                 } else if isDown {
                     self.hide()
                 }
                 return nil
             }
-            if flags.isOnlyOption, event.keyCode == 13 { // ⌥W -> phone Home
+            if flags.isOnlyCommand, event.keyCode == 43 { // ⌘, toggle Quick Settings (fixed)
+                if isDown, !event.isARepeat, !self.isPocketed {
+                    self.setQuickSettingsOpen(!self.panelState.isQuickSettingsOpen)
+                }
+                return nil
+            }
+            if self.panelState.isQuickSettingsOpen {
+                // Keep other mirror shortcuts from firing behind the open sheet.
+                return event
+            }
+            if flags.contains(.command), !flags.contains(.control), !flags.contains(.option),
+               event.keyCode == 44 { // ⌘/ or ⌘? show shortcut & gesture guide (fixed)
+                if isDown, !event.isARepeat {
+                    self.usagePanel.show(on: self.panel.screen ?? self.activeScreen())
+                }
+                return nil
+            }
+            if shortcuts.mirrorChord(for: .home).matches(event) {
                 self.session.pressHome(isDown: isDown)
                 return nil
             }
-            if flags.isOnlyOption, event.keyCode == 35 { // ⌥P toggle pocket mode
+            if shortcuts.mirrorChord(for: .pocket).matches(event) {
                 if isDown, !event.isARepeat { self.setPocketed(!self.isPocketed) }
                 return nil
             }
-            if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R restart (hosting)
+            if shortcuts.mirrorChord(for: .restart).matches(event) {
                 return isDown ? event : nil
             }
             if Self.isPassthroughQuitKey(flags: flags, keyCode: event.keyCode) {
@@ -613,16 +722,15 @@ final class MirrorPanelController: NSObject {
                 // (terminate stops the mirror first via the app delegate).
                 return isDown ? event : nil
             }
-            if flags.contains(.command), flags.contains(.control),
-               !flags.contains(.option), !flags.contains(.shift),
-               event.keyCode == 31 { // ⌃⌘O rotate device
+            if shortcuts.mirrorChord(for: .rotate).matches(event) {
                 if isDown, !event.isARepeat { self.session.rotateDevice() }
                 return nil
             }
-            if event.keyCode == 35,
-               isDown ? Self.hasPowerChordModifiers(flags: flags)
-                      : (Self.hasPowerChordModifiers(flags: flags) || self.powerDown) {
-                // ⌃⌘P power: tap = toggle, hold = power menu.
+            let powerChord = shortcuts.mirrorChord(for: .power)
+            if event.keyCode == UInt16(powerChord.keyCode),
+               isDown ? powerChord.matches(event)
+                      : (powerChord.matches(event) || self.powerDown) {
+                // Power: tap = toggle, hold = power menu.
                 if isDown {
                     if !event.isARepeat, !self.powerDown {
                         self.powerDown = true
@@ -634,12 +742,10 @@ final class MirrorPanelController: NSObject {
                 }
                 return nil
             }
-            if flags.contains(.command), flags.contains(.control),
-               !flags.contains(.option), !flags.contains(.shift),
-               event.keyCode == 0 { // ⌃⌘A toggle full mirror <-> single-app mirror
+            if shortcuts.mirrorChord(for: .toggleSingleApp).matches(event) {
                 if isDown, !event.isARepeat {
                     if self.isSingleAppMode {
-                        PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> full mirror")
+                        PersistentLogStore.shared.log("mirror · toggle-app -> full mirror")
                         self.switchMirrorMode(to: nil)
                     } else {
                         self.popOutCurrentApp()
@@ -647,40 +753,33 @@ final class MirrorPanelController: NSObject {
                 }
                 return nil
             }
-            if flags.contains(.command), !flags.contains(.control), !flags.contains(.option),
-               event.keyCode == 44 { // ⌘/ or ⌘? show shortcut & gesture guide
-                if isDown, !event.isARepeat {
-                    self.usagePanel.show(on: self.panel.screen ?? self.activeScreen())
-                }
-                return nil
-            }
-            if flags.contains(.command), flags.contains(.control),
-               !flags.contains(.option), !flags.contains(.shift),
-               event.keyCode == 1 { // ⌃⌘S screenshot -> macOS screenshot location
+            if shortcuts.mirrorChord(for: .screenshot).matches(event) {
                 if isDown, !event.isARepeat { self.session.takeScreenshot() }
                 return nil
             }
-            if flags.contains(.command), flags.contains(.control),
-               !flags.contains(.option), !flags.contains(.shift) {
-                // ⌃⌘ + / - / 0 volume up/down/mute (repeat ramps).
-                if isDown {
-                    switch event.keyCode {
-                    case 24: self.session.pressVolumeUp()
-                    case 27: self.session.pressVolumeDown()
-                    case 29: self.session.pressMute()
-                    default: break
-                    }
-                }
-                if [24, 27, 29].contains(event.keyCode) { return nil }
+            if shortcuts.mirrorChord(for: .volumeUp).matches(event) {
+                if isDown { self.session.pressVolumeUp() }
+                return nil
             }
-            if flags.isOnlyOption, event.keyCode == 0x30 { // ⌥Tab -> phone Recents
+            if shortcuts.mirrorChord(for: .volumeDown).matches(event) {
+                if isDown { self.session.pressVolumeDown() }
+                return nil
+            }
+            if shortcuts.mirrorChord(for: .mute).matches(event) {
+                if isDown { self.session.pressMute() }
+                return nil
+            }
+            if shortcuts.mirrorChord(for: .recents).matches(event) {
                 if !event.isARepeat { self.session.pressRecents(isDown: isDown) }
                 return nil
             }
-            if (flags.isPlain || flags.isOnlyOption), event.keyCode == 0x0E,
+            let shadeChord = shortcuts.mirrorChord(for: .shade)
+            let isShadeFollowUp = shadeChord.matches(event)
+                || ((flags.isPlain || flags.isOnlyOption) && event.keyCode == UInt16(shadeChord.keyCode))
+            if isShadeFollowUp,
                self.shadeOpen, !self.quickSettingsOpen,
                let openedAt = self.shadeOpenedAt,
-               Date().timeIntervalSince(openedAt) <= 1.0 { // E within 1s of ⌥E -> quick tiles
+               Date().timeIntervalSince(openedAt) <= 1.0 { // repeat key within 1s -> quick tiles
                 if isDown, !event.isARepeat {
                     self.session.expandQuickSettings()
                     self.quickSettingsOpen = true
@@ -688,7 +787,7 @@ final class MirrorPanelController: NSObject {
                 }
                 return nil
             }
-            if flags.isOnlyOption, event.keyCode == 0x0E { // ⌥E toggle shade
+            if shadeChord.matches(event) {
                 if isDown, !event.isARepeat { self.toggleShade() }
                 return nil
             }
@@ -908,13 +1007,6 @@ final class MirrorPanelController: NSObject {
         flags.isOnlyCommand && keyCode == 12
     }
 
-    /// ⌃⌘ without extra modifiers: gates the power chord and its `-` join
-    /// (F6 DND never reaches the app, so ⌃⌘P is the power shortcut).
-    static func hasPowerChordModifiers(flags: NSEvent.ModifierFlags) -> Bool {
-        flags.contains(.command) && flags.contains(.control)
-            && !flags.contains(.option) && !flags.contains(.shift)
-    }
-
     static func fittedSize(
         aspect: CGFloat,
         preferredLongSide: CGFloat,
@@ -1067,6 +1159,7 @@ final class MirrorPanelController: NSObject {
     private func snapMirror(to side: SnapSide, animated: Bool = true) {
         guard !isPocketed, let screen = panel.screen ?? activeScreen() else { return }
         snapSide = side
+        panelState.snapSide = side
         hasUserMoved = false
         let origin = Self.snapOrigin(
             size: panel.frame.size, side: side, visibleFrame: screen.visibleFrame)
@@ -1149,6 +1242,8 @@ final class MirrorPanelController: NSObject {
                 origin: panel.frame.origin, size: size, visibleFrame: visible)
             pocketSide = side
             snapSide = side
+            panelState.snapSide = side
+            panelState.isQuickSettingsOpen = false
             hasUserMoved = false
             cancelHoverState()
             hosting?.cancelTwoFingerHold()
@@ -1177,6 +1272,7 @@ final class MirrorPanelController: NSObject {
             let size = pocketPhoneSize ?? panel.frame.size
             let wasSoftReleased = isPocketSoftReleased
             let wasHardReleased = isPocketHardReleased
+            let wasAudioOnly = session.isAudioOnly || session.requestedAudioOnly
             let relaunchPackage = pocketSingleAppPackage
             pocketSingleAppPackage = nil
             isPocketSoftReleased = false
@@ -1188,7 +1284,11 @@ final class MirrorPanelController: NSObject {
             let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
             restoreFromPocket(
                 phoneSize: size, origin: origin, animated: animated)
-            if wasHardReleased {
+            if wasAudioOnly {
+                session.requestedAudioOnly = false
+                session.stop()
+                startMirrorWhenReady(package: nil)
+            } else if wasHardReleased {
                 if let relaunchPackage, model.isMirrorDockIconEnabled {
                     applySingleAppDockIcon(package: relaunchPackage)
                 }
@@ -1242,15 +1342,10 @@ final class MirrorPanelController: NSObject {
             self.model.isMirrorPocketed = true
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
-            self.hosting?.rootView = MirrorWindowView(
-                session: self.session,
-                model: self.model,
+            self.hosting?.rootView = self.makeRootView(
                 pocketSide: side,
                 pocketPhoneSize: phoneSize,
-                pocketedPackage: self.pocketSingleAppPackage,
-                onExitSingleApp: { [weak self] in
-                    self?.switchMirrorMode(to: nil)
-                }
+                pocketedPackage: self.pocketSingleAppPackage
             )
             self.panel.hasShadow = false
             let startFrame = fadeIn
@@ -1749,6 +1844,7 @@ final class MirrorPanelController: NSObject {
         hidePocketAppsButton()
         removeInputMonitors()
         usagePanel.hide()
+        panelState.isQuickSettingsOpen = false
         isPocketed = false
         model.isMirrorPocketed = false
         resetPocketLayout()
@@ -2035,6 +2131,7 @@ final class MirrorPanel: NSPanel {
 /// us: the ⌘R key equivalent (Esc/⌥W/⌘Esc live in the panel key monitor).
 final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     var onRestart: (() -> Void)?
+    var onRestartChordMatches: ((NSEvent) -> Bool)?
     var onHoverChanged: ((Bool) -> Void)?
     /// Three-finger tap on the trackpad: toggle pocket mode.
     var onThreeFingerTap: (() -> Void)?
@@ -2253,8 +2350,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.isOnlyCommand, event.keyCode == 15 { // ⌘R
+        if let onRestartChordMatches, onRestartChordMatches(event) {
             onRestart?()
             return true
         }

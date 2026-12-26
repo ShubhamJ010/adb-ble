@@ -1,4 +1,5 @@
 import AVFoundation
+import Carbon.HIToolbox
 import XCTest
 @testable import AdbBle
 
@@ -165,20 +166,6 @@ final class MirrorGateTests: XCTestCase {
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command, .option], keyCode: 12))
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [], keyCode: 12))
         XCTAssertFalse(MirrorPanelController.isPassthroughQuitKey(flags: [.command], keyCode: 13))
-    }
-
-    /// ⌃⌘ (no extra modifiers) gates the ⌃⌘P power chord and its ⌃⌘-
-    /// screenshot join; ⇧/⌥ variants stay phone input.
-    func testPowerChordModifiers() {
-        XCTAssertTrue(MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control]))
-        XCTAssertTrue(
-            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .capsLock]))
-        XCTAssertFalse(
-            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .shift]))
-        XCTAssertFalse(
-            MirrorPanelController.hasPowerChordModifiers(flags: [.command, .control, .option]))
-        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.command]))
-        XCTAssertFalse(MirrorPanelController.hasPowerChordModifiers(flags: [.control]))
     }
 
     /// NX_KEYTYPE decode (ev_keymap.h): sound 0/1, brightness 2/3, power 6,
@@ -806,7 +793,7 @@ final class MirrorGateTests: XCTestCase {
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: false)
         XCTAssertFalse(full.contains("new_display"))
-        XCTAssertFalse(full.contains("audio_source=playback"))
+        XCTAssertTrue(full.contains("audio_source=playback"))
         XCTAssertTrue(full.contains("stay_awake=true"))
         XCTAssertTrue(full.contains("scid=0a1b2c3d"))
         XCTAssertTrue(full.hasSuffix(
@@ -825,6 +812,18 @@ final class MirrorGateTests: XCTestCase {
             version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
             singleApp: true, destroyContentOnClose: false)
         XCTAssertTrue(keep.contains("vd_destroy_content=false"))
+
+        let audioOnly = ScrcpyStreamEngine.serverCommand(
+            version: "5.0.1", scidHex: "0a1b2c3d", bitRate: 5_000_000, maxFps: 60,
+            singleApp: false, audioOnly: true)
+        XCTAssertTrue(audioOnly.contains("video=false"))
+        XCTAssertTrue(audioOnly.contains("audio=true"))
+        XCTAssertTrue(audioOnly.contains("audio_source=playback"))
+        XCTAssertTrue(audioOnly.contains("control=false"))
+        XCTAssertTrue(audioOnly.contains("stay_awake=false"))
+        XCTAssertTrue(audioOnly.contains("send_dummy_byte=false"))
+        XCTAssertTrue(audioOnly.contains("send_device_meta=false"))
+        XCTAssertFalse(audioOnly.contains("new_display"))
     }
 
     func testStartAppControlMessageEncoding() {
@@ -832,6 +831,28 @@ final class MirrorGateTests: XCTestCase {
         var expected = Data([16, UInt8(payload.count)])
         expected.append(contentsOf: payload)
         XCTAssertEqual(ScrcpyControlMessage.startApp(package: "com.whatsapp"), expected)
+    }
+
+    func testMirrorShortcutStoreAndConflictWarnings() {
+        let suite = "in.sj010.adbble.tests.shortcuts.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ShortcutStore(defaults: defaults)
+        XCTAssertTrue(store.isMirrorDefault(.pocket))
+
+        let cmdComma = ShortcutChord(keyCode: 43, modifiers: UInt32(cmdKey))
+        store.setMirror(cmdComma, for: .pocket)
+        XCTAssertEqual(store.mirrorChord(for: .pocket), cmdComma)
+        XCTAssertTrue(store.conflictTitles(for: .mirror(.pocket)).contains("Quick Settings (fixed)"))
+
+        let globalMirror = store.chord(for: .mirror)
+        store.setMirror(globalMirror, for: .close)
+        XCTAssertTrue(store.conflictTitles(for: .mirror(.close)).contains("Mirror / Pocket (Global)"))
+
+        store.resetAllMirror()
+        XCTAssertTrue(store.isMirrorDefault(.pocket))
+        XCTAssertTrue(store.isMirrorDefault(.close))
     }
 
     func testEngineRejectsInvalidSingleAppPackage() throws {

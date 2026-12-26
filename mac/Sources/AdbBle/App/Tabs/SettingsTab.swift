@@ -329,32 +329,62 @@ struct SettingsWindowView: View {
 
     // MARK: - Shortcuts
 
-    /// Shortcut recorder list: every global hotkey the menu bar process owns.
+    /// Shortcut recorder lists: global hotkeys and mirror-window shortcuts.
     var shortcutsCategory: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
-                SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
-                Spacer(minLength: 0)
-                Button("Reset All") {
-                    model.shortcuts.resetAll()
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    SettingSectionHeader(title: "Global Shortcuts", icon: "keyboard")
+                    Spacer(minLength: 0)
+                    Button("Reset All") {
+                        model.shortcuts.resetAll()
+                    }
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 86)
+                    .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
                 }
-                .buttonStyle(FlowActionButtonStyle(tint: .secondary))
-                .frame(width: 86)
-                .disabled(ShortcutAction.allCases.allSatisfy { model.shortcuts.isDefault($0) })
+
+                Text("Click a shortcut, then press new keys. Esc cancels.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 2)
+                    .padding(.bottom, 2)
+
+                SettingCard {
+                    ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                        if index > 0 {
+                            SettingDivider()
+                        }
+                        ShortcutSettingRow(store: model.shortcuts, action: action)
+                    }
+                }
             }
 
-            Text("Click a shortcut, then press new keys. Esc cancels.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .padding(.leading, 2)
-                .padding(.bottom, 2)
-
-            SettingCard {
-                ForEach(Array(ShortcutAction.allCases.enumerated()), id: \.element) { index, action in
-                    if index > 0 {
-                        SettingDivider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    SettingSectionHeader(title: "Mirror Shortcuts", icon: "iphone.gen3")
+                    Spacer(minLength: 0)
+                    Button("Reset All") {
+                        model.shortcuts.resetAllMirror()
                     }
-                    ShortcutSettingRow(store: model.shortcuts, action: action)
+                    .buttonStyle(FlowActionButtonStyle(tint: .secondary))
+                    .frame(width: 86)
+                    .disabled(MirrorShortcutAction.allCases.allSatisfy { model.shortcuts.isMirrorDefault($0) })
+                }
+
+                Text("Active while Mirror is focused (Close / Pocket works whenever Mirror is visible). Esc sends Back unless Quick Settings is open.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 2)
+                    .padding(.bottom, 2)
+
+                SettingCard {
+                    ForEach(Array(MirrorShortcutAction.allCases.enumerated()), id: \.element) { index, action in
+                        if index > 0 {
+                            SettingDivider()
+                        }
+                        ShortcutSettingRow(store: model.shortcuts, mirrorAction: action)
+                    }
                 }
             }
         }

@@ -168,6 +168,7 @@ final class AppModel {
     @ObservationIgnored var onMirrorMacClip: ((String) -> Void)?
     var isMirrorLaunching = false
     var isMirrorLive = false
+    var isAudioOnlyActive = false
     /// True while the mirror panel is pocketed (set by MirrorPanelController).
     var isMirrorPocketed = false
     var mirrorErrorText: String?

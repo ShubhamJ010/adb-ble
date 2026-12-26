@@ -60,9 +60,9 @@ struct MirrorUsageView: View {
         }
         .padding(EdgeInsets(top: 18, leading: 22, bottom: 14, trailing: 22))
         .frame(width: Self.sheetSize.width, height: Self.sheetSize.height, alignment: .topLeading)
-        .background(shape.fill(Color.black.opacity(0.56)))
-        .liquidGlass(tint: tint, tintOpacity: 0.14, in: shape)
-        .overlay(shape.strokeBorder(tint.opacity(0.50), lineWidth: 1.1))
+        .background(shape.fill(Color.black.opacity(0.58)))
+        .liquidGlass(tint: nil, clear: false, in: shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
         .clipShape(shape)
         .environment(\.colorScheme, .dark)
         .accessibilityLabel("Using mirror")
@@ -72,7 +72,7 @@ struct MirrorUsageView: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("Using mirror")
                 .font(.system(size: 16, weight: .semibold))
-            Text("Keys and gestures act on the phone, except frame drag, ⌘Esc, ⌘? and ⌘Q.")
+            Text("Keys and gestures act on the phone, except frame drag, \(key(.close)), ⌘, (settings), ⌘? and ⌘Q.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -86,7 +86,7 @@ struct MirrorUsageView: View {
             MirrorUsagePane(
                 tint: tint,
                 sections: [
-                    ("Keyboard", Self.keyboardRows)
+                    ("Keyboard", keyboardRows)
                 ]
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -100,7 +100,7 @@ struct MirrorUsageView: View {
                 tint: tint,
                 sections: [
                     ("Trackpad & Mouse", Self.gestureRows),
-                    ("Mirror Window", Self.mirrorRows)
+                    ("Mirror Window", mirrorRows)
                 ]
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -121,7 +121,6 @@ struct MirrorUsageView: View {
             Button("Got it", action: onDismiss)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
-                .tint(tint)
                 .keyboardShortcut(.defaultAction)
         }
         .padding(.top, 11)
@@ -130,21 +129,30 @@ struct MirrorUsageView: View {
         }
     }
 
-    private static let keyboardRows: [MirrorUsageRow] = [
-        .init("⌘V", "Paste into phone"),
-        .init("↩", "Send in chat", detail: "⇧↩ new line"),
-        .init("⌘A Z X C", "Select, undo, cut, copy"),
-        .init("⌘⌫", "Erase word"),
-        .init("⌘← → ↑ ↓", "Line / document ends"),
-        .init("Esc", "Back"),
-        .init("⌥W · ⌥Tab", "Home · Recents"),
-        .init("⌥E, then E", "Shade · Quick tiles"),
-        .init("⌃⌘O", "Rotate screen"),
-        .init("⌃⌘P", "Power", detail: "hold = menu"),
-        .init("⌃⌘S", "Screenshot", detail: "to Mac"),
-        .init("⌃⌘A", "Toggle app mirror", detail: "full ↔ app"),
-        .init("⌃⌘+ − 0", "Volume up, down, mute"),
-    ]
+    private func key(_ action: MirrorShortcutAction) -> String {
+        model.shortcuts.mirrorChord(for: action).display
+    }
+
+    private var keyboardRows: [MirrorUsageRow] {
+        [
+            .init("⌘V", "Paste into phone"),
+            .init("↩", "Send in chat", detail: "⇧↩ new line"),
+            .init("⌘A Z X C", "Select, undo, cut, copy"),
+            .init("⌘⌫", "Erase word"),
+            .init("⌘← → ↑ ↓", "Line / document ends"),
+            .init("Esc", "Back"),
+            .init("\(key(.home)) · \(key(.recents))", "Home · Recents"),
+            .init(
+                "\(key(.shade)), then \(ShortcutChord.keyLabel(for: model.shortcuts.mirrorChord(for: .shade).keyCode))",
+                "Shade · Quick tiles"
+            ),
+            .init(key(.rotate), "Rotate screen"),
+            .init(key(.power), "Power", detail: "hold = menu"),
+            .init(key(.screenshot), "Screenshot", detail: "to Mac"),
+            .init(key(.toggleSingleApp), "Toggle app mirror", detail: "full ↔ app"),
+            .init("\(key(.volumeUp)) \(key(.volumeDown)) \(key(.mute))", "Vol +, -, mute"),
+        ]
+    }
 
     private static let gestureRows: [MirrorUsageRow] = [
         .init("Click", "Tap"),
@@ -156,14 +164,17 @@ struct MirrorUsageView: View {
         .init("Hover", "Focus & wake phone"),
     ]
 
-    private static let mirrorRows: [MirrorUsageRow] = [
-        .init("⌥P", "Pocket mode"),
-        .init("⌘Esc", "Close or pocket"),
-        .init("⌘R", "Restart mirror"),
-        .init("⌘/ · ⌘?", "This guide"),
-        .init("⌘Q", "Quit app"),
-        .init("Media keys", "Volume, brightness, mute"),
-    ]
+    private var mirrorRows: [MirrorUsageRow] {
+        [
+            .init("⌘,", "Quick settings"),
+            .init(key(.pocket), "Pocket mode"),
+            .init(key(.close), "Close or pocket"),
+            .init(key(.restart), "Restart mirror"),
+            .init("⌘/ · ⌘?", "This guide"),
+            .init("⌘Q", "Quit app"),
+            .init("Media keys", "Volume, brightness, mute"),
+        ]
+    }
 }
 
 private struct MirrorUsagePane: View {
