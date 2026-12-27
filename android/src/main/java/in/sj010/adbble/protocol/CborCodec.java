@@ -7,7 +7,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.Deflater;
-import java.util.zip.Inflater;
 
 /**
  * Minimal zero-dependency RFC 8949 CBOR encoder/decoder and raw-deflate codec
@@ -68,29 +67,6 @@ public final class CborCodec {
             return null;
         } finally {
             deflater.end();
-        }
-    }
-
-    public static byte[] inflateRaw(byte[] input, int offset, int len) {
-        if (input == null || len <= 0) return new byte[0];
-        Inflater inflater = new Inflater(true);
-        try {
-            inflater.setInput(input, offset, len);
-            ByteArrayOutputStream out = new ByteArrayOutputStream(len * 2);
-            byte[] buf = new byte[1024];
-            while (!inflater.finished()) {
-                int n = inflater.inflate(buf);
-                if (n == 0) {
-                    if (inflater.needsInput() || inflater.needsDictionary()) break;
-                } else {
-                    out.write(buf, 0, n);
-                }
-            }
-            return out.toByteArray();
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            inflater.end();
         }
     }
 

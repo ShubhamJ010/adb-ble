@@ -1,5 +1,6 @@
 package in.sj010.adbble.service;
 
+import in.sj010.adbble.IdlePool;
 import in.sj010.adbble.R;
 import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.adb.ShizukuShell;
@@ -65,9 +66,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import moe.shizuku.server.IRemoteProcess;
@@ -152,16 +150,10 @@ public class AdbBleService extends Service {
     private MacMediaNotifier macMediaNotifier;
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Handover work runs off the BLE binder thread: a Shizuku grant can block. */
-    private final ExecutorService handoverExecutor = newIdleTimeoutExecutor(1);
+    private final ExecutorService handoverExecutor = IdlePool.fixed(1);
     /** Bounded pool for blocking Shizuku/socket work (never one thread per event). */
-    private final ExecutorService ioExecutor = newIdleTimeoutExecutor(3);
+    private final ExecutorService ioExecutor = IdlePool.fixed(3);
 
-    private static ExecutorService newIdleTimeoutExecutor(int threads) {
-        ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                threads, threads, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-        exec.allowCoreThreadTimeOut(true);
-        return exec;
-    }
     /** Shared by the HTTP + L2CAP asset transports; created in onCreate. */
     private AssetStore assetStore;
     private ContentObserver settingsObserver;
@@ -358,12 +350,6 @@ public class AdbBleService extends Service {
     private volatile String lastPublishedIp = null;
     private volatile int lastPublishedPort = -1;
     private volatile String lastTileStateKey = null;
-
-    /** Listener notified when the resolved IP or port changes. */
-    public interface StateListener {
-        void onEndpointChanged(String ip, int port);
-    }
-    private StateListener stateListener;
 
     /** Local binder for in-process binding from Activities. */
     public class LocalBinder extends Binder {
@@ -1333,9 +1319,6 @@ public class AdbBleService extends Service {
             if (bleServer != null) {
                 bleServer.setEndpoint(currentIp, currentPort);
             }
-            if (endpointChanged && stateListener != null) {
-                stateListener.onEndpointChanged(currentIp, currentPort);
-            }
             // Port display was removed from the UI: only the rare Shizuku prompt remains.
             if (adbPortNotifications != null) {
                 if (showStatusPrompt) {
@@ -1402,13 +1385,6 @@ public class AdbBleService extends Service {
         handoverNotifications.postReceived(count, path, macDeviceName);
     }
 
-    public void setStateListener(StateListener listener) {
-        this.stateListener = listener;
-        if (listener != null) {
-            listener.onEndpointChanged(currentIp, currentPort);
-        }
-    }
-
     public boolean isMacConnected() {
         return isMacConnected;
     }
@@ -1433,14 +1409,6 @@ public class AdbBleService extends Service {
     /** True when wireless ADB is active with a valid port and Mac is connected to it. */
     public boolean isAdbConnected() {
         return isMacAdbConnected && isAdbWifiActive && currentPort > 0;
-    }
-
-    public ClipboardHistory getClipboardHistory() {
-        return clipboardHistory;
-    }
-
-    public ClipboardMonitor getClipboardMonitor() {
-        return clipboardMonitor;
     }
 
     /**

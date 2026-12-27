@@ -1563,7 +1563,7 @@ final class AppModel {
             pendingAutoOfferCheck = true
         }
         mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
-        if isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled { mediaRemoteSource.start() }
+        updateMediaRemoteHelper()
 
         ble.pairToken = PairToken.bytes
         setup.onAdbUsed = { [weak self] in

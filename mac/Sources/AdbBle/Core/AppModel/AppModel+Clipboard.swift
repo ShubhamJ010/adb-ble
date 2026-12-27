@@ -659,18 +659,6 @@ extension AppModel {
         clipRecordLookupByFeedID["text:\(displayText)"]?.textBody ?? displayText
     }
 
-    /// Clipboard list: freshest clip first, de-duplicated.
-    var clipboardEntries: [ClipEntry] {
-        var seen = Set<String>()
-        var texts: [String] = []
-        for raw in clipboardHistory {
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, seen.insert(text).inserted else { continue }
-            texts.append(text)
-        }
-        return texts.enumerated().map { ClipEntry(id: $0.offset, text: $0.element) }
-    }
-
     /// One chronological feed derived from store-backed records + image cache.
     var clipFeed: [ClipFeedItem] {
         let imagesBySHA = Dictionary(

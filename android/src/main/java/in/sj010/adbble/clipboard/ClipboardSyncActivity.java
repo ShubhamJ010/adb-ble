@@ -56,7 +56,6 @@ public class ClipboardSyncActivity extends Activity {
     public static final String EXTRA_PUSH_IMAGE_MIME = "in.sj010.adbble.CLIP_PUSH_IMAGE_MIME";
     public static final int SOURCE_MAC_PULL = 0;
     public static final int SOURCE_TILE = 1;
-    public static final int SOURCE_SHARE = 2;
     public static final int SOURCE_PUSH = 3;
     public static final int SOURCE_PUSH_IMAGE = 4;
 

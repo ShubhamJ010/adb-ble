@@ -13,7 +13,6 @@ import java.security.SecureRandom;
  */
 public final class HttpAuth {
     public static final String HEADER = "X-Phone-Token";
-    public static final String QUERY = "t";
 
     private static final String PREFS = "adb_ble_auth";
     private static final String KEY = "http_token";

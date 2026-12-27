@@ -217,29 +217,6 @@ enum SpotlightClipFilter {
     }
 }
 
-/// Shared animation helpers for the split header capsule and result card.
-private enum SpotlightClipMotion {
-    static func headerAnimation(presented: Bool, reduceMotion: Bool) -> Animation? {
-        guard !reduceMotion else { return nil }
-        let curve = presented ? SpotlightClipLayout.openCurve : SpotlightClipLayout.closeCurve
-        let duration = presented ? SpotlightClipLayout.headerOpenDuration : SpotlightClipLayout.headerCloseDuration
-        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: duration)
-    }
-
-    static func bodyAnimation(presented: Bool, reduceMotion: Bool) -> Animation? {
-        guard !reduceMotion else { return nil }
-        let curve = presented ? SpotlightClipLayout.openCurve : SpotlightClipLayout.closeCurve
-        let duration = presented ? SpotlightClipLayout.bodyOpenDuration : SpotlightClipLayout.bodyCloseDuration
-        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: duration)
-    }
-
-    static func resizeAnimation(reduceMotion: Bool) -> Animation? {
-        guard !reduceMotion else { return nil }
-        let curve = SpotlightClipLayout.openCurve
-        return .timingCurve(curve.0, curve.1, curve.2, curve.3, duration: SpotlightClipLayout.resizeDuration)
-    }
-}
-
 /// Spotlight-style clipboard history panel: a floating glass search capsule
 /// above a floating glass result card inside a single `GlassEffectContainer`
 /// so both surfaces share the native Liquid Glass sampling region and rim.

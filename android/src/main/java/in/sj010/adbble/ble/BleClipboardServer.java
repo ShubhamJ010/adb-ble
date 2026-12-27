@@ -813,10 +813,6 @@ public class BleClipboardServer {
         Log.i(TAG, "Notified install result (ok=" + ok + ")");
     }
 
-    public synchronized boolean isAlive() {
-        return gattServer != null;
-    }
-
     private int maxAttPayloadBytes(BluetoothDevice device) {
         Integer mtu = deviceMtus.get(device);
         return Math.max(20, (mtu != null ? mtu : 185) - 3);

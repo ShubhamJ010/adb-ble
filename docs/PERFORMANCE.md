@@ -1,8 +1,10 @@
 # Performance and resource profile
 
+> **Deprecated:** superseded by [PERFORMANCE_V2.md](PERFORMANCE_V2.md). Kept for historical 0.1.1 measurements; numbers below can differ from the current profile.
+
 `adb-ble` 0.1.1 (101), 2026-12-27. macOS: `AdbBle.app` (arm64, macOS 27.3, Apple M4). Android: `in.sj010.adbble` (OnePlus 8T, Android 14, 4,500 mAh).
 
-> Update scope (2026-12-27): build sizes and idle Mac footprint were re-measured for 0.1.1 (101). A 30 s `xctrace` Time Profiler trace and a `/usr/bin/leaks` snapshot were added for the Mac app. No Android device was connected to `adb` during the update, so Android footprint, battery drain, and latency tables keep the earlier measurements and their dates.
+> Update scope (2026-12-27): build sizes and idle Mac footprint were re-measured for 0.1.1 (101). A 30 s `xctrace` Time Profiler trace and a `/usr/bin/leaks` snapshot were added for the Mac app. Android was then re-measured on an attached OnePlus 8T over wireless ADB while connected to the Mac (Perfetto 30 s trace, `meminfo`, `batterystats`, `/proc/PID/stat`); away-mode battery and latency tables keep the earlier measurements and their dates.
 
 ## Build sizes
 
@@ -58,7 +60,24 @@ The total sampled weight is small (69 ms in 30 s), so the shares are indicative.
 
 After about 32 min runtime, idle and disconnected: 614 leaks, 48,896 bytes total. Biggest root cycle: 118 entries, 10.3 KB, an `_NSLocalEventObserver` -> `__NSMallocBlock__` (AdbBle NSEvent thunk) -> closure context cycle held through SwiftUI stored locations. The other leaks are small SwiftUI `StoredLocation` and closure-context objects. Not investigated or fixed. (`xctrace` Leaks template recorded no leak track for the run; `/usr/bin/leaks` produced this report.)
 
-### Android (OnePlus 8T, `PID 5201`, 7h 48m; 2026-11-28 build, not re-measured)
+### Android 0.1.1 connected idle (OnePlus 8T, `PID 8829`, 2026-12-27, measured)
+
+Wireless ADB (`<phone-lan-ip>:41593`), app 0.1.1 (101), BLE connected to Mac, screen on. Sources: Perfetto 30 s trace (64 MB), `dumpsys meminfo`, `dumpsys batterystats`, `/proc/PID/stat`.
+
+| Metric | Value | Detail |
+| :--- | :--- | :--- |
+| CPU in Perfetto trace | **10.1 ms / 30 s** (0.034% one core) | Main 5.15 ms, `binder:8829_5` 4.24 ms, `binder:8829_3` 0.73 ms, `pool-2-thread-4` 0.30 ms |
+| `/proc/PID/stat` delta | 10 ms over 31 s | 1 user + 1 kernel tick |
+| `batterystats` UID CPU delta | 11 ms over 31 s | UID `u0a1915`, foreground service |
+| Scheduler / wakeups | 30 sched events / 30 s; ~44-60 wakeups/min | Wakers: binder (system/app), BT Service Call, system_server/SystemUI broadcasts |
+| Threads | **19** | 3 threads scheduled: main, 2 binder, 1 pool worker. Idle executor threads slept |
+| RAM | **18.1 MB PSS** | 19.0 MB ~4 min earlier; Java heap 3.5 MB, native 2.8 MB, code 0.55 MB; private dirty 5.4 MB. RSS 101.7 MB includes shared pages |
+| Wake locks | **0** | `dumpsys power` |
+| Perfetto health | 0 data loss, 0 LMK kills | 29.98 s usable window |
+
+Limits: phone stayed connected to Mac, so away mode was not re-measured; no before/after APK A/B (installed APK already has the two Android fixes); battery stats window was not reset. Details and queries: [PERFORMANCE_V2.md](PERFORMANCE_V2.md).
+
+### Android (OnePlus 8T, `PID 5201`, 7h 48m; 2026-11-28 build, older baseline)
 
 | Metric | Android away | Android connected |
 | :--- | :--- | :--- |

@@ -1,5 +1,6 @@
 package in.sj010.adbble.notify;
 
+import in.sj010.adbble.IdlePool;
 import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.transfer.NotifAssets;
@@ -48,9 +49,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Headless NotificationListenerService bridging top-5 app notifications,
@@ -77,17 +75,10 @@ public class NotificationForwarder extends NotificationListenerService {
     private static volatile NotificationForwarder sInstance;
 
     final Handler handler = new Handler(Looper.getMainLooper());
-    final ExecutorService worker = newIdleTimeoutExecutor();
+    final ExecutorService worker = IdlePool.fixed(1);
     private final MediaSessionRelay media = new MediaSessionRelay(this);
     final NotifAssets assets = new NotifAssets(
             this, this::getActiveNotifications, media::controller);
-
-    private static ExecutorService newIdleTimeoutExecutor() {
-        ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                1, 1, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-        exec.allowCoreThreadTimeOut(true);
-        return exec;
-    }
 
     /** Active notifications kept for RemoteInput reply, mark-read, dismiss, and delta diff. */
     private final Map<String, ActiveNotifRecord> activeNotifs = new ConcurrentHashMap<>();
@@ -194,10 +185,6 @@ public class NotificationForwarder extends NotificationListenerService {
         unregisterSystemReceivers();
         worker.shutdownNow();
         super.onDestroy();
-    }
-
-    public boolean isListenerConnected() {
-        return listenerConnected;
     }
 
     public boolean cancelAllActiveNotifications() {
@@ -364,18 +351,20 @@ public class NotificationForwarder extends NotificationListenerService {
         Notification n = sbn.getNotification();
         if (n == null) return;
 
-        if (forwardingEnabled) media.refreshFromNotification(sbn);
+        // Idle gate: no Mac and no forwarding means no capture, ranking,
+        // stats persistence, or device-change wakeups on every notification.
+        AdbBleService svc = AdbBleService.getInstance();
+        if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
+
+        media.refreshFromNotification(sbn);
 
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
         if (isSuppressedPost(sbn, n, isCall)) return;
 
-        AdbBleService svc = AdbBleService.getInstance();
         String pkg = sbn.getPackageName();
-        UsageTracker tracker = svc != null ? svc.getUsageTracker() : null;
+        UsageTracker tracker = svc.getUsageTracker();
         recordPosted(sbn, n, pkg, tracker, isCall);
         notifyDeviceChange();
-
-        if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
 
         // Special handling: incoming call notification gives us reliable caller name
         if (isCall) {
@@ -560,13 +549,21 @@ public class NotificationForwarder extends NotificationListenerService {
     public void onNotificationRemoved(StatusBarNotification sbn, RankingMap rankingMap, int reason) {
         if (sbn == null) return;
         String key = sbn.getKey();
+        AdbBleService svc = AdbBleService.getInstance();
+        // Idle gate: no Mac or no forwarding means no stats, prefs writes,
+        // device-change wakeups, or frames on notification removals. Still drop
+        // the removed key so reconnect starts with a clean cache.
+        if (svc == null || !svc.isMacConnected() || !forwardingEnabled) {
+            activeNotifs.remove(key);
+            seenNotifPkgs.remove(key);
+            return;
+        }
         boolean had = activeNotifs.remove(key) != null;
         String cachedPkg = seenNotifPkgs.remove(key);
         String pkg = sbn.getPackageName() != null ? sbn.getPackageName() : cachedPkg;
         notifyDeviceChange();
 
-        AdbBleService svc = AdbBleService.getInstance();
-        if (pkg != null && svc != null) {
+        if (pkg != null) {
             if (reason == REASON_CLICK) {
                 recordInteractionAndMaybePush(svc, pkg, 5);
             } else if (reason == REASON_CANCEL || reason == REASON_CANCEL_ALL) {

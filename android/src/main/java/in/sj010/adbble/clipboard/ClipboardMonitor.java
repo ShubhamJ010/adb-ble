@@ -1,5 +1,6 @@
 package in.sj010.adbble.clipboard;
 
+import in.sj010.adbble.IdlePool;
 import in.sj010.adbble.R;
 import in.sj010.adbble.adb.ShizukuShell;
 import in.sj010.adbble.provider.ClipFileProvider;
@@ -33,10 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import moe.shizuku.server.IRemoteProcess;
@@ -68,7 +66,7 @@ public class ClipboardMonitor {
     private final ClipboardHistory history;
     private final ClipboardManager clipboardManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService ioExecutor = newIdleTimeoutExecutor();
+    private final ExecutorService ioExecutor = IdlePool.fixed(1);
     private final Runnable screenshotCheckRunnable = () -> ioExecutor.execute(this::checkRecentScreenshots);
     private final Set<Long> seenScreenshotIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private ContentObserver screenshotObserver;
@@ -78,12 +76,6 @@ public class ClipboardMonitor {
     private volatile boolean autoSyncScreenshotsEnabled;
     private volatile boolean syncClipboardImagesEnabled;
 
-    private static ExecutorService newIdleTimeoutExecutor() {
-        ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                1, 1, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-        exec.allowCoreThreadTimeOut(true);
-        return exec;
-    }
     private OnClipboardChangeListener listener;
     private OnImageChangeListener imageListener;
     private volatile long lastClipTime = 0;
@@ -108,9 +100,11 @@ public class ClipboardMonitor {
     }
 
     private volatile Object shizukuClipboardService;
+    private volatile Object clipListenerProxy;
     private volatile java.lang.reflect.Method getPrimaryClipMethod;
     private volatile java.lang.reflect.Method cachedSetPrimaryClipMethod;
     private final java.util.concurrent.atomic.AtomicBoolean hooking = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean rehookRequested = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final AtomicInteger hookGeneration = new AtomicInteger(0);
 
     /** True when the privileged (Shizuku) clipboard path can serve a pull. */
@@ -122,8 +116,45 @@ public class ClipboardMonitor {
     public void resetPrivilegedHook() {
         hookGeneration.incrementAndGet();
         shizukuClipboardService = null;
+        clipListenerProxy = null;
         getPrimaryClipMethod = null;
         cachedSetPrimaryClipMethod = null;
+    }
+
+    /** Removes the Shizuku clipboard listener; async avoids binder work on BLE callbacks. */
+    private void unhookPrivileged() {
+        final Object svc = shizukuClipboardService;
+        final Object proxy = clipListenerProxy;
+        resetPrivilegedHook();
+        if (svc == null || proxy == null) return;
+        try {
+            ioExecutor.execute(() -> removeClipboardListener(svc, proxy));
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    private static void removeClipboardListener(Object svc, Object proxy) {
+        if (svc == null || proxy == null) return;
+        try {
+            Class<?> iface = clipboardInterface(svc);
+            if (iface == null) return;
+            for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
+                if (!"removePrimaryClipChangedListener".equals(m.getName())) continue;
+                Class<?>[] pTypes = m.getParameterTypes();
+                if (pTypes.length == 0) continue;
+                Object[] args = new Object[pTypes.length];
+                args[0] = proxy;
+                if (pTypes.length > 1) args[1] = "com.android.shell";
+                if (pTypes.length > 2) args[2] = null; // attributionTag
+                if (pTypes.length > 3) args[3] = 0;    // userId
+                if (pTypes.length > 4) args[4] = 0;    // deviceId
+                m.invoke(svc, args);
+                Log.i(TAG, "Unregistered IOnPrimaryClipChangedListener via Shizuku Shell");
+                break;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed removing Shizuku clipboard listener", t);
+        }
     }
 
     /**
@@ -183,7 +214,9 @@ public class ClipboardMonitor {
     public synchronized void start() {
         if (isStarted) return;
         isStarted = true;
-        hookPrivileged();
+        // Connection-gated: the Shizuku clipboard listener is not installed
+        // while the Mac is away, so copies on the phone stay local and cheap.
+        if (macConnected) hookPrivileged();
         syncScreenshotObserver();
         Log.i(TAG, "Clipboard monitor started (autoSyncScreenshots=" + isAutoSyncScreenshotsEnabled() + ")");
     }
@@ -194,12 +227,15 @@ public class ClipboardMonitor {
      */
     public void hookPrivileged() {
         if (!isStarted || isPrivilegedReadReady() || ioExecutor.isShutdown()) return;
-        if (!hooking.compareAndSet(false, true)) return;
+        if (!hooking.compareAndSet(false, true)) {
+            rehookRequested.set(true);
+            return;
+        }
         final int gen = hookGeneration.get();
         try {
             ioExecutor.execute(() -> {
                 try {
-                    if (!isStarted || hookGeneration.get() != gen) return;
+                    if (!isStarted || hookGeneration.get() != gen || !macConnected) return;
                     if (!isShizukuPermitted()) {
                         Log.i(TAG, "Shizuku not ready/permitted, skipping background clipboard hook");
                         return;
@@ -261,17 +297,22 @@ public class ClipboardMonitor {
                             if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
                             if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
                             m.invoke(svc, invokeArgs);
+                            clipListenerProxy = listenerProxy;
                             Log.i(TAG, "Registered IOnPrimaryClipChangedListener via Shizuku Shell!");
                             break;
                         }
                     }
 
-                    if (!isStarted || hookGeneration.get() != gen || !Shizuku.pingBinder()) {
-                        Log.i(TAG, "Discarding stale Shizuku clipboard hook (died or stopped mid-hook)");
-                        return;
+                    synchronized (ClipboardMonitor.this) {
+                        if (!isStarted || hookGeneration.get() != gen || !macConnected || !Shizuku.pingBinder()) {
+                            removeClipboardListener(svc, listenerProxy);
+                            if (clipListenerProxy == listenerProxy) clipListenerProxy = null;
+                            Log.i(TAG, "Discarding stale Shizuku clipboard hook (died, stopped, or disconnected mid-hook)");
+                            return;
+                        }
+                        getPrimaryClipMethod = readMethod;
+                        shizukuClipboardService = svc;
                     }
-                    getPrimaryClipMethod = readMethod;
-                    shizukuClipboardService = svc;
 
                     // Read current initial clip off the main looper
                     scheduleClipboardCheck();
@@ -280,6 +321,10 @@ public class ClipboardMonitor {
                     Log.e(TAG, "Failed hooking clipboard with Shizuku", t);
                 } finally {
                     hooking.set(false);
+                    if (rehookRequested.getAndSet(false)
+                            && isStarted && macConnected && !isPrivilegedReadReady()) {
+                        hookPrivileged();
+                    }
                 }
             });
         } catch (RejectedExecutionException ignored) {
@@ -287,12 +332,24 @@ public class ClipboardMonitor {
         }
     }
 
-    public synchronized void stop() {
-        if (!isStarted) return;
-        isStarted = false;
-        resetPrivilegedHook();
-        unregisterScreenshotObserver();
-        ioExecutor.shutdownNow();
+    public void stop() {
+        final Object svc;
+        final Object proxy;
+        synchronized (this) {
+            if (!isStarted) return;
+            isStarted = false;
+            svc = shizukuClipboardService;
+            proxy = clipListenerProxy;
+            resetPrivilegedHook();
+            unregisterScreenshotObserver();
+        }
+        if (svc != null && proxy != null) {
+            try {
+                ioExecutor.execute(() -> removeClipboardListener(svc, proxy));
+            } catch (RejectedExecutionException ignored) {
+            }
+        }
+        ioExecutor.shutdown();
         Log.i(TAG, "Clipboard monitor stopped");
     }
 
@@ -301,6 +358,11 @@ public class ClipboardMonitor {
         if (this.macConnected == connected) return;
         this.macConnected = connected;
         if (!isStarted) return;
+        if (connected) {
+            hookPrivileged();
+        } else {
+            unhookPrivileged();
+        }
         syncScreenshotObserver();
     }
 
@@ -313,7 +375,7 @@ public class ClipboardMonitor {
     }
 
     private void scheduleClipboardCheck() {
-        if (!isStarted || ioExecutor.isShutdown()) return;
+        if (!isStarted || !macConnected || ioExecutor.isShutdown()) return;
         try {
             ioExecutor.execute(() -> checkAndReadClipboardViaShizuku(false));
         } catch (RejectedExecutionException ignored) {
@@ -605,6 +667,7 @@ public class ClipboardMonitor {
     }
 
     private boolean checkAndReadClipboardViaShizuku(boolean force) {
+        if (!force && !macConnected) return false;
         long now = System.currentTimeMillis();
         if (!force && now - lastClipTime < DEBOUNCE_MS) {
             return true;

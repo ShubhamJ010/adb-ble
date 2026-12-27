@@ -18,8 +18,6 @@ struct MenuBarView: View {
     @State var isOverNotificationsHistory = false
     @State var isNotifPillHovered = false
     @State var notificationsHistoryScroll: NSScrollView?
-    /// One-shot highlight on the auto-sync lane when a clip arrives.
-    @State var syncFlash = false
     /// Bumps on every stream-button tap so the symbol morphs even in web
     /// mode, where a tap changes no state (and nothing toggles).
     @State var streamTapCount = 0

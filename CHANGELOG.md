@@ -11,9 +11,11 @@ All notable changes to ADB BLE are documented in this file.
 
 ### Fixes
 
-1. **Android accept-loop CPU spin**: Guard `MiniHttpServer` and `L2capAssetServer` accept loops with a restart generation token and error cap, and make `FsServer` transfer count atomic.
-2. **Mac footprint and bundle size**: Replace the 61 MB `swift-frontend` MediaRemote helper with an 8 MB Python `ctypes` helper with stall recovery, and `strip -x` release binaries (23 MB -> 11 MB).
-3. **Folder Sync bisync errors**: Raise `--max-delete` from 25 to 50 to match rclone default for app chunk rotation, and strip rclone timestamp prefixes from error banners.
+1. **Idle background**: Stop MediaRemote helper unless media is on; when disconnected or forwarding is off, skip Android clipboard, notification capture/removal, media hooks, prefs, and Mac frames.
+2. **Android accept-loop CPU spin**: Guard `MiniHttpServer` and `L2capAssetServer` accept loops with a restart generation token and error cap, and make `FsServer` transfer count atomic.
+3. **Mac footprint and bundle size**: Replace the 61 MB `swift-frontend` MediaRemote helper with an 8 MB Python `ctypes` helper with stall recovery, and `strip -x` release binaries (23 MB -> 11 MB).
+4. **Folder Sync bisync errors**: Raise `--max-delete` from 25 to 50 to match rclone default for app chunk rotation, and strip rclone timestamp prefixes from error banners.
+5. **Dead Mac UI removal**: Delete unused clipboard feed card, old popover views, adaptive scroll view, unused buttons, and unused helper values to reduce release code.
 
 ## 0.1.1 (27 Dec 2026)
 

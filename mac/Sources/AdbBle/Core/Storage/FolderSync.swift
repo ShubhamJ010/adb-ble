@@ -34,14 +34,6 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
             case .copy: return "arrow.right"
             }
         }
-
-        var arrowGlyph: String {
-            switch self {
-            case .bisync: return "⇄"
-            case .pull: return "←"
-            case .copy: return "→"
-            }
-        }
     }
 
     enum Status: String, Codable, Sendable {

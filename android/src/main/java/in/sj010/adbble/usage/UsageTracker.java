@@ -747,10 +747,6 @@ public class UsageTracker {
         return new ArrayList<>(currentApps);
     }
 
-    public synchronized String getPackageForHash(int appHash) {
-        return hashToPkg.get(appHash);
-    }
-
     public synchronized AppEntry resolveEntry(String pkg) {
         for (AppEntry e : currentApps) {
             if (e.pkg.equals(pkg)) return e;

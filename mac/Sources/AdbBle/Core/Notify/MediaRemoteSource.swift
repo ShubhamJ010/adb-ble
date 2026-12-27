@@ -31,10 +31,14 @@ final class MediaRemoteSource {
     /// True between start() and stop(); a dead helper respawns (5s delay
     /// bounds a crash-loop to one swift spawn per 5s) only while set.
     private var shouldRun = false
+    /// True when the helper was started only for `fetchOnce`; stops after the
+    /// fetch lands or times out so an unused helper never stays resident.
+    private var oneShot = false
 
     func start() {
-        guard process == nil else { return }
         shouldRun = true
+        oneShot = false
+        guard process == nil else { return }
         let python = "/usr/bin/python3"
         guard FileManager.default.isExecutableFile(atPath: python) else { return }
         let script = Self.helperScriptURL()
@@ -91,6 +95,7 @@ final class MediaRemoteSource {
 
     func stop() {
         shouldRun = false
+        oneShot = false
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil
         lock.lock()
@@ -129,20 +134,33 @@ final class MediaRemoteSource {
     func fetchOnce(completion: @escaping (Info?) -> Void) {
         let id = UUID()
         pendingFetches.append(PendingFetch(id: id, completion: completion))
+        let temporary = process == nil && !shouldRun
         if process == nil { start() }
+        if temporary {
+            // start() flips shouldRun on; a one-shot fetch must not keep it on.
+            shouldRun = false
+            oneShot = true
+        }
         refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self,
                   let idx = self.pendingFetches.firstIndex(where: { $0.id == id })
             else { return }
             self.pendingFetches.remove(at: idx).completion(nil)
+            self.stopIfOneShot()
         }
+    }
+
+    private func stopIfOneShot() {
+        guard oneShot, !shouldRun, pendingFetches.isEmpty else { return }
+        stop()
     }
 
     private func drainPendingFetches(with info: Info?) {
         let pending = pendingFetches
         pendingFetches.removeAll()
         pending.forEach { $0.completion(info) }
+        stopIfOneShot()
     }
 
     private func writeLine(_ line: String) {

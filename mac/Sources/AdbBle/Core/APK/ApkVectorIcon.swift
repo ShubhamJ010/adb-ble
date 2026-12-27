@@ -778,7 +778,6 @@ enum VectorPath {
     private struct Scanner {
         private let characters: [Character]
         private var index = 0
-        private var pendingSign = false
 
         init(_ text: String) { characters = Array(text) }
 

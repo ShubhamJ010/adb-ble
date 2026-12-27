@@ -16,15 +16,12 @@ extension AppModel {
         }
     }
 
-    /// Helper always runs while BLE is live so `lastMediaInfo` is fresh:
-    /// the Device tab stream icon appears automatically when Mac media
-    /// (local/browser) exists, with both toggles off. Detection only —
-    /// auto-offer stays gated on `isAutoVideoHandoverEnabled`, mirroring
-    /// on `isMacMediaMirrorEnabled`; sending stays a manual tap.
-    /// Disconnected, emits go nowhere (57 MB interpreter held for nothing);
-    /// reconnect restarts it via handleGattStatus.
+    /// Helper runs only while BLE is live and a media feature needs it.
+    /// With both toggles off nothing reads live updates, so the helper (and
+    /// its Python process) stays stopped. A manual stream tap starts it for
+    /// one fetch and stops it again. Reconnect restarts via handleGattStatus.
     func updateMediaRemoteHelper() {
-        if isGattConnected {
+        if isGattConnected && (isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled) {
             mediaRemoteSource.start()
         } else {
             mediaRemoteSource.stop()

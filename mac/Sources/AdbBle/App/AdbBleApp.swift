@@ -18,99 +18,6 @@ private func hotKeyNumber(for action: ShortcutAction) -> UInt32 {
     }
 }
 
-/// Hosts the menu bar SwiftUI view at full expanded height, pinned to the top
-/// of a flipped clipping view. The popover window's height reveals only the
-/// visible slice while the SwiftUI layout stays stable.
-private final class PopoverHostContainer: NSViewController {
-    private let hosting: NSHostingController<MenuBarView>
-    private let edgeHosting: PassThroughHostingView<DeviceShadeEdgeOverlay>
-    private let clipView = PopoverClipView(frame: NSRect(x: 0, y: 0, width: 360, height: 600))
-    private var contentHeight: CGFloat = 0
-
-    init(hosting: NSHostingController<MenuBarView>, shadeState: ShadeAnimationState) {
-        self.hosting = hosting
-        self.edgeHosting = PassThroughHostingView(rootView: DeviceShadeEdgeOverlay(state: shadeState))
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func loadView() {
-        view = clipView
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        addChild(hosting)
-        hosting.view.translatesAutoresizingMaskIntoConstraints = true
-        hosting.view.autoresizingMask = []
-        clipView.wantsLayer = true
-        clipView.layer?.masksToBounds = true
-        clipView.clipsToBounds = true
-        clipView.addSubview(hosting.view)
-
-        edgeHosting.translatesAutoresizingMaskIntoConstraints = false
-        clipView.addSubview(edgeHosting)
-        NSLayoutConstraint.activate([
-            edgeHosting.leadingAnchor.constraint(
-                equalTo: clipView.leadingAnchor,
-                constant: -ShadeEdgeMetrics.horizontalBleed
-            ),
-            edgeHosting.trailingAnchor.constraint(
-                equalTo: clipView.trailingAnchor,
-                constant: ShadeEdgeMetrics.horizontalBleed
-            ),
-            edgeHosting.bottomAnchor.constraint(equalTo: clipView.bottomAnchor),
-            edgeHosting.heightAnchor.constraint(equalToConstant: ShadeEdgeMetrics.overlayHeight),
-        ])
-    }
-
-    override func viewDidLayout() {
-        super.viewDidLayout()
-        layoutHostingView()
-    }
-
-    func setContentHeight(_ height: CGFloat) {
-        guard height > 0, abs(height - contentHeight) > 0.5 else { return }
-        contentHeight = height
-        layoutHostingView()
-    }
-
-    /// Keep the clipping root view exactly on the popover's visual height for
-    /// this frame; AppKit can otherwise update the window frame before the
-    /// controller view, leaving the bottom edge/content briefly exposed.
-    func syncClipSize(_ size: NSSize) {
-        guard size.height > 0 else { return }
-        if abs(view.frame.width - size.width) > 0.5 || abs(view.frame.height - size.height) > 0.5 {
-            view.frame = NSRect(origin: view.frame.origin, size: size)
-        }
-        view.needsLayout = true
-        view.layoutSubtreeIfNeeded()
-    }
-
-    private func layoutHostingView() {
-        let width = clipView.bounds.width > 0 ? clipView.bounds.width : 360
-        let fitting = hosting.preferredContentSize.height > 0
-            ? hosting.preferredContentSize.height
-            : hosting.view.fittingSize.height
-        let height = contentHeight > 0 ? contentHeight : max(fitting, clipView.bounds.height)
-        let frame = NSRect(x: 0, y: 0, width: width, height: height)
-        guard hosting.view.frame != frame else { return }
-        hosting.view.frame = frame
-    }
-}
-
-private final class PopoverClipView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-private final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private static var instance: AppDelegate?
@@ -121,7 +28,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem?
     /// Transparent file-drop surface over the menu bar icon (ADR-008).
     private var statusDropView: StatusDropView?
-    private var popover: NSPopover?
     /// Experimental Dots-style borderless floating panel replacing `NSPopover`.
     private var menuBarPanel: MenuBarPanelController?
     /// Centers the battery glyph + collapse chevron with an active pill highlight while open.
@@ -1657,7 +1563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private var isMenuBarPanelShown: Bool {
-        menuBarPanel?.isVisible == true || popover?.isShown == true
+        menuBarPanel?.isVisible == true
     }
 
     private var flightBatteryTint: Color {
@@ -1773,9 +1679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 tint: flightBatteryTint,
                 allowFlight: canFlyBatteryPct
             )
-            return
         }
-        popover?.performClose(nil)
     }
 
     /// Opens the same Spotlight clipboard panel as the global clipboard hotkey.
@@ -2035,20 +1939,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        // Stale close of a replaced popover must not touch the current one.
-        guard let closed = notification.object as? NSPopover else { return }
-        if closed === deviceSwitcherPopover {
-            closed.contentViewController = nil
-            deviceSwitcherPopover = nil
-            return
-        }
-        guard closed === popover else { return }
-        lastCloseTime = Date()
+        guard let closed = notification.object as? NSPopover,
+              closed === deviceSwitcherPopover else { return }
         closed.contentViewController = nil
-        popover = nil
-        popoverMode = .full
-        wasAutoOpenedPopover = false
-        model.isNotificationsPresented = false
+        deviceSwitcherPopover = nil
     }
 }
 

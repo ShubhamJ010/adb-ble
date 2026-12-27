@@ -306,12 +306,6 @@ public class ClipboardHistory {
         }
     }
 
-    /** Newest text/link body for legacy callers, or empty string. */
-    public synchronized String getTop() {
-        ClipItem item = getLatest();
-        return item != null && item.textBody != null ? item.textBody : "";
-    }
-
     /** 16-byte envelope: seq (8B BE) + last_copied_at_ms (8B BE) + UTF-8 text. */
     public byte[] getLatestEnvelope() {
         ClipItem item = getLatest();
@@ -396,14 +390,6 @@ public class ClipboardHistory {
         } catch (Throwable ignored) {
         }
         return max;
-    }
-
-    public synchronized void setPinned(long seq, boolean pinned) {
-        SQLiteDatabase db = helper.getWritableDatabase();
-        ContentValues cv = new ContentValues();
-        cv.put("is_pinned", pinned ? 1 : 0);
-        db.update("clip_items", cv, "seq=?", new String[]{String.valueOf(seq)});
-        pruneLocked(db);
     }
 
     /** Deletes all history rows and cached clip images. */

@@ -1,5 +1,7 @@
 package in.sj010.adbble.transfer;
 
+import in.sj010.adbble.IdlePool;
+
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothServerSocket;
@@ -17,9 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 /**
  * BLE L2CAP Connection-Oriented Channel (CoC) server (Android 10+) for fetching
@@ -60,10 +59,7 @@ public class L2capAssetServer {
             running = true;
             final int expectedGen = ++generation;
             final BluetoothServerSocket listener = serverSocket;
-            ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                    TRANSFER_THREADS, TRANSFER_THREADS, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-            exec.allowCoreThreadTimeOut(true);
-            pool = exec;
+            pool = IdlePool.fixed(TRANSFER_THREADS);
             // Accepting must not share the transfer pool: a blocked accept() used
             // to starve every transfer thread and end the listen loop.
             acceptThread = new Thread(() -> acceptLoop(listener, expectedGen), TAG + "-accept");

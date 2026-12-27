@@ -105,14 +105,6 @@ enum SetupIntent: Equatable {
         }
     }
 
-    var installSymbol: String {
-        switch self {
-        case .addPhone: return "shippingbox.fill"
-        case .update: return "arrow.triangle.2.circlepath.circle.fill"
-        case .reinstall: return "arrow.clockwise.circle.fill"
-        }
-    }
-
     var doneTitle: String {
         switch self {
         case .addPhone: return "Ready"
@@ -429,11 +421,6 @@ final class SetupCoordinator {
         scanTask?.cancel()
         scanTask = nil
         isScanning = false
-    }
-
-    func resumeScanIfNeeded() {
-        guard isPresented, step == .connect, scanTask == nil else { return }
-        beginScan()
     }
 
     func finish() {

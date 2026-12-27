@@ -1,5 +1,7 @@
 package in.sj010.adbble.transfer;
 
+import in.sj010.adbble.IdlePool;
+
 import android.util.Log;
 
 import java.io.BufferedInputStream;
@@ -19,9 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Small dependency-free HTTP/1.1 server for LAN transfer of clipboard images and
@@ -69,10 +68,7 @@ public final class MiniHttpServer {
         String[] targets = bindAddresses.length > 0 ? bindAddresses : new String[]{null};
         running = true;
         final int expectedGen = ++generation;
-        ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                threadCount, threadCount, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-        exec.allowCoreThreadTimeOut(true);
-        pool = exec;
+        pool = IdlePool.fixed(threadCount);
         for (String target : targets) {
             try {
                 // Reuse the first socket's ephemeral port for the remaining binds.

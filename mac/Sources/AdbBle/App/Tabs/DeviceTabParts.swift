@@ -151,24 +151,6 @@ struct LinkActionButtonStyle: ButtonStyle {
     }
 }
 
-struct LinkRetryButton: View {
-    let title: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: "arrow.clockwise")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 16)
-                .frame(height: 36)
-                .liquidGlass(tint: .blue, tintOpacity: 0.24, interactive: true, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-    }
-}
-
 /// Small ring spinner tinted to the link state.
 struct LoadingRing: View {
     let tint: Color

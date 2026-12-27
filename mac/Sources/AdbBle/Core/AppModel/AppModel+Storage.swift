@@ -429,11 +429,6 @@ struct HeadlessSyncRecord: Codable, Equatable, Identifiable {
     private static let defaultsKey = "headlessSyncHistory"
     private static let maxCount = 5
 
-    var subtitleText: String {
-        let rel = Self.relativeText(for: date)
-        return failed ? "Sync failed · \(rel)" : "Synced \(rel)"
-    }
-
     var resultText: String {
         if failed { return "Failed" }
         guard bytes > 0 else { return "Up to date" }
@@ -464,10 +459,4 @@ struct HeadlessSyncRecord: Codable, Equatable, Identifiable {
         formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
         return formatter
     }()
-
-    private static func relativeText(for date: Date, now: Date = Date()) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: date, relativeTo: now)
-    }
 }
