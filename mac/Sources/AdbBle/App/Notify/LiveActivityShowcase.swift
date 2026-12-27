@@ -1,7 +1,7 @@
 import SwiftUI
 
 // shortcut: NO_LIVE_ACTIVITIES builds pills-only on pre-27.3 SDKs (CI runners without SDK 27.3); drop guards when hosted runners ship Xcode 27.3.
-#if !NO_LIVE_ACTIVITIES
+#if DEBUG && !NO_LIVE_ACTIVITIES
 /// Design-review board for collapsed and expanded macOS 27.3 Live Activity
 /// states, rendered by `AdbBle --snapshot-live-activity <path>`. ActivityKit's
 /// system chrome is approximated; the content uses the production subviews.

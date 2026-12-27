@@ -112,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var soundNoticeWork: DispatchWorkItem?
 
     static func main() {
+        #if DEBUG
         if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"), idx + 1 < CommandLine.arguments.count {
             let outPath = CommandLine.arguments[idx + 1]
             let basicPath = outPath.replacingOccurrences(of: ".png", with: "_basic.png")
@@ -158,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             #endif
             return
         }
+        #endif
         let app = NSApplication.shared
         let delegate = AppDelegate()
         AppDelegate.instance = delegate
@@ -165,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         app.run()
     }
 
+    #if DEBUG
     private static func takeSnapshot(to path: String, hasAdb: Bool = false) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -623,6 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         window.orderOut(nil)
     }
+    #endif
 
     /// App menu giving ⌘, its standard job: jump straight to Settings.
     static func makeMainMenu() -> NSMenu {

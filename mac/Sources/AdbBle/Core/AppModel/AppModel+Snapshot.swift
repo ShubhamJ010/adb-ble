@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 
+#if DEBUG
 /// Snapshot fixtures: fill a model with a fake link so the menu bar can be
 /// rendered for screenshots without a phone (`takeSnapshot`).
 extension AppModel {
@@ -214,3 +215,4 @@ extension AppModel {
         )
     }
 }
+#endif

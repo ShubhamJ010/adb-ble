@@ -361,7 +361,9 @@ final class SetupCoordinator {
     /// Shows the wizard on first launch, before any phone is registered and
     /// before the user has closed it once.
     func startIfNeeded() {
+        #if DEBUG
         guard !CommandLine.arguments.contains("--snapshot") else { return }
+        #endif
         guard registry.isEmpty, !isPresented else { return }
         guard !defaults.bool(forKey: SetupConfig.onboardingDismissedKey) else { return }
         isPresented = true
@@ -910,10 +912,12 @@ final class SetupCoordinator {
         }
     }
 
+    #if DEBUG
     /// Snapshot-only fixture: fills the paired list without touching defaults.
     func seedSnapshotDevices(_ records: [SetupDeviceRecord]) {
         registry = records
     }
+    #endif
 
     private func register(_ device: AdbDevice) {
         let record = SetupDeviceRecord(
