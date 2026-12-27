@@ -37,6 +37,9 @@ jobs:
       - name: Verify CHANGELOG.md format
         run: ./scripts/check-changelog-format.sh
 
+      - name: Verify source file size ratchet
+        run: ./scripts/check-file-size.sh
+
       - name: ShellCheck scripts
         run: shellcheck -S warning scripts/*.sh
 
@@ -210,6 +213,18 @@ jobs:
             exit 1
           fi
 
+          # PMD design/complexity ratchet (separate from correctness bugs): fail if regressions exceed baseline (116).
+          "$PMD" check -d android/src/main/java -R config/pmd-design-ruleset.xml -f text --no-cache \
+            --no-fail-on-violation -r build/android/pmd-design.txt
+          PMD_DESIGN_COUNT=$(grep -c '^android/' build/android/pmd-design.txt || true)
+          echo "pmd_design_count=$PMD_DESIGN_COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$PMD_DESIGN_COUNT" -gt 116 ]; then
+            echo "::error::PMD design violations increased ($PMD_DESIGN_COUNT > baseline 116):"
+            cat build/android/pmd-design.txt
+            exit 1
+          fi
+
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -232,6 +247,7 @@ jobs:
             echo "| Deprecation warnings | ${{ steps.javac.outputs.deprecation_warnings }} |"
             echo "| SpotBugs findings (medium+) | ${{ steps.quality.outputs.sb_count }} |"
             echo "| PMD findings (baseline <= 8) | ${{ steps.quality.outputs.pmd_count }} |"
+            echo "| PMD design findings (baseline <= 116) | ${{ steps.quality.outputs.pmd_design_count }} |"
             if [ -s build/android/spotbugs.txt ]; then
               echo ""
               echo "<details><summary>SpotBugs findings</summary>"
