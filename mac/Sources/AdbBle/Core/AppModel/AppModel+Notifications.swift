@@ -634,11 +634,27 @@ extension AppModel {
             activeCall = nil
             return
         }
-        let name = (dict["name"] as? String) ?? "Incoming Call"
-        let number = dict["number"] as? String
-        let contactHash = dict["ch"] as? String
-        let nk = dict["nk"] as? String
-        let call = PhoneCallState(state: state, name: name, number: number, contactHash: contactHash, notifKey: nk)
+        let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let incomingName = (rawName.isEmpty || rawName.caseInsensitiveCompare("Incoming Call") == .orderedSame) ? nil : rawName
+        let rawNumber = (dict["number"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let incomingNumber = (rawNumber?.isEmpty == false) ? rawNumber : nil
+        let rawHash = dict["ch"] as? String
+        let incomingHash = (rawHash?.isEmpty == false) ? rawHash : nil
+        let incomingKey = dict["nk"] as? String
+        // Merge partial updates so telephony OFFHOOK without extras never wipes a known caller or photo.
+        let sameCall = activeCall.map { existing in
+            if let incomingKey, let existingKey = existing.notifKey { return incomingKey == existingKey }
+            return existing.state != "ended"
+        } ?? false
+        let base = sameCall ? activeCall : nil
+        let mergedName = incomingName ?? base?.name ?? ""
+        let call = PhoneCallState(
+            state: state,
+            name: mergedName,
+            number: incomingNumber ?? base?.number,
+            contactHash: incomingHash ?? base?.contactHash,
+            notifKey: incomingKey ?? base?.notifKey
+        )
         if activeCall != call {
             activeCall = call
         }

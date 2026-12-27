@@ -48,7 +48,7 @@ struct ActivityWidget: Identifiable {
             isActive: { model in
                 !model.usesLiveActivities && model.activeCall.map { $0.state != "ended" } == true
             },
-            tint: { model in model.activeCall?.state == "ringing" ? .green : .red },
+            tint: { _ in .green },
             makeView: { model in
                 guard !model.usesLiveActivities,
                       let call = model.activeCall, call.state != "ended" else { return nil }
@@ -850,26 +850,37 @@ private struct CallWidgetCard: View {
     @State private var avatar: NSImage?
 
     private var isRinging: Bool { call.state == "ringing" }
-    private var tint: Color { isRinging ? .green : .red }
+    private var resolvedName: String? {
+        let trimmed = call.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.caseInsensitiveCompare("Incoming Call") != .orderedSame else { return nil }
+        return trimmed
+    }
+    private var displayTitle: String {
+        resolvedName ?? call.number ?? (isRinging ? "Incoming call" : "Active call")
+    }
+    private var displaySubtitle: String {
+        let phase = isRinging ? "Incoming call" : "Active call"
+        if resolvedName != nil, let number = call.number, !number.isEmpty {
+            return "\(phase) · \(number)"
+        }
+        return phase
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            WidgetIconWell(
-                tint: tint,
-                symbol: isRinging ? "phone.arrow.down.left.fill" : "phone.fill",
-                image: avatar
-            )
+            callAvatar
 
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(call.name.isEmpty ? (call.number ?? "Unknown") : call.name)
+                Text(displayTitle)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(isRinging ? "Incoming call" : "Active call")
+                Text(displaySubtitle)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(tint.opacity(0.9))
+                    .foregroundStyle(Color.green.opacity(0.9))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: 6)
@@ -891,7 +902,7 @@ private struct CallWidgetCard: View {
                 )
             }
         }
-        .widgetCardRow(tint: tint)
+        .widgetCardRow(tint: .green)
         .task(id: call.contactHash) {
             guard let hash = call.contactHash, !hash.isEmpty else {
                 avatar = nil
@@ -899,6 +910,36 @@ private struct CallWidgetCard: View {
             }
             avatar = await model.loadCallAvatar(hash: hash)
         }
+    }
+
+    @ViewBuilder
+    private var callAvatar: some View {
+        // Cached contact PNGs already have circular alpha; clip to Circle so no squircle shows behind them.
+        Group {
+            if let avatar {
+                Image(nsImage: avatar)
+                    .resizable()
+                    .scaledToFill()
+                    .clipShape(Circle())
+            } else {
+                let initials = callInitials(from: resolvedName ?? "")
+                ZStack {
+                    Circle().fill(Color.primary.opacity(0.12))
+                    if initials.isEmpty {
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    } else {
+                        Text(initials)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+        }
+        .frame(width: 42, height: 42)
+        .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 1.5)
+        .accessibilityHidden(true)
     }
 }
 

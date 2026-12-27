@@ -857,15 +857,19 @@ public class NotificationForwarder extends NotificationListenerService {
         else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) mapped = "active";
         else mapped = "ended";
 
-        final String number = NotificationMeta.safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
+        final String rawNumber = NotificationMeta.safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
         worker.execute(() -> {
             if (!forwardingEnabled) return;
-            String callerName = number.isEmpty() ? "Incoming Call" : assets.contactName(number);
+            String number = rawNumber;
+            if (number.isEmpty() && "active".equals(mapped)) {
+                number = assets.lastOutgoingNumber();
+            }
+            String callerName = number.isEmpty() ? "" : assets.contactName(number);
             String contactHash = !number.isEmpty() ? assets.prepareContactPhotoByLookup(callerName, number) : null;
 
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("state", mapped);
-            m.put("name", callerName);
+            if (!callerName.isEmpty()) m.put("name", callerName);
             if (!number.isEmpty()) m.put("number", number);
             if (contactHash != null) {
                 m.put("cp", true);

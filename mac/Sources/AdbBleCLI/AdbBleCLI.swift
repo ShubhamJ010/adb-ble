@@ -977,6 +977,26 @@ struct AdbBleCLI {
             detail: reachable ? (adbConnected ? "wireless ADB connected" : "ADB idle (use 'adbble adb connect')") : "unknown (app unreachable)"
         ))
 
+        let adbCandidates = [
+            ProcessInfo.processInfo.environment["ADB"],
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            "/opt/local/bin/adb",
+            NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"
+        ].compactMap { $0 }
+        let adbPath = adbCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        checks.append(Check(
+            name: "adbAvailable", ok: adbPath != nil,
+            detail: adbPath ?? "adb not found — install platform-tools ('brew install --cask android-platform-tools') or set $ADB"
+        ))
+
+        let bundledApkPath = "/Applications/AdbBle.app/Contents/Resources/adb-ble.apk"
+        let hasBundledApk = FileManager.default.fileExists(atPath: bundledApkPath)
+        checks.append(Check(
+            name: "bundledApkPresent", ok: hasBundledApk,
+            detail: hasBundledApk ? bundledApkPath : "missing at \(bundledApkPath) — install AdbBle.app or run 'make android && make install'"
+        ))
+
         let ready = socketExists && socketPerms == 0o600 && dirPerms == 0o700 && reachable
         var result: [String: JSONValue] = [
             "ready": .bool(ready),
@@ -1129,7 +1149,7 @@ struct AdbBleCLI {
           mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`--app <pkg>` shows only that app on a virtual display; `mirror --close` stops it)
           --setup         Set up, update, or reinstall the Android app over ADB (alias: `setup`); guides with next[] when the phone needs connection or approval (`--shizuku` also installs and starts Shizuku)
           shizuku         Install and start Shizuku on the phone over ADB (recommended thedjchi fork); needed for wireless ADB wake
-          doctor          Check socket/app/BLE/ADB readiness (works with the app down)
+          doctor          Check socket/app/BLE/ADB readiness, adb binary, and bundled APK (works with the app down)
           version         Print CLI + schema version (-V, --version)
           schema          Print machine-readable command schema (schema <method> for one)
           prompt          Print terse setup/usage prompt for AI agents
@@ -1209,7 +1229,7 @@ struct AdbBleCLI {
         case "doctor":
             print("""
             USAGE:
-              adbble doctor   Check socket file/perms locally, then app reachability, BLE, and ADB (exit 0 iff ready)
+              adbble doctor   Check socket file/perms locally, then app reachability, BLE, ADB, adb binary, and bundled APK (exit 0 iff control plane ready)
             """)
         case "adb.fetch_port":
             print("USAGE:\n  adbble adb fetch-port   Wake wireless ADB via BLE and return {ip, port, serial}")
@@ -1319,8 +1339,9 @@ struct AdbBleCLI {
               permissions and starts the service, writes the Mac pair token, applies phone settings,
               and registers the phone.
 
-              --intent update      Replace the app in place (keeps phone app data).
-              --intent reinstall   Remove then install the app (needs --yes; erases phone app data).
+              --intent add         Set up a new unregistered phone (shorthand: --add).
+              --intent update      Replace the app in place, keeping phone app data (shorthand: --update).
+              --intent reinstall   Destructive: remove then install the app (needs --yes; erases phone app data; shorthand: --reinstall).
               --serial S           Target phone when more than one is attached.
               --pair ADDR --code C Wireless debugging pairing (first time), then --connect ADDR.
               --connect ADDR       Wireless debugging IP:port to connect before setup.

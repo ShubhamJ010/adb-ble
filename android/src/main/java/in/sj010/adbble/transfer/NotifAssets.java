@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.provider.CallLog;
 import android.provider.ContactsContract;
 import android.service.notification.StatusBarNotification;
 
@@ -304,6 +305,30 @@ public final class NotifAssets {
     }
 
     // MARK: - Contacts helpers
+
+    /** Most recent outgoing number placed within 30s (OFFHOOK omits it on modern Android). */
+    public String lastOutgoingNumber() {
+        if (context.checkSelfPermission("android.permission.READ_CALL_LOG")
+                != PackageManager.PERMISSION_GRANTED) {
+            return "";
+        }
+        try (Cursor c = resolver().query(
+                CallLog.Calls.CONTENT_URI,
+                new String[]{CallLog.Calls.NUMBER, CallLog.Calls.DATE},
+                CallLog.Calls.TYPE + " = ?",
+                new String[]{String.valueOf(CallLog.Calls.OUTGOING_TYPE)},
+                CallLog.Calls.DATE + " DESC LIMIT 1")) {
+            if (c != null && c.moveToFirst()) {
+                long when = c.getLong(1);
+                String num = c.getString(0);
+                if (num != null && !num.isEmpty() && System.currentTimeMillis() - when <= 30_000L) {
+                    return num;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
 
     /** Contact display name for a number, falling back to the number itself. */
     public String contactName(String number) {

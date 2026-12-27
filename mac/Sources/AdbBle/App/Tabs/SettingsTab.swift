@@ -1627,33 +1627,31 @@ private struct FolderSyncSettingsRow: View {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(effectiveStatus.uiColor.opacity(0.24), lineWidth: 0.75)
                     )
-                Image(systemName: isSyncing ? "arrow.triangle.2.circlepath" : "folder.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(effectiveStatus.uiColor)
-                    .frame(width: 28, height: 28)
+                    .overlay {
+                        Image(systemName: isSyncing ? "arrow.triangle.2.circlepath" : "folder.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(effectiveStatus.uiColor)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Image(systemName: effectiveStatus.symbolName)
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(effectiveStatus.uiColor)
                     .padding(1)
                     .background(Color(nsColor: .windowBackgroundColor), in: Circle())
-                    .offset(x: 3, y: 3)
             }
+            .frame(width: 30, height: 30)
             .help(effectiveStatus.displayName)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
                     Text(rule.displayName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.96))
                         .lineLimit(1)
                     Image(systemName: rule.mode.symbolName)
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
-                    SettingTag(
-                        icon: triggerIcon,
-                        text: rule.triggerLabel
-                    )
-                    .help(rule.triggerDescription)
+                        .frame(width: 12)
                 }
                 HStack(spacing: 4) {
                     Text(phonePath)
@@ -1670,6 +1668,12 @@ private struct FolderSyncSettingsRow: View {
             .help("\(rule.mode.displayName) · \(rule.macPath) ↔ \(phonePath)")
 
             Spacer(minLength: 8)
+
+            SettingTag(
+                icon: triggerIcon,
+                text: rule.triggerLabel
+            )
+            .help(rule.triggerDescription)
 
             HStack(spacing: 2) {
                 SettingIconButton(
@@ -1688,7 +1692,7 @@ private struct FolderSyncSettingsRow: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
+        .frame(minHeight: 46)
         .padding(.vertical, 9)
     }
 }

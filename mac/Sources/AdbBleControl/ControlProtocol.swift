@@ -201,6 +201,7 @@ public struct ControlError: Codable, Sendable {
         "no_device": "Connect the phone with USB debugging on (or --connect <ip:port>), approve the prompt, then rerun 'adbble --setup'.",
         "device_unauthorized": "Approve the debugging prompt on the phone, then rerun 'adbble --setup'.",
         "device_offline": "Reconnect USB or wireless ADB, then rerun 'adbble --setup'.",
+        "device_not_found": "Run 'adb devices -l' to check attached serials, then retry with a valid --serial <serial>.",
         "already_setup": "Use 'adbble --setup --intent update' (keeps data) or 'adbble --setup --intent reinstall --yes' (fresh).",
         "multiple_devices": "Pass --serial <serial> (from 'adb devices -l') to choose the phone, then retry.",
         "apk_missing": "Run 'make android', then 'make install'; then retry 'adbble --setup'.",
@@ -629,7 +630,7 @@ public enum ControlCommandSchema {
         ControlCommandDescriptor(
             method: "setup",
             cli: "adbble --setup [--intent add|update|reinstall] [--serial S] [--pair ADDR --code CODE] [--connect ADDR] [--shizuku]",
-            summary: "Set up, update, or reinstall the Android app over ADB: picks the phone, installs the bundled signed APK, grants permissions and starts the service, writes the Mac pair token, applies phone settings, and registers the phone. Default intent add skips an already-set-up phone; reinstall removes the app first and requires --yes. With shizuku:true/--shizuku it also installs and starts the recommended Shizuku fork (thedjchi). Missing phone or debugging approval returns next[] user guidance.",
+            summary: "Set up, update, or reinstall the Android app over ADB: picks the phone, installs the bundled signed APK, grants permissions and starts the service, writes the Mac pair token, applies phone settings, and registers the phone. Default intent add skips an already-set-up phone; intent=reinstall is destructive (removes the app first, erases phone app settings, requires --yes). CLI shorthands: --add, --update, --reinstall, --suppress-copied-popup, --no-notifications, --no-battery-whitelist, --no-quick-tile. With shizuku:true/--shizuku it also installs and starts the recommended Shizuku fork (thedjchi). Missing phone or debugging approval returns next[] user guidance.",
             mutating: true,
             params: [
                 ControlCommandParam(name: "intent", type: "string", required: false, summary: "add = set up a new phone; update = replace app, keep data; reinstall = uninstall then install (needs --yes)", defaultValue: .string("add"), enumValues: ["add", "update", "reinstall"]),

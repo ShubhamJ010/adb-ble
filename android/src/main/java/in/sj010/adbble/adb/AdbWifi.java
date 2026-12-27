@@ -187,6 +187,7 @@ public final class AdbWifi {
                 + "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow; "
                 + "cmd notification allow_listener " + comp + "; "
                 + "pm grant " + pkg + " android.permission.READ_CONTACTS; "
+                + "pm grant " + pkg + " android.permission.READ_CALL_LOG; "
                 + "pm grant " + pkg + " android.permission.READ_PHONE_STATE; "
                 + "pm grant " + pkg + " android.permission.ANSWER_PHONE_CALLS";
         boolean granted = ShizukuShell.exec(cmd) != null;

@@ -39,6 +39,7 @@ enum SetupConfig {
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_CONTACTS",
+        "android.permission.READ_CALL_LOG",
         "android.permission.READ_PHONE_STATE",
         "android.permission.ANSWER_PHONE_CALLS",
         // Shizuku's custom permission can be granted by shell; without it the

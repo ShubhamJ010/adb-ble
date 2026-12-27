@@ -113,6 +113,60 @@ First launch opens a five-step borderless glass wizard.
 
 Add, update or reinstall a phone later in `Settings > Phones`. An update keeps app data and the pair token; a reinstall wipes phone app settings and relinks.
 
+### Set up with an AI agent
+
+The easiest way to install the app, link the `adbble` CLI, and set up your Android phone (or add another one later) is to copy this prompt into Claude Code, Codex, Cursor, or another coding agent.
+
+```text
+Help me set up ADB BLE on my Mac and pair my Android phone using the `adbble` CLI. You handle the checks, app install, CLI setup, and phone provisioning; I'll approve prompts on the Mac or phone when needed.
+
+What this sets up:
+- AdbBle.app on macOS 14+ (menu bar app for Bluetooth LE sync, clipboard, notifications, media, mirror, Finder WebDAV storage, and local agent control).
+- The `adbble` CLI (`~/.local/bin/adbble`) and its bundled skill (`~/.agents/skills/adbble/SKILL.md`).
+- The signed Android companion app bundled inside AdbBle.app, installed over ADB with permissions, Mac pair token, notification forwarding, battery whitelist, and Quick Settings tile.
+- Optional Shizuku (recommended `thedjchi` fork) so the phone can wake wireless ADB automatically.
+
+1. Check my Mac first (read-only):
+   - Confirm macOS 14+ and check whether `brew`, `adb`, `/Applications/AdbBle.app`, and `adbble` are installed.
+   - Check `stat -f '%OLp' "$HOME/Library/Application Support/AdbBle/control.sock"` and `adb devices -l` (if `adb` is installed).
+   - Never use `sudo`, never ask me to paste passwords, tokens, or keys into this chat, and never run raw `adb install` on `adb-ble.apk` (let `adbble --setup` push the bundled signed APK).
+
+2. Give me one short status message before changing anything:
+   - Summarize what is already installed vs. missing (`AdbBle.app`, `adb`, `adbble`, connected Android phone).
+   - Ask whether I want to set up one phone now (USB or Wireless debugging) and whether I also want Shizuku installed for wireless ADB wake.
+   - If I asked to add another phone, keep my existing paired phone untouched and target only the new phone.
+
+3. Install anything missing on the Mac:
+   - If `adb` is missing: `brew install --cask android-platform-tools`
+   - If `AdbBle.app` is missing: `brew install --cask shubhamj010/tap/adb-ble` (or guide me to download `AdbBle.dmg` / `AdbBle.zip` from https://github.com/ShubhamJ010/adb-ble/releases).
+   - Open `AdbBle.app` (`open -a AdbBle`). Ask me to allow Bluetooth on first launch and, if `control.sock` is still missing, enable Local Agent Control in AdbBle **Settings -> General -> AI Agentic**. Wait for me to confirm before continuing.
+
+4. Link the `adbble` CLI and skill (no `sudo`):
+   mkdir -p ~/.local/bin && ln -sf /Applications/AdbBle.app/Contents/Helpers/adbble ~/.local/bin/adbble
+   mkdir -p ~/.agents/skills/adbble && ln -sf /Applications/AdbBle.app/Contents/Resources/SKILL.md ~/.agents/skills/adbble/SKILL.md
+   for dir in ~/.claude ~/.codex ~/.cursor ~/.gemini/antigravity; do [ -d "$dir" ] && mkdir -p "$dir/skills" && ln -sfn ~/.agents/skills/adbble "$dir/skills/adbble"; done
+   Run `adbble doctor` to confirm the control socket is ready (`ready: true`).
+
+5. Set up the connected Android phone with `adbble --setup`:
+   - If `adb devices -l` shows one ready unregistered phone, run `adbble --setup` (add `--shizuku` if I asked for Shizuku).
+   - If multiple phones are attached, list them and ask which one to set up, then pass `--serial <serial>`.
+   - If no phone is attached (`no_device`), ask me to either:
+     - Connect via USB with **USB debugging** enabled and approve the phone prompt, or
+     - Open **Wireless debugging** and share the pairing IP:port, 6-digit code, and connect IP:port, then run `adbble --setup --pair <pair-ip:port> --code <code> --connect <connect-ip:port>` (or `--connect <ip:port>` if already paired).
+   - Always relay any `next[]` steps returned by `adbble --setup` or `adbble shizuku` and rerun after I act:
+     - `device_unauthorized` / `device_offline`: ask me to approve/reconnect on the phone, then rerun.
+     - `already_setup`: tell me it is already paired; offer `--intent update` (keeps data), `--intent reinstall --yes` (erases phone app settings; ask first), or `adbble shizuku --serial <serial>`.
+     - `signature_mismatch`: explain another signing key is installed and ask before running `adbble --setup --intent reinstall --yes`.
+     - If `shizuku` returns `started: false`, relay its `next[]` instructions so I can start Shizuku on the phone and allow AdbBle.
+
+6. Verify and offer to add another phone:
+   - Run `adbble status` and, if Shizuku is running, `adbble adb connect`.
+   - Report the phone name/model, installed Android app version, permissions/settings applied, and any warnings or manual steps left (like Shizuku start or Notification access).
+   - Ask if I want to set up another phone. If I say yes (now or later), skip Mac/CLI install and repeat step 5 with `adbble --setup` (it automatically picks the new unregistered phone, or pass `--serial <serial>` if more than one phone is connected).
+
+If a step fails, read the JSON `error.code`, `error.message`, `error.hint`, and `next[]` fields; fix what you can or tell me the exact tap needed on the Mac or phone.
+```
+
 ## Use
 
 The menu bar icon opens the popover. Its header has Settings, the ADB button, a Bluetooth popover (Android version, missing permissions, manual `Update`) and Quit.
