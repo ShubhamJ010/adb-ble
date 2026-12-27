@@ -12,7 +12,7 @@ extension AppModel {
                 "activeId": activeFolderSyncId.map { .string($0) } ?? .null,
                 "registryPath": .string(FolderSyncStore.fileURL.path),
                 "rules": .array(rules)
-            ], next: rules.isEmpty ? ["adbble sync add <mac-path> <phone-path> --mode bisync --every 3h --on-connect"] : nil)
+            ], next: rules.isEmpty ? ["adbble sync add <mac-path> <phone-path> --mode bisync --every 3h"] : nil)
 
         case "sync.add":
             guard let rawMac = request.params["macPath"]?.stringValue, !rawMac.isEmpty else {
@@ -41,7 +41,6 @@ extension AppModel {
                 return .failure(id: request.id, method: request.method, code: "invalid_params",
                                 message: "Param 'every' must be like '3d', '3h', '30m', or '0'", exitCode: 1, retryable: false)
             }
-            let onConnect = request.params["onConnect"]?.boolValue ?? true
             let readOnly = request.params["readOnly"]?.boolValue ?? false
             if readOnly && mode == .pull {
                 return .failure(id: request.id, method: request.method, code: "invalid_params",
@@ -85,7 +84,6 @@ extension AppModel {
                     "phonePath": .string(phonePath),
                     "mode": .string(mode.rawValue),
                     "interval": .string(FolderSyncRule.formatInterval(intervalMinutes)),
-                    "onConnect": .bool(onConnect),
                     "readOnly": .bool(readOnly),
                     "localFiles": .int(stats.count),
                     "localBytes": .int(Int(stats.bytes)),
@@ -101,7 +99,6 @@ extension AppModel {
                 phonePath: phonePath,
                 mode: mode,
                 intervalMinutes: intervalMinutes,
-                onConnect: onConnect,
                 paused: existing?.paused ?? false,
                 readOnly: readOnly,
                 applyVisuals: applyVisuals,
@@ -150,7 +147,7 @@ extension AppModel {
                 code: outcome.status == .waitingPhone ? "ble_disconnected" : "sync_failed",
                 message: outcome.detail,
                 exitCode: outcome.status == .waitingPhone ? 3 : 1,
-                retryable: outcome.status == .waitingPhone || outcome.status == .error
+                retryable: outcome.retryable
             )
 
         case "sync.pause", "sync.resume":
@@ -196,7 +193,6 @@ extension AppModel {
             "mode": .string(rule.mode.rawValue),
             "intervalMinutes": .int(rule.intervalMinutes),
             "interval": .string(FolderSyncRule.formatInterval(rule.intervalMinutes)),
-            "onConnect": .bool(rule.onConnect),
             "paused": .bool(rule.paused),
             "readOnly": .bool(rule.readOnly),
             "applyVisuals": .bool(rule.applyVisuals),

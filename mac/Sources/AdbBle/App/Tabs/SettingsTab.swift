@@ -1274,6 +1274,12 @@ struct SettingsWindowView: View {
 
             SettingCard {
                 SettingToggle(
+                    title: "Open menu bar on sync",
+                    subtitle: "Show the widgets popup automatically when folder sync starts",
+                    isOn: $model.isFolderSyncAutoOpenEnabled
+                )
+                SettingDivider()
+                SettingToggle(
                     title: "Sync notifications",
                     subtitle: "Notify on start, complete, check, and failure",
                     isOn: $model.isHeadlessSyncNotifyEnabled
@@ -1613,8 +1619,7 @@ private struct FolderSyncSettingsRow: View {
     }
 
     private var triggerIcon: String? {
-        if rule.onConnect { return "link" }
-        return rule.intervalMinutes > 0 ? "clock" : nil
+        rule.intervalMinutes > 0 ? "clock" : "link"
     }
 
     var body: some View {
@@ -1780,7 +1785,7 @@ private struct AddFolderSyncSheet: View {
                 SettingDivider()
                 SettingRow(
                     title: "Schedule",
-                    subtitle: "Also runs when the phone connects"
+                    subtitle: "Runs on connect and repeats while connected"
                 ) {
                     Picker("Schedule", selection: $intervalMinutes) {
                         ForEach(Self.intervals, id: \.1) { label, mins in
@@ -1820,7 +1825,6 @@ private struct AddFolderSyncSheet: View {
             phonePath: cleanPhone,
             mode: mode,
             intervalMinutes: intervalMinutes,
-            onConnect: true,
             paused: false,
             readOnly: false,
             applyVisuals: true,

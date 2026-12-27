@@ -259,6 +259,7 @@ extension AppModel {
             }
             syncInstalledApps()
         } else {
+            cancelFolderSyncWakeup()
             if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
                 onMirrorDisplayPower?(true, 0)
             }

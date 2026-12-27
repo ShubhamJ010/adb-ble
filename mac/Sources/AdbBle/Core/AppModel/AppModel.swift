@@ -85,6 +85,7 @@ final class AppModel {
         static let autoAcceptShares = "autoAcceptShares"
         static let autoMountStorage = "autoMountStorage"
         static let headlessSyncNotify = "headlessSyncNotifyEnabled"
+        static let folderSyncAutoOpen = "folderSyncAutoOpenEnabled"
         static let headlessIdleMinutes = "headlessIdleMinutes"
         static let headlessSettleSeconds = "headlessSettleSeconds"
         static let installSharedApks = "installSharedApks"
@@ -269,11 +270,12 @@ final class AppModel {
     var headlessSyncHistory: [HeadlessSyncRecord] = HeadlessSyncRecord.load()
     var folderSyncRules: [FolderSyncRule] = FolderSyncStore.load()
     var activeFolderSyncId: String?
-    /// Ephemeral widget banner shown in ActivityWidgetPanel while syncing or briefly after completion.
-    var folderSyncBanner: FolderSyncBanner?
+    /// Ephemeral batch widget state shown in ActivityWidgetPanel while syncing or briefly after completion.
+    var folderSyncBatch: FolderSyncBatch?
     // Mount plumbing: not UI state, so it stays out of observation.
-    @ObservationIgnored var folderSyncTimer: Timer?
+    @ObservationIgnored var folderSyncWakeTask: Task<Void, Never>?
     @ObservationIgnored var folderSyncConnectTask: Task<Void, Never>?
+    @ObservationIgnored var folderSyncBatchTask: Task<Void, Never>?
     @ObservationIgnored var folderSyncBannerTask: Task<Void, Never>?
     @ObservationIgnored var storageServer: WebDavServer?
     @ObservationIgnored var storageHostAlias: LocalBonjourHost?
@@ -661,6 +663,12 @@ final class AppModel {
     var isHeadlessSyncNotifyEnabled: Bool = true {
         didSet {
             defaults.set(isHeadlessSyncNotifyEnabled, forKey: Keys.headlessSyncNotify)
+        }
+    }
+    /// Automatically open the menu bar widgets popup when a folder sync starts.
+    var isFolderSyncAutoOpenEnabled: Bool = false {
+        didSet {
+            defaults.set(isFolderSyncAutoOpenEnabled, forKey: Keys.folderSyncAutoOpen)
         }
     }
     /// Minutes of inactivity before a headless WebDAV server stops itself.
@@ -1269,6 +1277,7 @@ final class AppModel {
             Keys.autoAcceptShares: true,
             Keys.autoMountStorage: false,
             Keys.headlessSyncNotify: true,
+            Keys.folderSyncAutoOpen: false,
             Keys.headlessIdleMinutes: 30,
             Keys.headlessSettleSeconds: 5,
             Keys.installSharedApks: true,
@@ -1374,6 +1383,7 @@ final class AppModel {
         isAutoAcceptSharesEnabled = defaults.object(forKey: Keys.autoAcceptShares) as? Bool ?? true
         isAutoMountStorageEnabled = defaults.bool(forKey: Keys.autoMountStorage)
         isHeadlessSyncNotifyEnabled = defaults.bool(forKey: Keys.headlessSyncNotify)
+        isFolderSyncAutoOpenEnabled = defaults.bool(forKey: Keys.folderSyncAutoOpen)
         let savedHeadlessIdle = defaults.integer(forKey: Keys.headlessIdleMinutes)
         headlessIdleMinutes = Self.headlessIdleOptions.contains(savedHeadlessIdle) ? savedHeadlessIdle : 30
         let savedHeadlessSettle = defaults.integer(forKey: Keys.headlessSettleSeconds)

@@ -4,13 +4,41 @@ import Foundation
 /// Persisted rule for a Mac folder synced with an Android folder over the
 /// headless WebDAV bridge. Stored in `Application Support/AdbBle/folder-sync.json`
 /// so third-party sync apps never see marker files inside synced folders.
-struct FolderSyncBanner: Equatable, Sendable {
-    let ruleId: String
-    let name: String
-    let mode: FolderSyncRule.Mode
-    let status: FolderSyncRule.Status
-    let detail: String
-    let fileCount: Int?
+struct FolderSyncBatch: Equatable, Sendable {
+    struct Item: Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let mode: FolderSyncRule.Mode
+        var status: FolderSyncRule.Status
+        var detail: String
+    }
+
+    var items: [Item]
+    var isRunning: Bool
+
+    var completedCount: Int {
+        items.filter { $0.status == .synced || $0.status == .upToDate || $0.status == .error }.count
+    }
+
+    var errorCount: Int {
+        items.filter { $0.status == .error }.count
+    }
+
+    var overallStatus: FolderSyncRule.Status {
+        if isRunning { return .syncing }
+        if errorCount > 0 { return .error }
+        return .synced
+    }
+
+    var title: String {
+        if items.count == 1, let only = items.first {
+            if isRunning { return "Syncing \(only.name)" }
+            return only.status == .error ? "\(only.name) failed" : only.name
+        }
+        if isRunning { return "Syncing \(min(completedCount + 1, items.count)) of \(items.count)" }
+        if errorCount > 0 { return "\(completedCount - errorCount) of \(items.count) · \(errorCount) error" }
+        return "Synced \(items.count) of \(items.count)"
+    }
 }
 
 struct FolderSyncOutcome: Sendable {
@@ -19,6 +47,12 @@ struct FolderSyncOutcome: Sendable {
     let detail: String
     let output: String
     let rule: FolderSyncRule?
+    var retryable: Bool = false
+
+    /// rclone exit code 5 is the documented temporary error that retries may fix.
+    static func isRetryableRcloneExit(_ exitCode: Int32) -> Bool {
+        exitCode == 5
+    }
 }
 
 struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
@@ -58,10 +92,8 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
     var macPath: String
     var phonePath: String
     var mode: Mode
-    /// 0 = manual only; positive = scheduled interval in minutes (default 180 = 3h).
+    /// 0 = every BLE connect; positive = on connect when due + scheduled wakeup while connected.
     var intervalMinutes: Int
-    /// Automatically run when BLE connects (with a short settle delay).
-    var onConnect: Bool
     var paused: Bool
     var readOnly: Bool
     var applyVisuals: Bool
@@ -75,6 +107,10 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         URL(fileURLWithPath: macPath).lastPathComponent
     }
 
+    var shouldRunOnConnect: Bool {
+        !paused && (intervalMinutes == 0 || isDueByTime)
+    }
+
     var isDueByTime: Bool {
         guard !paused, intervalMinutes > 0 else { return false }
         guard let lastRunAt else { return true }
@@ -85,6 +121,10 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         guard !paused, intervalMinutes > 0 else { return nil }
         let base = lastRunAt ?? Date()
         return base.addingTimeInterval(TimeInterval(intervalMinutes * 60))
+    }
+
+    static func nextDueDate(for rules: [FolderSyncRule]) -> Date? {
+        rules.compactMap(\.nextRunAt).min()
     }
 
     static func slug(from path: String) -> String {
@@ -140,20 +180,14 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
 
     var triggerLabel: String {
         if intervalMinutes > 0 { return "Every \(Self.formatInterval(intervalMinutes))" }
-        return onConnect ? "On connect" : "Manual"
+        return "On connect"
     }
 
     var triggerDescription: String {
-        if onConnect && intervalMinutes > 0 {
-            return "Syncs when the phone connects and every \(Self.formatInterval(intervalMinutes))"
-        }
-        if onConnect {
-            return "Syncs when the phone connects"
-        }
         if intervalMinutes > 0 {
-            return "Syncs every \(Self.formatInterval(intervalMinutes))"
+            return "Syncs on connect when due and every \(Self.formatInterval(intervalMinutes)) while connected"
         }
-        return "Manual sync only"
+        return "Syncs on every BLE connect"
     }
 
     static func normalizedPhonePath(_ raw: String) -> String {

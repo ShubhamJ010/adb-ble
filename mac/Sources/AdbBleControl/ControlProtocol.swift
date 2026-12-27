@@ -438,16 +438,15 @@ public enum ControlCommandSchema {
         ),
         ControlCommandDescriptor(
             method: "sync.add",
-            cli: "adbble sync add <mac-path> <phone-path> [--name N] [--mode copy|pull|bisync] [--every 3h] [--on-connect|--no-on-connect] [--read-only] [--no-visuals] [--dry-run]",
-            summary: "Register a Mac<->Android folder sync rule (central registry, Finder Tag + icon, timer + on-connect triggers)",
+            cli: "adbble sync add <mac-path> <phone-path> [--name N] [--mode copy|pull|bisync] [--every 3h|3d|0] [--read-only] [--no-visuals] [--dry-run]",
+            summary: "Register a Mac<->Android folder sync rule (central registry, Finder Tag + icon, every-connect or scheduled)",
             mutating: true,
             params: [
                 ControlCommandParam(name: "macPath", type: "string", required: true, summary: "Local Mac folder path"),
                 ControlCommandParam(name: "phonePath", type: "string", required: true, summary: "Android folder path under /sdcard"),
                 ControlCommandParam(name: "name", type: "string", required: false, summary: "Optional rule slug id"),
                 ControlCommandParam(name: "mode", type: "string", required: false, summary: "copy (Mac->phone), pull (phone->Mac), or bisync (default bisync)", defaultValue: .string("bisync"), enumValues: ["copy", "pull", "bisync"]),
-                ControlCommandParam(name: "every", type: "string", required: false, summary: "Interval like 3d, 3h, 30m, or 0 for manual (default 3h)", defaultValue: .string("3h")),
-                ControlCommandParam(name: "onConnect", type: "bool", required: false, summary: "Also sync automatically on BLE connect (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "every", type: "string", required: false, summary: "Interval like 3d, 3h, 30m, or 0 for every connect (default 3h)", defaultValue: .string("3h")),
                 ControlCommandParam(name: "readOnly", type: "bool", required: false, summary: "Never delete or write back to Mac (forces copy)"),
                 ControlCommandParam(name: "visuals", type: "bool", required: false, summary: "Apply colored Android Sync Finder Tag and folder icon (default true)", defaultValue: .bool(true)),
                 ControlCommandParam(name: "dryRun", type: "bool", required: false, summary: "Validate paths and check iCloud evicted files without saving")

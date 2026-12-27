@@ -1199,7 +1199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         previousActiveWidgetIDs = current
 
         let autoOpenIDs = ActivityWidget.autoOpenIDs
-        if let targetID = currentOrdered.first(where: { entered.contains($0) && autoOpenIDs.contains($0) }) {
+        if let targetID = currentOrdered.first(where: {
+            entered.contains($0) && autoOpenIDs.contains($0)
+                && ($0 != "headlessSync" || model.isFolderSyncAutoOpenEnabled)
+        }) {
             widgetFocus.requestedWidgetID = targetID
             if !isMenuBarPanelShown {
                 wasAutoOpenedPopover = true

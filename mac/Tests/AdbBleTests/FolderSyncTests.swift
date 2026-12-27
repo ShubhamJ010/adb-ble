@@ -28,7 +28,7 @@ struct FolderSyncTests {
         #expect(FolderSyncRule.Mode(rawValue: "pull") == .pull)
     }
 
-    @Test("isDueByTime honors paused and interval")
+    @Test("isDueByTime and shouldRunOnConnect honor paused and interval")
     func dueByTime() {
         let now = Date()
         var rule = FolderSyncRule(
@@ -37,7 +37,6 @@ struct FolderSyncTests {
             phonePath: "/Notes",
             mode: .bisync,
             intervalMinutes: 180,
-            onConnect: true,
             paused: false,
             readOnly: false,
             applyVisuals: false,
@@ -45,20 +44,58 @@ struct FolderSyncTests {
             lastStatus: .synced
         )
         #expect(rule.isDueByTime == true)
+        #expect(rule.shouldRunOnConnect == true)
         rule.lastRunAt = now.addingTimeInterval(-60 * 60)
         #expect(rule.isDueByTime == false)
+        #expect(rule.shouldRunOnConnect == false)
         rule.lastRunAt = now.addingTimeInterval(-181 * 60)
         rule.paused = true
         #expect(rule.isDueByTime == false)
+        #expect(rule.shouldRunOnConnect == false)
         rule.paused = false
         rule.intervalMinutes = 0
         #expect(rule.isDueByTime == false)
+        #expect(rule.shouldRunOnConnect == true)
+    }
+
+    @Test("batch title handles single and multiple items")
+    func batchTitle() {
+        var single = FolderSyncBatch(
+            items: [.init(id: "a", name: "Ardia", mode: .bisync, status: .syncing, detail: "bisync")],
+            isRunning: true
+        )
+        #expect(single.title == "Syncing Ardia")
+        single.isRunning = false
+        single.items[0].status = .error
+        #expect(single.title == "Ardia failed")
+
+        let multi = FolderSyncBatch(
+            items: [
+                .init(id: "a", name: "Music", mode: .pull, status: .upToDate, detail: "Up to date"),
+                .init(id: "b", name: "Ardia", mode: .bisync, status: .syncing, detail: "bisync"),
+                .init(id: "c", name: "Notes", mode: .copy, status: .waitingPhone, detail: "waiting")
+            ],
+            isRunning: true
+        )
+        #expect(multi.completedCount == 1)
+        #expect(multi.title == "Syncing 2 of 3")
     }
 
     @Test("normalizedPhonePath ensures leading slash")
     func normalizedPhonePath() {
         #expect(FolderSyncRule.normalizedPhonePath("Notes") == "/Notes")
         #expect(FolderSyncRule.normalizedPhonePath("/Notes/Sub") == "/Notes/Sub")
+    }
+
+    @Test("only rclone exit code 5 is retryable")
+    func retryableRcloneExit() {
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(5) == true)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(0) == false)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(1) == false)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(3) == false)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(4) == false)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(6) == false)
+        #expect(FolderSyncOutcome.isRetryableRcloneExit(7) == false)
     }
 
     @Test("countLocalFiles skips Finder metadata but keeps normal dotfiles")

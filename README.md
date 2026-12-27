@@ -289,13 +289,13 @@ Use `adbble sync` to manage scheduled and on-connect folder sync rules over head
 
 ```bash
 # Pull phone Music to Mac (one-way, never deletes)
-adbble sync add ~/Music /Music --name music --mode pull --every 24h --no-on-connect
+adbble sync add ~/Music /Music --name music --mode pull --every 24h
 
 # Two-way sync Ardia Sync with /Ardia on the phone
-adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h --on-connect
+adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h
 
 # Two-way sync an Obsidian vault with /Documents/Obsidian
-adbble sync add ~/Documents/Obsidian /Documents/Obsidian --name obsidian --mode bisync --every 3h --on-connect
+adbble sync add ~/Documents/Obsidian /Documents/Obsidian --name obsidian --mode bisync --every 3h
 
 # Preview or run manually (add --resync on first bisync seed)
 adbble sync run obsidian --dry-run --resync

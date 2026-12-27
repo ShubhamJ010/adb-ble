@@ -1,31 +1,32 @@
 import Foundation
 
 extension AppModel {
-    // MARK: - Folder Sync engine (one queue, timer + on-connect triggers)
+    // MARK: - Folder Sync engine (one queue, on-connect + one-shot next-due wakeup)
 
     func startFolderSyncScheduler() {
         // Re-apply Finder tags only when rules exist; never creates files inside folders.
         for rule in folderSyncRules where rule.applyVisuals {
             FolderSyncVisuals.applyFinderTag(to: rule.macPath, status: rule.paused ? .paused : rule.lastStatus)
         }
-        syncFolderSyncScheduler()
+        scheduleNextFolderSyncWakeup()
     }
 
-    private func syncFolderSyncScheduler() {
-        if folderSyncRules.isEmpty {
-            folderSyncTimer?.invalidate()
-            folderSyncTimer = nil
+    func cancelFolderSyncWakeup() {
+        folderSyncWakeTask?.cancel()
+        folderSyncWakeTask = nil
+    }
+
+    func scheduleNextFolderSyncWakeup() {
+        cancelFolderSyncWakeup()
+        guard isGattConnected, let nextDate = FolderSyncRule.nextDueDate(for: folderSyncRules) else {
             return
         }
-        guard folderSyncTimer == nil else { return }
-        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.triggerDueFolderSyncs(reason: "schedule")
-            }
+        let delay = max(1, nextDate.timeIntervalSinceNow)
+        folderSyncWakeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.isGattConnected else { return }
+            self.triggerDueFolderSyncs(reason: "schedule")
         }
-        timer.tolerance = 15
-        RunLoop.main.add(timer, forMode: .common)
-        folderSyncTimer = timer
     }
 
     func triggerOnConnectFolderSyncs() {
@@ -36,19 +37,22 @@ extension AppModel {
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, let self, self.isGattConnected else { return }
             let ids = self.folderSyncRules
-                .filter { !$0.paused && $0.onConnect }
+                .filter(\.shouldRunOnConnect)
                 .map(\.id)
-            guard !ids.isEmpty else { return }
-            self.appendLog("folder sync · on-connect trigger for \(ids.count) rule(s)")
-            for id in ids {
-                await self.runFolderSync(id: id, dryRun: false, resync: false, reason: "connect")
+            if !ids.isEmpty {
+                self.appendLog("folder sync · on-connect batch for \(ids.count) rule(s)")
+                await self.runFolderSyncBatch(ids: ids, reason: "connect")
             }
+            self.scheduleNextFolderSyncWakeup()
         }
     }
 
     func triggerDueFolderSyncs(reason: String) {
-        let due = folderSyncRules.filter { $0.isDueByTime }
-        guard !due.isEmpty else { return }
+        let due = folderSyncRules.filter(\.isDueByTime)
+        guard !due.isEmpty else {
+            scheduleNextFolderSyncWakeup()
+            return
+        }
         if !isGattConnected {
             var changed = false
             for rule in due where markFolderWaitingPhone(id: rule.id) {
@@ -58,11 +62,11 @@ extension AppModel {
             return
         }
         guard activeFolderSyncId == nil else { return }
-        Task { @MainActor [weak self] in
+        let ids = due.map(\.id)
+        folderSyncBatchTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            for rule in due {
-                await self.runFolderSync(id: rule.id, dryRun: false, resync: false, reason: reason)
-            }
+            await self.runFolderSyncBatch(ids: ids, reason: reason)
+            self.scheduleNextFolderSyncWakeup()
         }
     }
 
@@ -86,7 +90,7 @@ extension AppModel {
             folderSyncRules.append(rule)
         }
         FolderSyncStore.save(folderSyncRules)
-        syncFolderSyncScheduler()
+        scheduleNextFolderSyncWakeup()
         if rule.applyVisuals {
             FolderSyncVisuals.apply(
                 to: rule.macPath,
@@ -103,6 +107,7 @@ extension AppModel {
         folderSyncRules[idx].lastDetail = paused ? "Paused" : "Ready"
         let updated = folderSyncRules[idx]
         FolderSyncStore.save(folderSyncRules)
+        scheduleNextFolderSyncWakeup()
         if updated.applyVisuals {
             FolderSyncVisuals.apply(to: updated.macPath, status: updated.lastStatus, includeIcon: true)
         }
@@ -113,11 +118,92 @@ extension AppModel {
         guard let idx = folderSyncRules.firstIndex(where: { $0.id == id }) else { return nil }
         let removed = folderSyncRules.remove(at: idx)
         FolderSyncStore.save(folderSyncRules)
-        syncFolderSyncScheduler()
+        scheduleNextFolderSyncWakeup()
         if !keepTag {
             FolderSyncVisuals.remove(from: removed.macPath)
         }
         return removed
+    }
+
+    func cancelFolderSyncBatch() {
+        folderSyncBatchTask?.cancel()
+        folderSyncBatchTask = nil
+    }
+
+    /// Runs a batch of folder sync rules over one shared headless WebDAV session
+    /// so back-to-back rules avoid N-1 server teardowns and port == 0 races.
+    @MainActor
+    func runFolderSyncBatch(ids: [String], reason: String) async {
+        let queue = ids.compactMap { id in folderSyncRules.first(where: { $0.id == id }) }
+        guard !queue.isEmpty else { return }
+        guard isGattConnected else {
+            var changed = false
+            for rule in queue where markFolderWaitingPhone(id: rule.id) {
+                changed = true
+            }
+            if changed { FolderSyncStore.save(folderSyncRules) }
+            return
+        }
+        if activeFolderSyncId != nil {
+            let waitUntil = Date().addingTimeInterval(60)
+            while activeFolderSyncId != nil && Date() < waitUntil {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            guard activeFolderSyncId == nil else { return }
+        }
+
+        let items = queue.map {
+            FolderSyncBatch.Item(
+                id: $0.id,
+                name: $0.displayName,
+                mode: $0.mode,
+                status: .waitingPhone,
+                detail: "waiting"
+            )
+        }
+        folderSyncBannerTask?.cancel()
+        folderSyncBatch = FolderSyncBatch(items: items, isRunning: true)
+
+        var startedServer = false
+        var webDavURL = storageServer?.loopbackURL
+        if webDavURL == nil {
+            let acquired = await acquireHeadlessWebDav()
+            webDavURL = acquired.url
+            startedServer = acquired.started
+        }
+        defer {
+            if startedServer, isStorageHeadless {
+                unmountStorage()
+            }
+            activeFolderSyncId = nil
+            finishFolderSyncBatch()
+        }
+
+        guard let url = webDavURL else {
+            let msg = storageError ?? "Headless WebDAV server did not start"
+            for rule in queue {
+                finishFolderSync(id: rule.id, status: .error, detail: msg, fileCount: nil, bytes: nil)
+                updateBatchItem(id: rule.id, status: .error, detail: msg)
+            }
+            return
+        }
+
+        for rule in queue {
+            guard !Task.isCancelled else {
+                updateBatchItem(id: rule.id, status: .paused, detail: "stopped")
+                continue
+            }
+            updateBatchItem(id: rule.id, status: .syncing, detail: rule.mode.rawValue)
+            let outcome = await performFolderSync(
+                id: rule.id,
+                webDavURL: url,
+                dryRun: false,
+                resync: false,
+                reason: reason,
+                updateBatch: false
+            )
+            updateBatchItem(id: rule.id, status: outcome.status, detail: outcome.detail)
+        }
     }
 
     /// Runs a single folder sync inside the serialized queue. Acquires the
@@ -131,10 +217,9 @@ extension AppModel {
         resync: Bool = false,
         reason: String = "manual"
     ) async -> FolderSyncOutcome {
-        guard folderSyncRules.contains(where: { $0.id == id }) else {
+        guard let initialRule = folderSyncRules.first(where: { $0.id == id }) else {
             return FolderSyncOutcome(ok: false, status: .error, detail: "Sync rule '\(id)' not found", output: "", rule: nil)
         }
-        // Single-file queue: wait until any active folder sync finishes.
         if activeFolderSyncId != nil {
             let waitUntil = Date().addingTimeInterval(60)
             while activeFolderSyncId != nil && Date() < waitUntil {
@@ -143,32 +228,111 @@ extension AppModel {
             if activeFolderSyncId != nil {
                 return FolderSyncOutcome(
                     ok: false, status: .waitingPhone, detail: "Another folder sync is still running",
-                    output: "", rule: folderSyncRules.first { $0.id == id }
+                    output: "", rule: folderSyncRules.first { $0.id == id }, retryable: true
                 )
             }
         }
-        // Re-lookup after awaiting so removals/reorders never index out of bounds.
-        guard let ruleIdx = folderSyncRules.firstIndex(where: { $0.id == id }) else {
-            return FolderSyncOutcome(ok: false, status: .error, detail: "Sync rule '\(id)' was removed", output: "", rule: nil)
-        }
-        var rule = folderSyncRules[ruleIdx]
         guard isGattConnected else {
             if markFolderWaitingPhone(id: id) { FolderSyncStore.save(folderSyncRules) }
             return FolderSyncOutcome(
                 ok: false, status: .waitingPhone, detail: "Waiting for phone (BLE disconnected)",
-                output: "", rule: folderSyncRules.first { $0.id == id }
+                output: "", rule: folderSyncRules.first { $0.id == id }, retryable: true
             )
         }
+
+        folderSyncBannerTask?.cancel()
+        folderSyncBatch = FolderSyncBatch(
+            items: [FolderSyncBatch.Item(
+                id: initialRule.id,
+                name: initialRule.displayName,
+                mode: initialRule.mode,
+                status: .syncing,
+                detail: dryRun ? "preview" : initialRule.mode.rawValue
+            )],
+            isRunning: true
+        )
+
+        var startedServer = false
+        var webDavURL = storageServer?.loopbackURL
+        if webDavURL == nil {
+            let acquired = await acquireHeadlessWebDav()
+            webDavURL = acquired.url
+            startedServer = acquired.started
+        }
+        defer {
+            if startedServer, isStorageHeadless {
+                unmountStorage()
+            }
+            activeFolderSyncId = nil
+            finishFolderSyncBatch()
+        }
+
+        guard let url = webDavURL else {
+            let msg = storageError ?? "Headless WebDAV server did not start"
+            if !dryRun {
+                finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
+            }
+            updateBatchItem(id: id, status: .error, detail: msg)
+            return FolderSyncOutcome(
+                ok: false, status: .error, detail: msg, output: "",
+                rule: folderSyncRules.first { $0.id == id }, retryable: true
+            )
+        }
+
+        let outcome = await performFolderSync(
+            id: id,
+            webDavURL: url,
+            dryRun: dryRun,
+            resync: resync,
+            reason: reason,
+            updateBatch: true
+        )
+        scheduleNextFolderSyncWakeup()
+        return outcome
+    }
+
+    @MainActor
+    private func acquireHeadlessWebDav() async -> (url: String?, started: Bool) {
+        // One retry covers back-to-back runs while phone FsServer is still tearing down (port == 0).
+        for attempt in 0..<2 {
+            mountStorage(headless: true)
+            let deadline = Date().addingTimeInterval(30)
+            while isStorageBusy && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if !isStorageBusy, let url = storageServer?.loopbackURL {
+                return (url, true)
+            }
+            guard attempt == 0 else { break }
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        return (nil, false)
+    }
+
+    @MainActor
+    private func performFolderSync(
+        id: String,
+        webDavURL url: String,
+        dryRun: Bool,
+        resync: Bool,
+        reason: String,
+        updateBatch: Bool
+    ) async -> FolderSyncOutcome {
+        guard let ruleIdx = folderSyncRules.firstIndex(where: { $0.id == id }) else {
+            return FolderSyncOutcome(ok: false, status: .error, detail: "Sync rule '\(id)' was removed", output: "", rule: nil)
+        }
+        var rule = folderSyncRules[ruleIdx]
 
         let rclonePath = Self.locateRclone()
         guard let rclonePath else {
             let msg = "rclone not found (install with: brew install rclone)"
             finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
+            if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
             return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: folderSyncRules.first { $0.id == id })
         }
 
-        // Canonicalize offline-added phone paths once BLE is live.
-        if let fs = try? await fsClient() {
+        // Skip BLE canonicalization only when the rule already succeeded previously.
+        if rule.lastStatus != .synced && rule.lastStatus != .upToDate, let fs = try? await fsClient() {
             let canonical = (await Self.canonicalPhonePath(fs: fs, path: rule.phonePath)).path
             if canonical != rule.phonePath, let idx = folderSyncRules.firstIndex(where: { $0.id == id }) {
                 rule.phonePath = canonical
@@ -186,53 +350,17 @@ extension AppModel {
             if !dryRun {
                 finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
             }
+            if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
             return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: folderSyncRules.first { $0.id == id })
         }
 
         activeFolderSyncId = id
-        showFolderSyncBanner(rule: rule, status: .syncing, detail: dryRun ? "Previewing…" : "Syncing (\(reason))…", autoDismiss: false)
         if !dryRun, let idx = folderSyncRules.firstIndex(where: { $0.id == id }) {
             folderSyncRules[idx].lastStatus = .syncing
             folderSyncRules[idx].lastDetail = "Syncing (\(reason))…"
             if rule.applyVisuals {
                 FolderSyncVisuals.applyFinderTag(to: rule.macPath, status: .syncing)
             }
-        }
-        defer { activeFolderSyncId = nil }
-
-        // Reuse any active server (Finder mount or running headless). Only stop
-        // on exit if this run started it.
-        var startedServer = false
-        var webDavURL = storageServer?.loopbackURL
-        if webDavURL == nil {
-            // One retry covers back-to-back runs while phone FsServer is still tearing down (port == 0).
-            for attempt in 0..<2 {
-                mountStorage(headless: true)
-                let deadline = Date().addingTimeInterval(30)
-                while isStorageBusy && Date() < deadline {
-                    try? await Task.sleep(for: .milliseconds(250))
-                }
-                if !isStorageBusy, let url = storageServer?.loopbackURL {
-                    webDavURL = url
-                    startedServer = true
-                    break
-                }
-                guard attempt == 0 else { break }
-                try? await Task.sleep(for: .milliseconds(600))
-            }
-        }
-        defer {
-            if startedServer, isStorageHeadless {
-                unmountStorage()
-            }
-        }
-
-        guard let url = webDavURL else {
-            let msg = storageError ?? "Headless WebDAV server did not start"
-            if !dryRun {
-                finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
-            }
-            return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: folderSyncRules.first { $0.id == id })
         }
 
         let effectivePhone = FolderSyncRule.normalizedPhonePath(rule.phonePath)
@@ -247,11 +375,10 @@ extension AppModel {
         case .pull:
             if rule.readOnly {
                 let msg = "Pull skipped: readOnly rules cannot write to Mac"
-                if dryRun {
-                    showFolderSyncBanner(rule: rule, status: .error, detail: msg, autoDismiss: true)
-                } else {
+                if !dryRun {
                     finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
                 }
+                if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
                 return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: rule)
             }
             args.append(contentsOf: ["copy", remoteSpec, rule.macPath])
@@ -277,18 +404,17 @@ extension AppModel {
 
         appendLog("folder sync · \(rule.displayName) (\(rule.mode.rawValue)\(dryRun ? " dry-run" : ""))")
 
-        // Single automatic retry on missing bisync state or transient failure.
         var runResult = await Self.execRclone(path: rclonePath, arguments: args)
-        if !runResult.ok && !dryRun {
+        if !runResult.ok && !dryRun && !Task.isCancelled {
             if rule.mode == .bisync, !rule.readOnly, !resync,
                runResult.output.contains("cannot find prior Path") {
                 appendLog("folder sync · \(rule.displayName) auto-resyncing missing bisync state")
                 var resyncArgs = args
                 resyncArgs.append("--resync")
                 runResult = await Self.execRclone(path: rclonePath, arguments: resyncArgs)
-            } else {
+            } else if FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode) {
                 try? await Task.sleep(for: .seconds(2))
-                if isGattConnected {
+                if isGattConnected && !Task.isCancelled {
                     appendLog("folder sync · retrying \(rule.displayName) once")
                     runResult = await Self.execRclone(path: rclonePath, arguments: args)
                 }
@@ -306,20 +432,22 @@ extension AppModel {
             let detail: String
             if dryRun {
                 detail = changed ? "Preview: changes pending" : "Preview: up to date"
-                showFolderSyncBanner(rule: rule, status: status, detail: detail, autoDismiss: true)
             } else {
-                detail = changed ? "Synced \(localStats.count) files" : "Up to date"
+                detail = changed ? "\(localStats.count) files" : "Up to date"
                 finishFolderSync(id: id, status: status, detail: detail, fileCount: localStats.count, bytes: localStats.bytes)
                 appendHeadlessSyncRecord(bytes: changed ? localStats.bytes : 0, folder: rule.displayName, failed: false)
                 if reason == "manual" && isHeadlessSyncNotifyEnabled {
                     MacNotificationHub.shared.notifyText(title: "\(rule.displayName)", body: detail)
                 }
             }
+            if updateBatch { updateBatchItem(id: id, status: status, detail: detail) }
             return FolderSyncOutcome(ok: true, status: status, detail: detail, output: runResult.output, rule: folderSyncRules.first { $0.id == id })
         } else {
             let shortError: String
-            if dryRun, rule.mode == .bisync, !resync,
-               runResult.output.contains("cannot find prior Path") {
+            if Task.isCancelled {
+                shortError = "Stopped"
+            } else if dryRun, rule.mode == .bisync, !resync,
+                      runResult.output.contains("cannot find prior Path") {
                 shortError = "No bisync baseline yet; re-run with --resync"
             } else {
                 let rawError = runResult.output
@@ -333,16 +461,20 @@ extension AppModel {
                     options: .regularExpression
                 )
             }
-            if dryRun {
-                showFolderSyncBanner(rule: rule, status: .error, detail: shortError, autoDismiss: true)
-            } else {
-                finishFolderSync(id: id, status: .error, detail: shortError, fileCount: localStats.count, bytes: localStats.bytes)
-                appendHeadlessSyncRecord(bytes: 0, folder: rule.displayName, failed: true)
-                if isHeadlessSyncNotifyEnabled {
+            if !dryRun {
+                let status: FolderSyncRule.Status = Task.isCancelled ? .paused : .error
+                finishFolderSync(id: id, status: status, detail: shortError, fileCount: localStats.count, bytes: localStats.bytes)
+                appendHeadlessSyncRecord(bytes: 0, folder: rule.displayName, failed: !Task.isCancelled)
+                if !Task.isCancelled && isHeadlessSyncNotifyEnabled {
                     MacNotificationHub.shared.notifyText(title: "\(rule.displayName) sync failed", body: shortError)
                 }
             }
-            return FolderSyncOutcome(ok: false, status: .error, detail: shortError, output: runResult.output, rule: folderSyncRules.first { $0.id == id })
+            if updateBatch { updateBatchItem(id: id, status: Task.isCancelled ? .paused : .error, detail: shortError) }
+            return FolderSyncOutcome(
+                ok: false, status: Task.isCancelled ? .paused : .error, detail: shortError, output: runResult.output,
+                rule: folderSyncRules.first { $0.id == id },
+                retryable: !Task.isCancelled && FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode)
+            )
         }
     }
 
@@ -364,37 +496,33 @@ extension AppModel {
         if updated.applyVisuals {
             FolderSyncVisuals.apply(to: updated.macPath, status: status, includeIcon: true)
         }
-        showFolderSyncBanner(rule: updated, status: status, detail: detail, autoDismiss: true)
     }
 
-    func showFolderSyncBanner(
-        rule: FolderSyncRule,
-        status: FolderSyncRule.Status,
-        detail: String,
-        autoDismiss: Bool
-    ) {
+    private func updateBatchItem(id: String, status: FolderSyncRule.Status, detail: String) {
+        guard var batch = folderSyncBatch,
+              let idx = batch.items.firstIndex(where: { $0.id == id }) else { return }
+        batch.items[idx].status = status
+        batch.items[idx].detail = detail
+        folderSyncBatch = batch
+    }
+
+    private func finishFolderSyncBatch() {
+        guard var batch = folderSyncBatch else { return }
+        batch.isRunning = false
+        folderSyncBatch = batch
         folderSyncBannerTask?.cancel()
-        folderSyncBanner = FolderSyncBanner(
-            ruleId: rule.id,
-            name: rule.displayName,
-            mode: rule.mode,
-            status: status,
-            detail: detail,
-            fileCount: rule.lastFileCount
-        )
-        guard autoDismiss else { return }
-        let delay: Duration = status == .error ? .seconds(12) : .seconds(6)
+        let delay: Duration = batch.errorCount > 0 ? .seconds(12) : .seconds(6)
         folderSyncBannerTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, self.activeFolderSyncId == nil else { return }
-            self.folderSyncBanner = nil
+            self.folderSyncBatch = nil
         }
     }
 
-    func dismissFolderSyncBanner() {
+    func dismissFolderSyncBatch() {
         folderSyncBannerTask?.cancel()
         folderSyncBannerTask = nil
-        folderSyncBanner = nil
+        folderSyncBatch = nil
     }
 
     static func locateRclone() -> String? {
@@ -413,37 +541,43 @@ extension AppModel {
         path: String,
         arguments: [String]
     ) async -> (ok: Bool, exitCode: Int32, output: String) {
-        await withCheckedContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: path)
-            process.arguments = arguments
-            let pipe = Pipe()
-            let handle = pipe.fileHandleForReading
-            process.standardOutput = pipe
-            process.standardError = pipe
-            let lock = NSLock()
-            var buffer = Data()
-            handle.readabilityHandler = { fh in
-                let chunk = fh.availableData
-                guard !chunk.isEmpty else { return }
-                lock.lock()
-                buffer.append(chunk)
-                lock.unlock()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let pipe = Pipe()
+                let handle = pipe.fileHandleForReading
+                process.standardOutput = pipe
+                process.standardError = pipe
+                let lock = NSLock()
+                var buffer = Data()
+                handle.readabilityHandler = { fh in
+                    let chunk = fh.availableData
+                    guard !chunk.isEmpty else { return }
+                    lock.lock()
+                    buffer.append(chunk)
+                    lock.unlock()
+                }
+                process.terminationHandler = { proc in
+                    handle.readabilityHandler = nil
+                    let tail = handle.readDataToEndOfFile()
+                    lock.lock()
+                    buffer.append(tail)
+                    let text = String(data: buffer, encoding: .utf8) ?? ""
+                    lock.unlock()
+                    continuation.resume(returning: (proc.terminationStatus == 0, proc.terminationStatus, text))
+                }
+                do {
+                    try process.run()
+                } catch {
+                    handle.readabilityHandler = nil
+                    continuation.resume(returning: (false, -1, error.localizedDescription))
+                }
             }
-            process.terminationHandler = { proc in
-                handle.readabilityHandler = nil
-                let tail = handle.readDataToEndOfFile()
-                lock.lock()
-                buffer.append(tail)
-                let text = String(data: buffer, encoding: .utf8) ?? ""
-                lock.unlock()
-                continuation.resume(returning: (proc.terminationStatus == 0, proc.terminationStatus, text))
-            }
-            do {
-                try process.run()
-            } catch {
-                handle.readabilityHandler = nil
-                continuation.resume(returning: (false, -1, error.localizedDescription))
+        } onCancel: {
+            if process.isRunning {
+                process.terminate()
             }
         }
     }

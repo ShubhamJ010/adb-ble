@@ -577,13 +577,9 @@ struct AdbBleCLI {
                     params["mode"] = .string(rest[idx + 1]); idx += 2
                 case "--every":
                     guard idx + 1 < rest.count else {
-                        failLocal(code: "invalid_params", message: "--every requires an interval like 3h, 30m, or 0", format: parsed.format, exitCode: 1)
+                        failLocal(code: "invalid_params", message: "--every requires an interval like 3d, 3h, 30m, or 0", format: parsed.format, exitCode: 1)
                     }
                     params["every"] = .string(rest[idx + 1]); idx += 2
-                case "--on-connect":
-                    params["onConnect"] = .bool(true); idx += 1
-                case "--no-on-connect":
-                    params["onConnect"] = .bool(false); idx += 1
                 case "--read-only":
                     params["readOnly"] = .bool(true); idx += 1
                 case "--no-visuals":
@@ -600,7 +596,7 @@ struct AdbBleCLI {
             guard positionals.count == 2 else {
                 failLocal(
                     code: "invalid_params",
-                    message: "Usage: adbble sync add <mac-path> <phone-path> [--name ID] [--mode copy|bisync] [--every 3h] [--on-connect|--no-on-connect] [--read-only] [--no-visuals] [--dry-run]",
+                    message: "Usage: adbble sync add <mac-path> <phone-path> [--name ID] [--mode copy|pull|bisync] [--every 3h|3d|0] [--read-only] [--no-visuals] [--dry-run]",
                     format: parsed.format,
                     exitCode: 1
                 )
@@ -1159,7 +1155,7 @@ struct AdbBleCLI {
           adbble files find pan --ext jpg,pdf               # search phone photos by name/extension
           adbble files download /Download/report.pdf        # -> ~/Downloads/report.pdf
           adbble mount --headless                           # loopback WebDAV URL for rclone, no Finder mount
-          adbble sync add "~/MySyncFolder" /MySyncFolder --every 3h --on-connect
+          adbble sync add "~/MySyncFolder" /MySyncFolder --every 3h
           adbble --setup                                    # install + link the attached phone (default intent add)
           adbble --setup --intent reinstall --yes           # fresh phone app install (erases phone app settings)
           adbble shizuku                                    # install/start Shizuku for wireless ADB wake
@@ -1294,7 +1290,7 @@ struct AdbBleCLI {
               adbble sync list                                   List registered folder sync rules
               adbble sync add <mac-path> <phone-path> [options]  Register folder sync (default: bisync, every 3h, on-connect)
                 --name ID --mode copy|bisync --every 3h|30m|0
-                --on-connect | --no-on-connect --read-only --no-visuals --dry-run
+                --read-only --no-visuals --dry-run
               adbble sync run <id> [--dry-run] [--resync]        Run one folder sync (--dry-run runs rclone preview)
               adbble sync pause <id>                             Pause scheduled + on-connect sync
               adbble sync resume <id>                            Resume scheduled + on-connect sync

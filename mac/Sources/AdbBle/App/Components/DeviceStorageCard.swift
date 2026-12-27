@@ -627,9 +627,6 @@ struct HeadlessSyncCard: View {
     let onStop: () -> Void
 
     @State private var copied = false
-    @State private var anchorHover = false
-    @State private var popoverHover = false
-    @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var tint: Color { tintOverride ?? (isDone ? .green : .teal) }
@@ -682,7 +679,7 @@ struct HeadlessSyncCard: View {
         .accessibilityLabel(actionTitle == "Stop" ? "Stop headless sync" : "Dismiss sync banner")
     }
 
-    /// Full width row under the header. Hover opens the path and direction detail.
+    /// Full width row under the header showing source, direction, and target.
     private var subtitleRow: some View {
         HStack(spacing: 6) {
             Text(fromText).lineLimit(1)
@@ -694,26 +691,6 @@ struct HeadlessSyncCard: View {
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(.secondary)
-        .onHover { anchorHover = $0 }
-        .popover(isPresented: $shown, arrowEdge: .bottom) {
-            StorageSyncPopover(
-                fromText: fromText,
-                toText: toText,
-                download: download,
-                isBidirectional: isBidirectional,
-                tint: tint
-            )
-            .onHover { popoverHover = $0 }
-        }
-        .task(id: anchorHover || popoverHover) {
-            if anchorHover || popoverHover {
-                if folder != nil { shown = true }
-            } else {
-                // Grace period so the mouse can cross from the row into the popover.
-                try? await Task.sleep(for: .milliseconds(300))
-                if !anchorHover && !popoverHover { shown = false }
-            }
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(verbatim: "\(fromText), \(isBidirectional ? "Two-way sync" : (download ? "Phone to Mac" : "Mac to Phone")), \(toText)"))
     }
@@ -840,16 +817,9 @@ struct FolderSyncRow: View {
             }
 
             HStack(spacing: 3) {
-                if rule.onConnect {
-                    Image(systemName: "link")
-                        .font(.system(size: 7.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                if rule.intervalMinutes > 0 {
-                    Image(systemName: "clock")
-                        .font(.system(size: 7.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
+                Image(systemName: rule.intervalMinutes > 0 ? "clock" : "link")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
                 Text(rule.triggerLabel)
                     .font(.system(size: 8.5, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -906,53 +876,87 @@ struct FolderSyncRow: View {
     }
 }
 
-private struct StorageSyncPopover: View {
-    let fromText: String
-    let toText: String
-    let download: Bool
-    var isBidirectional: Bool = false
-    let tint: Color
+struct FolderSyncBatchCard: View {
+    let batch: FolderSyncBatch
+    let onAction: () -> Void
 
-    private var directionSymbol: String {
-        if isBidirectional { return "arrow.left.arrow.right.circle.fill" }
-        return download ? "arrow.left.circle.fill" : "arrow.right.circle.fill"
-    }
+    private var tint: Color { Color(nsColor: batch.overallStatus.nsColor) }
 
-    private var directionLabel: String {
-        if isBidirectional { return "Two-way sync" }
-        return download ? "Phone to Mac" : "Mac to Phone"
+    private var progressValue: Double {
+        guard !batch.items.isEmpty else { return 0 }
+        return Double(batch.completedCount) / Double(batch.items.count)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            row(label: "From", symbol: download ? "iphone" : "desktopcomputer", value: fromText)
-            row(label: "To", symbol: download ? "desktopcomputer" : "iphone", value: toText)
-            HStack(spacing: 7) {
-                Image(systemName: directionSymbol)
-                    .font(.system(size: 11, weight: .semibold))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(batch.title)
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(tint)
-                Text(directionLabel)
-                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Button(action: onAction) {
+                    HStack(spacing: 5) {
+                        Image(systemName: batch.isRunning ? "stop.fill" : "xmark")
+                        Text(batch.isRunning ? "Stop" : "Dismiss").lineLimit(1)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .contentShape(Capsule())
+                    .liquidGlass(tint: tint, tintOpacity: 0.55, interactive: true, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(batch.isRunning ? "Stop folder sync" : "Dismiss folder sync")
+            }
+
+            if batch.items.count == 1, let only = batch.items.first {
+                HStack(spacing: 6) {
+                    Image(systemName: only.mode.symbolName)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(tint)
+                    Text(only.detail)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(only.status == .error ? Color.red : .secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+            }
+
+            if batch.isRunning && batch.items.count == 1 {
+                ProgressView().progressViewStyle(.linear).controlSize(.small)
+            } else {
+                ProgressView(value: progressValue)
+                    .progressViewStyle(.linear)
+                    .tint(tint)
+                    .controlSize(.small)
+            }
+
+            if batch.items.count > 1 {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(batch.items) { item in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color(nsColor: item.status.nsColor))
+                                .frame(width: 6, height: 6)
+                            Text(item.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text(item.detail)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(item.status == .error ? Color.red : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
             }
         }
-        .padding(10)
-        .frame(width: 248, alignment: .leading)
-    }
-
-    private func row(label: LocalizedStringKey, symbol: String, value: String) -> some View {
-        HStack(spacing: 7) {
-            Label(label, systemImage: symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .frame(minWidth: 56, alignment: .leading)
-            Text(value)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-        }
-        .accessibilityElement(children: .combine)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

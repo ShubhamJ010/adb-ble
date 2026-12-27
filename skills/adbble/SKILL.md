@@ -155,7 +155,7 @@ Saved Mac ↔ Android rules over headless WebDAV (`Application Support/AdbBle/fo
 
 ```bash
 adbble sync list --output json
-adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --on-connect --dry-run
+adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --dry-run
 adbble sync run <id> --dry-run [--resync]   # preview only (no state/tag mutation); add --resync before first seed
 adbble sync run <id> [--resync]             # copy (Mac->phone), pull (phone->Mac), or bisync (--resync seeds baseline)
 adbble sync pause <id> | resume <id>

@@ -863,6 +863,7 @@ extension AppModel {
             cancelReconnect()
             backoffStep = 0
             smartLinkPhase = .connected
+            triggerDueFolderSyncs(reason: "wake")
             return
         }
         // An in-flight probe owns the retry. Cancelling it here would invalidate

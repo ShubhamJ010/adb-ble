@@ -27,6 +27,7 @@ extension AppModel {
         isStorageBusy = true
         storageEpoch += 1
         let epoch = storageEpoch
+        let previousStorageError = storageError
         storageError = nil
         Task { @MainActor in
             do {
@@ -89,6 +90,9 @@ extension AppModel {
                     storageSyncNotifiedComplete = false
                     isStorageHeadless = true
                     isStorageBusy = false
+                    if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
+                        errorText = nil
+                    }
                     storageLastActivity = Date()
                     appendLog("storage headless · \(server.loopbackURL ?? "")")
                     startStorageIdleWatch()
@@ -133,6 +137,9 @@ extension AppModel {
                 storageLastActivity = Date()
                 isStorageMounted = true
                 isStorageBusy = false
+                if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
+                    errorText = nil
+                }
                 appendLog("storage mounted · \(setup.path)")
                 startStorageIdleWatch()
                 await refreshStorageInfo()
