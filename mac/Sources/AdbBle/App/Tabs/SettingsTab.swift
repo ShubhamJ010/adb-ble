@@ -1129,6 +1129,14 @@ struct SettingsWindowView: View {
                     subtitle: "Install this Mac's bundled app over temporary ADB",
                     isOn: $model.autoUpdatePhoneApp
                 )
+
+                SettingDivider()
+
+                SettingToggle(
+                    title: "Extended BLE range",
+                    subtitle: "Higher beacon TX power through walls; uses slightly more battery",
+                    isOn: $model.isBleHighTxPowerEnabled
+                )
             }
         }
     }

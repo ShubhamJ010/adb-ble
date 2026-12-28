@@ -44,6 +44,7 @@ public class BleAdbServer {
     private boolean isAdvertising = false;
     private boolean isBursting = false;
     private boolean passiveWanted = false;
+    private boolean highTxPower = false;
     private Runnable stopBurstRunnable;
 
     public BleAdbServer(Context context) {
@@ -62,6 +63,19 @@ public class BleAdbServer {
         this.currentIp = (ip != null && !ip.isEmpty()) ? ip : "0.0.0.0";
         this.currentPort = port;
         Log.i(TAG, "BleAdbServer endpoint set: " + currentIp + ":" + currentPort);
+    }
+
+    /**
+     * Uses high TX power for passive beacons when enabled, and restarts a live
+     * passive beacon so the new level applies immediately.
+     */
+    public synchronized void setHighTxPower(boolean enabled) {
+        if (highTxPower == enabled) return;
+        highTxPower = enabled;
+        if (passiveWanted && !isBursting) {
+            stopAdvertiserLocked();
+            startPassiveBeacon();
+        }
     }
 
     /**
@@ -90,10 +104,13 @@ public class BleAdbServer {
         }
         startAdvertiseWithSettings(
                 AdvertiseSettings.ADVERTISE_MODE_LOW_POWER,
-                AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM,
+                highTxPower
+                        ? AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
+                        : AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM,
                 EMPTY_ENDPOINT_PAYLOAD
         );
-        Log.i(TAG, "BLE passive 0xADB0 beacon started (Low Power)");
+        Log.i(TAG, "BLE passive 0xADB0 beacon started (Low Power, "
+                + (highTxPower ? "High" : "Medium") + " TX)");
     }
 
     /**

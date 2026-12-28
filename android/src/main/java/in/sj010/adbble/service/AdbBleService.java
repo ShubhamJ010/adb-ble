@@ -5,6 +5,7 @@ import in.sj010.adbble.R;
 import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.adb.ShizukuShell;
 import in.sj010.adbble.ble.BleAdbServer;
+import in.sj010.adbble.ble.BleAdbSettings;
 import in.sj010.adbble.ble.BleClipboardServer;
 import in.sj010.adbble.clipboard.ClipItem;
 import in.sj010.adbble.clipboard.ClipboardEchoGuard;
@@ -426,6 +427,7 @@ public class AdbBleService extends Service {
 
     private void initBeaconsAndReceivers() {
         bleServer = new BleAdbServer(this);
+        bleServer.setHighTxPower(BleAdbSettings.isHighTxPowerEnabled(this));
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
@@ -2055,11 +2057,7 @@ public class AdbBleService extends Service {
                     .putInt(KEY_CLIP_RETENTION_HOURS, clipboardHistory.getRetentionHours())
                     .apply();
         }
-        if (map.get("autoCopySharedImage") instanceof Boolean) {
-            getSharedPreferences(SERVICE_PREFS, MODE_PRIVATE).edit()
-                    .putBoolean(KEY_AUTO_COPY_SHARED_IMAGE, (Boolean) map.get("autoCopySharedImage"))
-                    .apply();
-        }
+        BleAdbSettings.applyMacConfig(this, map, bleServer);
         if (Boolean.TRUE.equals(map.get("clearClipHistory")) && clipboardHistory != null) {
             handoverExecutor.execute(() -> clipboardHistory.clearAll());
         }

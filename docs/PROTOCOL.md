@@ -102,7 +102,7 @@ Mac to phone:
 | `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
 | `0x05` | Pin/unpin one app (`{h, pkg, pin}`); pinned apps count outside top-N |
-| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage` |
+| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage`/`bleHighTxPower` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |

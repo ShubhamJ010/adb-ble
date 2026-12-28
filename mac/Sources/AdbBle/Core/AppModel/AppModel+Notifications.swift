@@ -392,17 +392,6 @@ extension AppModel {
         ble.writeNotifCommand(opcode: 0x13, body: ["cmd": cmd])
     }
 
-    func syncPhoneNotifSettings() {
-        ble.writeNotifCommand(opcode: 0x06, body: [
-            "forwarding": isNotifForwardEnabled,
-            "screenGate": isScreenGateEnabled,
-            "dndSync": isDndSyncEnabled,
-            "maxApps": isTopAppsNotifEnabled ? topAppLimit : 0,
-            "clipRetentionHours": clipRetentionHours,
-            "autoCopySharedImage": isAutoCopySharedImageEnabled,
-        ])
-    }
-
     /// Reads the live PSM on each call, so a restarted phone listen socket is
     /// picked up instead of pinning a dead channel captured at subscription time.
     func makeL2capFetcher() -> ((String) async -> Data?)? {

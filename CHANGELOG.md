@@ -6,9 +6,9 @@ All notable changes to ADB BLE are documented in this file.
 
 ### Features
 
-1. **Settings Folder Sync**: Use shared settings primitives, SF Symbol status icons, hover row actions, a card-style add form, and keep the Finder `Android Sync` tag permanently Green.
-2. **Storage card sync subtitle**: Show folder count and last sync time instead of `/sdcard`, restore hover-to-open folder list, and fix `Two-way sync` direction and `From` truncation in popovers.
-3. **Menu bar reveal**: Scale the panel from its arrow tip with a phase-locked battery readout flight adapted from Portal, with Portal credited in About, README and notices.
+1. **Folder Sync UI**: Shared settings primitives, hover row actions, card add form, green Android Sync tag, folder count and last sync time, hover-to-open list, fixed Two-way sync/From truncation.
+2. **Menu bar reveal**: Scale the panel from its arrow tip with a phase-locked battery readout flight adapted from Portal, with Portal credited in About, README and notices.
+3. **BLE range**: Add an off-by-default "Extended BLE range" setting that raises the phone's passive beacon TX power for better range through walls.
 
 ### Fixes
 

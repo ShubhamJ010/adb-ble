@@ -33,83 +33,6 @@ struct MirrorWindowRequest: Equatable {
 /// the views on it.
 @Observable
 final class AppModel {
-    enum Keys {
-        static let autoConnect = "autoConnect"
-        static let autoUpdatePhoneApp = "autoUpdatePhoneApp"
-        static let autoGattConnect = "autoGattConnect"
-        static let timeout = "timeout"
-        static let smartAutoSync = "smartAutoSync"
-        /// Older builds stored the always-on toggle separately; kept for migration.
-        static let legacySmartAlwaysOn = "smartAlwaysOn"
-        static let clipboardNotify = "clipboardNotify"
-        static let linkNotify = "linkNotify"
-        static let linkPreviews = "linkPreviews"
-        static let syncClipboardImages = "syncClipboardImages"
-        static let clipScreenGate = "clipScreenGate"
-        static let clipRetentionHours = "clipRetentionHours"
-        static let autoSyncScreenshots = "autoSyncScreenshots"
-        static let phoneTheme = "phoneTheme"
-        static let mirrorHoverFocus = "mirrorHoverFocus"
-        static let mirrorScreenOff = "mirrorScreenOff"
-        static let mirrorAlwaysOnTop = "mirrorAlwaysOnTop"
-        static let mirrorMicForwarding = "mirrorMicForwarding"
-        static let mirrorCloseAppOnExit = "mirrorCloseAppOnExit"
-        static let mirrorDockIcon = "mirrorDockIcon"
-        static let mirrorQuality = "mirrorQuality"
-        static let mirrorSize = "mirrorSize"
-        static let mirrorAutoPocket = "mirrorAutoPocket"
-        static let mirrorPocketAlways = "mirrorPocketAlways"
-        static let mirrorAutoPocketDelay = "mirrorAutoPocketDelay"
-        static let mirrorPocketAutoHide = "mirrorPocketAutoHide"
-        static let mirrorPocketAutoHideDelay = "mirrorPocketAutoHideDelay"
-        static let mirrorScreenshotFolder = "mirrorScreenshotFolder"
-        static let mirrorScreenshotCustomPath = "mirrorScreenshotCustomPath"
-        static let mirrorScreenshotReveal = "mirrorScreenshotReveal"
-        static let mirrorUsageSeen = "mirrorUsageSeen"
-        static let notifForwardEnabled = "notifForwardEnabled"
-        static let screenGateEnabled = "screenGateEnabled"
-        static let dndSyncEnabled = "dndSyncEnabled"
-        static let showSoundProfileBadge = "showSoundProfileBadge"
-        static let quietHoursEnabled = "quietHoursEnabled"
-        static let quietStartHour = "quietStartHour"
-        static let quietEndHour = "quietEndHour"
-        static let appSounds = "appSounds"
-        static let notifHistory = "notifHistory"
-        static let topAppLimit = "topAppLimit"
-        static let topAppsNotifEnabled = "topAppsNotifEnabled"
-        static let mirrorTopAppsEnabled = "mirrorTopAppsEnabled"
-        static let mirrorTopAppLimit = "mirrorTopAppLimit"
-        static let mirrorLaunchCounts = "mirrorLaunchCounts"
-        static let pinnedMirrorPackages = "pinnedMirrorPackages"
-        static let spotlightAppsEnabled = "spotlightAppsEnabled"
-        static let autoAcceptShares = "autoAcceptShares"
-        static let autoMountStorage = "autoMountStorage"
-        static let headlessSyncNotify = "headlessSyncNotifyEnabled"
-        static let folderSyncAutoOpen = "folderSyncAutoOpenEnabled"
-        static let headlessIdleMinutes = "headlessIdleMinutes"
-        static let headlessSettleSeconds = "headlessSettleSeconds"
-        static let installSharedApks = "installSharedApks"
-        static let previewReceivedFiles = "previewReceivedFiles"
-        static let autoCopySharedImage = "autoCopySharedImage"
-        static let aiAgentControlEnabled = "aiAgentControlEnabled"
-        static let autoVideoHandover = "autoVideoHandover"
-        static let streamOfferTTLMinutes = "streamOfferTTLMinutes"
-        static let streamIdleMinutes = "streamIdleMinutes"
-        static let streamCancelOnResume = "streamCancelOnResume"
-        static let streamSendResumePos = "streamSendResumePos"
-        static let macMediaMirror = "macMediaMirrorEnabled"
-        static let phoneMediaMirror = "phoneMediaMirrorEnabled"
-        static let phoneNowPlayingBridge = "phoneNowPlayingBridgeEnabled"
-        static let macShareEnabled = "macShareEnabled"
-        static let macShareReadOnly = "macShareReadOnly"
-        static let macShareRequireUnlocked = "macShareRequireUnlocked"
-        static let macShareScope = "macShareScope"
-        static let macShareCustomPath = "macShareCustomPath"
-        static let macShareToken = "macShareToken"
-        static let macSharePort = "macSharePort"
-        static let useLiveActivitiesForPills = "useLiveActivitiesForPills"
-    }
-
     // MARK: - Navigation
 
     /// Notifications panel expanded from the device notification pill.
@@ -1219,6 +1142,14 @@ final class AppModel {
         }
     }
 
+    /// Use the phone's high passive BLE TX power for better range through walls.
+    var isBleHighTxPowerEnabled: Bool {
+        didSet {
+            defaults.set(isBleHighTxPowerEnabled, forKey: Keys.bleHighTxPower)
+            ble.writeNotifCommand(opcode: 0x06, body: ["bleHighTxPower": isBleHighTxPowerEnabled])
+        }
+    }
+
     /// Seconds to wait for the Android's beacon.
     var timeout: Double {
         didSet { defaults.set(timeout, forKey: Keys.timeout) }
@@ -1272,6 +1203,7 @@ final class AppModel {
             Keys.linkPreviews: true,
             Keys.syncClipboardImages: true,
             Keys.autoGattConnect: true,
+            Keys.bleHighTxPower: false,
             Keys.autoConnect: false,
             Keys.autoUpdatePhoneApp: true,
             Keys.autoAcceptShares: true,
@@ -1367,6 +1299,7 @@ final class AppModel {
         autoUpdatePhoneApp = defaults.bool(forKey: Keys.autoUpdatePhoneApp)
         let storedAutoGatt = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         autoGattConnect = storedAutoGatt
+        isBleHighTxPowerEnabled = defaults.bool(forKey: Keys.bleHighTxPower)
         let storedTimeout = defaults.double(forKey: Keys.timeout)
         timeout = storedTimeout > 0 ? storedTimeout : BleProtocol.defaultTimeout
         // The old standalone always-on toggle is folded into Smart Auto Sync.
