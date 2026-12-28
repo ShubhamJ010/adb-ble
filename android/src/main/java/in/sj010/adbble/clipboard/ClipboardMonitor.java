@@ -113,7 +113,7 @@ public class ClipboardMonitor extends ClipboardMonitorLifecycle {
                 onUnavailable);
     }
     public void setClipboardFileOrUri(java.io.File file, String mimeType) {
-        if (file == null || !file.exists()) return;
+        if (file == null || !isAllowedSourceFile(file) || !file.exists()) return;
         try {
             String safeName = sanitizeClipFileName(file.getName());
             if (safeName == null) return;
@@ -127,6 +127,24 @@ public class ClipboardMonitor extends ClipboardMonitorLifecycle {
         } catch (Throwable t) {
             Log.e(TAG, "Error copying file to clip_images", t);
             setClipboardUri(android.net.Uri.fromFile(file), mimeType);
+        }
+    }
+    private boolean isAllowedSourceFile(java.io.File file) {
+        try {
+            String canonical = file.getCanonicalPath();
+            java.io.File[] roots = new java.io.File[]{
+                    context.getFilesDir(),
+                    context.getCacheDir(),
+                    android.os.Environment.getExternalStorageDirectory()
+            };
+            for (java.io.File root : roots) {
+                if (root == null) continue;
+                String prefix = root.getCanonicalPath() + java.io.File.separator;
+                if (canonical.startsWith(prefix)) return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
     private static String sanitizeClipFileName(String raw) {

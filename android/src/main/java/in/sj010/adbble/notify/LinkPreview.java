@@ -50,7 +50,7 @@ public final class LinkPreview extends LinkPreviewFetcher {
             }
             int gt = head.indexOf('>', after);
             if (gt < 0) break;
-            Map<String, String> attrs = parseAttributes(head.substring(after, gt));
+            Map<String, String> attrs = LinkPreviewAttrParser.parseAttributes(head.substring(after, gt));
             String content = cleanText(attrs.get("content"));
             pos = gt + 1;
             if (!notBlank(content)) continue;
@@ -60,7 +60,7 @@ public final class LinkPreview extends LinkPreviewFetcher {
             if (notBlank(itemprop)) putFirst(meta, "itemprop:" + itemprop.toLowerCase(Locale.US), content);
         }
 
-        String titleTag = extractTitleTag(head, lowerHead);
+        String titleTag = LinkPreviewAttrParser.extractTitleTag(head, lowerHead);
 
         String title = first(meta, "og:title", "twitter:title", "itemprop:name");
         if (title == null) title = titleTag;
