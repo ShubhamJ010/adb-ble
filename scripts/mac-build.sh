@@ -105,6 +105,7 @@ cp "$CLI_BIN" "$APP/Contents/Helpers/adbble"
 [[ -f "$ROOT/skills/adbble/SKILL.md" ]] || { echo "error: skills/adbble/SKILL.md missing — CLI skill must bundle" >&2; exit 1; }
 cp "$ROOT/skills/adbble/SKILL.md" "$APP/Contents/Resources/SKILL.md"
 cp "$ROOT/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 cp "$ROOT/mac/Resources/scrcpy.svg" "$APP/Contents/Resources/scrcpy.svg"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
 ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"

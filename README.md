@@ -308,6 +308,10 @@ Raw `rclone` commands, exact-case matching and mandatory flags are covered in [d
 > [!WARNING]
 > `copy` (Mac → phone) and `pull` (phone → Mac) never delete files. `bisync` can delete destination files. Run `--dry-run` first and check direction and paths.
 
+## Credits
+
+- [Portal](https://github.com/Aeastr/Portal) by Aether (MIT): the macOS menu bar reveal, battery readout flight, and handoff motion are adapted from Portal's menu bar example. Full notice: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Docs and development
 
 - [docs/INDEX.md](docs/INDEX.md): all docs, decisions and specs

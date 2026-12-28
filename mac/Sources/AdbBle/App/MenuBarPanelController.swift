@@ -36,6 +36,15 @@ private final class PanelPassThroughHostingView<Content: View>: NSHostingView<Co
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// Breaks the `CADisplayLink` retain cycle so the controller can deallocate.
+private final class MenuBarDisplayLinkProxy: NSObject {
+    weak var target: MenuBarPanelController?
+
+    @objc func step(_ link: CADisplayLink) {
+        target?.displayStep(link)
+    }
+}
+
 /// Owns the experimental borderless menu bar panel and the transient overlay
 /// window that flies the battery percentage across the menu bar boundary.
 ///
@@ -58,10 +67,12 @@ final class MenuBarPanelController: NSObject {
     private let edgeHosting: PanelPassThroughHostingView<DeviceShadeEdgeOverlay>
     private let flightWindow: NSPanel
     private let flightContainer: NSView
-    private let flightTextHost: NSHostingView<FlightBatteryLabel>
+    /// Split-glyph morph layers (Variant A: digits + independent `%` scale/baseline).
+    private let flightGlyphs = MenuBarFlightGlyphLayers()
     private let flightState: MenuBarBatteryFlightState
 
     private let onStatusTitleHidden: (Bool) -> Void
+    private let onRevealProgress: (CGFloat) -> Void
     private let onDidClose: () -> Void
     private weak var anchorButton: NSStatusBarButton?
 
@@ -81,18 +92,26 @@ final class MenuBarPanelController: NSObject {
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
 
+    private var displayLink: CADisplayLink?
+    private var displayLinkProxy: MenuBarDisplayLinkProxy?
+    private var lastFrameTime: CFTimeInterval?
+    private var panelMotion = MenuBarRevealMotion()
+    private var glyphMotion = MenuBarGlyphMotion()
+    private var flightIsActive = false
+    private var flightStartScreenRect: CGRect = .zero
+    private var flightEndScreenRect: CGRect = .zero
+    private var flightLabelSize: CGSize = .zero
+    private var flightFadeGeneration = 0
+
     private static let arrowHeight: CGFloat = 8
     private static let arrowWidth: CGFloat = 22
     /// Distance from the menu bar bottom to the tip of the popover arrow.
     private static let panelGap: CGFloat = 2
     private static let screenMargin: CGFloat = 8
     private static let cornerRadius: CGFloat = 18
-    // Tuned so the percentage visibly floats out of the menu bar and settles with a soft 2% bounce.
-    private static let panelOpenSpringStiffness: CGFloat = 260
-    private static let panelOpenSpringDamping: CGFloat = 26
-    private static let flightOpenSpringStiffness: CGFloat = 220
-    private static let flightOpenSpringDamping: CGFloat = 22
-    private static let closeDuration: CFTimeInterval = 0.34
+    /// Portal's macOS menu-bar reveal scales the card out of its top anchor.
+    private static let closedPanelScale: CGFloat = 0.06
+    private static let flightHandoffFadeDuration: CFTimeInterval = 0.05
 
     var isVisible: Bool { isShownState && !isClosing }
     var window: NSWindow { panel }
@@ -103,6 +122,7 @@ final class MenuBarPanelController: NSObject {
         flightState: MenuBarBatteryFlightState,
         anchorButton: NSStatusBarButton,
         onStatusTitleHidden: @escaping (Bool) -> Void,
+        onRevealProgress: @escaping (CGFloat) -> Void = { _ in },
         onDidClose: @escaping () -> Void
     ) {
         self.hosting = NSHostingController(rootView: rootView)
@@ -115,6 +135,7 @@ final class MenuBarPanelController: NSObject {
         self.flightState = flightState
         self.anchorButton = anchorButton
         self.onStatusTitleHidden = onStatusTitleHidden
+        self.onRevealProgress = onRevealProgress
         self.onDidClose = onDidClose
 
         self.panel = MenuBarFloatingPanel(
@@ -131,9 +152,6 @@ final class MenuBarPanelController: NSObject {
             defer: false
         )
         self.flightContainer = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 120))
-        self.flightTextHost = NSHostingView(
-            rootView: FlightBatteryLabel(pctText: "—", tint: .primary)
-        )
 
         super.init()
         configurePanel()
@@ -144,6 +162,8 @@ final class MenuBarPanelController: NSObject {
     deinit {
         pendingShowWork?.cancel()
         removeMonitors()
+        stopDisplayLink()
+        flightFadeGeneration &+= 1
         flightWindow.orderOut(nil)
         panel.orderOut(nil)
         for observer in menuObservers {
@@ -232,9 +252,8 @@ final class MenuBarPanelController: NSObject {
         flightWindow.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
         flightContainer.wantsLayer = true
-        flightTextHost.wantsLayer = true
-        flightTextHost.layer?.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        flightContainer.addSubview(flightTextHost)
+        flightContainer.layer?.masksToBounds = false
+        flightContainer.layer?.addSublayer(flightGlyphs.containerLayer)
         flightWindow.contentView = flightContainer
     }
 
@@ -302,6 +321,14 @@ final class MenuBarPanelController: NSObject {
         isShownState = true
         isAnimatingOpen = true
         pendingShowWork?.cancel()
+        stopDisplayLink()
+        flightFadeGeneration &+= 1
+        flightWindow.alphaValue = 1
+        flightWindow.orderOut(nil)
+        flightIsActive = false
+        flightState.isFlightHidden = false
+        panelMotion.reset(to: 0)
+        glyphMotion.reset(to: 0)
 
         guard let button = anchorButton else { return }
 
@@ -314,12 +341,25 @@ final class MenuBarPanelController: NSObject {
         // Capture original `32%` rect and switch the menu bar item to the locked
         // `[battery] ^` pill NOW while the panel is still invisible (alpha = 0).
         // That way AppKit settles the pill's final screen frame BEFORE we compute
-        // the panel origin, arrow tip, and spring anchor — zero post-open snap.
+        // the panel origin, arrow tip, and reveal anchor — zero post-open snap.
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let preFlightButtonRect = buttonScreenFrame(button)
-        if allowFlight && !reduceMotion && pctText != nil {
+        if allowFlight && !reduceMotion, let pctText {
             savedTitleScreenRect = statusTitleScreenRect(for: button, fallback: preFlightButtonRect)
+            // Put the flight glyph on screen before swapping the status title so
+            // the menu bar never shows a frame without the percentage.
+            if prepareFlightOverlay(
+                pctText: pctText,
+                tint: tint,
+                from: savedTitleScreenRect,
+                to: savedTitleScreenRect
+            ) {
+                flightIsActive = true
+                updateFlightOverlay(progress: 0)
+                flightWindow.orderFrontRegardless()
+            }
             onStatusTitleHidden(true)
+            onRevealProgress(0)
         } else {
             savedTitleScreenRect = .zero
             onStatusTitleHidden(false)
@@ -352,7 +392,6 @@ final class MenuBarPanelController: NSObject {
         pendingShowWork = nil
         guard transitionID == pending.id, !isClosing else { return }
         beginOpenAnimation(
-            myID: pending.id,
             pctText: pending.pctText,
             tint: pending.tint,
             allowFlight: pending.allowFlight
@@ -360,7 +399,6 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func beginOpenAnimation(
-        myID: Int,
         pctText: String?,
         tint: Color,
         allowFlight: Bool
@@ -387,8 +425,12 @@ final class MenuBarPanelController: NSObject {
         }
 
         if reduceMotion || clipView.layer == nil {
+            flightIsActive = false
+            flightWindow.alphaValue = 1
+            flightWindow.orderOut(nil)
             flightState.isFlightHidden = false
             onStatusTitleHidden(false)
+            onRevealProgress(1)
             isAnimatingOpen = false
             panel.alphaValue = 1
             panel.makeKey()
@@ -401,78 +443,65 @@ final class MenuBarPanelController: NSObject {
         // Pill frame already settled during show()'s invisible layout window.
         applyArrowShape(for: finalFrame, relativeTo: button)
 
-        let buttonScreenRect = buttonScreenFrame(button)
+        // Portal's macOS menu-bar reveal scales the card out of its arrow tip.
         let anchorX = min(0.88, max(0.12, currentArrowX / finalFrame.width))
-        let startTransform = CATransform3DConcat(
-            CATransform3DMakeScale(0.36, 0.26, 1),
-            CATransform3DMakeTranslation(0, -12, 0)
-        )
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.anchorPoint = CGPoint(x: anchorX, y: 0)
         layer.position = CGPoint(x: finalFrame.width * anchorX, y: 0)
-        layer.transform = CATransform3DIdentity
-        layer.opacity = 1
+        layer.transform = CATransform3DMakeScale(Self.closedPanelScale, Self.closedPanelScale, 1)
+        layer.opacity = 0
         CATransaction.commit()
 
         panel.alphaValue = 1
         panel.makeKey()
 
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            guard let self, self.transitionID == myID, !self.isClosing else { return }
-            self.finishOpenAnimation()
-        }
-
-        let transformAnim = CASpringAnimation(keyPath: "transform")
-        transformAnim.fromValue = NSValue(caTransform3D: startTransform)
-        transformAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        transformAnim.mass = 1.0
-        transformAnim.stiffness = Self.panelOpenSpringStiffness
-        transformAnim.damping = Self.panelOpenSpringDamping
-        transformAnim.initialVelocity = 0
-        transformAnim.duration = transformAnim.settlingDuration
-
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = 0.0
-        opacityAnim.toValue = 1.0
-        opacityAnim.duration = 0.22
-        opacityAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-        layer.add(transformAnim, forKey: "dotsOpenTransform")
-        layer.add(opacityAnim, forKey: "dotsOpenOpacity")
-
+        var flightReady = false
         if canFly, let pctText {
             let startRect = savedTitleScreenRect.isEmpty
-                ? statusTitleScreenRect(for: button, fallback: buttonScreenRect)
+                ? statusTitleScreenRect(for: button, fallback: buttonScreenFrame(button))
                 : savedTitleScreenRect
             let endRect = targetScreenRect(in: finalFrame)
-            if !endRect.isEmpty {
-                startBatteryFlight(
-                    pctText: pctText,
-                    tint: tint,
-                    from: startRect,
-                    to: endRect,
-                    opening: true
-                )
-            } else {
-                flightState.isFlightHidden = false
-                onStatusTitleHidden(false)
+            if prepareFlightOverlay(pctText: pctText, tint: tint, from: startRect, to: endRect) {
+                flightIsActive = true
+                updateFlightOverlay(progress: 0)
+                flightWindow.orderFrontRegardless()
+                flightReady = true
             }
         }
+        if !flightReady {
+            flightIsActive = false
+            flightWindow.orderOut(nil)
+            flightState.isFlightHidden = false
+            onStatusTitleHidden(false)
+            onRevealProgress(1)
+        }
 
-        CATransaction.commit()
+        panelMotion.reset(to: 0)
+        glyphMotion.reset(to: 0)
+        renderFrame()
+        panelMotion.animate(to: 1)
+        glyphMotion.open()
+        startDisplayLink()
     }
 
     private func finishOpenAnimation() {
+        stopDisplayLink()
         isAnimatingOpen = false
         flightState.isFlightHidden = false
         resetClipLayer()
         if let anchorButton {
             applyArrowShape(for: panel.frame, relativeTo: anchorButton)
         }
-        flightWindow.orderOut(nil)
+        let hadFlight = flightIsActive
+        flightIsActive = false
+        onRevealProgress(1)
+        if hadFlight, flightWindow.isVisible {
+            fadeOutFlightWindow()
+        } else {
+            flightWindow.alphaValue = 1
+            flightWindow.orderOut(nil)
+        }
     }
 
     func resize(toHeight height: CGFloat, contentHeight: CGFloat) {
@@ -520,7 +549,6 @@ final class MenuBarPanelController: NSObject {
         pendingShowWork = nil
         pendingOpen = nil
         transitionID += 1
-        let myID = transitionID
         removeMonitors()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -531,20 +559,44 @@ final class MenuBarPanelController: NSObject {
 
         let currentFrame = panel.frame
         let buttonScreenRect = buttonScreenFrame(button)
-        let canFly = allowFlight && pctText != nil && !flightState.targetRectInRoot.isEmpty
+        let titleRect = savedTitleScreenRect.isEmpty
+            ? statusTitleScreenRect(for: button, fallback: buttonScreenRect)
+            : savedTitleScreenRect
+        let readoutRect = targetScreenRect(in: currentFrame)
+        let canFly = (allowFlight || flightIsActive)
+            && (pctText != nil || flightIsActive)
+            && !titleRect.isEmpty
+            && !readoutRect.isEmpty
 
+        var flightStarted = false
         if canFly {
-            flightState.isFlightHidden = true
+            if flightIsActive {
+                // Mid-open reversal: keep the live overlay and its endpoints;
+                // the glyph spring simply flips toward the menu bar title.
+                flightState.isFlightHidden = true
+                flightWindow.alphaValue = 1
+                flightWindow.orderFrontRegardless()
+                flightStarted = true
+            } else if let pctText, prepareFlightOverlay(
+                pctText: pctText,
+                tint: tint,
+                from: titleRect,
+                to: readoutRect
+            ) {
+                flightIsActive = true
+                flightState.isFlightHidden = true
+                updateFlightOverlay(progress: 1)
+                flightWindow.orderFrontRegardless()
+                flightStarted = true
+            }
+        }
+        if !flightStarted {
+            flightState.isFlightHidden = false
         }
 
         applyArrowShape(for: currentFrame, relativeTo: button)
 
         let anchorX = min(0.88, max(0.12, currentArrowX / currentFrame.width))
-        let endTransform = CATransform3DConcat(
-            CATransform3DMakeScale(0.30, 0.22, 1),
-            CATransform3DMakeTranslation(0, -12, 0)
-        )
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.removeAllAnimations()
@@ -552,56 +604,15 @@ final class MenuBarPanelController: NSObject {
         layer.position = CGPoint(x: currentFrame.width * anchorX, y: 0)
         CATransaction.commit()
 
-        if canFly, let pctText {
-            let startRect = targetScreenRect(in: currentFrame)
-            let endRect = savedTitleScreenRect.isEmpty
-                ? statusTitleScreenRect(for: button, fallback: buttonScreenRect)
-                : savedTitleScreenRect
-            if !startRect.isEmpty {
-                startBatteryFlight(
-                    pctText: pctText,
-                    tint: tint,
-                    from: startRect,
-                    to: endRect,
-                    opening: false
-                )
-            }
+        let fromRest = panelMotion.isSettled && panelMotion.value >= 0.999
+            && glyphMotion.isSettled && glyphMotion.value >= 0.999
+        panelMotion.animate(to: 0)
+        glyphMotion.close(fromRest: fromRest)
+        if flightStarted {
+            updateFlightOverlay(progress: CGFloat(glyphMotion.value))
         }
-
-        let timing = CAMediaTimingFunction(controlPoints: 0.38, 0.0, 0.12, 1.0)
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            guard let self, self.transitionID == myID else { return }
-            self.finishClose()
-        }
-
-        let transformAnim = CABasicAnimation(keyPath: "transform")
-        transformAnim.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
-        transformAnim.toValue = NSValue(caTransform3D: endTransform)
-        transformAnim.duration = Self.closeDuration
-        transformAnim.timingFunction = timing
-
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = 1.0
-        opacityAnim.toValue = 0.0
-        opacityAnim.duration = Self.closeDuration * 0.85
-        opacityAnim.timingFunction = timing
-
-        layer.transform = endTransform
-        layer.opacity = 0
-        layer.add(transformAnim, forKey: "dotsCloseTransform")
-        layer.add(opacityAnim, forKey: "dotsCloseOpacity")
-
-        CATransaction.commit()
-
-        // Crossfade into the real menu bar digits right before landing so the
-        // rounded bold flight copy never hard-snaps into the 11pt menu bar font.
-        if canFly {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.closeDuration * 0.74) { [weak self] in
-                guard let self, self.transitionID == myID else { return }
-                self.onStatusTitleHidden(false)
-            }
-        }
+        renderFrame()
+        startDisplayLink()
     }
 
     func forceCloseImmediate() {
@@ -610,21 +621,34 @@ final class MenuBarPanelController: NSObject {
         pendingOpen = nil
         transitionID += 1
         removeMonitors()
+        stopDisplayLink()
+        flightFadeGeneration &+= 1
+        flightWindow.alphaValue = 1
+        flightWindow.orderOut(nil)
+        flightIsActive = false
+        panelMotion.reset(to: 0)
+        glyphMotion.reset(to: 0)
         finishClose()
     }
 
     private func finishClose() {
-        isShownState = false
-        isClosing = false
-        isAnimatingOpen = false
+        stopDisplayLink()
         // Hide and order out the window BEFORE resetting clipView.layer back to
         // opacity 1 / identity transform, preventing the 1-frame flash on close.
         panel.alphaValue = 0
         panel.orderOut(nil)
-        flightWindow.orderOut(nil)
         resetClipLayer()
+        // Order out immediately on close so the real menu bar `80%` never shows beside a fading duplicate.
+        flightFadeGeneration &+= 1
+        flightWindow.alphaValue = 1
+        flightWindow.orderOut(nil)
+        flightIsActive = false
         flightState.isFlightHidden = false
         onStatusTitleHidden(false)
+        onRevealProgress(1)
+        isShownState = false
+        isClosing = false
+        isAnimatingOpen = false
         onDidClose()
     }
 
@@ -638,7 +662,7 @@ final class MenuBarPanelController: NSObject {
     }
 
     private func applyClipMask(for size: NSSize, arrowX: CGFloat) {
-        let path = Self.popoverArrowPath(
+        let path = MenuBarPanelGeometry.popoverArrowPath(
             size: size,
             arrowX: arrowX,
             arrowWidth: Self.arrowWidth,
@@ -655,94 +679,11 @@ final class MenuBarPanelController: NSObject {
         CATransaction.commit()
     }
 
-    /// Unified rounded-rectangle + curved top popover arrow path in flipped coordinates
-    /// (origin top-left, arrow tip at `(arrowX, 0)`, card top edge at `y = arrowHeight`).
-    private static func popoverArrowPath(
-        size: NSSize,
-        arrowX: CGFloat,
-        arrowWidth: CGFloat,
-        arrowHeight: CGFloat,
-        cornerRadius: CGFloat
-    ) -> CGPath {
-        let w = size.width
-        let h = size.height
-        let top = arrowHeight
-        let r = min(cornerRadius, min(w / 2, max(0, (h - top) / 2)))
-        let half = arrowWidth / 2
-        let tipX = min(max(arrowX, r + half), w - r - half)
-        let leftBaseX = tipX - half
-        let rightBaseX = tipX + half
-        let tipRadius: CGFloat = 2.0
-
-        let path = CGMutablePath()
-        // Start right after top-left corner curve.
-        path.move(to: CGPoint(x: r, y: top))
-        // Flat top edge to arrow left shoulder.
-        path.addLine(to: CGPoint(x: leftBaseX, y: top))
-        // Smooth concave left curve rising to the rounded arrow tip.
-        path.addCurve(
-            to: CGPoint(x: tipX - tipRadius, y: tipRadius * 0.6),
-            control1: CGPoint(x: leftBaseX + half * 0.42, y: top),
-            control2: CGPoint(x: tipX - half * 0.36, y: top * 0.28)
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: tipX + tipRadius, y: tipRadius * 0.6),
-            control: CGPoint(x: tipX, y: 0)
-        )
-        // Mirror right side back down to top edge.
-        path.addCurve(
-            to: CGPoint(x: rightBaseX, y: top),
-            control1: CGPoint(x: tipX + half * 0.36, y: top * 0.28),
-            control2: CGPoint(x: rightBaseX - half * 0.42, y: top)
-        )
-        // Top-right corner.
-        path.addLine(to: CGPoint(x: w - r, y: top))
-        path.addArc(
-            center: CGPoint(x: w - r, y: top + r),
-            radius: r,
-            startAngle: -.pi / 2,
-            endAngle: 0,
-            clockwise: false
-        )
-        // Bottom-right corner.
-        path.addLine(to: CGPoint(x: w, y: h - r))
-        path.addArc(
-            center: CGPoint(x: w - r, y: h - r),
-            radius: r,
-            startAngle: 0,
-            endAngle: .pi / 2,
-            clockwise: false
-        )
-        // Bottom-left corner.
-        path.addLine(to: CGPoint(x: r, y: h))
-        path.addArc(
-            center: CGPoint(x: r, y: h - r),
-            radius: r,
-            startAngle: .pi / 2,
-            endAngle: .pi,
-            clockwise: false
-        )
-        // Back to top-left corner.
-        path.addLine(to: CGPoint(x: 0, y: top + r))
-        path.addArc(
-            center: CGPoint(x: r, y: top + r),
-            radius: r,
-            startAngle: .pi,
-            endAngle: -.pi / 2,
-            clockwise: false
-        )
-        path.closeSubpath()
-        return path
-    }
-
     private func resetClipLayer() {
         guard let layer = clipView.layer else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.removeAnimation(forKey: "dotsOpenTransform")
-        layer.removeAnimation(forKey: "dotsOpenOpacity")
-        layer.removeAnimation(forKey: "dotsCloseTransform")
-        layer.removeAnimation(forKey: "dotsCloseOpacity")
+        layer.removeAllAnimations()
         // Keep the unified arrow mask active after animations finish.
         layer.mask = clipMaskLayer
         layer.opacity = 1
@@ -752,141 +693,121 @@ final class MenuBarPanelController: NSObject {
         CATransaction.commit()
     }
 
-    // MARK: - Flying 33% overlay
+    // MARK: - Display-link shared flight
 
-    private func startBatteryFlight(
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        lastFrameTime = nil
+        let proxy = MenuBarDisplayLinkProxy()
+        proxy.target = self
+        let link = panel.displayLink(target: proxy, selector: #selector(MenuBarDisplayLinkProxy.step(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        displayLinkProxy = proxy
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+        displayLinkProxy = nil
+        lastFrameTime = nil
+    }
+
+    fileprivate func displayStep(_ link: CADisplayLink) {
+        let previous = lastFrameTime ?? link.timestamp
+        let now = max(previous, link.targetTimestamp)
+        let dt = min(0.05, max(0, now - previous))
+        lastFrameTime = now
+        panelMotion.tick(dt)
+        glyphMotion.tick(dt)
+        renderFrame()
+        guard panelMotion.isSettled, glyphMotion.isSettled else { return }
+        stopDisplayLink()
+        if isClosing {
+            finishClose()
+        } else {
+            finishOpenAnimation()
+        }
+    }
+
+    /// Renders one frame of the Portal-style reveal: the panel card grows from
+    /// its arrow tip while the same glyph rect interpolates between endpoints.
+    private func renderFrame() {
+        let progress = CGFloat(min(1, max(0, panelMotion.value)))
+        if let layer = clipView.layer {
+            let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = CATransform3DMakeScale(scale, scale, 1)
+            layer.opacity = Float(min(1, progress * 1.35))
+            CATransaction.commit()
+        }
+        if flightIsActive {
+            updateFlightOverlay(progress: CGFloat(min(1, max(0, glyphMotion.value))))
+        }
+        onRevealProgress(progress)
+    }
+
+    /// Sets up the click-through flight window covering both endpoints.
+    /// `from` is the menu bar title rect (progress 0), `to` the popover readout (progress 1).
+    private func prepareFlightOverlay(
         pctText: String,
         tint: Color,
         from startRect: CGRect,
-        to endRect: CGRect,
-        opening: Bool
-    ) {
-        flightTextHost.rootView = FlightBatteryLabel(pctText: pctText, tint: tint)
-        flightTextHost.layoutSubtreeIfNeeded()
-        let fullSize = flightTextHost.fittingSize
-        let pad: CGFloat = 18
-
-        let minX = min(startRect.minX, endRect.minX) - max(pad, fullSize.width * 0.55)
-        let maxX = max(startRect.maxX, endRect.maxX) + max(pad, fullSize.width * 0.55)
-        let minY = min(startRect.minY, endRect.minY) - max(pad, fullSize.height * 0.55)
-        let maxY = max(startRect.maxY, endRect.maxY) + max(pad, fullSize.height * 0.55)
+        to endRect: CGRect
+    ) -> Bool {
+        guard !startRect.isEmpty, !endRect.isEmpty else { return false }
+        let backingScale = anchorButton?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let margin = max(CGFloat(48), max(startRect.height, endRect.height) * 1.4)
+        let minX = min(startRect.minX, endRect.minX) - margin
+        let maxX = max(startRect.maxX, endRect.maxX) + margin
+        let minY = min(startRect.minY, endRect.minY) - margin
+        let maxY = max(startRect.maxY, endRect.maxY) + margin
         let overlayFrame = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
 
+        guard let sized = flightGlyphs.prepare(
+            pctText: pctText,
+            tint: tint,
+            scale: backingScale,
+            appearance: panel.effectiveAppearance,
+            startRect: startRect,
+            overlayOrigin: overlayFrame.origin
+        ) else { return false }
+
+        flightLabelSize = sized.contentSize
+        flightStartScreenRect = startRect
+        flightEndScreenRect = endRect
+        flightFadeGeneration &+= 1
+        flightWindow.alphaValue = 1
         flightWindow.setFrame(overlayFrame, display: true)
         flightContainer.frame = NSRect(origin: .zero, size: overlayFrame.size)
+        return true
+    }
 
-        flightTextHost.bounds = NSRect(origin: .zero, size: fullSize)
-        guard let layer = flightTextHost.layer else { return }
-
-        // Match the visual cap height of the 11pt menu bar digits (~11 / 58 ≈ 0.19).
-        let menuScale: CGFloat = 0.19
-        let startScale: CGFloat = opening ? menuScale : 1.0
-        let endScale: CGFloat = opening ? 1.0 : menuScale
-
-        let startCenter = CGPoint(
-            x: startRect.midX - overlayFrame.minX,
-            y: startRect.midY - overlayFrame.minY
+    private func updateFlightOverlay(progress: CGFloat) {
+        guard flightIsActive, flightLabelSize.width > 0, flightLabelSize.height > 0 else { return }
+        let rect = MenuBarPanelGeometry.interpolate(
+            from: flightStartScreenRect,
+            to: flightEndScreenRect,
+            progress: progress
         )
-        let endCenter = CGPoint(
-            x: endRect.midX - overlayFrame.minX,
-            y: endRect.midY - overlayFrame.minY + (opening ? 0 : 1.5)
-        )
+        flightGlyphs.update(rect: rect, overlayOrigin: flightWindow.frame.origin, progress: progress)
+    }
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.removeAllAnimations()
-        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        layer.position = startCenter
-        layer.opacity = 1
-        layer.transform = CATransform3DMakeScale(startScale, startScale, 1)
-        // Soft elevation shadow only while in flight so the digits pop above the card.
-        layer.shadowColor = NSColor.black.cgColor
-        layer.shadowOpacity = 0.32
-        layer.shadowRadius = 10
-        layer.shadowOffset = CGSize(width: 0, height: -2)
-        CATransaction.commit()
-
-        flightWindow.orderFrontRegardless()
-
-        if opening {
-            let posAnim = CASpringAnimation(keyPath: "position")
-            posAnim.fromValue = NSValue(point: startCenter)
-            posAnim.toValue = NSValue(point: endCenter)
-            posAnim.mass = 1.0
-            posAnim.stiffness = Self.flightOpenSpringStiffness
-            posAnim.damping = Self.flightOpenSpringDamping
-            posAnim.duration = posAnim.settlingDuration
-
-            let scaleAnim = CASpringAnimation(keyPath: "transform.scale")
-            scaleAnim.fromValue = startScale
-            scaleAnim.toValue = endScale
-            scaleAnim.mass = 1.0
-            scaleAnim.stiffness = Self.flightOpenSpringStiffness
-            scaleAnim.damping = Self.flightOpenSpringDamping
-            scaleAnim.duration = scaleAnim.settlingDuration
-
-            let fadeIn = CAKeyframeAnimation(keyPath: "opacity")
-            fadeIn.values = [0.0, 1.0, 1.0]
-            fadeIn.keyTimes = [0.0, 0.14, 1.0]
-            fadeIn.duration = posAnim.settlingDuration
-
-            let shadowFade = CABasicAnimation(keyPath: "shadowOpacity")
-            shadowFade.fromValue = 0.35
-            shadowFade.toValue = 0.0
-            shadowFade.duration = posAnim.settlingDuration
-            shadowFade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.position = endCenter
-            layer.transform = CATransform3DMakeScale(endScale, endScale, 1)
-            layer.opacity = 1
-            layer.shadowOpacity = 0
-            CATransaction.commit()
-
-            layer.add(posAnim, forKey: "flightPos")
-            layer.add(scaleAnim, forKey: "flightScale")
-            layer.add(fadeIn, forKey: "flightFadeIn")
-            layer.add(shadowFade, forKey: "flightShadowFade")
-        } else {
-            let timing = CAMediaTimingFunction(controlPoints: 0.38, 0.0, 0.12, 1.0)
-            let posAnim = CABasicAnimation(keyPath: "position")
-            posAnim.fromValue = NSValue(point: startCenter)
-            posAnim.toValue = NSValue(point: endCenter)
-            posAnim.timingFunction = timing
-            posAnim.duration = Self.closeDuration
-
-            let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
-            scaleAnim.fromValue = startScale
-            scaleAnim.toValue = endScale
-            scaleAnim.timingFunction = timing
-            scaleAnim.duration = Self.closeDuration
-
-            // Fade only in the final quarter so the landing crossfades seamlessly.
-            let fadeOut = CAKeyframeAnimation(keyPath: "opacity")
-            fadeOut.values = [1.0, 1.0, 0.0]
-            fadeOut.keyTimes = [0.0, 0.72, 1.0]
-            fadeOut.duration = Self.closeDuration
-            fadeOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-            let shadowLift = CAKeyframeAnimation(keyPath: "shadowOpacity")
-            shadowLift.values = [0.0, 0.32, 0.0]
-            shadowLift.keyTimes = [0.0, 0.35, 1.0]
-            shadowLift.duration = Self.closeDuration
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.position = endCenter
-            layer.transform = CATransform3DMakeScale(endScale, endScale, 1)
-            layer.opacity = 0
-            layer.shadowOpacity = 0
-            CATransaction.commit()
-
-            layer.add(posAnim, forKey: "flightPos")
-            layer.add(scaleAnim, forKey: "flightScale")
-            layer.add(fadeOut, forKey: "flightFade")
-            layer.add(shadowLift, forKey: "flightShadowLift")
-        }
+    /// Portal handoff: reveal the real destination, then fade the flight copy.
+    private func fadeOutFlightWindow(completion: @escaping () -> Void = {}) {
+        flightFadeGeneration &+= 1
+        let generation = flightFadeGeneration
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = Self.flightHandoffFadeDuration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            flightWindow.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self, self.flightFadeGeneration == generation else { return }
+            self.flightWindow.orderOut(nil)
+            self.flightWindow.alphaValue = 1
+            completion()
+        })
     }
 
     // MARK: - Geometry helpers
@@ -925,7 +846,19 @@ final class MenuBarPanelController: NSObject {
         guard let win = button.window, let cell = button.cell else { return fallback }
         let titleRect = cell.titleRect(forBounds: button.bounds)
         guard !titleRect.isEmpty else { return fallback }
-        let inWindow = button.convert(titleRect, to: nil)
+        let renderedWidth = button.attributedTitle.size().width
+        let clampedRect: NSRect
+        if renderedWidth > 1, renderedWidth < titleRect.width {
+            clampedRect = NSRect(
+                x: titleRect.minX,
+                y: titleRect.minY,
+                width: renderedWidth,
+                height: titleRect.height
+            )
+        } else {
+            clampedRect = titleRect
+        }
+        let inWindow = button.convert(clampedRect, to: nil)
         return win.convertToScreen(inWindow)
     }
 
@@ -964,25 +897,5 @@ final class MenuBarPanelController: NSObject {
         let frame = NSRect(x: 0, y: Self.arrowHeight, width: width, height: height)
         guard hosting.view.frame != frame else { return }
         hosting.view.frame = frame
-    }
-}
-
-/// High-res copy of the big battery percentage readout rendered in the flight overlay.
-/// Scaling this 58pt label down to 11pt stays crisp across the entire animation.
-private struct FlightBatteryLabel: View {
-    let pctText: String
-    let tint: Color
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 1) {
-            Text(pctText)
-                .font(.system(size: 58, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-            Text("%")
-                .font(.system(size: 23, weight: .semibold, design: .rounded))
-                .foregroundStyle(tint == .primary ? Color.secondary : tint.opacity(0.8))
-        }
-        .fixedSize()
     }
 }

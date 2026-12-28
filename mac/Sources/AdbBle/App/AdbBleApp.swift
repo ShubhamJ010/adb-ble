@@ -32,8 +32,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var menuBarPanel: MenuBarPanelController?
     /// Centers the battery glyph + collapse chevron with an active pill highlight while open.
     private var isStatusTitleHiddenForFlight = false
+    /// Matches the panel reveal so the active pill and flying readout stay phase-locked.
+    private var statusFlightRevealProgress: CGFloat = 1
     /// Translucent rounded capsule drawn behind the menu bar button while open.
     private var statusActivePillView: NSView?
+    /// Collapse chevron overlaid inside the invisible title slot while open so
+    /// `button.image`, `imagePosition`, and `statusItem.length` never change.
+    private var statusActiveChevronView: PassthroughImageView?
     private var deviceSwitcherPopover: NSPopover?
     private let model = AppModel()
     private var lastCloseTime: Date = .distantPast
@@ -1270,36 +1275,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.appearsDisabled = style.dimmed
 
         let showActivePill = isStatusTitleHiddenForFlight && style.title != nil
-        if showActivePill {
-            // Keep natural variableLength so AppKit doesn't add extra status-item
-            // padding that shoves neighboring icons left.
-            statusItem?.length = NSStatusItem.variableLength
-            button.image = Self.activePillImage(base: image)
-            button.imagePosition = .imageOnly
-            button.attributedTitle = NSAttributedString()
-        } else {
-            statusItem?.length = NSStatusItem.variableLength
+        // Keep `button.image`, `imagePosition`, and `statusItem.length` untouched while
+        // the panel is open; only flip the title foreground to `.clear` so AppKit never
+        // re-lays out or runs an SF Symbol transition (which tears the icon/digits).
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        statusItem?.length = NSStatusItem.variableLength
+        button.imagePosition = .imageLeading
+        if !showActivePill {
             updateStatusActivePill(on: button, show: false)
-            button.imagePosition = .imageLeading
-
-            if let title = style.title {
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                    .baselineOffset: 0.5,
-                ]
-                if let tint = style.tintColor {
-                    attrs[.foregroundColor] = tint
-                }
-                // Breathing room around the DND/Silent badge overlay on its right side.
-                let paddedTitle = style.profileBadge != nil ? "\u{00A0}\u{00A0}" + title : title
-                button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
-            } else {
-                button.attributedTitle = NSAttributedString()
-            }
         }
+        if let title = style.title {
+            let baseFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            let menuFont = baseFont.fontDescriptor.withDesign(.rounded)
+                .flatMap { NSFont(descriptor: $0, size: 11) } ?? baseFont
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: menuFont,
+                .baselineOffset: 0.5,
+            ]
+            if showActivePill {
+                attrs[.foregroundColor] = NSColor.clear
+            } else if let tint = style.tintColor {
+                attrs[.foregroundColor] = tint
+            }
+            let paddedTitle = style.profileBadge != nil ? "\u{00A0}\u{00A0}" + title : title
+            button.attributedTitle = NSAttributedString(string: paddedTitle, attributes: attrs)
+        } else {
+            button.attributedTitle = NSAttributedString()
+        }
+        CATransaction.commit()
 
-        // Deferred one turn so the status item has laid out the new
-        // image/title before the badge and active pill are anchored to its rect.
+        // Deferred one turn so the status item has laid out the badge/pill rects.
         let profileBadge = style.profileBadge
         DispatchQueue.main.async { [weak self, weak button] in
             if let button {
@@ -1309,57 +1315,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    /// Renders the battery glyph and a subtle upward chevron side-by-side,
-    /// vertically centered, for the open menu bar pill state.
-    private static func activePillImage(base: NSImage?) -> NSImage? {
-        let chevronCfg = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [NSColor.labelColor.withAlphaComponent(0.78)]))
-        guard let chevron = NSImage(systemSymbolName: "chevron.up", accessibilityDescription: "Close")?
-            .withSymbolConfiguration(chevronCfg) else {
-            return base
-        }
-        guard let base else { return chevron }
-
-        let gap: CGFloat = 5
-        let baseSize = base.size
-        let chevSize = chevron.size
-        let totalSize = NSSize(
-            width: ceil(baseSize.width + gap + chevSize.width),
-            height: ceil(max(baseSize.height, chevSize.height))
-        )
-        let composed = NSImage(size: totalSize, flipped: false) { _ in
-            let baseY = (totalSize.height - baseSize.height) / 2
-            let chevY = (totalSize.height - chevSize.height) / 2
-            let baseRect = NSRect(x: 0, y: baseY, width: baseSize.width, height: baseSize.height)
-            if base.isTemplate {
-                let tinted = base.copy() as? NSImage ?? base
-                tinted.isTemplate = false
-                NSColor.labelColor.setFill()
-                if let ctx = NSGraphicsContext.current?.cgContext,
-                   let cg = tinted.cgImage(forProposedRect: nil, context: NSGraphicsContext.current, hints: nil) {
-                    ctx.saveGState()
-                    ctx.clip(to: baseRect, mask: cg)
-                    ctx.fill(baseRect)
-                    ctx.restoreGState()
-                } else {
-                    base.draw(in: baseRect)
-                }
-            } else {
-                base.draw(in: baseRect)
-            }
-            chevron.draw(in: NSRect(x: baseSize.width + gap, y: chevY, width: chevSize.width, height: chevSize.height))
-            return true
-        }
-        composed.isTemplate = false
-        return composed
-    }
-
     /// Keeps a subtle translucent rounded capsule behind the status item while
     /// the panel is open, matching macOS Control Center / active menu bar pills.
     private func updateStatusActivePill(on button: NSStatusBarButton, show: Bool) {
         guard show else {
             statusActivePillView?.removeFromSuperview()
             statusActivePillView = nil
+            statusActiveChevronView?.removeFromSuperview()
+            statusActiveChevronView = nil
+            statusFlightRevealProgress = 1
             return
         }
         let pill: NSView
@@ -1389,6 +1353,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         pill.frame = pillFrame
         pill.layer?.cornerRadius = pillHeight / 2
+        pill.alphaValue = statusFlightRevealProgress
+
+        let chevron: PassthroughImageView
+        if let existing = statusActiveChevronView {
+            chevron = existing
+        } else {
+            let iv = PassthroughImageView()
+            iv.image = Self.activePillChevronImage()
+            iv.imageScaling = .scaleNone
+            button.addSubview(iv)
+            statusActiveChevronView = iv
+            chevron = iv
+        }
+        let titleRect = button.cell?.titleRect(forBounds: bounds) ?? .zero
+        let chevSize = chevron.image?.size ?? NSSize(width: 10, height: 8)
+        let cx = titleRect.isEmpty ? bounds.maxX - chevSize.width - 6 : titleRect.midX - chevSize.width / 2
+        let cy = (bounds.height - chevSize.height) / 2
+        chevron.frame = NSRect(x: cx, y: cy, width: chevSize.width, height: chevSize.height)
+        chevron.alphaValue = statusFlightRevealProgress
     }
 
     private func updateSoundProfileNotice() {
@@ -1476,30 +1459,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             width: badgeSize.width,
             height: badgeSize.height
         )
-    }
-
-    private static func profileBadgeImage(for badge: MenuBarIconStyle.ProfileBadge) -> NSImage {
-        let symbol: String
-        let tint: NSColor
-        let description: String
-        switch badge {
-        case .dnd:
-            symbol = "moon.fill"
-            tint = .systemPurple
-            description = "Do Not Disturb on phone"
-        case .silent:
-            symbol = "speaker.slash.fill"
-            tint = .systemOrange
-            description = "Silent mode on phone"
-        }
-        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
-        let image = NSImage(
-            systemSymbolName: symbol,
-            accessibilityDescription: description
-        )?.withSymbolConfiguration(config) ?? NSImage()
-        image.isTemplate = false
-        return image
     }
 
     // MARK: - Status item loading animation
@@ -1653,6 +1612,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.isStatusTitleHiddenForFlight = hidden
                 self.applyStatusItem()
+            },
+            onRevealProgress: { [weak self] progress in
+                guard let self else { return }
+                self.statusFlightRevealProgress = progress
+                self.statusActivePillView?.alphaValue = progress
+                self.statusActiveChevronView?.alphaValue = progress
             },
             onDidClose: { [weak self] in
                 guard let self else { return }
@@ -1966,7 +1931,7 @@ private final class PassthroughView: NSView {
 // MARK: - Menu bar icon rules
 
 /// Maps telemetry to the status-item glyph and optional title.
-private enum MenuBarIconStyle {
+enum MenuBarIconStyle {
     struct SoundNotice: Equatable {
         let symbol: String
         let title: String

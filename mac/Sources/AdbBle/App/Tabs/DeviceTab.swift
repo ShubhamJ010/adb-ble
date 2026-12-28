@@ -30,17 +30,11 @@ extension MenuBarView {
                 VStack(spacing: 16) {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .firstTextBaseline, spacing: 1) {
-                                Text(model.batteryPct.map(String.init) ?? "—")
-                                    .font(.system(size: 58, weight: .bold, design: .rounded))
-                                    .monospacedDigit()
-                                    .contentTransition(.numericText())
-                                    .animation(.snappy(duration: 0.3), value: model.batteryPct)
-                                    .foregroundStyle(batteryTextTint)
-                                Text("%")
-                                    .font(.system(size: 23, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(batteryTextTint == .primary ? Color.secondary : batteryTextTint.opacity(0.8))
-                            }
+                            BatteryReadoutLabel(
+                                pctText: model.batteryPct.map(String.init) ?? "—",
+                                tint: batteryTextTint
+                            )
+                            .animation(.snappy(duration: 0.3), value: model.batteryPct)
                             .opacity(batteryFlightState.isFlightHidden ? 0 : 1)
                             .background(
                                 GeometryReader { proxy in
