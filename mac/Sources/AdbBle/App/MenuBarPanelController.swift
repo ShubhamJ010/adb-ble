@@ -705,7 +705,11 @@ final class MenuBarPanelController: NSObject {
     }
 
     fileprivate func displayStep(_ link: CADisplayLink) {
-        let previous = lastFrameTime ?? link.timestamp
+        guard let previous = lastFrameTime else {
+            lastFrameTime = link.targetTimestamp
+            renderFrame()
+            return
+        }
         let now = max(previous, link.targetTimestamp)
         let dt = min(0.05, max(0, now - previous))
         lastFrameTime = now

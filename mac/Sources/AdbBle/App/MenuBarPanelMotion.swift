@@ -101,24 +101,6 @@ enum BatteryReadoutRaster {
         let scale: CGFloat
     }
 
-    static func renderMenuBar(
-        text: String,
-        tint: Color,
-        scale: CGFloat,
-        appearance: NSAppearance?
-    ) -> Snapshot? {
-        let pixelScale = max(4, scale * 4)
-        let base = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        let font = base.fontDescriptor.withDesign(.rounded)
-            .flatMap { NSFont(descriptor: $0, size: 11) } ?? base
-        let color = resolveColor(tint, appearance: appearance)
-        let attr = NSAttributedString(
-            string: text,
-            attributes: [.font: font, .foregroundColor: color, .baselineOffset: 0.5]
-        )
-        return rasterize(attr: attr, pixelScale: pixelScale, pad: 2)
-    }
-
     static func renderCardPart(
         text: String,
         fontSize: CGFloat,
@@ -193,16 +175,15 @@ enum BatteryReadoutRaster {
     }
 }
 
-/// Variant A split-glyph morph: digits and `%` each crossfade between their menu bar
-/// (`11pt Semibold Rounded`) and card (`58pt Semibold Rounded`) textures, while the `%`
-/// container independently scales/moves from full height to lower baseline.
+/// Single-texture split-glyph morph: one crisp high-DPI `58pt Semibold Rounded`
+/// bitmap for the digits (zero double-vision ghosting from optical-size mismatch)
+/// and one matching `%` bitmap whose container scales/moves between inline full
+/// height (menu bar) and lower `0.42×` baseline (card).
 final class MenuBarFlightGlyphLayers {
     let containerLayer = CALayer()
-    private let menuDigitsLayer = CALayer()
-    private let cardDigitsLayer = CALayer()
+    private let digitsLayer = CALayer()
     private let pctContainerLayer = CALayer()
-    private let menuPctLayer = CALayer()
-    private let cardPctLayer = CALayer()
+    private let pctLayer = CALayer()
     private(set) var labelSize: CGSize = .zero
 
     private var menuPctPos: CGPoint = .zero
@@ -218,7 +199,7 @@ final class MenuBarFlightGlyphLayers {
         pctContainerLayer.masksToBounds = false
         pctContainerLayer.shadowOpacity = 0
 
-        for child in [menuDigitsLayer, cardDigitsLayer, menuPctLayer, cardPctLayer] {
+        for child in [digitsLayer, pctLayer] {
             child.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             child.contentsGravity = .resize
             child.minificationFilter = .trilinear
@@ -226,10 +207,8 @@ final class MenuBarFlightGlyphLayers {
             child.masksToBounds = false
             child.shadowOpacity = 0
         }
-        containerLayer.addSublayer(menuDigitsLayer)
-        containerLayer.addSublayer(cardDigitsLayer)
-        pctContainerLayer.addSublayer(menuPctLayer)
-        pctContainerLayer.addSublayer(cardPctLayer)
+        containerLayer.addSublayer(digitsLayer)
+        pctContainerLayer.addSublayer(pctLayer)
         containerLayer.addSublayer(pctContainerLayer)
     }
 
@@ -244,11 +223,7 @@ final class MenuBarFlightGlyphLayers {
         guard let cardDigits = BatteryReadoutRaster.renderCardPart(
             text: pctText, fontSize: 58, weight: .semibold, tint: tint, scale: scale, appearance: appearance
         ), let cardPct = BatteryReadoutRaster.renderCardPart(
-            text: "%", fontSize: 58, weight: .semibold, tint: tint, alpha: 0.82, scale: scale, appearance: appearance
-        ), let menuDigits = BatteryReadoutRaster.renderMenuBar(
-            text: pctText, tint: tint, scale: scale, appearance: appearance
-        ), let menuPct = BatteryReadoutRaster.renderMenuBar(
-            text: "%", tint: tint, scale: scale, appearance: appearance
+            text: "%", fontSize: 58, weight: .semibold, tint: tint, alpha: 0.85, scale: scale, appearance: appearance
         ) else { return nil }
 
         let totalContent = CGSize(
@@ -261,28 +236,16 @@ final class MenuBarFlightGlyphLayers {
 
         let midY = containerSize.height / 2
         let digitsCenterX = pad + cardDigits.contentSize.width / 2
-        let menuFit = cardDigits.contentSize.height / menuDigits.contentSize.height
-        let menuDigitsBounds = CGRect(
-            x: 0, y: 0,
-            width: menuDigits.textureSize.width * menuFit,
-            height: menuDigits.textureSize.height * menuFit
-        )
-        let menuPctBounds = CGRect(
-            x: 0, y: 0,
-            width: menuPct.textureSize.width * menuFit,
-            height: menuPct.textureSize.height * menuFit
-        )
 
-        // Menu bar `%`: full height inline right beside digits.
-        let menuFullPctWidth = menuPct.contentSize.width * menuFit
-        let menuFullPctHeight = menuPct.contentSize.height * menuFit
-        menuPctScale = menuFullPctHeight / cardPct.contentSize.height
+        // Menu bar `%`: full height inline right beside digits (matched weight, zero crossfade ghost).
+        menuPctScale = 0.88
+        let menuFullPctWidth = cardPct.contentSize.width * menuPctScale
         menuPctPos = CGPoint(
-            x: digitsCenterX + (menuDigits.contentSize.width * menuFit) / 2 + 0.5 + menuFullPctWidth / 2,
+            x: digitsCenterX + cardDigits.contentSize.width / 2 + 1 + menuFullPctWidth / 2,
             y: midY
         )
 
-        // Card `%`: ~42% size, sitting cleanly along the lower baseline beside the big rounded digits.
+        // Card `%`: ~42% size along the lower baseline beside the big rounded digits.
         cardPctScale = 0.42
         let cardSmallPctH = cardPct.contentSize.height * cardPctScale
         let cardSmallPctW = cardPct.contentSize.width * cardPctScale
@@ -292,13 +255,6 @@ final class MenuBarFlightGlyphLayers {
         )
 
         let pctCenter = CGPoint(x: cardPct.textureSize.width / 2, y: cardPct.textureSize.height / 2)
-        // Compensate for pctContainerLayer's menuPctScale so menuPctLayer draws at exact natural size at p=0.
-        let menuPctInnerBounds = CGRect(
-            x: 0, y: 0,
-            width: menuPctBounds.width / menuPctScale,
-            height: menuPctBounds.height / menuPctScale
-        )
-
         let startScale = startRect.height / totalContent.height
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -308,14 +264,12 @@ final class MenuBarFlightGlyphLayers {
         containerLayer.position = CGPoint(x: startRect.midX - overlayOrigin.x, y: startRect.midY - overlayOrigin.y)
         containerLayer.transform = CATransform3DMakeScale(startScale, startScale, 1)
         containerLayer.opacity = 1
-        applySnapshot(cardDigitsLayer, snap: cardDigits, bounds: CGRect(origin: .zero, size: cardDigits.textureSize), scale: cardDigits.scale, position: CGPoint(x: digitsCenterX, y: midY), opacity: 0)
-        applySnapshot(menuDigitsLayer, snap: menuDigits, bounds: menuDigitsBounds, scale: menuDigits.scale / menuFit, position: CGPoint(x: digitsCenterX, y: midY), opacity: 1)
+        applySnapshot(digitsLayer, snap: cardDigits, bounds: CGRect(origin: .zero, size: cardDigits.textureSize), scale: cardDigits.scale, position: CGPoint(x: digitsCenterX, y: midY), opacity: 1)
         pctContainerLayer.bounds = CGRect(origin: .zero, size: cardPct.textureSize)
         pctContainerLayer.position = menuPctPos
         pctContainerLayer.transform = CATransform3DMakeScale(menuPctScale, menuPctScale, 1)
         pctContainerLayer.opacity = 1
-        applySnapshot(cardPctLayer, snap: cardPct, bounds: CGRect(origin: .zero, size: cardPct.textureSize), scale: cardPct.scale, position: pctCenter, opacity: 0)
-        applySnapshot(menuPctLayer, snap: menuPct, bounds: menuPctInnerBounds, scale: menuPct.scale * menuPctScale / menuFit, position: pctCenter, opacity: 1)
+        applySnapshot(pctLayer, snap: cardPct, bounds: CGRect(origin: .zero, size: cardPct.textureSize), scale: cardPct.scale, position: pctCenter, opacity: 1)
         CATransaction.commit()
         return (totalContent, containerSize)
     }
@@ -340,8 +294,6 @@ final class MenuBarFlightGlyphLayers {
         let p = min(1, max(0, progress))
         let e = p * p * (3 - 2 * p)
         let scale = rect.height / labelSize.height
-        let menuAlpha = Float(1 - e)
-        let cardAlpha = Float(e)
 
         let pctX = menuPctPos.x + (cardPctPos.x - menuPctPos.x) * e
         let pctY = menuPctPos.y + (cardPctPos.y - menuPctPos.y) * e
@@ -352,11 +304,6 @@ final class MenuBarFlightGlyphLayers {
         containerLayer.position = CGPoint(x: rect.midX - overlayOrigin.x, y: rect.midY - overlayOrigin.y)
         containerLayer.transform = CATransform3DMakeScale(scale, scale, 1)
         containerLayer.opacity = 1
-
-        menuDigitsLayer.opacity = menuAlpha
-        cardDigitsLayer.opacity = cardAlpha
-        menuPctLayer.opacity = menuAlpha
-        cardPctLayer.opacity = cardAlpha
 
         pctContainerLayer.position = CGPoint(x: pctX, y: pctY)
         pctContainerLayer.transform = CATransform3DMakeScale(pctScale, pctScale, 1)
