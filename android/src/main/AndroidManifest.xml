@@ -99,6 +99,14 @@
             android:taskAffinity=""
             android:exported="false" />
 
+        <!-- Unexported trampoline for explicit handover notification PendingIntents -->
+        <activity
+            android:name=".notify.HandoverOpenActivity"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:exported="false" />
+
         <activity-alias
             android:name=".clipboard.ShareToMacActivity"
             android:targetActivity=".clipboard.ClipboardSyncActivity"

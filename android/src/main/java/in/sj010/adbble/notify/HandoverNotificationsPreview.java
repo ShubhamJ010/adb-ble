@@ -202,6 +202,8 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
     }
     PendingIntent activityPending(int requestCode, Intent intent) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        return PendingIntent.getActivity(context, requestCode, intent, PI_FLAGS);
+        Intent wrapper = new Intent(context, HandoverOpenActivity.class)
+                .putExtra(HandoverOpenActivity.EXTRA_TARGET_INTENT, intent);
+        return PendingIntent.getActivity(context, requestCode, wrapper, PI_FLAGS);
     }
 }
