@@ -40,10 +40,19 @@ public final class LinkPreview extends LinkPreviewFetcher {
         }
 
         Map<String, String> meta = new HashMap<>();
-        Matcher metas = META.matcher(head);
-        while (metas.find()) {
-            Map<String, String> attrs = parseAttributes(metas.group(1));
+        String lowerHead = head.toLowerCase(Locale.US);
+        int pos = 0;
+        while ((pos = lowerHead.indexOf("<meta", pos)) >= 0) {
+            int after = pos + 5;
+            if (after < lowerHead.length() && Character.isLetterOrDigit(lowerHead.charAt(after))) {
+                pos = after;
+                continue;
+            }
+            int gt = head.indexOf('>', after);
+            if (gt < 0) break;
+            Map<String, String> attrs = parseAttributes(head.substring(after, gt));
             String content = cleanText(attrs.get("content"));
+            pos = gt + 1;
             if (!notBlank(content)) continue;
             putFirst(meta, attrs.get("property"), content);
             putFirst(meta, attrs.get("name"), content);
@@ -51,12 +60,7 @@ public final class LinkPreview extends LinkPreviewFetcher {
             if (notBlank(itemprop)) putFirst(meta, "itemprop:" + itemprop.toLowerCase(Locale.US), content);
         }
 
-        String titleTag = null;
-        Matcher titles = TITLE.matcher(head);
-        if (titles.find()) {
-            String candidate = cleanText(titles.group(1));
-            if (notBlank(candidate)) titleTag = candidate;
-        }
+        String titleTag = extractTitleTag(head, lowerHead);
 
         String title = first(meta, "og:title", "twitter:title", "itemprop:name");
         if (title == null) title = titleTag;

@@ -90,16 +90,60 @@ abstract class LinkPreviewFetcher extends LinkPreviewUrlPolicy {
             return null;
         }
     }
+    static String extractTitleTag(String head, String lowerHead) {
+        int start = 0;
+        while ((start = lowerHead.indexOf("<title", start)) >= 0) {
+            int after = start + 6;
+            if (after < lowerHead.length() && Character.isLetterOrDigit(lowerHead.charAt(after))) {
+                start = after;
+                continue;
+            }
+            int openEnd = head.indexOf('>', after);
+            if (openEnd < 0) return null;
+            int close = lowerHead.indexOf("</title>", openEnd + 1);
+            if (close < 0) return null;
+            String candidate = cleanText(head.substring(openEnd + 1, close));
+            return notBlank(candidate) ? candidate : null;
+        }
+        return null;
+    }
     static Map<String, String> parseAttributes(String raw) {
         Map<String, String> out = new HashMap<>();
         if (raw == null) return out;
-        Matcher matcher = ATTR.matcher(raw);
-        while (matcher.find()) {
-            String value = matcher.group(2);
-            if (value == null) value = matcher.group(3);
-            if (value == null) value = matcher.group(4);
-            if (value != null) out.put(matcher.group(1).toLowerCase(Locale.US), value);
+        int len = raw.length();
+        int i = 0;
+        while (i < len) {
+            while (i < len && Character.isWhitespace(raw.charAt(i))) i++;
+            int nameStart = i;
+            while (i < len && isAttrNameChar(raw.charAt(i), i == nameStart)) i++;
+            if (i == nameStart) { i++; continue; }
+            String name = raw.substring(nameStart, i).toLowerCase(Locale.US);
+            while (i < len && Character.isWhitespace(raw.charAt(i))) i++;
+            if (i >= len || raw.charAt(i) != '=') continue;
+            i++;
+            while (i < len && Character.isWhitespace(raw.charAt(i))) i++;
+            if (i >= len) break;
+            char first = raw.charAt(i);
+            String value;
+            if (first == '"' || first == '\'') {
+                int end = raw.indexOf(first, i + 1);
+                if (end < 0) break;
+                value = raw.substring(i + 1, end);
+                i = end + 1;
+            } else {
+                int valStart = i;
+                while (i < len && !isAttrValueStop(raw.charAt(i))) i++;
+                value = raw.substring(valStart, i);
+            }
+            out.put(name, value);
         }
         return out;
+    }
+    private static boolean isAttrNameChar(char c, boolean first) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':') return true;
+        return !first && ((c >= '0' && c <= '9') || c == '-' || c == '.');
+    }
+    private static boolean isAttrValueStop(char c) {
+        return Character.isWhitespace(c) || c == '"' || c == '\'' || c == '=' || c == '<' || c == '>' || c == '`';
     }
 }

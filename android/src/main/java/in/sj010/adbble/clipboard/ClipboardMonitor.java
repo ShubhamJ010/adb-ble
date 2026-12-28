@@ -95,8 +95,10 @@ public class ClipboardMonitor extends ClipboardMonitorLifecycle {
      */
     public void setClipboardImage(java.io.File imageFile, String mimeType, Runnable onUnavailable) {
         if (imageFile == null || !imageFile.exists()) return;
+        String safeName = sanitizeClipFileName(imageFile.getName());
+        if (safeName == null) return;
         final String effectiveMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "image/png";
-        android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
+        android.net.Uri contentUri = android.net.Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + safeName);
         android.content.ClipDescription desc = new android.content.ClipDescription("Mac Image", new String[]{effectiveMime});
         ClipData clip = new ClipData(desc, new ClipData.Item(contentUri));
         // This app must own the clip: the clipboard service then hands the
@@ -113,9 +115,12 @@ public class ClipboardMonitor extends ClipboardMonitorLifecycle {
     public void setClipboardFileOrUri(java.io.File file, String mimeType) {
         if (file == null || !file.exists()) return;
         try {
-            java.io.File dir = ClipImageServer.imageDir(context);
-            java.io.File dest = new java.io.File(dir, file.getName());
-            if (!file.getAbsolutePath().equals(dest.getAbsolutePath())) {
+            String safeName = sanitizeClipFileName(file.getName());
+            if (safeName == null) return;
+            java.io.File dir = ClipImageServer.imageDir(context).getCanonicalFile();
+            java.io.File dest = new java.io.File(dir, safeName).getCanonicalFile();
+            if (!dest.getPath().startsWith(dir.getPath() + java.io.File.separator)) return;
+            if (!file.getCanonicalPath().equals(dest.getPath())) {
                 java.nio.file.Files.copy(file.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
             setClipboardImage(dest, mimeType, null);
@@ -123,6 +128,12 @@ public class ClipboardMonitor extends ClipboardMonitorLifecycle {
             Log.e(TAG, "Error copying file to clip_images", t);
             setClipboardUri(android.net.Uri.fromFile(file), mimeType);
         }
+    }
+    private static String sanitizeClipFileName(String raw) {
+        if (raw == null || raw.isEmpty() || raw.contains("..") || raw.contains("/") || raw.contains("\\")) {
+            return null;
+        }
+        return raw;
     }
     /**
      * Writes a Mac clip into the phone clipboard. Tries the app's own write

@@ -107,6 +107,9 @@ abstract class ClipboardSyncActivityDelivery extends ClipboardSyncActivityHost {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED));
     }
     InputStream openContentStream(Uri uri) throws java.io.FileNotFoundException {
+        if (!isSafeContentUri(uri)) {
+            throw new java.io.FileNotFoundException("Blocked unsafe content URI");
+        }
         return getContentResolver().openInputStream(uri);
     }
     void clearPendingWork() {

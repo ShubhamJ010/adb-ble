@@ -36,12 +36,6 @@ abstract class LinkPreviewHtmlParser {
             "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
     static final String BROWSER_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
-    static final Pattern META = Pattern.compile(
-            "<meta\\b([^>]*)>", Pattern.CASE_INSENSITIVE);
-    static final Pattern TITLE = Pattern.compile(
-            "<title\\b[^>]*>(.*?)</title>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    static final Pattern ATTR = Pattern.compile(
-            "([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))");
     static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(x[0-9a-fA-F]+|[0-9]+);");
     static boolean notBlank(String value) {
         return value != null && !value.trim().isEmpty();
