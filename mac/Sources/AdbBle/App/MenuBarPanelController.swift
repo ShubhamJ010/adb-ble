@@ -338,28 +338,13 @@ final class MenuBarPanelController: NSObject {
         clipView.isHidden = false
         clipView.layer?.removeAllAnimations()
 
-        // Capture original `32%` rect and switch the menu bar item to the locked
-        // `[battery] ^` pill NOW while the panel is still invisible (alpha = 0).
-        // That way AppKit settles the pill's final screen frame BEFORE we compute
-        // the panel origin, arrow tip, and reveal anchor — zero post-open snap.
+        // Capture original `32%` rect while the menu bar title is still visible.
+        // Do NOT hide the title or flash the overlay during the 45ms invisible
+        // layout wait; swap atomically right when frame 0 of the reveal starts.
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let preFlightButtonRect = buttonScreenFrame(button)
-        if allowFlight && !reduceMotion, let pctText {
+        if allowFlight && !reduceMotion, let pctText, !pctText.isEmpty {
             savedTitleScreenRect = statusTitleScreenRect(for: button, fallback: preFlightButtonRect)
-            // Put the flight glyph on screen before swapping the status title so
-            // the menu bar never shows a frame without the percentage.
-            if prepareFlightOverlay(
-                pctText: pctText,
-                tint: tint,
-                from: savedTitleScreenRect,
-                to: savedTitleScreenRect
-            ) {
-                flightIsActive = true
-                updateFlightOverlay(progress: 0)
-                flightWindow.orderFrontRegardless()
-            }
-            onStatusTitleHidden(true)
-            onRevealProgress(0)
         } else {
             savedTitleScreenRect = .zero
             onStatusTitleHidden(false)
@@ -464,8 +449,12 @@ final class MenuBarPanelController: NSObject {
             let endRect = targetScreenRect(in: finalFrame)
             if prepareFlightOverlay(pctText: pctText, tint: tint, from: startRect, to: endRect) {
                 flightIsActive = true
-                updateFlightOverlay(progress: 0)
+                updateFlightOverlay(progress: 0, panelScale: Self.closedPanelScale)
                 flightWindow.orderFrontRegardless()
+                // Hide the real menu bar title only after the overlay is on screen
+                // so there is never a blank or dimmed frame before motion starts.
+                onStatusTitleHidden(true)
+                onRevealProgress(0)
                 flightReady = true
             }
         }
@@ -585,7 +574,7 @@ final class MenuBarPanelController: NSObject {
             ) {
                 flightIsActive = true
                 flightState.isFlightHidden = true
-                updateFlightOverlay(progress: 1)
+                updateFlightOverlay(progress: 1, panelScale: 1)
                 flightWindow.orderFrontRegardless()
                 flightStarted = true
             }
@@ -609,7 +598,9 @@ final class MenuBarPanelController: NSObject {
         panelMotion.animate(to: 0)
         glyphMotion.close(fromRest: fromRest)
         if flightStarted {
-            updateFlightOverlay(progress: CGFloat(glyphMotion.value))
+            let p = CGFloat(min(1, max(0, panelMotion.value)))
+            let s = Self.closedPanelScale + (1 - Self.closedPanelScale) * p
+            updateFlightOverlay(progress: CGFloat(glyphMotion.value), panelScale: s)
         }
         renderFrame()
         startDisplayLink()
@@ -734,8 +725,8 @@ final class MenuBarPanelController: NSObject {
     /// its arrow tip while the same glyph rect interpolates between endpoints.
     private func renderFrame() {
         let progress = CGFloat(min(1, max(0, panelMotion.value)))
+        let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
         if let layer = clipView.layer {
-            let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.transform = CATransform3DMakeScale(scale, scale, 1)
@@ -743,7 +734,10 @@ final class MenuBarPanelController: NSObject {
             CATransaction.commit()
         }
         if flightIsActive {
-            updateFlightOverlay(progress: CGFloat(min(1, max(0, glyphMotion.value))))
+            updateFlightOverlay(
+                progress: CGFloat(min(1, max(0, glyphMotion.value))),
+                panelScale: scale
+            )
         }
         onRevealProgress(progress)
     }
@@ -784,11 +778,14 @@ final class MenuBarPanelController: NSObject {
         return true
     }
 
-    private func updateFlightOverlay(progress: CGFloat) {
+    private func updateFlightOverlay(progress: CGFloat, panelScale: CGFloat) {
         guard flightIsActive, flightLabelSize.width > 0, flightLabelSize.height > 0 else { return }
-        let rect = MenuBarPanelGeometry.interpolate(
-            from: flightStartScreenRect,
-            to: flightEndScreenRect,
+        let anchor = CGPoint(x: panel.frame.minX + currentArrowX, y: panelTopY)
+        let rect = MenuBarPanelGeometry.cardLockedFlightRect(
+            start: flightStartScreenRect,
+            end: flightEndScreenRect,
+            anchor: anchor,
+            panelScale: panelScale,
             progress: progress
         )
         flightGlyphs.update(rect: rect, overlayOrigin: flightWindow.frame.origin, progress: progress)
@@ -846,18 +843,15 @@ final class MenuBarPanelController: NSObject {
         guard let win = button.window, let cell = button.cell else { return fallback }
         let titleRect = cell.titleRect(forBounds: button.bounds)
         guard !titleRect.isEmpty else { return fallback }
-        let renderedWidth = button.attributedTitle.size().width
-        let clampedRect: NSRect
-        if renderedWidth > 1, renderedWidth < titleRect.width {
-            clampedRect = NSRect(
-                x: titleRect.minX,
-                y: titleRect.minY,
-                width: renderedWidth,
-                height: titleRect.height
-            )
-        } else {
-            clampedRect = titleRect
-        }
+        let rendered = button.attributedTitle.size()
+        let width = (rendered.width > 1 && rendered.width < titleRect.width) ? rendered.width : titleRect.width
+        let height = (rendered.height > 1 && rendered.height < titleRect.height) ? rendered.height : titleRect.height
+        let clampedRect = NSRect(
+            x: titleRect.minX,
+            y: titleRect.minY + (titleRect.height - height) / 2,
+            width: width,
+            height: height
+        )
         let inWindow = button.convert(clampedRect, to: nil)
         return win.convertToScreen(inWindow)
     }

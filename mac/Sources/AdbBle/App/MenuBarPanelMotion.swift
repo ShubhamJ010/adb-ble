@@ -28,7 +28,7 @@ struct MenuBarRevealMotion: Equatable {
 
     mutating func tick(_ dt: Double) {
         guard !isSettled else { return }
-        let rate = target == 0 ? 21.0 : 22.0
+        let rate = target == 0 ? 24.0 : 22.0
         let distance = value - target
         let slope = velocity + rate * distance
         let decay = exp(-rate * dt)
@@ -41,60 +41,30 @@ struct MenuBarRevealMotion: Equatable {
     }
 }
 
-/// Progress of the flying percentage readout. Opening shares the panel spring;
-/// a fresh dismissal uses Portal's third-order return curve for a gentle
-/// departure, faster middle, and long approach at the menu bar.
+/// Progress of the flying percentage readout. Shares the panel's critically
+/// damped spring so the glyph and card stay locked together on both open and close.
 struct MenuBarGlyphMotion {
     private var spring = MenuBarRevealMotion()
-    private var returnElapsed: Double?
 
-    var value: Double {
-        guard let returnElapsed else { return spring.value }
-        let x = 26 * returnElapsed
-        return (1 + x + x * x / 2) * exp(-x)
-    }
-
-    var isSettled: Bool {
-        returnElapsed == nil && spring.isSettled
-    }
+    var value: Double { spring.value }
+    var isSettled: Bool { spring.isSettled }
 
     mutating func reset(to newValue: Double = 0) {
         spring.reset(to: newValue)
-        returnElapsed = nil
     }
 
     mutating func open() {
-        if returnElapsed != nil {
-            spring.reset(to: value)
-            returnElapsed = nil
-        }
         spring.animate(to: 1)
     }
 
     mutating func close(fromRest: Bool) {
         if fromRest {
             spring.reset(to: 1)
-            returnElapsed = 0
-        } else {
-            returnElapsed = nil
-            spring.animate(to: 0)
         }
+        spring.animate(to: 0)
     }
 
     mutating func tick(_ dt: Double) {
-        if let elapsed = returnElapsed {
-            let nextElapsed = elapsed + dt
-            let x = 26 * nextElapsed
-            let nextValue = (1 + x + x * x / 2) * exp(-x)
-            // Stop once within ~0.4% so the glyph never sits frozen waiting on a sub-pixel tail.
-            if nextValue < 0.004 {
-                spring.reset(to: 0)
-                returnElapsed = nil
-            } else {
-                returnElapsed = nextElapsed
-            }
-            return
-        }
         spring.tick(dt)
     }
 }
@@ -404,6 +374,27 @@ enum MenuBarPanelGeometry {
             width: start.width + (end.width - start.width) * t,
             height: start.height + (end.height - start.height) * t
         )
+    }
+
+    /// Maps the flying readout onto the panel's scaled coordinate space so it rides
+    /// locked inside the card for `progress >= 0.45` and glides cleanly between the
+    /// menu bar slot and the emerging arrow tip for `progress < 0.45`.
+    static func cardLockedFlightRect(
+        start: CGRect,
+        end: CGRect,
+        anchor: CGPoint,
+        panelScale: CGFloat,
+        progress: CGFloat
+    ) -> CGRect {
+        let scaledEnd = CGRect(
+            x: anchor.x + (end.minX - anchor.x) * panelScale,
+            y: anchor.y + (end.minY - anchor.y) * panelScale,
+            width: end.width * panelScale,
+            height: end.height * panelScale
+        )
+        let u = min(1, max(0, progress / 0.45))
+        let w = u * u * (3 - 2 * u)
+        return interpolate(from: start, to: scaledEnd, progress: w)
     }
 
     /// Unified rounded-rectangle + curved top popover arrow path in flipped coordinates
