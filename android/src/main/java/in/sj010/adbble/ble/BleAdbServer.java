@@ -234,6 +234,11 @@ public class BleAdbServer {
         stopAdvertising();
     }
 
+    private synchronized void handleAdvertiseFailure() {
+        isAdvertising = false;
+        isBursting = false;
+    }
+
     private final AdvertiseCallback advertiseCallback = new AdvertiseCallback() {
         @Override
         public void onStartSuccess(AdvertiseSettings settingsInEffect) {
@@ -243,10 +248,7 @@ public class BleAdbServer {
         @Override
         public void onStartFailure(int errorCode) {
             Log.e(TAG, "BLE advertisement failed code: " + errorCode);
-            synchronized (BleAdbServer.this) {
-                isAdvertising = false;
-                isBursting = false;
-            }
+            handleAdvertiseFailure();
         }
     };
 

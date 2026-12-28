@@ -102,6 +102,12 @@ struct PhoneMediaState: Equatable {
 /// Delivers rich macOS banners for forwarded Android notifications with
 /// cached app icons, contact photos, notification images, inline replies,
 /// conversation grouping, per-app sounds, quiet hours batching, and call notifications.
+struct NotificationDeliveryContext {
+    let endpoint: Endpoint?
+    let httpPort: Int
+    let l2capFetcher: ((String) async -> Data?)?
+}
+
 final class PhoneNotificationBanners {
     static let shared = PhoneNotificationBanners()
 
@@ -191,9 +197,7 @@ final class PhoneNotificationBanners {
         sound: NotifSound,
         inQuietHours: Bool,
         appVersionCode: Int64,
-        endpoint: Endpoint?,
-        httpPort: Int,
-        l2capFetcher: ((String) async -> Data?)?
+        delivery: NotificationDeliveryContext
     ) {
         if inQuietHours && entry.priority < 3 {
             quietQueue.append((entry, sound))
@@ -206,20 +210,20 @@ final class PhoneNotificationBanners {
             let primaryTask = Task<(url: URL, id: String)?, Never> {
                 if let ch = entry.contactHash,
                    let url = await IconCache.shared.ensureContactPhoto(
-                       hash: ch, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                       hash: ch, endpoint: delivery.endpoint, httpPort: delivery.httpPort, l2capFetcher: delivery.l2capFetcher
                    ) {
                     return (url, "contact")
                 }
                 guard let url = await IconCache.shared.ensureAppIcon(
                     pkg: entry.pkg, hash: entry.appHash, label: entry.appLabel,
-                    versionCode: appVersionCode, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                    versionCode: appVersionCode, endpoint: delivery.endpoint, httpPort: delivery.httpPort, l2capFetcher: delivery.l2capFetcher
                 ) else { return nil }
                 return (url, "appIcon")
             }
             let imageTask = Task<URL?, Never> {
                 guard let imgKey = entry.imageKey else { return nil }
                 return await IconCache.shared.ensureNotifImage(
-                    key: imgKey, endpoint: endpoint, httpPort: httpPort, l2capFetcher: l2capFetcher
+                    key: imgKey, endpoint: delivery.endpoint, httpPort: delivery.httpPort, l2capFetcher: delivery.l2capFetcher
                 )
             }
 

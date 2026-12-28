@@ -106,6 +106,84 @@ enum MirrorKeyboard {
     /// macOS virtual key code -> HID keyboard usage ID. Nil for keys with
     /// no phone equivalent (media keys, Help, ...). Under ⌘, arrows become
     /// Home/End usages (Mac line/document start/end).
+    private static let hidUsageByMacKey: [UInt16: UInt8] = [
+        0x7B: 80,
+        0x7E: 82,
+        0x7C: 79,
+        0x7D: 81,
+        0x00: 4,
+        0x0B: 5,
+        0x08: 6,
+        0x02: 7,
+        0x0E: 8,
+        0x03: 9,
+        0x05: 10,
+        0x04: 11,
+        0x22: 12,
+        0x26: 13,
+        0x28: 14,
+        0x25: 15,
+        0x2E: 16,
+        0x2D: 17,
+        0x1F: 18,
+        0x23: 19,
+        0x0C: 20,
+        0x0F: 21,
+        0x01: 22,
+        0x11: 23,
+        0x20: 24,
+        0x09: 25,
+        0x0D: 26,
+        0x07: 27,
+        0x10: 28,
+        0x06: 29,
+        0x12: 30,
+        0x13: 31,
+        0x14: 32,
+        0x15: 33,
+        0x17: 34,
+        0x16: 35,
+        0x1A: 36,
+        0x1C: 37,
+        0x19: 38,
+        0x1D: 39,
+        0x24: 40,
+        0x4C: 40,
+        0x35: 41,
+        0x33: 42,
+        0x30: 43,
+        0x31: 44,
+        0x1B: 45,
+        0x18: 46,
+        0x1E: 47,
+        0x21: 48,
+        0x2A: 49,
+        0x29: 51,
+        0x27: 52,
+        0x32: 53,
+        0x2B: 54,
+        0x2F: 55,
+        0x2C: 56,
+        0x39: 57,
+        0x7A: 58,
+        0x78: 59,
+        0x63: 60,
+        0x76: 61,
+        0x60: 62,
+        0x61: 63,
+        0x62: 64,
+        0x64: 65,
+        0x65: 66,
+        0x6D: 67,
+        0x67: 68,
+        0x6F: 69,
+        0x73: 74,
+        0x74: 75,
+        0x75: 76,
+        0x77: 77,
+        0x79: 78
+    ]
+
     static func hidUsage(for macKeyCode: UInt16, commandHeld: Bool) -> UInt8? {
         if commandHeld {
             switch macKeyCode {
@@ -114,88 +192,6 @@ enum MirrorKeyboard {
             default: break
             }
         }
-        switch macKeyCode {
-        // Letters.
-        case 0x00: return 4 // A
-        case 0x0B: return 5 // B
-        case 0x08: return 6 // C
-        case 0x02: return 7 // D
-        case 0x0E: return 8 // E
-        case 0x03: return 9 // F
-        case 0x05: return 10 // G
-        case 0x04: return 11 // H
-        case 0x22: return 12 // I
-        case 0x26: return 13 // J
-        case 0x28: return 14 // K
-        case 0x25: return 15 // L
-        case 0x2E: return 16 // M
-        case 0x2D: return 17 // N
-        case 0x1F: return 18 // O
-        case 0x23: return 19 // P
-        case 0x0C: return 20 // Q
-        case 0x0F: return 21 // R
-        case 0x01: return 22 // S
-        case 0x11: return 23 // T
-        case 0x20: return 24 // U
-        case 0x09: return 25 // V
-        case 0x0D: return 26 // W
-        case 0x07: return 27 // X
-        case 0x10: return 28 // Y
-        case 0x06: return 29 // Z
-        // Digits.
-        case 0x12: return 30 // 1
-        case 0x13: return 31 // 2
-        case 0x14: return 32 // 3
-        case 0x15: return 33 // 4
-        case 0x17: return 34 // 5
-        case 0x16: return 35 // 6
-        case 0x1A: return 36 // 7
-        case 0x1C: return 37 // 8
-        case 0x19: return 38 // 9
-        case 0x1D: return 39 // 0
-        // Editing.
-        case 0x24, 0x4C: return 40 // Return, numpad Enter
-        case 0x35: return 41 // Escape
-        case 0x33: return 42 // Delete (backspace)
-        case 0x30: return 43 // Tab
-        case 0x31: return 44 // Space
-        // Punctuation.
-        case 0x1B: return 45 // -
-        case 0x18: return 46 // =
-        case 0x1E: return 47 // [
-        case 0x21: return 48 // ]
-        case 0x2A: return 49 // backslash
-        case 0x29: return 51 // ;
-        case 0x27: return 52 // '
-        case 0x32: return 53 // `
-        case 0x2B: return 54 // ,
-        case 0x2F: return 55 // .
-        case 0x2C: return 56 // /
-        case 0x39: return 57 // Caps Lock
-        // Function keys.
-        case 0x7A: return 58 // F1
-        case 0x78: return 59 // F2
-        case 0x63: return 60 // F3
-        case 0x76: return 61 // F4
-        case 0x60: return 62 // F5
-        case 0x61: return 63 // F6
-        case 0x62: return 64 // F7
-        case 0x64: return 65 // F8
-        case 0x65: return 66 // F9
-        case 0x6D: return 67 // F10
-        case 0x67: return 68 // F11
-        case 0x6F: return 69 // F12
-        // Navigation.
-        case 0x73: return 74 // Home
-        case 0x74: return 75 // Page up
-        case 0x75: return 76 // Forward delete
-        case 0x77: return 77 // End
-        case 0x79: return 78 // Page down
-        case 0x7C: return 79 // Right
-        case 0x7B: return 80 // Left
-        case 0x7D: return 81 // Down
-        case 0x7E: return 82 // Up
-        default: return nil
-        }
+        return hidUsageByMacKey[macKeyCode]
     }
 }

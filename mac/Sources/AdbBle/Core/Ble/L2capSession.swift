@@ -165,103 +165,18 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
 
     private func pumpIO() {
         guard !finished else { return }
-
-        if writeOffset < requestData.count {
-            if output.streamStatus == .error || output.streamStatus == .closed {
-                finish(with: nil)
-                return
-            }
-            if output.hasSpaceAvailable {
-                requestData.withUnsafeBytes { raw in
-                    guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-                    // `finished` (set by cancel()) must stop the pump too:
-                    // resuming the caller alone left it writing the full
-                    // request onto the abandoned channel.
-                    while writeOffset < requestData.count && output.hasSpaceAvailable && !finished {
-                        let chunk = min(16384, requestData.count - writeOffset)
-                        let n = output.write(base.advanced(by: writeOffset), maxLength: chunk)
-                        if n > 0 {
-                            writeOffset += n
-                            lastProgress = Date()
-                        } else if n == 0 || isTransientStreamError(output.streamError) {
-                            break
-                        } else {
-                            finish(with: nil)
-                            return
-                        }
-                    }
-                }
-            }
-            if writeOffset < requestData.count { return }
-        }
-
+        guard pumpWrites() else { return }
         if input.streamStatus == .error {
             finish(with: nil)
             return
         }
-
         while !finished && input.hasBytesAvailable {
             if expectedBodyLen == nil {
-                var buf = [UInt8](repeating: 0, count: 6 - headerBuf.count)
-                let n = input.read(&buf, maxLength: buf.count)
-                if n > 0 {
-                    headerBuf.append(buf, count: n)
-                    lastProgress = Date()
-                    if headerBuf.count == 6 {
-                        responseStatus = Int(headerBuf[0]) << 8 | Int(headerBuf[1])
-                        let len = Int(
-                            UInt32(headerBuf[2]) << 24
-                            | UInt32(headerBuf[3]) << 16
-                            | UInt32(headerBuf[4]) << 8
-                            | UInt32(headerBuf[5])
-                        )
-                        if len < 0 || len > maxResponseBytes {
-                            finish(with: nil)
-                            return
-                        }
-                        expectedBodyLen = len
-                        if len == 0 {
-                            finish(with: (responseStatus, Data()))
-                            return
-                        }
-                        responseBody.reserveCapacity(len)
-                    }
-                } else if n == 0 {
-                    if input.streamStatus == .atEnd { finish(with: nil) }
-                    return
-                } else if !isTransientStreamError(input.streamError) {
-                    finish(with: nil)
-                    return
-                } else {
-                    return
-                }
-            } else if let targetLen = expectedBodyLen {
-                let remaining = targetLen - responseBody.count
-                if remaining <= 0 {
-                    finish(with: (responseStatus, responseBody))
-                    return
-                }
-                var buf = [UInt8](repeating: 0, count: min(remaining, 16384))
-                let n = input.read(&buf, maxLength: buf.count)
-                if n > 0 {
-                    responseBody.append(buf, count: n)
-                    lastProgress = Date()
-                    if responseBody.count == targetLen {
-                        finish(with: (responseStatus, responseBody))
-                        return
-                    }
-                } else if n == 0 {
-                    if input.streamStatus == .atEnd { finish(with: nil) }
-                    return
-                } else if !isTransientStreamError(input.streamError) {
-                    finish(with: nil)
-                    return
-                } else {
-                    return
-                }
+                if !readHeaderChunk() { return }
+            } else if !readBodyChunk() {
+                return
             }
         }
-
         if !finished && input.streamStatus == .atEnd {
             if let targetLen = expectedBodyLen, responseBody.count == targetLen {
                 finish(with: (responseStatus, responseBody))
@@ -270,6 +185,99 @@ final class L2capSession: NSObject, StreamDelegate, @unchecked Sendable {
             }
         }
     }
+
+    private func pumpWrites() -> Bool {
+        guard writeOffset < requestData.count else { return true }
+        if output.streamStatus == .error || output.streamStatus == .closed {
+            finish(with: nil)
+            return false
+        }
+        if output.hasSpaceAvailable {
+            var failed = false
+            requestData.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+                while writeOffset < requestData.count && output.hasSpaceAvailable && !finished {
+                    let chunk = min(16384, requestData.count - writeOffset)
+                    let n = output.write(base.advanced(by: writeOffset), maxLength: chunk)
+                    if n > 0 {
+                        writeOffset += n
+                        lastProgress = Date()
+                    } else if n == 0 || isTransientStreamError(output.streamError) {
+                        break
+                    } else {
+                        failed = true
+                        return
+                    }
+                }
+            }
+            if failed {
+                finish(with: nil)
+                return false
+            }
+        }
+        return writeOffset >= requestData.count
+    }
+
+    private func readHeaderChunk() -> Bool {
+        var buf = [UInt8](repeating: 0, count: 6 - headerBuf.count)
+        let n = input.read(&buf, maxLength: buf.count)
+        guard n > 0 else {
+            if n == 0, input.streamStatus == .atEnd {
+                finish(with: nil)
+            } else if n < 0, !isTransientStreamError(input.streamError) {
+                finish(with: nil)
+            }
+            return false
+        }
+        headerBuf.append(buf, count: n)
+        lastProgress = Date()
+        guard headerBuf.count == 6 else { return true }
+        responseStatus = Int(headerBuf[0]) << 8 | Int(headerBuf[1])
+        let len = Int(
+            UInt32(headerBuf[2]) << 24
+            | UInt32(headerBuf[3]) << 16
+            | UInt32(headerBuf[4]) << 8
+            | UInt32(headerBuf[5])
+        )
+        if len < 0 || len > maxResponseBytes {
+            finish(with: nil)
+            return false
+        }
+        expectedBodyLen = len
+        if len == 0 {
+            finish(with: (responseStatus, Data()))
+            return false
+        }
+        responseBody.reserveCapacity(len)
+        return true
+    }
+
+    private func readBodyChunk() -> Bool {
+        guard let targetLen = expectedBodyLen else { return true }
+        let remaining = targetLen - responseBody.count
+        if remaining <= 0 {
+            finish(with: (responseStatus, responseBody))
+            return false
+        }
+        var buf = [UInt8](repeating: 0, count: min(remaining, 16384))
+        let n = input.read(&buf, maxLength: buf.count)
+        guard n > 0 else {
+            if n == 0, input.streamStatus == .atEnd {
+                finish(with: nil)
+            } else if n < 0, !isTransientStreamError(input.streamError) {
+                finish(with: nil)
+            }
+            return false
+        }
+        responseBody.append(buf, count: n)
+        lastProgress = Date()
+        if responseBody.count == targetLen {
+            finish(with: (responseStatus, responseBody))
+            return false
+        }
+        return true
+    }
+
 
     private func isTransientStreamError(_ error: Error?) -> Bool {
         guard let ns = error as NSError? else { return false }

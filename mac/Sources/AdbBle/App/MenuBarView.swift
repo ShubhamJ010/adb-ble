@@ -43,7 +43,7 @@ struct MenuBarView: View {
     @State private var shadeSnapTargetProgress: CGFloat = 0
     @State private var shadeSnapStartTime: TimeInterval = 0
     @State private var shadeSnapDuration: TimeInterval = 0.34
-    @State private var hostWindowBox = WeakWindowBox()
+    @State var hostWindowBox = WeakWindowBox()
     @State private var shadeScrollMonitor: Any?
     @State private var shadeSettleWork: DispatchWorkItem?
     @State private var lastShadeScrollTime: TimeInterval = 0
@@ -53,8 +53,8 @@ struct MenuBarView: View {
     @State private var didHapticFullClose = true
     @State private var didHapticDetent = false
     @State private var isShadeDragging = false
-    @State private var clipCardTop: CGFloat?
-    @State private var shadeTopY: CGFloat = 0
+    @State var clipCardTop: CGFloat?
+    @State var shadeTopY: CGFloat = 0
     @State private var expandedRootHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
@@ -441,62 +441,16 @@ struct MenuBarView: View {
         onHeightChange?(height, expanded)
     }
 
-    private func scheduleShadeHeightReport() {
+    func scheduleShadeHeightReport() {
         DispatchQueue.main.async {
             guard isDeviceShadePresented else { return }
             reportShadeHeight(at: shadeState.progress)
         }
     }
 
-    private var deviceShadeContent: some View {
-        deviceShadeStack
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .preference(key: DeviceShadeTopKey.self, value: proxy.frame(in: .named("menuRoot")).minY)
-                }
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            .coordinateSpace(name: "deviceShade")
-            .onPreferenceChange(DeviceClipTopKey.self) { value in
-                guard clipCardTop == nil || abs(value - (clipCardTop ?? 0)) > 0.5 else { return }
-                clipCardTop = value
-                scheduleShadeHeightReport()
-            }
-            .onPreferenceChange(DeviceShadeTopKey.self) { value in
-                guard abs(value - shadeTopY) > 0.5 else { return }
-                shadeTopY = value
-                scheduleShadeHeightReport()
-            }
-    }
 
-    private var deviceShadeStack: some View {
-        VStack(spacing: 18) {
-            ActivityWidgetPanel(
-                model: model,
-                focus: widgetFocus,
-                hostWindow: { hostWindowBox.window }
-            )
-            telemetryCard
-            if model.isGattConnected {
-                deviceClipboardCard
-                DeviceStorageCard(model: model)
-            } else if !model.setup.registry.isEmpty {
-                let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                DeviceSwitcherView(model: model, showsHeader: true) { record in
-                    model.switchToDevice(record)
-                }
-                .padding(14)
-                .background(Color.primary.opacity(0.04), in: cardShape)
-                .overlay(
-                    cardShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-    }
 
-    private struct DeviceShadeTopKey: PreferenceKey {
+    struct DeviceShadeTopKey: PreferenceKey {
         static let defaultValue: CGFloat = 0
 
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -514,22 +468,10 @@ struct MenuBarView: View {
 
     // MARK: - Header
 
-    var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(model.reconnectTargetName ?? "ADB BLE")
-                .font(.system(size: 18, weight: .heavy))
-                .foregroundStyle(.white.opacity(0.96))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 6)
-            HeaderStatusControls(model: model)
-        }
-        .frame(height: 28)
-    }
 
 }
 
-private final class WeakWindowBox {
+final class WeakWindowBox {
     weak var window: NSWindow?
 }
 

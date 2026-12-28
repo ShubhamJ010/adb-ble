@@ -100,7 +100,7 @@ final class BatteryStatusTests: XCTestCase {
         locked: Bool = false,
         foregroundApp: String? = nil
     ) -> PhoneStatusLine {
-        PhoneStatusLine.resolve(
+        PhoneStatusLine.resolve(PhoneStatusLine.ResolveInput(
             isCharging: charging,
             chargeText: chargeText,
             screenStateKnown: screenKnown,
@@ -108,7 +108,7 @@ final class BatteryStatusTests: XCTestCase {
             lockStateKnown: lockKnown,
             isLocked: locked,
             foregroundApp: foregroundApp
-        )
+        ))
     }
 
     func testChargingKeepsScreenState() {

@@ -208,15 +208,7 @@ extension AppModel {
         // MediaRemote helper follows the link: start on connect, stop on drop.
         updateMediaRemoteHelper()
         if !connected {
-            stopStream(sendCancel: false)
-            stopCaffeinate(reason: "BLE disconnected")
-            adbRefreshTimeoutWork?.cancel()
-            adbRefreshTimeoutWork = nil
-            isAdbRefreshing = false
-            if wasConnected {
-                // One replay per drop, so a parked op cannot loop forever.
-                reconnectRetryBudget = 1
-            }
+            prepareForDisconnect(wasConnected: wasConnected)
         }
         // Log the transition only once, not on every repeated status callback.
         if connected, !wasConnected, isRefreshing {
@@ -234,69 +226,96 @@ extension AppModel {
         // Phone→Mac WebDAV share exists only while this BLE link is live.
         syncMacShare()
         if connected {
-            if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
-            ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
-            ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
-            if isAdbConnected {
-                ble.reportAdbConnectionState(true)
-            }
-            if isMirrorLive {
-                ble.reportMirrorState(true)
-                if isMirrorScreenOffEnabled && !isMirrorPocketed {
-                    onMirrorDisplayPower?(false, 0)
-                }
-            }
-            if isNotifForwardEnabled {
-                syncPhoneNotifSettings()
-            } else {
-                syncConfigWhenForwardingDisabled()
-            }
-            syncInstalledApps()
+            handleLinkConnectedTransition()
         } else {
-            cancelFolderSyncWakeup()
-            if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
-                onMirrorDisplayPower?(true, 0)
-            }
-            SpotlightAppIndexer.shared.clear()
-            installedAppsVersion = nil
-            phoneHttpPort = 0
-            clearOtherActiveNotifs()
-            isPhoneScreenOn = false
-            isPhoneLocked = false
-            phoneLockStateKnown = false
-            setMacSharePhoneScreen(false)
-            activeCall = nil
-            mediaState = nil
-            macMediaState = nil
-            macMediaKey = nil
-            MacNowPlayingBridge.shared.clear()
-            resetTelemetry()
-            adbState = .unknown
+            handleLinkDisconnectedTransition(wasConnected: wasConnected)
         }
         guard wantsLiveLink else {
             smartLinkPhase = .off
             return
         }
-        if connected {
-            clearReconnectTimer()
-            backoffStep = 0
-            smartLinkPhase = .connected
-            if !wasConnected {
-                runPendingReconnectRetry()
-                if isAutoMountStorageEnabled, !isStorageMounted, !isStorageBusy {
-                    mountStorage()
-                }
-            }
-        } else if wasConnected, smartLinkPhase == .connected {
-            // The link dropped: start the back-off chain here, because a failed
-            // reconnect does not always produce a link-lost callback.
-            smartLinkPhase = .reconnecting
-            appendLog("smart link: link dropped")
-            if reconnectWork == nil {
-                scheduleSmartReconnect()
+        advanceSmartLinkPhase(connected: connected, wasConnected: wasConnected)
+    }
+    private func prepareForDisconnect(wasConnected: Bool) {
+        stopStream(sendCancel: false)
+        stopCaffeinate(reason: "BLE disconnected")
+        adbRefreshTimeoutWork?.cancel()
+        adbRefreshTimeoutWork = nil
+        isAdbRefreshing = false
+        if wasConnected {
+            // One replay per drop, so a parked op cannot loop forever.
+            reconnectRetryBudget = 1
+        }
+
+    }
+
+    private func handleLinkConnectedTransition() {
+        if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
+        ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
+        ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
+        if isAdbConnected {
+            ble.reportAdbConnectionState(true)
+        }
+        if isMirrorLive {
+            ble.reportMirrorState(true)
+            if isMirrorScreenOffEnabled && !isMirrorPocketed {
+                onMirrorDisplayPower?(false, 0)
             }
         }
+        if isNotifForwardEnabled {
+            syncPhoneNotifSettings()
+        } else {
+            syncConfigWhenForwardingDisabled()
+        }
+        syncInstalledApps()
+
     }
+
+    private func handleLinkDisconnectedTransition(wasConnected: Bool) {
+        cancelFolderSyncWakeup()
+        if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
+            onMirrorDisplayPower?(true, 0)
+        }
+        SpotlightAppIndexer.shared.clear()
+        installedAppsVersion = nil
+        phoneHttpPort = 0
+        clearOtherActiveNotifs()
+        isPhoneScreenOn = false
+        isPhoneLocked = false
+        phoneLockStateKnown = false
+        setMacSharePhoneScreen(false)
+        activeCall = nil
+        mediaState = nil
+        macMediaState = nil
+        macMediaKey = nil
+        MacNowPlayingBridge.shared.clear()
+        resetTelemetry()
+        adbState = .unknown
+
+    }
+
+    private func advanceSmartLinkPhase(connected: Bool, wasConnected: Bool) {
+    if connected {
+        clearReconnectTimer()
+        backoffStep = 0
+        smartLinkPhase = .connected
+        if !wasConnected {
+            runPendingReconnectRetry()
+            if isAutoMountStorageEnabled, !isStorageMounted, !isStorageBusy {
+                mountStorage()
+            }
+        }
+    } else if wasConnected, smartLinkPhase == .connected {
+        // The link dropped: start the back-off chain here, because a failed
+        // reconnect does not always produce a link-lost callback.
+        smartLinkPhase = .reconnecting
+        appendLog("smart link: link dropped")
+        if reconnectWork == nil {
+            scheduleSmartReconnect()
+        }
+    }
+    }
+
 
     func handleLinkLost() {
         guard !isGattConnected else { return }

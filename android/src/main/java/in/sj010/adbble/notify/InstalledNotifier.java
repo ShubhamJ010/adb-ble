@@ -3,7 +3,7 @@ package in.sj010.adbble.notify;
 import android.content.Intent;
 import android.util.Log;
 
-import in.sj010.adbble.notify.HandoverNotifications.Banner;
+import in.sj010.adbble.notify.HandoverNotificationsPreview.Banner;
 
 /** Install-result banner. Posts through the host's one `post` path. */
 final class InstalledNotifier {

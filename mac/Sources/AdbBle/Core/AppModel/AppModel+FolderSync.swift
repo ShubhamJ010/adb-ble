@@ -322,15 +322,35 @@ extension AppModel {
             return FolderSyncOutcome(ok: false, status: .error, detail: "Sync rule '\(id)' was removed", output: "", rule: nil)
         }
         var rule = folderSyncRules[ruleIdx]
-
-        let rclonePath = Self.locateRclone()
-        guard let rclonePath else {
+        guard let rclonePath = Self.locateRclone() else {
             let msg = "rclone not found (install with: brew install rclone)"
             finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
             if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
             return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: folderSyncRules.first { $0.id == id })
         }
+        if let blocked = await prepareFolderSyncRule(&rule, id: id, dryRun: dryRun, reason: reason, updateBatch: updateBatch) {
+            return blocked
+        }
+        guard let args = buildRcloneArgs(rule: rule, url: url, dryRun: dryRun, resync: resync) else {
+            let msg = "Pull skipped: readOnly rules cannot write to Mac"
+            if !dryRun { finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil) }
+            if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
+            return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: rule)
+        }
+        appendLog("folder sync · \(rule.displayName) (\(rule.mode.rawValue)\(dryRun ? " dry-run" : ""))")
+        let runResult = await runRcloneWithRetry(
+            rclonePath: rclonePath, args: args, rule: rule, dryRun: dryRun, resync: resync
+        )
+        return await finalizeFolderSyncResult(
+            id: id, rule: rule, runResult: runResult,
+            options: (dryRun: dryRun, resync: resync, reason: reason, updateBatch: updateBatch)
+        )
+    }
 
+    @MainActor
+    private func prepareFolderSyncRule(
+        _ rule: inout FolderSyncRule, id: String, dryRun: Bool, reason: String, updateBatch: Bool
+    ) async -> FolderSyncOutcome? {
         // Skip BLE canonicalization only when the rule already succeeded previously.
         if rule.lastStatus != .synced && rule.lastStatus != .upToDate, let fs = try? await fsClient() {
             let canonical = (await Self.canonicalPhonePath(fs: fs, path: rule.phonePath)).path
@@ -340,31 +360,27 @@ extension AppModel {
                 FolderSyncStore.save(folderSyncRules)
             }
         }
-
         let macPath = rule.macPath
         let evicted = await Task.detached(priority: .utility) {
             FolderSyncVisuals.countEvictedCloudFiles(at: macPath)
         }.value
         if evicted > 0 {
             let msg = "\(evicted) iCloud file(s) not downloaded locally"
-            if !dryRun {
-                finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
-            }
+            if !dryRun { finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil) }
             if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
             return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: folderSyncRules.first { $0.id == id })
         }
-
         activeFolderSyncId = id
         if !dryRun, let idx = folderSyncRules.firstIndex(where: { $0.id == id }) {
             folderSyncRules[idx].lastStatus = .syncing
             folderSyncRules[idx].lastDetail = "Syncing (\(reason))…"
-            if rule.applyVisuals {
-                FolderSyncVisuals.applyFinderTag(to: rule.macPath, status: .syncing)
-            }
+            if rule.applyVisuals { FolderSyncVisuals.applyFinderTag(to: rule.macPath, status: .syncing) }
         }
+        return nil
+    }
 
-        let effectivePhone = FolderSyncRule.normalizedPhonePath(rule.phonePath)
-        let remoteSpec = ":webdav:\(effectivePhone)"
+    private func buildRcloneArgs(rule: FolderSyncRule, url: String, dryRun: Bool, resync: Bool) -> [String]? {
+        let remoteSpec = ":webdav:\(FolderSyncRule.normalizedPhonePath(rule.phonePath))"
         var args: [String] = []
         switch rule.mode {
         case .bisync where !rule.readOnly:
@@ -373,54 +389,50 @@ extension AppModel {
             // rclone default: tolerates normal app/browser chunk rotation while blocking >50% wipes.
             args.append(contentsOf: ["--max-delete", "50"])
         case .pull:
-            if rule.readOnly {
-                let msg = "Pull skipped: readOnly rules cannot write to Mac"
-                if !dryRun {
-                    finishFolderSync(id: id, status: .error, detail: msg, fileCount: nil, bytes: nil)
-                }
-                if updateBatch { updateBatchItem(id: id, status: .error, detail: msg) }
-                return FolderSyncOutcome(ok: false, status: .error, detail: msg, output: "", rule: rule)
-            }
+            if rule.readOnly { return nil }
             args.append(contentsOf: ["copy", remoteSpec, rule.macPath])
         case .copy, .bisync:
             args.append(contentsOf: ["copy", rule.macPath, remoteSpec])
         }
         args.append(contentsOf: [
-            "--config", "/dev/null",
-            "--webdav-url", url,
-            "--webdav-vendor", "other",
-            "--transfers", "4",
-            "--checkers", "4",
-            "--size-only",
-            "--exclude", ".DS_Store",
-            "--exclude", "._*",
-            "--exclude", "Icon\r",
-            "--exclude", "Icon\u{240D}",
-            "--exclude", ".git/**",
-            "--stats", "0",
-            "--log-level", "NOTICE"
+            "--config", "/dev/null", "--webdav-url", url, "--webdav-vendor", "other",
+            "--transfers", "4", "--checkers", "4", "--size-only",
+            "--exclude", ".DS_Store", "--exclude", "._*",
+            "--exclude", "Icon\r", "--exclude", "Icon\u{240D}", "--exclude", ".git/**",
+            "--stats", "0", "--log-level", "NOTICE"
         ])
         if dryRun { args.append("--dry-run") }
+        return args
+    }
 
-        appendLog("folder sync · \(rule.displayName) (\(rule.mode.rawValue)\(dryRun ? " dry-run" : ""))")
-
+    @MainActor
+    private func runRcloneWithRetry(
+        rclonePath: String, args: [String], rule: FolderSyncRule, dryRun: Bool, resync: Bool
+    ) async -> (ok: Bool, exitCode: Int32, output: String) {
         var runResult = await Self.execRclone(path: rclonePath, arguments: args)
-        if !runResult.ok && !dryRun && !Task.isCancelled {
-            if rule.mode == .bisync, !rule.readOnly, !resync,
-               runResult.output.contains("cannot find prior Path") {
-                appendLog("folder sync · \(rule.displayName) auto-resyncing missing bisync state")
-                var resyncArgs = args
-                resyncArgs.append("--resync")
-                runResult = await Self.execRclone(path: rclonePath, arguments: resyncArgs)
-            } else if FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode) {
-                try? await Task.sleep(for: .seconds(2))
-                if isGattConnected && !Task.isCancelled {
-                    appendLog("folder sync · retrying \(rule.displayName) once")
-                    runResult = await Self.execRclone(path: rclonePath, arguments: args)
-                }
+        guard !runResult.ok, !dryRun, !Task.isCancelled else { return runResult }
+        if rule.mode == .bisync, !rule.readOnly, !resync,
+           runResult.output.contains("cannot find prior Path") {
+            appendLog("folder sync · \(rule.displayName) auto-resyncing missing bisync state")
+            runResult = await Self.execRclone(path: rclonePath, arguments: args + ["--resync"])
+        } else if FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode) {
+            try? await Task.sleep(for: .seconds(2))
+            if isGattConnected && !Task.isCancelled {
+                appendLog("folder sync · retrying \(rule.displayName) once")
+                runResult = await Self.execRclone(path: rclonePath, arguments: args)
             }
         }
+        return runResult
+    }
 
+    @MainActor
+    private func finalizeFolderSyncResult(
+        id: String, rule: FolderSyncRule,
+        runResult: (ok: Bool, exitCode: Int32, output: String),
+        options: (dryRun: Bool, resync: Bool, reason: String, updateBatch: Bool)
+    ) async -> FolderSyncOutcome {
+        let (dryRun, resync, reason, updateBatch) = options
+        let macPath = rule.macPath
         let localStats = await Task.detached(priority: .utility) {
             FolderSyncVisuals.countLocalFiles(at: macPath)
         }.value
@@ -429,11 +441,10 @@ extension AppModel {
             let changeTokens = ["Skipped copy", "Skipped move", "Skipped delete", ": Copied (", ": Deleted", ": Moved ("]
             let changed = !trimmed.isEmpty && changeTokens.contains { trimmed.contains($0) }
             let status: FolderSyncRule.Status = changed ? .synced : .upToDate
-            let detail: String
-            if dryRun {
-                detail = changed ? "Preview: changes pending" : "Preview: up to date"
-            } else {
-                detail = changed ? "\(localStats.count) files" : "Up to date"
+            let detail = dryRun
+                ? (changed ? "Preview: changes pending" : "Preview: up to date")
+                : (changed ? "\(localStats.count) files" : "Up to date")
+            if !dryRun {
                 finishFolderSync(id: id, status: status, detail: detail, fileCount: localStats.count, bytes: localStats.bytes)
                 appendHeadlessSyncRecord(bytes: changed ? localStats.bytes : 0, folder: rule.displayName, failed: false)
                 if reason == "manual" && isHeadlessSyncNotifyEnabled {
@@ -442,40 +453,42 @@ extension AppModel {
             }
             if updateBatch { updateBatchItem(id: id, status: status, detail: detail) }
             return FolderSyncOutcome(ok: true, status: status, detail: detail, output: runResult.output, rule: folderSyncRules.first { $0.id == id })
-        } else {
-            let shortError: String
-            if Task.isCancelled {
-                shortError = "Stopped"
-            } else if dryRun, rule.mode == .bisync, !resync,
-                      runResult.output.contains("cannot find prior Path") {
-                shortError = "No bisync baseline yet; re-run with --resync"
-            } else {
-                let rawError = runResult.output
-                    .split(separator: "\n")
-                    .map(String.init)
-                    .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-                    ?? "rclone exited with code \(runResult.exitCode)"
-                shortError = rawError.replacingOccurrences(
-                    of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+:\s*"#,
-                    with: "",
-                    options: .regularExpression
-                )
-            }
-            if !dryRun {
-                let status: FolderSyncRule.Status = Task.isCancelled ? .paused : .error
-                finishFolderSync(id: id, status: status, detail: shortError, fileCount: localStats.count, bytes: localStats.bytes)
-                appendHeadlessSyncRecord(bytes: 0, folder: rule.displayName, failed: !Task.isCancelled)
-                if !Task.isCancelled && isHeadlessSyncNotifyEnabled {
-                    MacNotificationHub.shared.notifyText(title: "\(rule.displayName) sync failed", body: shortError)
-                }
-            }
-            if updateBatch { updateBatchItem(id: id, status: Task.isCancelled ? .paused : .error, detail: shortError) }
-            return FolderSyncOutcome(
-                ok: false, status: Task.isCancelled ? .paused : .error, detail: shortError, output: runResult.output,
-                rule: folderSyncRules.first { $0.id == id },
-                retryable: !Task.isCancelled && FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode)
-            )
         }
+        let shortError = formatRcloneError(runResult, rule: rule, dryRun: dryRun, resync: resync)
+        let status: FolderSyncRule.Status = Task.isCancelled ? .paused : .error
+        if !dryRun {
+            finishFolderSync(id: id, status: status, detail: shortError, fileCount: localStats.count, bytes: localStats.bytes)
+            appendHeadlessSyncRecord(bytes: 0, folder: rule.displayName, failed: !Task.isCancelled)
+            if !Task.isCancelled && isHeadlessSyncNotifyEnabled {
+                MacNotificationHub.shared.notifyText(title: "\(rule.displayName) sync failed", body: shortError)
+            }
+        }
+        if updateBatch { updateBatchItem(id: id, status: status, detail: shortError) }
+        return FolderSyncOutcome(
+            ok: false, status: status, detail: shortError, output: runResult.output,
+            rule: folderSyncRules.first { $0.id == id },
+            retryable: !Task.isCancelled && FolderSyncOutcome.isRetryableRcloneExit(runResult.exitCode)
+        )
+    }
+
+    private func formatRcloneError(
+        _ runResult: (ok: Bool, exitCode: Int32, output: String),
+        rule: FolderSyncRule, dryRun: Bool, resync: Bool
+    ) -> String {
+        if Task.isCancelled { return "Stopped" }
+        if dryRun, rule.mode == .bisync, !resync, runResult.output.contains("cannot find prior Path") {
+            return "No bisync baseline yet; re-run with --resync"
+        }
+        let rawError = runResult.output
+            .split(separator: "\n")
+            .map(String.init)
+            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+            ?? "rclone exited with code \(runResult.exitCode)"
+        return rawError.replacingOccurrences(
+            of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+:\s*"#,
+            with: "",
+            options: .regularExpression
+        )
     }
 
     private func finishFolderSync(

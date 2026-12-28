@@ -30,135 +30,160 @@ extension AppModel {
         let previousStorageError = storageError
         storageError = nil
         Task { @MainActor in
-            do {
-                let endpoint = try await ble.fsEndpoint()
-                guard endpoint.port > 0 else { throw FsError.needsPermission }
-                guard epoch == storageEpoch else { return }
+            await performStorageMount(headless: headless, epoch: epoch, previousStorageError: previousStorageError)
+        }
+    }
 
-                let fs = PhoneFs(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
-                fs.onWake = { [weak self] in await self?.wakeStorageServer() ?? false }
-                let shareName = StorageMount.sanitizedShareName(deviceName)
-                let server = WebDavServer(fs: fs, shareName: shareName)
-                // WebDavServer fires these on its own queue; AppModel state is
-                // main-thread only, so hop before touching it.
-                server.onActivity = { [weak self] in
-                    DispatchQueue.main.async {
-                        guard let self else { return }
-                        self.storageLastActivity = Date()
-                        if self.isStorageHeadless { self.storageHeadlessAccessed = true }
-                    }
-                }
-                server.onLog = { [weak self] line in
-                    DispatchQueue.main.async { self?.appendLog(line) }
-                }
-                server.onTransferSpeed = { [weak self] bytesPerSecond, download in
-                    // Runs on the WebDAV queue; AppModel state is main-thread only.
-                    Task { @MainActor in
-                        self?.recordStoragePeak(bytesPerSecond, download: download)
-                    }
-                }
-                server.onSyncActivity = { [weak self] folder, download, bytes, rate in
-                    Task { @MainActor in
-                        self?.recordStorageSync(folder: folder, download: download, bytes: bytes, rate: rate)
-                    }
-                }
-                try server.start()
-                guard epoch == storageEpoch else {
+    @MainActor
+    private func performStorageMount(headless: Bool, epoch: Int, previousStorageError: String?) async {
+        do {
+            let endpoint = try await ble.fsEndpoint()
+            guard endpoint.port > 0 else { throw FsError.needsPermission }
+            guard epoch == storageEpoch else { return }
+
+            let fs = PhoneFs(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            fs.onWake = { [weak self] in await self?.wakeStorageServer() ?? false }
+            let shareName = StorageMount.sanitizedShareName(deviceName)
+            let server = makeWebDavServer(fs: fs, shareName: shareName)
+            try server.start()
+            guard epoch == storageEpoch else { server.stop(); return }
+
+            storageServer = server
+            phoneFs = fs
+            // A mount that never appears, or one a superseded attempt left
+            // behind, must not keep a loopback listener or a mount alive.
+            defer {
+                if !isStorageServing || epoch != storageEpoch {
+                    storageHostAlias?.stop()
+                    storageHostAlias = nil
                     server.stop()
-                    return
+                    storageServer = nil
+                    phoneFs = nil
                 }
+            }
 
-                storageServer = server
-                phoneFs = fs
-                // A mount that never appears, or one a superseded attempt left
-                // behind, must not keep a loopback listener or a mount alive.
-                defer {
-                    if !isStorageServing || epoch != storageEpoch {
-                        storageHostAlias?.stop()
-                        storageHostAlias = nil
-                        server.stop()
-                        storageServer = nil
-                        phoneFs = nil
-                    }
-                }
+            if headless {
+                completeHeadlessMount(server: server, previousStorageError: previousStorageError)
+                return
+            }
+            let setup = try await performFinderMount(port: server.port, shareName: shareName)
+            if let fallback = setup.fallback {
+                appendLog("storage .local mount fallback (\(fallback))")
+            }
+            guard epoch == storageEpoch else {
+                setup.alias?.stop()
+                StorageMount.unmount(path: setup.path)
+                return
+            }
+            completeFinderMount(setup: setup, previousStorageError: previousStorageError)
+            await refreshStorageInfo()
+        } catch {
+            guard epoch == storageEpoch else { return }
+            handleStorageMountFailure(error, headless: headless)
+        }
+    }
 
-                // Headless: loopback server only, no Finder mount. rclone (or
-                // curl) talks HTTP straight to it, skipping webdavfs_agent.
-                if headless {
-                    resetStorageSync()
-                    storageHeadlessAccessed = false
-                    storageSyncNotifiedComplete = false
-                    isStorageHeadless = true
-                    isStorageBusy = false
-                    if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
-                        errorText = nil
-                    }
-                    storageLastActivity = Date()
-                    appendLog("storage headless · \(server.loopbackURL ?? "")")
-                    startStorageIdleWatch()
-                    return
-                }
-
-                // DNS-SD registration and `NetFSMountURLSync` block for seconds
-                // against a slow phone, so the whole handshake runs off main.
-                let port = server.port
-                let setup = try await Task.detached(priority: .userInitiated) {
-                    () throws -> (alias: LocalBonjourHost?, path: String, fallback: String?) in
-                    let alias = LocalBonjourHost(shareName: shareName, port: port)
-                    var fallback: String?
-                    let path: String
-                    if let fqdn = alias?.fqdn {
-                        do {
-                            path = try StorageMount.mount(port: port, shareName: shareName, host: fqdn)
-                        } catch {
-                            fallback = error.localizedDescription
-                            path = try StorageMount.mount(port: port, shareName: shareName)
-                        }
-                    } else {
-                        path = try StorageMount.mount(port: port, shareName: shareName)
-                    }
-                    return (alias, path, fallback)
-                }.value
-
-                if let fallback = setup.fallback {
-                    appendLog("storage .local mount fallback (\(fallback))")
-                }
-                guard epoch == storageEpoch else {
-                    setup.alias?.stop()
-                    StorageMount.unmount(path: setup.path)
-                    return
-                }
-
-                storageHostAlias = setup.alias
-                storageMountPath = setup.path
-                // `NSWorkspace` is AppKit; keep it on the main thread now that
-                // the blocking mount handshake is finished.
-                StorageMount.applyPhoneIcon(to: setup.path)
-                storageLastActivity = Date()
-                isStorageMounted = true
-                isStorageBusy = false
-                if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
-                    errorText = nil
-                }
-                appendLog("storage mounted · \(setup.path)")
-                startStorageIdleWatch()
-                await refreshStorageInfo()
-            } catch {
-                guard epoch == storageEpoch else { return }
-                isStorageMounted = false
-                isStorageBusy = false
-                storageError = error.localizedDescription
-                errorText = error.localizedDescription
-                if headless {
-                    appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: true)
-                    if isHeadlessSyncNotifyEnabled {
-                        MacNotificationHub.shared.notifyText(
-                            title: "Sync failed to start", body: error.localizedDescription)
-                    }
-                }
-                appendLog("storage mount failed · \(error.localizedDescription)")
+    private func makeWebDavServer(fs: PhoneFs, shareName: String) -> WebDavServer {
+        let server = WebDavServer(fs: fs, shareName: shareName)
+        // WebDavServer fires these on its own queue; AppModel state is
+        // main-thread only, so hop before touching it.
+        server.onActivity = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.storageLastActivity = Date()
+                if self.isStorageHeadless { self.storageHeadlessAccessed = true }
             }
         }
+        server.onLog = { [weak self] line in
+            DispatchQueue.main.async { self?.appendLog(line) }
+        }
+        server.onTransferSpeed = { [weak self] bytesPerSecond, download in
+            Task { @MainActor in self?.recordStoragePeak(bytesPerSecond, download: download) }
+        }
+        server.onSyncActivity = { [weak self] folder, download, bytes, rate in
+            Task { @MainActor in
+                self?.recordStorageSync(folder: folder, download: download, bytes: bytes, rate: rate)
+            }
+        }
+        return server
+    }
+
+    private func performFinderMount(
+        port: UInt16,
+        shareName: String
+    ) async throws -> (alias: LocalBonjourHost?, path: String, fallback: String?) {
+        // DNS-SD registration and `NetFSMountURLSync` block for seconds
+        // against a slow phone, so the whole handshake runs off main.
+        try await Task.detached(priority: .userInitiated) {
+            () throws -> (alias: LocalBonjourHost?, path: String, fallback: String?) in
+            let alias = LocalBonjourHost(shareName: shareName, port: port)
+            var fallback: String?
+            let path: String
+            if let fqdn = alias?.fqdn {
+                do {
+                    path = try StorageMount.mount(port: port, shareName: shareName, host: fqdn)
+                } catch {
+                    fallback = error.localizedDescription
+                    path = try StorageMount.mount(port: port, shareName: shareName)
+                }
+            } else {
+                path = try StorageMount.mount(port: port, shareName: shareName)
+            }
+            return (alias, path, fallback)
+        }.value
+    }
+
+    @MainActor
+    private func completeHeadlessMount(server: WebDavServer, previousStorageError: String?) {
+        // Headless: loopback server only, no Finder mount. rclone (or curl)
+        // talks HTTP straight to it, skipping webdavfs_agent.
+        resetStorageSync()
+        storageHeadlessAccessed = false
+        storageSyncNotifiedComplete = false
+        isStorageHeadless = true
+        isStorageBusy = false
+        if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
+            errorText = nil
+        }
+        storageLastActivity = Date()
+        appendLog("storage headless · \(server.loopbackURL ?? "")")
+        startStorageIdleWatch()
+    }
+
+    @MainActor
+    private func completeFinderMount(
+        setup: (alias: LocalBonjourHost?, path: String, fallback: String?),
+        previousStorageError: String?
+    ) {
+        storageHostAlias = setup.alias
+        storageMountPath = setup.path
+        // `NSWorkspace` is AppKit; keep it on the main thread now that
+        // the blocking mount handshake is finished.
+        StorageMount.applyPhoneIcon(to: setup.path)
+        storageLastActivity = Date()
+        isStorageMounted = true
+        isStorageBusy = false
+        if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
+            errorText = nil
+        }
+        appendLog("storage mounted · \(setup.path)")
+        startStorageIdleWatch()
+    }
+
+    @MainActor
+    private func handleStorageMountFailure(_ error: Error, headless: Bool) {
+        isStorageMounted = false
+        isStorageBusy = false
+        storageError = error.localizedDescription
+        errorText = error.localizedDescription
+        if headless {
+            appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: true)
+            if isHeadlessSyncNotifyEnabled {
+                MacNotificationHub.shared.notifyText(
+                    title: "Sync failed to start", body: error.localizedDescription)
+            }
+        }
+        appendLog("storage mount failed · \(error.localizedDescription)")
     }
 
     /// Clean unmount + CB04 stop. Used by the toggle, quit, sleep and the hard TTL.

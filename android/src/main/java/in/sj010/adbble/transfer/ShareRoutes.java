@@ -1,5 +1,7 @@
 package in.sj010.adbble.transfer;
 
+import in.sj010.adbble.FileOps;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -24,11 +26,11 @@ final class ShareRoutes {
 
     void register(TransferRoutes routes) {
         routes.route("GET", "/share/", this::serveFile);
-        routes.route("GET", "/share", this::serveManifest);
+        routes.route("GET", "/share", (req, res) -> serveManifest(res));
         routes.route("DELETE", "/share/", this::deleteFile);
     }
 
-    private void serveManifest(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
+    private void serveManifest(TransferRoutes.Response res) throws Exception {
         res.send(200, "OK", "application/json",
                 store.manifestJson().getBytes(StandardCharsets.UTF_8));
     }

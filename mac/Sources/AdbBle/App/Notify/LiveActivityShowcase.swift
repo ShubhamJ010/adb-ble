@@ -52,40 +52,40 @@ struct LiveActivityShowcase: View {
 
                 sectionHeading("TRANSFER")
                 transferRow(
-                    "Sending · 62%", id: "1", name: "calm_heron", incoming: false, folder: true,
-                    phase: .progress, percent: 62, fraction: 0.62, status: "Sending · 62%",
-                    detail: "Sending · 62%", totalBytes: 48_000_000
+                TransferRowSpec(
+                    title: "Sending · 62%", id: "1", name: "calm_heron", incoming: false, folder: true, phase: .progress, percent: 62, fraction: 0.62, status: "Sending · 62%", detail: "Sending · 62%", totalBytes: 48_000_000, hasInstall: false
                 )
+            )
                 transferRow(
-                    "Receiving · 38%", id: "2", name: "vacation_photo.jpg", incoming: true, folder: false,
-                    phase: .progress, percent: 38, fraction: 0.38, status: "Receiving · 38%",
-                    detail: "Receiving · 38%", totalBytes: 12_500_000
+                TransferRowSpec(
+                    title: "Receiving · 38%", id: "2", name: "vacation_photo.jpg", incoming: true, folder: false, phase: .progress, percent: 38, fraction: 0.38, status: "Receiving · 38%", detail: "Receiving · 38%", totalBytes: 12_500_000, hasInstall: false
                 )
+            )
                 transferRow(
-                    "Installing APK", id: "3", name: "Maps v5.2.apk", incoming: false, folder: false,
-                    phase: .installing, percent: 100, fraction: 1, status: "Installing…",
-                    detail: "Installing…", totalBytes: 48_000_000
+                TransferRowSpec(
+                    title: "Installing APK", id: "3", name: "Maps v5.2.apk", incoming: false, folder: false, phase: .installing, percent: 100, fraction: 1, status: "Installing…", detail: "Installing…", totalBytes: 48_000_000, hasInstall: false
                 )
+            )
                 transferRow(
-                    "Offline share", id: "4", name: "trip_photos", incoming: true, folder: true,
-                    phase: .awaitingAcceptance, percent: 0, fraction: 0, status: "3 items · 22 MB",
-                    detail: "3 items · 22 MB", totalBytes: 22_000_000
+                TransferRowSpec(
+                    title: "Offline share", id: "4", name: "trip_photos", incoming: true, folder: true, phase: .awaitingAcceptance, percent: 0, fraction: 0, status: "3 items · 22 MB", detail: "3 items · 22 MB", totalBytes: 22_000_000, hasInstall: false
                 )
+            )
                 transferRow(
-                    "Saved to Mac", id: "5", name: "clip.mov", incoming: true, folder: false,
-                    phase: .succeeded, percent: 100, fraction: 1, status: "Saved",
-                    detail: "Saved to Downloads", totalBytes: 12_500_000
+                TransferRowSpec(
+                    title: "Saved to Mac", id: "5", name: "clip.mov", incoming: true, folder: false, phase: .succeeded, percent: 100, fraction: 1, status: "Saved", detail: "Saved to Downloads", totalBytes: 12_500_000, hasInstall: false
                 )
+            )
                 transferRow(
-                    "APK sent", id: "6", name: "Maps v5.2.apk", incoming: false, folder: false,
-                    phase: .succeeded, percent: 100, fraction: 1, status: "Sent to Android",
-                    detail: "Sent to Android", totalBytes: 48_000_000, hasInstall: true
+                TransferRowSpec(
+                    title: "APK sent", id: "6", name: "Maps v5.2.apk", incoming: false, folder: false, phase: .succeeded, percent: 100, fraction: 1, status: "Sent to Android", detail: "Sent to Android", totalBytes: 48_000_000, hasInstall: true
                 )
+            )
                 transferRow(
-                    "Failed", id: "7", name: "clip.mov", incoming: false, folder: false,
-                    phase: .failed, percent: 38, fraction: 0.38, status: "Failed",
-                    detail: "Connection lost", totalBytes: 12_500_000
+                TransferRowSpec(
+                    title: "Failed", id: "7", name: "clip.mov", incoming: false, folder: false, phase: .failed, percent: 38, fraction: 0.38, status: "Failed", detail: "Connection lost", totalBytes: 12_500_000, hasInstall: false
                 )
+            )
             }
             .padding(22)
         }
@@ -140,29 +140,32 @@ struct LiveActivityShowcase: View {
         }
     }
 
-    private func transferRow(
-        _ title: String,
-        id: String,
-        name: String,
-        incoming: Bool,
-        folder: Bool,
-        phase: TransferActivityPhase,
-        percent: Int,
-        fraction: Double,
-        status: String,
-        detail: String,
-        totalBytes: Int64,
-        hasInstall: Bool = false
-    ) -> some View {
+    private struct TransferRowSpec {
+        var title: String
+        var id: String
+        var name: String
+        var incoming: Bool
+        var folder: Bool
+        var phase: TransferActivityPhase
+        var percent: Int
+        var fraction: Double
+        var status: String
+        var detail: String
+        var totalBytes: Int64
+        var hasInstall: Bool
+    }
+
+    private func transferRow(_ spec: TransferRowSpec) -> some View {
         let attributes = TransferActivityAttributes(
-            transferID: id, displayName: name, isIncoming: incoming, isFolder: folder
+            transferID: spec.id, displayName: spec.name,
+            isIncoming: spec.incoming, isFolder: spec.folder
         )
         let state = TransferActivityAttributes.ContentState(
-            phase: phase, percent: percent, fraction: fraction, statusText: status,
-            detailText: detail, totalBytes: totalBytes, hasInstall: hasInstall
+            phase: spec.phase, percent: spec.percent, fraction: spec.fraction, statusText: spec.status,
+            detailText: spec.detail, totalBytes: spec.totalBytes, hasInstall: spec.hasInstall
         )
 
-        return stateRow(title, compact: {
+        return stateRow(spec.title, compact: {
             HStack(spacing: 8) {
                 LiveTransferCompactLeading(attributes: attributes, state: state)
                 LiveTransferCompactTrailing(state: state)

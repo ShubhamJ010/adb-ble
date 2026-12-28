@@ -1,5 +1,7 @@
 package in.sj010.adbble.transfer;
 
+import in.sj010.adbble.FileOps;
+
 import android.content.Context;
 import android.content.SharedPreferences;
 
@@ -18,6 +20,7 @@ public final class HttpAuth {
     private static final String KEY = "http_token";
     private static final int TOKEN_BYTES = 16;
 
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile String cached;
 
     private HttpAuth() {}
@@ -33,7 +36,7 @@ public final class HttpAuth {
             token = prefs.getString(KEY, null);
             if (token == null || token.length() < TOKEN_BYTES * 2) {
                 byte[] raw = new byte[TOKEN_BYTES];
-                new SecureRandom().nextBytes(raw);
+                RANDOM.nextBytes(raw);
                 token = hex(raw);
                 prefs.edit().putString(KEY, token).apply();
             }

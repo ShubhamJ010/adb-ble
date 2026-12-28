@@ -146,20 +146,22 @@ struct PhoneStatusLine: Equatable, Sendable {
         chargeSymbol ?? stateSymbol ?? fallback
     }
 
-    static func resolve(
-        isCharging: Bool,
-        chargeText: String?,
-        screenStateKnown: Bool,
-        isScreenOn: Bool,
-        lockStateKnown: Bool,
-        isLocked: Bool,
-        foregroundApp: String?,
-        appDisplayName: String? = nil
-    ) -> PhoneStatusLine {
-        let charge = isCharging ? (chargeText ?? "Charging") : nil
-        let chargeSym = isCharging ? "bolt.fill" : nil
+    struct ResolveInput {
+        var isCharging: Bool
+        var chargeText: String?
+        var screenStateKnown: Bool
+        var isScreenOn: Bool
+        var lockStateKnown: Bool
+        var isLocked: Bool
+        var foregroundApp: String?
+        var appDisplayName: String?
+    }
 
-        guard screenStateKnown else {
+    static func resolve(_ input: ResolveInput) -> PhoneStatusLine {
+        let charge = input.isCharging ? (input.chargeText ?? "Charging") : nil
+        let chargeSym = input.isCharging ? "bolt.fill" : nil
+
+        guard input.screenStateKnown else {
             // Battery glyph keys off the percent instead of a state symbol.
             return PhoneStatusLine(
                 chargeText: charge,
@@ -168,20 +170,20 @@ struct PhoneStatusLine: Equatable, Sendable {
                 stateSymbol: nil
             )
         }
-        if !isScreenOn {
+        if !input.isScreenOn {
             return PhoneStatusLine(
                 chargeText: charge, chargeSymbol: chargeSym,
                 stateText: "Screen off", stateSymbol: "moon.zzz.fill"
             )
         }
-        if lockStateKnown, isLocked {
+        if input.lockStateKnown, input.isLocked {
             return PhoneStatusLine(
                 chargeText: charge, chargeSymbol: chargeSym,
                 stateText: "Locked", stateSymbol: "lock.fill"
             )
         }
-        if let foregroundApp, !BatteryStatusText.isLauncherOrSystem(package: foregroundApp) {
-            let name = appDisplayName
+        if let foregroundApp = input.foregroundApp, !BatteryStatusText.isLauncherOrSystem(package: foregroundApp) {
+            let name = input.appDisplayName
                 ?? BatteryStatusText.shortAppName(forPackage: foregroundApp)
             if !name.isEmpty {
                 return PhoneStatusLine(

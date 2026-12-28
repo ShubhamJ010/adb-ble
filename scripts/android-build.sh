@@ -77,8 +77,8 @@ target.parent.mkdir(parents=True, exist_ok=True)
 entries = ",\n        ".join(f'"{package}"' for package in packages)
 target.write_text(
     "package in.sj010.adbble.adb;\n\n"
-    "public final class ShizukuPackageIndex {\n"
-    "    public static final String[] PACKAGES = {\n"
+    "final class ShizukuPackageIndex {\n"
+    "    static final String[] PACKAGES = {\n"
     f"        {entries}\n"
     "    };\n"
     "    private ShizukuPackageIndex() {}\n"

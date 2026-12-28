@@ -73,9 +73,65 @@ extension AppModel {
             "adb-ble makes an Android phone act like a dumb peripheral over BLE",
             "Koibuchi Momona",
         ]
-        let imageSpecs: [(
-            sha: String, fileName: String, date: Date, dimensions: CGSize, byteCount: Int, tint: NSColor
-        )] = [
+        let imageSpecs = mockImageSpecs(now: now)
+        clipFeedImages = imageSpecs.map { spec in
+            mockFeedImage(
+                sha: spec.sha, fileName: spec.fileName, date: spec.date,
+                dimensions: spec.dimensions, byteCount: spec.byteCount, tint: spec.tint
+            )
+        }
+        var records = mockTextRecords(texts: texts, nowMs: nowMs)
+        records += mockImageRecords(imageSpecs: imageSpecs, firstID: texts.count + 1)
+        clipStore.seedRecords(records)
+        publishClipboardState()
+    }
+
+    private func mockTextRecords(texts: [String], nowMs: Int64) -> [MacClipRecord] {
+        var records: [MacClipRecord] = []
+        for (index, text) in texts.enumerated() {
+            let ts = nowMs - Int64(index) * 90_000 - 30_000
+            let subtype = ClipTextClassifier.subtype(text)
+            records.append(MacClipRecord(
+                id: Int64(index + 1), seq: 0, sourceDeviceID: ClipConstants.localDeviceID,
+                remoteSeq: nil, dedupeKey: "t:" + ClipTextClassifier.sha256Hex(text),
+                kind: subtype == ClipSubtype.url ? ClipKind.link : ClipKind.text,
+                contentSubtype: subtype, origin: ClipOrigin.phoneCopy,
+                firstCopiedAtMs: ts, lastCopiedAtMs: ts, copyCount: 1,
+                textBody: text, previewText: ClipTextClassifier.preview(text), mimeType: nil,
+                byteSize: Int64(text.utf8.count), fileName: nil, displayName: nil,
+                width: 0, height: 0, sourceApp: nil,
+                isSensitive: ClipTextClassifier.isSensitive(text, subtype: subtype),
+                isPinned: false, linkTitle: nil, localImagePath: nil
+            ))
+        }
+        return records
+    }
+
+    private func mockImageRecords(
+        imageSpecs: [(sha: String, fileName: String, date: Date, dimensions: CGSize, byteCount: Int, tint: NSColor)],
+        firstID: Int
+    ) -> [MacClipRecord] {
+        var records: [MacClipRecord] = []
+        for (offset, spec) in imageSpecs.enumerated() {
+            let ts = Int64(spec.date.timeIntervalSince1970 * 1000)
+            let ext = URL(fileURLWithPath: spec.fileName).pathExtension.lowercased()
+            records.append(MacClipRecord(
+                id: Int64(firstID + offset), seq: 0, sourceDeviceID: ClipConstants.localDeviceID,
+                remoteSeq: nil, dedupeKey: "i:\(spec.sha)", kind: ClipKind.image,
+                contentSubtype: ClipSubtype.plain, origin: ClipOrigin.phoneCopy,
+                firstCopiedAtMs: ts, lastCopiedAtMs: ts, copyCount: 1, textBody: nil,
+                previewText: spec.fileName, mimeType: ext == "jpg" ? "image/jpeg" : "image/png",
+                byteSize: Int64(spec.byteCount), fileName: spec.fileName,
+                displayName: spec.fileName, width: Int(spec.dimensions.width),
+                height: Int(spec.dimensions.height), sourceApp: nil, isSensitive: false,
+                isPinned: false, linkTitle: nil, localImagePath: "/tmp/\(spec.fileName)"
+            ))
+        }
+        return records
+    }
+
+    private func mockImageSpecs(now: Date) -> [(sha: String, fileName: String, date: Date, dimensions: CGSize, byteCount: Int, tint: NSColor)] {
+        return [
             (
                 String(repeating: "a", count: 64),
                 "Snapzy_2026-12-21_17-57-22_532.png",
@@ -93,80 +149,8 @@ extension AppModel {
                 .systemIndigo
             ),
         ]
-        clipFeedImages = imageSpecs.map {
-            mockFeedImage(
-                sha: $0.sha,
-                fileName: $0.fileName,
-                date: $0.date,
-                dimensions: $0.dimensions,
-                byteCount: $0.byteCount,
-                tint: $0.tint
-            )
-        }
-        var records: [MacClipRecord] = []
-        for (index, text) in texts.enumerated() {
-            let ts = nowMs - Int64(index) * 90_000 - 30_000
-            let subtype = ClipTextClassifier.subtype(text)
-            records.append(MacClipRecord(
-                id: Int64(index + 1),
-                seq: 0,
-                sourceDeviceID: ClipConstants.localDeviceID,
-                remoteSeq: nil,
-                dedupeKey: "t:" + ClipTextClassifier.sha256Hex(text),
-                kind: subtype == ClipSubtype.url ? ClipKind.link : ClipKind.text,
-                contentSubtype: subtype,
-                origin: ClipOrigin.phoneCopy,
-                firstCopiedAtMs: ts,
-                lastCopiedAtMs: ts,
-                copyCount: 1,
-                textBody: text,
-                previewText: ClipTextClassifier.preview(text),
-                mimeType: nil,
-                byteSize: Int64(text.utf8.count),
-                fileName: nil,
-                displayName: nil,
-                width: 0,
-                height: 0,
-                sourceApp: nil,
-                isSensitive: ClipTextClassifier.isSensitive(text, subtype: subtype),
-                isPinned: false,
-                linkTitle: nil,
-                localImagePath: nil
-            ))
-        }
-        for (offset, spec) in imageSpecs.enumerated() {
-            let ts = Int64(spec.date.timeIntervalSince1970 * 1000)
-            let ext = URL(fileURLWithPath: spec.fileName).pathExtension.lowercased()
-            records.append(MacClipRecord(
-                id: Int64(texts.count + offset + 1),
-                seq: 0,
-                sourceDeviceID: ClipConstants.localDeviceID,
-                remoteSeq: nil,
-                dedupeKey: "i:\(spec.sha)",
-                kind: ClipKind.image,
-                contentSubtype: ClipSubtype.plain,
-                origin: ClipOrigin.phoneCopy,
-                firstCopiedAtMs: ts,
-                lastCopiedAtMs: ts,
-                copyCount: 1,
-                textBody: nil,
-                previewText: spec.fileName,
-                mimeType: ext == "jpg" ? "image/jpeg" : "image/png",
-                byteSize: Int64(spec.byteCount),
-                fileName: spec.fileName,
-                displayName: spec.fileName,
-                width: Int(spec.dimensions.width),
-                height: Int(spec.dimensions.height),
-                sourceApp: nil,
-                isSensitive: false,
-                isPinned: false,
-                linkTitle: nil,
-                localImagePath: "/tmp/\(spec.fileName)"
-            ))
-        }
-        clipStore.seedRecords(records)
-        publishClipboardState()
     }
+
 
     private func mockFeedImage(
         sha: String,

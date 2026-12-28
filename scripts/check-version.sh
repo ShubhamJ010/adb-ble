@@ -17,7 +17,7 @@ expected = sys.argv[2]
 
 manifest = (root / "android/src/main/AndroidManifest.xml").read_text()
 setup = (root / "mac/Sources/AdbBle/Core/Setup/SetupConfig.swift").read_text()
-control = (root / "mac/Sources/AdbBleControl/ControlProtocol.swift").read_text()
+control = (root / "mac/Sources/AdbBleControl/ControlSocketConfig.swift").read_text()
 plist = plistlib.loads((root / "mac/Resources/Info.plist").read_bytes())
 ext_plists = {
     "APKPreview": root / "mac/APKQuickLook/Preview-Info.plist",
