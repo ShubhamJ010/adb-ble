@@ -1,8 +1,9 @@
 included:
   - mac/Sources
   - mac/Tests
-
-baseline: config/swiftlint-baseline.json
+  - mac/APKQuickLook
+  - mac/LiveActivityExtension
+  - mac/ShareExtension
 
 disabled_rules:
   - control_statement

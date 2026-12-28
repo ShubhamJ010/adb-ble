@@ -37,7 +37,7 @@ jobs:
       - name: Verify CHANGELOG.md format
         run: ./scripts/check-changelog-format.sh
 
-      - name: Verify source file size ratchet
+      - name: Verify source file size
         run: ./scripts/check-file-size.sh
 
       - name: ShellCheck scripts
@@ -179,51 +179,60 @@ jobs:
           SB=~/.cache/adbble-lint/spotbugs-4.10.5/bin/spotbugs
           PMD=~/.cache/adbble-lint/pmd-bin-7.30.0/bin/pmd
 
-          # Report medium+ findings; fail on Scariest (rank <= 4) or any new Scary (rank <= 9) regression.
-          # Avoid -exitcode because SpotBugs exits 2 for android.jar missing JDK classes (LambdaMetafactory/Remote).
+          QUALITY_FAILED=0
+
+          # Strict SpotBugs gate: any medium+ finding fails. Avoid -exitcode because
+          # SpotBugs exits 2 for android.jar missing JDK classes (LambdaMetafactory/Remote).
           "$SB" -textui -effort:default -medium -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs.txt
           SB_COUNT=$(wc -l < build/android/spotbugs.txt | tr -d ' ')
           "$SB" -textui -effort:default -maxRank 4 -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs-scariest.txt
-          if [ -s build/android/spotbugs-scariest.txt ]; then
-            echo "::error::SpotBugs rank <= 4 bugs found:"
-            cat build/android/spotbugs-scariest.txt
-            exit 1
-          fi
           "$SB" -textui -effort:default -maxRank 9 -exclude config/spotbugs-exclude.xml \
             -auxclasspath "$CP" build/android/obj > build/android/spotbugs-scary.txt
           SB_SCARY_COUNT=$(wc -l < build/android/spotbugs-scary.txt | tr -d ' ')
-          if [ "$SB_SCARY_COUNT" -gt 5 ]; then
-            echo "::error::SpotBugs rank <= 9 findings increased ($SB_SCARY_COUNT > baseline 5):"
+          if [ -s build/android/spotbugs-scariest.txt ]; then
+            echo "::error::SpotBugs rank <= 4 bugs found:"
+            cat build/android/spotbugs-scariest.txt
+            QUALITY_FAILED=1
+          fi
+          if [ "$SB_SCARY_COUNT" -gt 0 ]; then
+            echo "::error::SpotBugs rank <= 9 findings found ($SB_SCARY_COUNT):"
             cat build/android/spotbugs-scary.txt
-            exit 1
+            QUALITY_FAILED=1
+          fi
+          if [ "$SB_COUNT" -gt 0 ]; then
+            echo "::error::SpotBugs medium+ findings found ($SB_COUNT):"
+            cat build/android/spotbugs.txt
+            QUALITY_FAILED=1
           fi
 
-          # PMD focused ruleset: fail only if regressions exceed baseline (8).
+          # Strict PMD correctness ruleset: fail on any finding.
           "$PMD" check -d android/src/main/java -R config/pmd-ruleset.xml -f text --no-cache \
             --no-fail-on-violation -r build/android/pmd.txt
           PMD_COUNT=$(grep -c '^android/' build/android/pmd.txt || true)
           echo "sb_count=$SB_COUNT" >> "$GITHUB_OUTPUT"
           echo "pmd_count=$PMD_COUNT" >> "$GITHUB_OUTPUT"
 
-          if [ "$PMD_COUNT" -gt 8 ]; then
-            echo "::error::PMD violations increased ($PMD_COUNT > baseline 8):"
+          if [ "$PMD_COUNT" -gt 0 ]; then
+            echo "::error::PMD findings found ($PMD_COUNT):"
             cat build/android/pmd.txt
-            exit 1
+            QUALITY_FAILED=1
           fi
 
-          # PMD design/complexity ratchet (separate from correctness bugs): fail if regressions exceed baseline (116).
+          # Strict PMD design/complexity ruleset (god classes, length, complexity): fail on any finding.
           "$PMD" check -d android/src/main/java -R config/pmd-design-ruleset.xml -f text --no-cache \
             --no-fail-on-violation -r build/android/pmd-design.txt
           PMD_DESIGN_COUNT=$(grep -c '^android/' build/android/pmd-design.txt || true)
           echo "pmd_design_count=$PMD_DESIGN_COUNT" >> "$GITHUB_OUTPUT"
 
-          if [ "$PMD_DESIGN_COUNT" -gt 116 ]; then
-            echo "::error::PMD design violations increased ($PMD_DESIGN_COUNT > baseline 116):"
+          if [ "$PMD_DESIGN_COUNT" -gt 0 ]; then
+            echo "::error::PMD design/complexity findings found ($PMD_DESIGN_COUNT):"
             cat build/android/pmd-design.txt
-            exit 1
+            QUALITY_FAILED=1
           fi
+
+          exit "$QUALITY_FAILED"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -245,9 +254,9 @@ jobs:
             echo "| DEX classes / methods | ${{ steps.build.outputs.classes }} / ${{ steps.build.outputs.methods }} |"
             echo "| Unit test time | ${{ steps.test.outputs.test_ms }} ms |"
             echo "| Deprecation warnings | ${{ steps.javac.outputs.deprecation_warnings }} |"
-            echo "| SpotBugs findings (medium+) | ${{ steps.quality.outputs.sb_count }} |"
-            echo "| PMD findings (baseline <= 8) | ${{ steps.quality.outputs.pmd_count }} |"
-            echo "| PMD design findings (baseline <= 116) | ${{ steps.quality.outputs.pmd_design_count }} |"
+            echo "| SpotBugs findings (medium+, must be 0) | ${{ steps.quality.outputs.sb_count }} |"
+            echo "| PMD findings (must be 0) | ${{ steps.quality.outputs.pmd_count }} |"
+            echo "| PMD design findings (must be 0) | ${{ steps.quality.outputs.pmd_design_count }} |"
             if [ -s build/android/spotbugs.txt ]; then
               echo ""
               echo "<details><summary>SpotBugs findings</summary>"
@@ -263,6 +272,15 @@ jobs:
               echo ""
               echo '```'
               cat build/android/pmd.txt
+              echo '```'
+              echo "</details>"
+            fi
+            if [ -s build/android/pmd-design.txt ]; then
+              echo ""
+              echo "<details><summary>PMD design findings</summary>"
+              echo ""
+              echo '```'
+              cat build/android/pmd-design.txt
               echo '```'
               echo "</details>"
             fi
