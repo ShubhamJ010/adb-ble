@@ -1,8 +1,3 @@
-import AppKit
-import Carbon.HIToolbox
-import CoreServices
-import SwiftUI
-
 func hotKeyNumber(for action: ShortcutAction) -> UInt32 {
     switch action {
     case .menuBarPane: return 1

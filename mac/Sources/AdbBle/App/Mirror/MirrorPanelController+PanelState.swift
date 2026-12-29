@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 extension MirrorPanelController {
@@ -324,8 +323,4 @@ extension MirrorPanelController {
             return event
         }
     }
-
-    /// Click = finger down+up (tap). Click, hold, move = one finger drag.
-    /// Events outside the video (the glass strip) pass through, so window
-    /// dragging keeps working.
 }

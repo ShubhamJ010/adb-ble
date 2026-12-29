@@ -1,6 +1,3 @@
-import CoreImage
-import CoreVideo
-import QuartzCore
 import SwiftUI
 
 struct MirrorMicGlowOverlay: View {

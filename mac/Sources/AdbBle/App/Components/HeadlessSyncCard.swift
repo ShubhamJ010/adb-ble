@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Android storage on the Device tab: capacity ring, hardware facts and the mount
 /// switch on one neutral card, so `/sdcard` reads as part of the device rather

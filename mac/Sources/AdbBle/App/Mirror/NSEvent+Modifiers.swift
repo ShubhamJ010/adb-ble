@@ -1,6 +1,4 @@
 import AppKit
-import Carbon
-import SwiftUI
 
 extension NSEvent.ModifierFlags {
     var isOnlyCommand: Bool {

@@ -1,41 +1,12 @@
 package in.sj010.adbble.notify;
 
-import in.sj010.adbble.R;
-import in.sj010.adbble.adb.AdbWifi;
-import in.sj010.adbble.provider.ClipFileProvider;
-import in.sj010.adbble.receiver.MacShareCopyReceiver;
-import in.sj010.adbble.receiver.SaveImageReceiver;
-import in.sj010.adbble.service.AdbBleService;
-
-import android.app.Notification;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.Uri;
-import android.os.Build;
-import android.util.Log;
 
-import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
-/**
- * Mac -> phone handover banners: staged clip text, links with Open Graph preview,
- * stream offers, received shares, the Mac Drive card, and install results.
- * Every banner is a {@link Banner} value; {@link #post} is the only builder.
- */
 abstract class HandoverNotificationsLinkBanner extends HandoverNotificationsPreview {
     /** Parses numeric seconds from a URL `t=` query param (e.g. `t=740s` or `t=740`). */
     static long parseTimeParamSec(String url) {

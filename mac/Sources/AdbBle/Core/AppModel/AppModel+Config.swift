@@ -1,5 +1,3 @@
-import Foundation
-
 extension AppModel {
     func syncPhoneNotifSettings() {
         ble.writeNotifCommand(opcode: 0x06, body: [

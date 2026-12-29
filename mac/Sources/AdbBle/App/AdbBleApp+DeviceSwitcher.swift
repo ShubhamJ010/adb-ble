@@ -1,6 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
-import CoreServices
 import SwiftUI
 
 @MainActor

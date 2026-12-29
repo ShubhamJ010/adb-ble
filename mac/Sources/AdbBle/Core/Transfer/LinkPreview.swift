@@ -1,8 +1,5 @@
 import AppKit
-import CryptoKit
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 struct LinkPreview {
     let url: URL

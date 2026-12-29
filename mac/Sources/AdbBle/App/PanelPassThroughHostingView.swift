@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 final class PanelPassThroughHostingView<Content: View>: NSHostingView<Content> {

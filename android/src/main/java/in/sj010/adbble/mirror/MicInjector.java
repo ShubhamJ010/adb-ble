@@ -1,33 +1,17 @@
 package in.sj010.adbble.mirror;
 
-import android.app.Application;
-import android.app.Instrumentation;
-import android.content.AttributionSource;
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioManager;
-import android.media.AudioRecordingConfiguration;
 import android.media.AudioTrack;
-import android.media.MediaRecorder;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Build;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
-import android.os.Process;
 import android.util.Log;
 
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -47,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * EOF or signal, which removes the policy. Requires Android 13+; failure never
  * affects the scrcpy video, audio or control streams.
  */
-public final class MicInjector extends MicInjectorPolicy   {
+public final class MicInjector extends MicInjectorPolicy {
     public static void main(String[] args) {
         System.exit(run(args));
     }

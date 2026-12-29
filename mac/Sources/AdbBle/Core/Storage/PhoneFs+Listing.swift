@@ -314,7 +314,4 @@ extension PhoneFs {
             listingCache.invalidate(path)
         }
     }
-
-    /// Copies the bytes after `offset` to a temp file so URLSession can PUT only
-    /// the remainder. `write(2)` keeps the receive buffer as the only copy.
 }

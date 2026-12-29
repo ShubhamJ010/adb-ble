@@ -1,7 +1,4 @@
 import AppKit
-import Observation
-import SwiftUI
-import UniformTypeIdentifiers
 
 final class SpotlightBlurView: NSVisualEffectView {
     var cornerRadius: CGFloat = 0 {

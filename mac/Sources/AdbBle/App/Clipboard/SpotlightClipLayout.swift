@@ -1,8 +1,5 @@
-import AppKit
-import Observation
-import SwiftUI
-import UniformTypeIdentifiers
-
+import Foundation
+import CoreGraphics
 enum SpotlightClipLayout {
     static let contentWidth: CGFloat = 512
     static let horizontalBleed: CGFloat = 44

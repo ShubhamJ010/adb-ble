@@ -1,7 +1,3 @@
-import AppKit
-import CryptoKit
-import UniformTypeIdentifiers
-
 extension AppModel {
     // MARK: - Android -> Mac
 
@@ -19,7 +15,4 @@ extension AppModel {
         "lantern", "maple", "marble", "meadow", "nebula", "otter", "pebble", "pine",
         "quartz", "raven", "river", "sparrow", "summit", "thunder", "willow", "zephyr"
     ]
-
-    /// The pill's one-line name for a send with no batch folder yet: the item's
-    /// own name, or two fresh batch words when several items share at once.
 }

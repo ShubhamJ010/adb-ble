@@ -1,6 +1,3 @@
-import Darwin
-import Foundation
-
 public struct ControlMeta: Codable, Sendable {
     public let schemaVersion: String
     public let method: String

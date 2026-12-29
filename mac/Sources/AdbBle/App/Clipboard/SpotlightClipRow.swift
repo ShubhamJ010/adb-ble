@@ -1,7 +1,5 @@
 import AppKit
-import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SpotlightClipRow: View {
     let row: SpotlightClipRowModel

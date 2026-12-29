@@ -1,6 +1,5 @@
 import AppKit
 import Foundation
-import SwiftUI
 
 extension AppModel {
     func resolveClipText(_ displayText: String) -> String {

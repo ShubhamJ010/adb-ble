@@ -320,6 +320,4 @@ extension AppModel {
             }
         }
     }
-
-    /// Background gap backfill from quick-lane sequences.
 }

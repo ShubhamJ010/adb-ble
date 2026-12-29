@@ -325,7 +325,4 @@ extension BleLink {
         connectTimeoutWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
     }
-
-    /// Discovery gets its own deadline once the peripheral connects; the probe
-    /// and connect budgets are done at that point.
 }

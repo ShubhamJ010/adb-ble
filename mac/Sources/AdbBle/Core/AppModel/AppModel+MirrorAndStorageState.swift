@@ -1,10 +1,5 @@
-import AdbBleControl
 import AppKit
-import CoreBluetooth
-import CryptoKit
 import Foundation
-import Network
-import Observation
 
 extension AppModel {
     func setMirrorLive(_ live: Bool) {
@@ -291,7 +286,4 @@ extension AppModel {
             appendLog("login item error · \(error.localizedDescription)")
         }
     }
-
-    // MARK: - Handshake Results
-
 }

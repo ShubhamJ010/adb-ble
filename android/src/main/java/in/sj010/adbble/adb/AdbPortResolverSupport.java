@@ -1,15 +1,7 @@
 package in.sj010.adbble.adb;
 
-import java.util.LinkedHashSet;
 import java.util.Set;
 
-/**
- * Pure parser for the shell snapshot used by {@link AdbWifi#queryAdbPortViaShizuku()}.
- *
- * <p>Resolves the listening wireless-ADB port while rejecting unrelated shell-UID daemons
- * (e.g. file-manager helpers listening on loopback or named wildcard sockets) and other
- * unnamed wildcard listeners running under non-ADB UIDs.
- */
 abstract class AdbPortResolverSupport {
     static final int UID_ROOT = 0;
     static final int UID_SHELL = 2000;

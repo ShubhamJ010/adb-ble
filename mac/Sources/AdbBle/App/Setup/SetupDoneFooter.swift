@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SetupDoneFooter: View {
     let setup: SetupCoordinator

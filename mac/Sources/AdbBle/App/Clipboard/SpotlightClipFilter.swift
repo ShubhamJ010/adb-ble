@@ -1,8 +1,3 @@
-import AppKit
-import Observation
-import SwiftUI
-import UniformTypeIdentifiers
-
 enum SpotlightClipFilter {
     static func items(from feed: [ClipFeedItem], query: String) -> [ClipFeedItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)

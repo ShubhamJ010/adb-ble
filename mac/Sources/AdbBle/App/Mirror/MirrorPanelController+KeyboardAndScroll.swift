@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 extension MirrorPanelController {
@@ -325,7 +324,4 @@ extension MirrorPanelController {
         model.mirrorSizeRaw = next
         PersistentLogStore.shared.log("mirror · resize \(next) (top swipe)")
     }
-
-    // MARK: - Trackpad gestures
-
 }

@@ -1,5 +1,3 @@
-import AppKit
-import Observation
 import SwiftUI
 
 /// Sound-profile badge (Ring/Vibrate/Silent + tint), icon-only at 32pt to

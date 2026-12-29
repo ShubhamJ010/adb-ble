@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 struct SetupCLIResult: Codable, Equatable {
     struct Device: Codable, Equatable {
         let serial: String

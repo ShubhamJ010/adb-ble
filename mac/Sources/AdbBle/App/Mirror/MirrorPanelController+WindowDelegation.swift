@@ -1,6 +1,4 @@
 import AppKit
-import Carbon
-import SwiftUI
 
 extension MirrorPanelController: NSWindowDelegate {
     /// Wake sleeping phone when mirror gains focus (covers click-to-focus mode).

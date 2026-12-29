@@ -1,7 +1,3 @@
-import AdbBleControl
-import Darwin
-import Foundation
-
 struct ParsedCLI {
     let args: [String]
     let format: OutputFormat

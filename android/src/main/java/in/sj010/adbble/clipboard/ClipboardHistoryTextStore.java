@@ -2,14 +2,11 @@ package in.sj010.adbble.clipboard;
 
 import in.sj010.adbble.FileOps;
 
-import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.transfer.ClipImageServer;
 
 import android.content.ContentValues;
-import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -18,19 +15,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
-/**
- * SQLite-backed unified clipboard metadata store (text, links, image metadata).
- * Text bodies are capped at 16 KiB; images live content-addressed under
- * {@code cache/clip_images/<sha256>.<ext>} and rows only keep metadata.
- */
 abstract class ClipboardHistoryTextStore extends ClipboardHistoryImageCache {
     static String sha256Hex(String text) {
         try {

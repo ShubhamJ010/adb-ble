@@ -327,7 +327,4 @@ extension MenuBarPanelController {
             completion()
         })
     }
-
-    // MARK: - Geometry helpers
-
 }

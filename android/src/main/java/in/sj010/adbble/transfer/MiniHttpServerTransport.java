@@ -1,20 +1,14 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.IdlePool;
-
 import android.util.Log;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ServerSocket;
-import java.net.Socket;
-import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -23,11 +17,6 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Small dependency-free HTTP/1.1 server for LAN transfer of clipboard images and
- * cached app assets. Routes live in the shared {@link TransferRoutes} table, so
- * the LAN transport and the BLE L2CAP fallback answer the same paths.
- */
 abstract class MiniHttpServerTransport {
     static final int MAX_HEADER_LINE_BYTES = 8 * 1024;
     /** Cap consecutive accept errors so a broken socket never spins CPU/logcat. */

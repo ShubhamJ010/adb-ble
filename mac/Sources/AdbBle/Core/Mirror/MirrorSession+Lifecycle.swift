@@ -1,5 +1,4 @@
 import AppKit
-import CoreVideo
 import Darwin
 import Foundation
 
@@ -322,7 +321,4 @@ extension MirrorSession {
             }
         }
     }
-
-    /// Reads macOS's live screenshot location (`com.apple.screencapture`),
-    /// expanding `~` and falling back to ~/Desktop if unset or missing.
 }

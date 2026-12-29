@@ -288,8 +288,4 @@ extension AppModel {
         .failure(id: id, method: method, code: "ble_disconnected",
                  message: "Phone BLE link is not connected", exitCode: 3)
     }
-
-    /// Boundary validation shared by `--dry-run` and execution: required
-    /// params (from the typed schema), BLE state, and local path existence.
-    /// Returns a failure response, or nil when valid.
 }

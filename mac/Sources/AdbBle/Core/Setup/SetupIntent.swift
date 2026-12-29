@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 enum SetupIntent: Equatable {
     case addPhone
     case update

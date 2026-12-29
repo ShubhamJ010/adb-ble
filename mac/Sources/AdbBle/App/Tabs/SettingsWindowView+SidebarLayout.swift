@@ -1,5 +1,3 @@
-import AppKit
-import Observation
 import SwiftUI
 
 extension SettingsWindowView {
@@ -281,8 +279,4 @@ extension SettingsWindowView {
             }
         }
     }
-
-    // MARK: - About
-
-    /// About pane: app identity and version, parsed from the bundle.
 }

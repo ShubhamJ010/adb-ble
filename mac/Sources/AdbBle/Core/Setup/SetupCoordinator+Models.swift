@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 extension SetupCoordinator {
     enum Activity: Equatable {
@@ -325,7 +324,4 @@ extension SetupCoordinator {
             }
         }
     }
-
-    /// Reads `adb devices` and resolves each ready phone's hardware ID once per
-    /// active ADB serial so IP/port changes stay matched to the same phone.
 }

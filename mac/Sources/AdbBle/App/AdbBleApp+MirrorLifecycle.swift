@@ -1,6 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
-import CoreServices
 import SwiftUI
 
 @MainActor
@@ -323,11 +321,4 @@ extension AppDelegate {
             closePopover()
         }
     }
-
-    /// Menu bar treatment:
-    /// - transient sound-profile notification when ringer/DND changes
-    /// - charging / on battery: battery glyph + percentage (plus `· unread` with bell.badge when unread BLE notifications > 0);
-    ///   with phone DND on, a purple moon overlaps the glyph's top-right corner
-    /// - Basic BLE without battery telemetry + unread BLE notifications: bell.badge + unread count
-    /// - no telemetry yet: the connection glyph only
 }

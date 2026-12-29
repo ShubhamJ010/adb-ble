@@ -1,7 +1,5 @@
 import ActivityKit
-import AppKit
 import Foundation
-import Observation
 import OSLog
 
 let liveActivityLog = Logger(subsystem: "in.sj010.adbble.mac", category: "LiveActivity")

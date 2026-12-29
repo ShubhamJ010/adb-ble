@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 extension MirrorPanelController {
@@ -315,9 +314,4 @@ PersistentLogStore.shared.log(
     static func pocketSide(origin: NSPoint, size: NSSize, visibleFrame: NSRect) -> SnapSide {
         origin.x + size.width / 2 <= visibleFrame.midX ? .left : .right
     }
-
-    /// Pocketed geometry: the phone is rotated so only its inner top corner
-    /// peeks out. The window frame is the rotated bounding box, shifted past
-    /// the edge by `peek`; the phone view is centered inside and tilted
-    /// (counterclockwise on the right edge, clockwise on the left edge).
 }

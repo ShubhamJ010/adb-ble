@@ -1,4 +1,3 @@
-import Compression
 import Foundation
 
 struct ApkIcon {

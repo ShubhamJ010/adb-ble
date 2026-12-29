@@ -1,5 +1,3 @@
-import AppKit
-import Observation
 import SwiftUI
 
 struct SettingsWindowView: View {

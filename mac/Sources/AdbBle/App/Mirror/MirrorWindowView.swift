@@ -1,6 +1,3 @@
-import CoreImage
-import CoreVideo
-import QuartzCore
 import SwiftUI
 
 /// The whole mirror window: a glass frame with the phone picture inside.

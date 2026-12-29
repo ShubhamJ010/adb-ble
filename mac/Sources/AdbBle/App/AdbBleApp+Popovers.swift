@@ -1,6 +1,5 @@
 import AppKit
 import Carbon.HIToolbox
-import CoreServices
 import SwiftUI
 
 @MainActor
@@ -305,8 +304,4 @@ extension AppDelegate {
             self.masterHotKeyHandler = nil
         }
     }
-
-    /// Right-click / Control-click on the menu bar icon: native paired-phone
-    /// switcher. Selecting a row tries to link that phone over BLE; a failed
-    /// lookup falls back to the normal reconnect path.
 }

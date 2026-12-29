@@ -1,34 +1,13 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.FileOps;
-
-import android.app.ActivityManager;
 import android.content.Context;
-import android.media.MediaScannerConnection;
-import android.os.Build;
-import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.StatFs;
-import android.os.SystemClock;
-import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.RandomAccessFile;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.LinkedHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Android storage over the shared HTTP routes (ADR-007).

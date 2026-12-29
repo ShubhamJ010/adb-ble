@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 extension MirrorPanelController {
@@ -309,7 +308,4 @@ extension MirrorPanelController {
         NSApp.activate()
         PersistentLogStore.shared.log("mirror · pocket open app=\(package)")
     }
-
-    /// Queries the live resumed activity over ADB (CB07 telemetry can be
-    /// stale or nil) and promotes a non-launcher foreground app to single-app mode.
 }

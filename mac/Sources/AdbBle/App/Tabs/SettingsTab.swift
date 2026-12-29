@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 import SwiftUI
 
 /// Settings panes shown in the Loop-style sidebar.

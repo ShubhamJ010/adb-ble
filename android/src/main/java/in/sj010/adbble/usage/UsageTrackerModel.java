@@ -1,13 +1,7 @@
 package in.sj010.adbble.usage;
 
-import in.sj010.adbble.notify.NotificationForwarder;
 import in.sj010.adbble.protocol.CborCodec;
 
-import android.app.AppOpsManager;
-import android.app.usage.UsageEvents;
-import android.app.usage.UsageStats;
-import android.app.usage.UsageStatsManager;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -18,30 +12,20 @@ import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Process;
-import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Ranks top-5 launchable Android apps by CTR-weighted notification interaction score
- * (phone clicks, Mac inline replies/mark-reads, post-notification app opens,
- * penalized by manual dismissals/clear-alls and spam volume) with 7-day decay,
- * interactive cold-start seeding (no launch-count bias), and pin/mute overrides.
- */
 abstract class UsageTrackerModel {
     static final String TAG = "UsageTracker";
     static final String PREFS_NAME = "adbble_notif_prefs";

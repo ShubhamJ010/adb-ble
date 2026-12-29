@@ -1,7 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
-import CoreServices
-import SwiftUI
 
 enum MenuBarIconStyle {
     struct SoundNotice: Equatable {

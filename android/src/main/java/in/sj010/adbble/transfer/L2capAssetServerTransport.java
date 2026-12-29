@@ -1,13 +1,8 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.IdlePool;
-
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothServerSocket;
 import android.bluetooth.BluetoothSocket;
 import android.content.Context;
-import android.os.Build;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
@@ -21,14 +16,6 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * BLE L2CAP Connection-Oriented Channel (CoC) server (Android 10+) for fetching
- * app icons, sprite bundles, notification images, contact photos, clipboard text/history,
- * and bidirectional clipboard images when Wi-Fi LAN is unavailable.
- *
- * Framing is transport-only; every path is answered by the shared
- * {@link TransferRoutes} table, so the L2CAP fallback can never drift from HTTP.
- */
 abstract class L2capAssetServerTransport {
     static final String TAG = "L2capAssetServer";
     static final int MAX_HEADER_BYTES = 4096;

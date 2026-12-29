@@ -1,7 +1,4 @@
-import AppKit
-import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SpotlightGlassSurface: View {
     let cornerRadius: CGFloat

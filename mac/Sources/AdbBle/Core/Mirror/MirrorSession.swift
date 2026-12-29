@@ -1,4 +1,3 @@
-import AppKit
 import CoreVideo
 import Darwin
 import Foundation
@@ -150,5 +149,4 @@ final class MirrorSession {
     /// Timestamp of the last display-off re-assertion to avoid spamming control socket.
     @ObservationIgnored var lastDisplayOffAt: Date = .distantPast
     @ObservationIgnored var displayPowerWork: DispatchWorkItem?
-    /// Android system Back/Home via inject-keycode (Esc / ⌥W in window).
 }

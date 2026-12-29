@@ -1,12 +1,10 @@
 package in.sj010.adbble.protocol;
 
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.Deflater;
 
 /**
  * Minimal zero-dependency RFC 8949 CBOR encoder/decoder and raw-deflate codec

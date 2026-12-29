@@ -1,29 +1,19 @@
 package in.sj010.adbble.ble;
 
 import in.sj010.adbble.adb.AdbWifi;
-import in.sj010.adbble.clipboard.ClipItem;
 import in.sj010.adbble.clipboard.ClipboardHistory;
-import in.sj010.adbble.transfer.HttpAuth;
 
-import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
-import android.bluetooth.BluetoothGattDescriptor;
 import android.bluetooth.BluetoothGattServer;
-import android.bluetooth.BluetoothGattServerCallback;
-import android.bluetooth.BluetoothStatusCodes;
-import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
-import android.bluetooth.BluetoothProfile;
 import android.content.Context;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -35,14 +25,7 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
-/**
- * Hosts a BLE GATT server for Clipboard synchronization.
- * Service UUID: ADBB0000-CB00-4400-8000-ADB0CB000001
- * Char Latest:  ADBB0000-CB01-4400-8000-ADB0CB000001 (Read, Notify)
- * Char History: ADBB0000-CB02-4400-8000-ADB0CB000001 (Read)
- * Char Write:   ADBB0000-CB03-4400-8000-ADB0CB000001 (Write)
- */
-abstract class BleClipboardServerGattState    {
+abstract class BleClipboardServerGattState {
     static final String TAG = "BleClipboardServer";
     public static final UUID SERVICE_UUID = UUID.fromString("adbb0000-cb00-4400-8000-adb0cb000001");
     public static final UUID CHAR_LATEST_UUID = UUID.fromString("adbb0000-cb01-4400-8000-adb0cb000001");

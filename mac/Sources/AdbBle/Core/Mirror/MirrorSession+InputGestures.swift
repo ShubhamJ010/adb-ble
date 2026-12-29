@@ -1,6 +1,4 @@
-import AppKit
 import CoreVideo
-import Darwin
 import Foundation
 
 extension MirrorSession {

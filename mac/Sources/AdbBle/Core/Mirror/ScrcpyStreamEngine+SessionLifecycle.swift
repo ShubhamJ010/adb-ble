@@ -1,5 +1,3 @@
-import CoreMedia
-import CoreVideo
 import Foundation
 import Network
 import VideoToolbox
@@ -320,7 +318,4 @@ extension ScrcpyStreamEngine {
         receiveMicControl(connection, run: run)
         PersistentLogStore.shared.log("mirror · mic channel ready (awaiting Android mic demand)")
     }
-
-    /// Reads 1-byte demand signals from `MicInjector` (`1` = Android app is
-    /// recording, `0` = idle) and gates `MirrorMicCapture` accordingly.
 }

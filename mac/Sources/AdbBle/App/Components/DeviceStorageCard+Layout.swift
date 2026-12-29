@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 extension DeviceStorageCard {
     var mounted: Bool { model.isStorageMounted }

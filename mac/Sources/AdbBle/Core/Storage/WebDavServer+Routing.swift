@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import UniformTypeIdentifiers
 
 extension WebDavServer {
     func route(method: String, path: String, headers: [String: String], connection: NWConnection) async {
@@ -327,7 +326,4 @@ extension WebDavServer {
         }
         return entry
     }
-
-    // MARK: - PUT sink
-
 }

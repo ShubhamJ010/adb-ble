@@ -1,7 +1,4 @@
 import AppKit
-import QuartzCore
-import QuickLookUI
-import SwiftUI
 
 /// Borderless, non-activating panel that can still become key so the search
 /// capsule takes typing. Key navigation (Esc, Return, Up/Down) is intercepted
@@ -61,7 +58,4 @@ final class SpotlightClipboardController: NSObject, NSWindowDelegate {
             NotificationCenter.default.removeObserver(observer)
         }
     }
-
-    /// The ellipsis menu is a system NSMenu: taking key while it tracks must
-    /// not count as clicking away, and the panel takes key back when it ends.
 }

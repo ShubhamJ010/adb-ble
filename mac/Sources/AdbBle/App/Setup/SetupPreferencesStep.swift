@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SetupPreferencesStep: View {
     @Bindable var setup: SetupCoordinator

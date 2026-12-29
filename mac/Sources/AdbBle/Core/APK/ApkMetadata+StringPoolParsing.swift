@@ -1,6 +1,3 @@
-import Compression
-import Foundation
-
 func parseStringPool(_ bytes: Bytes, at offset: Int) -> [String] {
     let headerSize = Int(bytes.u16(offset + 2))
     let count = Int(bytes.u32(offset + 8))

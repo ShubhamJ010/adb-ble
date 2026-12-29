@@ -1,7 +1,4 @@
 import AppKit
-import QuartzCore
-import QuickLookUI
-import SwiftUI
 
 final class SpotlightClipPanel: NSPanel {
     var onKeyDown: ((NSEvent) -> Bool)?

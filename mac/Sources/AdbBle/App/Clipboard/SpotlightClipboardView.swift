@@ -1,7 +1,4 @@
-import AppKit
-import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Geometry shared by the SwiftUI view and the panel controller so the window
 /// always fits the two floating glass surfaces (search capsule + result card).

@@ -1,6 +1,4 @@
 import AppKit
-import CryptoKit
-import UniformTypeIdentifiers
 
 extension AppModel {
     static func isFolderSend(_ urls: [URL]) -> Bool {

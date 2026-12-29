@@ -1,5 +1,3 @@
-import AppKit
-import Observation
 import SwiftUI
 
 enum SettingsPane: String, CaseIterable, Identifiable {

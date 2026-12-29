@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// Liquid Glass Twin-Notch pill beneath the newest clip card.

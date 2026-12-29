@@ -1,4 +1,3 @@
-import AppKit
 import CoreVideo
 import Darwin
 import Foundation
@@ -346,9 +345,4 @@ extension MirrorSession {
                 serial: serial)
         }
     }
-
-    /// Clears `set-ignore-orientation-request`, `user-rotation lock`, and
-    /// any stranded `show_ime_with_hard_keyboard` override on the phone.
-    /// Keeps persisted dirty flags until `adb.shell` actually succeeds so
-    /// an ADB drop or mid-quit termination self-heals on the next connect.
 }

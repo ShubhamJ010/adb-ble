@@ -1,9 +1,5 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.FileOps;
-
-import in.sj010.adbble.notify.NotificationForwarder;
-
 import android.app.Notification;
 import android.app.Person;
 import android.content.ContentResolver;
@@ -11,37 +7,22 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
-import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcelable;
-import android.provider.CallLog;
 import android.provider.ContactsContract;
 import android.service.notification.StatusBarNotification;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
-/**
- * Resolves and caches binary artwork that rides alongside forwarded notifications:
- * BigPicture images, sender photos, and album art. Keys/hashes are computed lazily
- * when notifications/media change; bitmaps are scaled, compressed, and written to
- * disk only when the Mac actually fetches the asset over HTTP or L2CAP.
- */
 abstract class NotifAssetsCache {
     static final char[] HEX = "0123456789abcdef".toCharArray();
     static final String DIR_NOTIF_IMAGES = "notif_images";

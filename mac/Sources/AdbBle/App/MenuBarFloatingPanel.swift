@@ -1,6 +1,4 @@
 import AppKit
-import QuartzCore
-import SwiftUI
 
 final class MenuBarFloatingPanel: NSPanel {
     var onCancel: (() -> Void)?

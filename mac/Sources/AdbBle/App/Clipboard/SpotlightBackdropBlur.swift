@@ -1,7 +1,5 @@
-import AppKit
-import Observation
 import SwiftUI
-import UniformTypeIdentifiers
+import AppKit
 
 struct SpotlightBackdropBlur: NSViewRepresentable {
     let cornerRadius: CGFloat

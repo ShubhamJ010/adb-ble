@@ -1,6 +1,3 @@
-import AppKit
-import Foundation
-
 extension AppModel {
     func configureCallbacks() {
         ble.syncClipboardImagesEnabled = isSyncClipboardImagesEnabled

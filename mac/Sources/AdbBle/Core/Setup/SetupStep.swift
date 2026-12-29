@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 enum SetupStep: Int, CaseIterable, Identifiable {
     case welcome
     case connect

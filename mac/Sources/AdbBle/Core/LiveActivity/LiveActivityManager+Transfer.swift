@@ -1,8 +1,6 @@
 import ActivityKit
 import AppKit
 import Foundation
-import Observation
-import OSLog
 
 #if !NO_LIVE_ACTIVITIES
 @available(macOS 27.3, *)

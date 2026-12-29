@@ -1,5 +1,3 @@
-import AppKit
-import QuartzCore
 import SwiftUI
 
 @Observable

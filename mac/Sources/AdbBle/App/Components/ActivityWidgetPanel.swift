@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 import SwiftUI
 
 /// Lightweight bridge letting `AdbBleApp` jump the widget carousel to a

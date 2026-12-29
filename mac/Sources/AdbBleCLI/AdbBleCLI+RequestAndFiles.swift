@@ -265,8 +265,4 @@ extension AdbBleCLI {
             print("adbble \(ControlSocketConfig.schemaVersion) (schema \(ControlSocketConfig.schemaVersion))")
         }
     }
-
-    /// `doctor`: socket-file checks run locally (works with the app down);
-    /// reachability/BLE/ADB come from one short-deadline `status` call when
-    /// the socket answers. Exit 0 iff ready (socket present+0600+answered).
 }

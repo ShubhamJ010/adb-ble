@@ -1,7 +1,4 @@
-import AppKit
-import CryptoKit
-import UniformTypeIdentifiers
-
+import Foundation
 extension AppModel {
     func handleShareManifest(_ count: Int) {
         phoneShareCount = count

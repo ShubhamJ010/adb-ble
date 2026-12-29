@@ -326,7 +326,4 @@ extension MirrorPanelController {
             return nil
         }
     }
-
-    /// NX_KEYTYPE decode (ev_keymap.h: sound 0/1, brightness 2/3, power 6,
-    /// mute 7). Down and auto-repeat act; key-up returns nil like unmapped.
 }

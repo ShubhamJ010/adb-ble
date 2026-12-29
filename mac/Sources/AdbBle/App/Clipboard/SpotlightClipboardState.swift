@@ -1,7 +1,5 @@
-import AppKit
 import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 @Observable
 final class SpotlightClipboardState {

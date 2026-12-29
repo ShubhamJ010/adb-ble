@@ -1,43 +1,21 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.FileOps;
-
-import android.app.ActivityManager;
 import android.content.Context;
 import android.media.MediaScannerConnection;
-import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.StatFs;
-import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.io.RandomAccessFile;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Android storage over the shared HTTP routes (ADR-007).
- *
- * Plain file verbs only: the Mac runs the WebDAV server and translates Finder
- * into these calls, so the Android carries no WebDAV XML and no extra thread when
- * nothing is mounted. Root is the whole of `/sdcard`; a MAC must hold the HTTP
- * token, which it learns over CB04.
- */
 abstract class FsServerLifecycle {
     static final String TAG = "FsServer";
     /** Invisible idle sleep: Android closes its port, the Mac mount stays up. */

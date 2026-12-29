@@ -1,6 +1,5 @@
 import AdbBleControl
 import Darwin
-import Foundation
 
 extension AdbBleCLI {
     static func printSubcommandHelp(_ group: String, format: OutputFormat) {

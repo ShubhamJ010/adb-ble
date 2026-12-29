@@ -1,5 +1,4 @@
 import Darwin
-import Foundation
 
 public struct ControlCommandDescriptor: Codable, Sendable {
     public let method: String

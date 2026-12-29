@@ -1,6 +1,4 @@
 import AppKit
-import QuartzCore
-import SwiftUI
 
 extension MenuBarPanelController {
     func preferredHostingSize() -> NSSize {

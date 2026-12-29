@@ -1,8 +1,3 @@
-import AppKit
-import CoreVideo
-import Darwin
-import Foundation
-
 struct MirrorTopEdgeColor: Equatable, Sendable {
     let red: Double
     let green: Double

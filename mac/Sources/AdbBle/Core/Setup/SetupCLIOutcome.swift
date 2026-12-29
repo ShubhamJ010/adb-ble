@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 struct SetupCLIOutcome: Equatable {
     let ok: Bool
     let code: String?

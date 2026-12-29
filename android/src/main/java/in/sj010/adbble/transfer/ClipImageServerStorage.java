@@ -3,11 +3,8 @@ package in.sj010.adbble.transfer;
 import in.sj010.adbble.FileOps;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -16,13 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 
-/**
- * Clipboard-image transfer over the shared {@link TransferRoutes} table.
- *
- * The `/clip/image` endpoints live here; the `/app/*` asset endpoints are served
- * from {@link AssetStore}, so the LAN HTTP server and the BLE L2CAP fallback
- * expose exactly the same paths.
- */
 abstract class ClipImageServerStorage {
     static final String TAG = "ClipImageServer";
     public static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;

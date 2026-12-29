@@ -129,11 +129,4 @@ final class ScrcpyStreamEngine {
     }
 
     static let startupTimeout: TimeInterval = 10
-
-    /// Startup-only deadline. Once a video packet has arrived the stream
-    /// is live, and packet silence is normal: scrcpy-server captures
-    /// nothing while the phone screen is static, so a live idle limit
-    /// kills a healthy mirror seconds after it starts. A dead socket
-    /// still ends the run via the connection handlers — silence alone
-    /// never does. Audio packets never count (see `touchPacket` call site).
 }

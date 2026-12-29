@@ -2,16 +2,10 @@ package in.sj010.adbble.protocol;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.Deflater;
 
-/**
- * Minimal zero-dependency RFC 8949 CBOR encoder/decoder and raw-deflate codec
- * compatible with Apple's Compression (.zlib / raw deflate) framework.
- */
 abstract class CborCodecPrimitives {
     static final int MT_UNSIGNED = 0;
     static final int MT_NEGATIVE = 1;

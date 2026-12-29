@@ -1,6 +1,3 @@
-import Compression
-import Foundation
-
 enum ResType: UInt8 {
     case reference = 0x01
     case string = 0x03

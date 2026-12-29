@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 
 /// Image type as one closed set. Detection, file extension, MIME and pasteboard

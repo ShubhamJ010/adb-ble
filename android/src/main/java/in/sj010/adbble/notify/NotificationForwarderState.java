@@ -4,57 +4,28 @@ import in.sj010.adbble.IdlePool;
 import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.transfer.NotifAssets;
-import in.sj010.adbble.usage.UsageTracker;
 
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.RemoteInput;
 import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.Icon;
-import android.net.Uri;
-import android.os.BatteryManager;
-import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
-import android.provider.ContactsContract;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
-import android.telecom.TelecomManager;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
-/**
- * Headless NotificationListenerService bridging top-5 app notifications,
- * inline RemoteInput replies, notification images, contact photos,
- * screen-state gating, DND awareness, calls, battery alerts, and media controls.
- */
 abstract class NotificationForwarderState extends NotificationListenerService {
     static final String TAG = "NotificationForwarder";
     public static final byte MSG_NOTIF = 0x01;

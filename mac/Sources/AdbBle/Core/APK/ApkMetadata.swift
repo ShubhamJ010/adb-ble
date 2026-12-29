@@ -1,4 +1,3 @@
-import Compression
 import Foundation
 
 /// What the Finder Quick Look card and the APK icon action need to know about

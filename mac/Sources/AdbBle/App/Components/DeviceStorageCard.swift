@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct DeviceStorageCard: View {
     @Bindable var model: AppModel

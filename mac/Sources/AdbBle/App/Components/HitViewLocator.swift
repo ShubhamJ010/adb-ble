@@ -1,6 +1,5 @@
-import AppKit
-import Observation
 import SwiftUI
+import AppKit
 
 struct HitViewLocator: NSViewRepresentable {
     let onResolve: (NSView?) -> Void

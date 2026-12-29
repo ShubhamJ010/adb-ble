@@ -1,8 +1,5 @@
 import AppKit
-import CryptoKit
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 final class LinkPreviewCache: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = LinkPreviewCache()
@@ -45,9 +42,4 @@ final class LinkPreviewCache: NSObject, URLSessionTaskDelegate, @unchecked Senda
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         memoryCache.countLimit = 96
     }
-
-    // MARK: - Public API
-
-    /// Fast RAM lookup safe to call inside SwiftUI `body` on scroll frames.
-    /// Never hashes or blocks on disk/queue I/O.
 }

@@ -2,15 +2,11 @@ package in.sj010.adbble.transfer;
 
 import in.sj010.adbble.notify.NotificationForwarder;
 
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.util.Log;
 
@@ -18,22 +14,13 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
-import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
 
-/**
- * Single source of truth for the `/app/*` asset routes (app icons, sprite bundles,
- * notification images, contact photos, album art). Both the LAN HTTP server and
- * the BLE L2CAP fallback resolve the same paths here, so the wire contract is
- * defined once.
- */
 abstract class AssetStoreIconBundle extends AssetStoreCache {
     /**
      * Packs multiple app icons into one sprite bundle:

@@ -1,7 +1,5 @@
 import AppKit
-import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SpotlightClipRowModel {
     static let plainTextIcon: NSImage = NSWorkspace.shared.icon(for: .plainText)

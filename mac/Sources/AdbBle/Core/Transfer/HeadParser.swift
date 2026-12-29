@@ -1,8 +1,5 @@
 import AppKit
-import CryptoKit
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 /// Fetched Open Graph / HTML metadata and pre-sized preview images for a URL.
 enum HeadParser {

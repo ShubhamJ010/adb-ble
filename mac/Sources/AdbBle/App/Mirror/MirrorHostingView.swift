@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import SwiftUI
 
 /// Exact-equality on modifier flags is fragile (Caps Lock bit breaks it):

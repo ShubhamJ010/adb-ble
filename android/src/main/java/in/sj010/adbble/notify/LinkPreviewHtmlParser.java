@@ -2,26 +2,16 @@ package in.sj010.adbble.notify;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.MalformedURLException;
-import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Open Graph preview for a link notification. Same fields and fetch limits as
- * the Mac {@code LinkPreviewCache}: title, description, site name, and image.
- * Returns null when the page cannot be fetched, so the caller keeps the plain
- * notification.
- */
 abstract class LinkPreviewHtmlParser {
     public String title;
     public String description;

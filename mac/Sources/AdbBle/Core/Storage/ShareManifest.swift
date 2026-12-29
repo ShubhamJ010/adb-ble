@@ -1,5 +1,3 @@
-import Foundation
-
 struct ShareManifest: Decodable {
     let batch: String?
     let live: Bool?

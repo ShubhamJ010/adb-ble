@@ -1,7 +1,5 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.FileOps;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;

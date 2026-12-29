@@ -323,6 +323,4 @@ extension IconCache {
             return img
         }
     }
-
-    /// Fetches missing/stale icons for the top-5 list in a single `/app/icons` sprite bundle.
 }

@@ -1,9 +1,5 @@
-import AdbBleControl
 import AppKit
-import CoreBluetooth
-import CryptoKit
 import Foundation
-import Network
 import Observation
 
 @Observable
@@ -99,9 +95,4 @@ final class AppModel: AppModelState {
         finishInitialization(startsControlServer: startsControlServer)
 
     }
-
-    // MARK: - Derived UI state
-
-    // MARK: - Settings Commands
-
 }

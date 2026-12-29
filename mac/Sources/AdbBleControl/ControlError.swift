@@ -1,5 +1,4 @@
 import Darwin
-import Foundation
 
 public struct ControlError: Codable, Sendable {
     public let code: String

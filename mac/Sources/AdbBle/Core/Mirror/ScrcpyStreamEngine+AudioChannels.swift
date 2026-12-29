@@ -1,8 +1,5 @@
-import CoreMedia
-import CoreVideo
 import Foundation
 import Network
-import VideoToolbox
 
 extension ScrcpyStreamEngine {
     func receiveMicControl(_ connection: NWConnection, run: Int) {
@@ -324,8 +321,4 @@ extension ScrcpyStreamEngine {
             }
         }
     }
-
-    /// Classify on first bytes (audio codec id vs 80-byte video
-    /// handshake), then feed the socket's own parser and route packets:
-    /// video -> decoder, raw audio -> player sink, anything else dropped.
 }

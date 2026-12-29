@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 extension SetupCoordinator {
     @MainActor
     func runShizukuSetup(serial requestedSerial: String? = nil) async -> ShizukuSetupOutcome {

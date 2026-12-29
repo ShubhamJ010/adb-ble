@@ -1,6 +1,4 @@
 import Foundation
-import Network
-import UniformTypeIdentifiers
 
 extension PhoneFs: WebDavBackend {
     // Witnesses pin the unlabeled/defaulted variants to protocol shape.

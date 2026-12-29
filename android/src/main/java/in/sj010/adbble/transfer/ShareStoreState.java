@@ -2,34 +2,15 @@ package in.sj010.adbble.transfer;
 
 import in.sj010.adbble.FileOps;
 
-import android.content.ContentResolver;
 import android.content.Context;
-import android.database.Cursor;
-import android.net.Uri;
-import android.os.Environment;
-import android.provider.OpenableColumns;
-import android.os.SystemClock;
-import android.util.Log;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
-
-/**
- * One Share Sheet batch held for the Mac (ADR-008).
- *
- * Metadata lives in RAM; bytes never do. A URI that already points inside
- * `/sdcard` is kept as a path (zero copy); anything else is streamed once into
- * app cache. A new share replaces the old one and deletes its staged copies,
- * which is the whole queue: one slot, no growth.
- */
-
 
 abstract class ShareStoreState {
 

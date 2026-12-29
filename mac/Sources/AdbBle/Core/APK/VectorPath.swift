@@ -1,5 +1,4 @@
-import AppKit
-
+import CoreGraphics
 /// Renders Android vector and layer-list drawables, so a launcher icon that has
 /// no bitmap still shows its real art instead of a letter.
 ///

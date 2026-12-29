@@ -1,5 +1,3 @@
-import Foundation
-
 extension AppModel {
     /// Notifications panel expanded from the device notification pill.
     var isNotificationsPresented: Bool {

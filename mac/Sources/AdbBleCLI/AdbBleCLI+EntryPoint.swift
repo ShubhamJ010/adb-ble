@@ -349,7 +349,4 @@ extension AdbBleCLI {
             break
         }
     }
-
-
-    /// `adbble --setup` / `adbble setup`: headless Setup wizard for agents.
 }

@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import UniformTypeIdentifiers
 
 extension WebDavServer {
     enum UploadFraming: CustomStringConvertible {

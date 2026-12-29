@@ -1,7 +1,5 @@
 package in.sj010.adbble.transfer;
 
-import in.sj010.adbble.FileOps;
-
 import android.content.Context;
 import android.content.SharedPreferences;
 

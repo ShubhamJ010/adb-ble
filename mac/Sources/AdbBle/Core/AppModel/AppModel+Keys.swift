@@ -1,5 +1,3 @@
-import Foundation
-
 extension AppModel {
     enum Keys {
         static let autoConnect = "autoConnect"

@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 extension SetupCoordinator {
     @MainActor
@@ -323,7 +322,4 @@ extension SetupCoordinator {
             ]
         )
     }
-
-    /// Installs (when missing) and starts the recommended Shizuku fork over ADB.
-    /// Never touches UI state; `installShizuku` below is the Done-step wrapper.
 }

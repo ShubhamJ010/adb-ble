@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 extension SetupCoordinator {
     func register(_ device: AdbDevice) {

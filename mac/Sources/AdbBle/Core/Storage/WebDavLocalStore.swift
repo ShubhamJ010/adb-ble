@@ -1,6 +1,4 @@
 import Foundation
-import Network
-import UniformTypeIdentifiers
 
 protocol WebDavBackend: AnyObject {
     func list(_ path: String) async throws -> [FsEntry]

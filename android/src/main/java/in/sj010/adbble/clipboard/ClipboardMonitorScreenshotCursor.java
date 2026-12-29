@@ -1,52 +1,15 @@
 package in.sj010.adbble.clipboard;
 
-import in.sj010.adbble.FileOps;
-
-import in.sj010.adbble.IdlePool;
-import in.sj010.adbble.R;
-import in.sj010.adbble.adb.ShizukuShell;
-import in.sj010.adbble.provider.ClipFileProvider;
-import in.sj010.adbble.transfer.ClipImageServer;
-
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.ContentUris;
-import android.content.Context;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
-import android.database.ContentObserver;
 import android.database.Cursor;
-import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.MediaStore;
-import android.util.Log;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import moe.shizuku.server.IRemoteProcess;
-import moe.shizuku.server.IShizukuService;
-import rikka.shizuku.Shizuku;
-
-/**
- * Monitors Android primary clipboard changes and optional auto-sync screenshots.
- * Uses Shizuku to grant background READ_CLIPBOARD appop on Android 10+.
- */
 abstract class ClipboardMonitorScreenshotCursor extends ClipboardMonitorContentReader {
     static boolean isOemScreenshot(String relativePath, String dataPath, String bucketName, String displayName) {
         String rel = relativePath != null ? relativePath.replace('\\', '/').toLowerCase(Locale.US) : "";

@@ -1,5 +1,3 @@
-import AppKit
-import CoreBluetooth
 import Foundation
 
 enum BleError: LocalizedError {

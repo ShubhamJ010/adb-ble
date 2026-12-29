@@ -331,6 +331,4 @@ extension AppModel {
         }
         return "png"
     }
-
-    /// Resolves a masked sensitive feed label back to its real text.
 }

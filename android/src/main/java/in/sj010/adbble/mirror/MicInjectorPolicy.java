@@ -1,52 +1,15 @@
 package in.sj010.adbble.mirror;
 
-import android.app.Application;
-import android.app.Instrumentation;
-import android.content.AttributionSource;
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioRecordingConfiguration;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
-import android.net.LocalSocket;
-import android.net.LocalSocketAddress;
-import android.os.Build;
-import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.Looper;
-import android.os.Process;
 import android.util.Log;
 
-import java.io.DataInputStream;
-import java.io.EOFException;
-import java.io.IOException;
-import java.io.OutputStream;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Mac microphone -> phone microphone injector.
- *
- * <p>Not an app component: the Mac starts it over the existing ADB shell while
- * a mirror session runs with microphone forwarding on, using the installed
- * APK as the classpath:
- *
- * <pre>
- * CLASSPATH=&lt;base.apk&gt; app_process / in.sj010.adbble.mirror.MicInjector adbble_mic_&lt;scid&gt;
- * </pre>
- *
- * <p>The process runs as shell, registers an AudioPolicy injector mix matching
- * the common microphone capture presets, and plays incoming PCM (BE u32 length
- * + s16le stereo 48 kHz) into the policy's source track. It exits on socket
- * EOF or signal, which removes the policy. Requires Android 13+; failure never
- * affects the scrcpy video, audio or control streams.
- */
 abstract class MicInjectorPolicy extends MicInjectorAudioInjection {
     static AudioInjection createInjection(Context context) throws Exception {
         Class<?> ruleBuilderClass =

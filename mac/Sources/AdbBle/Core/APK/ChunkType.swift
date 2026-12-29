@@ -1,6 +1,3 @@
-import Compression
-import Foundation
-
 enum ChunkType {
     static let stringPool: UInt16 = 0x0001
     static let resourceMap: UInt16 = 0x0180

@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import Foundation
 
 extension AppModel {

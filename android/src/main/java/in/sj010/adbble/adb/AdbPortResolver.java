@@ -1,8 +1,5 @@
 package in.sj010.adbble.adb;
 
-import java.util.LinkedHashSet;
-import java.util.Set;
-
 /**
  * Pure parser for the shell snapshot used by {@link AdbWifi#queryAdbPortViaShizuku()}.
  *

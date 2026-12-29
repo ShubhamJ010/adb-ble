@@ -2,8 +2,8 @@ import AppKit
 import CoreBluetooth
 import Foundation
 
-/// BLE Error definitions for handshake and clipboard GATT communication.
-final class BleLink: NSObject {
+/// BLE central link: handshake, GATT transport, and clipboard/notification streams.
+final class BleLink: NSObject, CBPeripheralDelegate {
     // MARK: - Callbacks (always dispatched on main queue)
 
     var onEndpoint: ((Endpoint, Int, String?) -> Void)?

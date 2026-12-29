@@ -1,7 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
-import CoreServices
-import SwiftUI
 
 enum MenuBarSymbolFrames {
     static func scaled(_ name: String, scale: CGFloat) -> NSImage? {

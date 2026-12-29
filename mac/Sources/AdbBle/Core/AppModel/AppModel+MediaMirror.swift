@@ -1,5 +1,3 @@
-import Foundation
-
 extension AppModel {
 
     // MARK: - Mac -> Android media mirror (inverse of MacNowPlayingBridge)

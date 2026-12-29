@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import UniformTypeIdentifiers
 
 /// File verbs the WebDAV engine needs. `PhoneFs` (Mac→phone mount) and
 /// `LocalMacFs` (phone→Mac share) are the two backends; everything above

@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 struct SetupDeviceRecord: Codable, Identifiable, Equatable, Hashable {
     /// Stable identifier for the phone: hardware serial (`ro.serialno` /

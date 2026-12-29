@@ -1,6 +1,3 @@
-import Foundation
-import Observation
-
 enum PhoneOption: String, CaseIterable, Identifiable {
     case suppressCopiedPopup
     case notificationAccess

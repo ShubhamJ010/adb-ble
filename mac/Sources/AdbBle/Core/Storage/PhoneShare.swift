@@ -1,5 +1,3 @@
-import Foundation
-
 struct PhoneShare: Decodable, Identifiable, Equatable {
     let id: String
     let name: String

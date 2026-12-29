@@ -1,5 +1,3 @@
-import AppKit
-import Observation
 import SwiftUI
 
 struct StreamButtonPressStyle: ButtonStyle {
@@ -14,5 +12,3 @@ struct StreamButtonPressStyle: ButtonStyle {
             )
     }
 }
-
-/// Liquid Glass orb and label for the phone's current sound profile.

@@ -1,6 +1,5 @@
-import AppKit
+import Foundation
 import CryptoKit
-import UniformTypeIdentifiers
 
 extension AppModel {
     @MainActor
@@ -330,7 +329,4 @@ extension AppModel {
         try Task.checkCancellation()
         if shareRun != run { throw CancellationError() }
     }
-
-    /// One task per transfer. The run token guards every state write and the
-    /// single catch decides cancel vs failure, so no body repeats that exit.
 }

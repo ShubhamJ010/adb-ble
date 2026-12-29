@@ -1,6 +1,4 @@
-import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SetupWelcomeStep: View {
     let features: [(symbol: String, title: String, detail: String, tint: Color)] = [
