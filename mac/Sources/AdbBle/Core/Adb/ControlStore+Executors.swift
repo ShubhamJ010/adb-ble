@@ -127,7 +127,7 @@ extension ControlStore {
             suppressCopiedPopup: request.params["suppressCopiedPopup"]?.boolValue ?? false,
             notificationAccess: request.params["notificationAccess"]?.boolValue ?? true,
             batteryWhitelist: request.params["batteryWhitelist"]?.boolValue ?? true,
-            pinQuickTile: request.params["pinQuickTile"]?.boolValue ?? true
+            pinQuickTile: request.params["pinQuickTile"]?.boolValue ?? false
         )
         let outcome = await setup.runCLI(
             intent: intent,

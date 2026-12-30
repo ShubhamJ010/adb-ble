@@ -46,7 +46,7 @@ extension AdbBleCLI {
         var suppressCopiedPopup = false
         var notificationAccess = true
         var batteryWhitelist = true
-        var pinQuickTile = true
+        var pinQuickTile = false
         var withShizuku = false
     }
 
@@ -101,6 +101,7 @@ extension AdbBleCLI {
         case "--suppress-copied-popup": options.suppressCopiedPopup = true
         case "--no-notifications": options.notificationAccess = false
         case "--no-battery-whitelist": options.batteryWhitelist = false
+        case "--quick-tile": options.pinQuickTile = true
         case "--no-quick-tile": options.pinQuickTile = false
         case "--shizuku": options.withShizuku = true
         default: return false

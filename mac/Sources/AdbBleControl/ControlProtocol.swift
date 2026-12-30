@@ -255,7 +255,7 @@ public enum ControlCommandSchema {
                 ControlCommandParam(name: "suppressCopiedPopup", type: "bool", required: false, summary: "Silence Android's copied-toast (hides other System UI toasts too)", defaultValue: .bool(false)),
                 ControlCommandParam(name: "notificationAccess", type: "bool", required: false, summary: "Grant notification listener access (default true)", defaultValue: .bool(true)),
                 ControlCommandParam(name: "batteryWhitelist", type: "bool", required: false, summary: "Whitelist AdbBle from battery saver (default true)", defaultValue: .bool(true)),
-                ControlCommandParam(name: "pinQuickTile", type: "bool", required: false, summary: "Add the AdbBle tile to Quick Settings (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "pinQuickTile", type: "bool", required: false, summary: "Add the AdbBle tile to Quick Settings (default false)", defaultValue: .bool(false)),
                 ControlCommandParam(name: "shizuku", type: "bool", required: false, summary: "Also install and start the recommended Shizuku fork (thedjchi) for wireless ADB wake", defaultValue: .bool(false))
             ],
             result: "{completed, step, intent, device{serial,name,model,identity,registered}, installed, versionCode, versionName, permissionsFailed[], preferences{option:applied|already_pinned|skipped|failed}, shizuku?, warnings[], message, next[]}; failures carry error.code and next[] user steps",
