@@ -98,6 +98,7 @@ final class MenuBarPanelController: NSObject {
     private var panelMotion = MenuBarRevealMotion()
     private var glyphMotion = MenuBarGlyphMotion()
     private var flightIsActive = false
+    private var flightNeedsOrderFront = false
     private var flightStartScreenRect: CGRect = .zero
     private var flightEndScreenRect: CGRect = .zero
     private var flightLabelSize: CGSize = .zero
@@ -326,6 +327,7 @@ final class MenuBarPanelController: NSObject {
         flightWindow.alphaValue = 1
         flightWindow.orderOut(nil)
         flightIsActive = false
+        flightNeedsOrderFront = false
         flightState.isFlightHidden = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
@@ -482,14 +484,20 @@ final class MenuBarPanelController: NSObject {
         if let anchorButton {
             applyArrowShape(for: panel.frame, relativeTo: anchorButton)
         }
-        let hadFlight = flightIsActive
         flightIsActive = false
         onRevealProgress(1)
-        if hadFlight, flightWindow.isVisible {
-            fadeOutFlightWindow()
-        } else {
-            flightWindow.alphaValue = 1
-            flightWindow.orderOut(nil)
+        // Hide via CoreAnimation layer opacity (same commit as SwiftUI/AppKit draw)
+        // before ordering out the window, eliminating the 1-frame double-exposure flash.
+        flightFadeGeneration &+= 1
+        let gen = flightFadeGeneration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flightGlyphs.containerLayer.opacity = 0
+        CATransaction.commit()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.flightFadeGeneration == gen else { return }
+            self.flightWindow.alphaValue = 1
+            self.flightWindow.orderOut(nil)
         }
     }
 
@@ -575,7 +583,9 @@ final class MenuBarPanelController: NSObject {
                 flightIsActive = true
                 flightState.isFlightHidden = true
                 updateFlightOverlay(progress: 1, panelScale: 1)
-                flightWindow.orderFrontRegardless()
+                // Wait until the first displayLink tick so SwiftUI commits isFlightHidden = true
+                // before the overlay window appears (prevents a 1-frame double-% flash on close).
+                flightNeedsOrderFront = true
                 flightStarted = true
             }
         }
@@ -602,7 +612,6 @@ final class MenuBarPanelController: NSObject {
             let s = Self.closedPanelScale + (1 - Self.closedPanelScale) * p
             updateFlightOverlay(progress: CGFloat(glyphMotion.value), panelScale: s)
         }
-        renderFrame()
         startDisplayLink()
     }
 
@@ -617,6 +626,7 @@ final class MenuBarPanelController: NSObject {
         flightWindow.alphaValue = 1
         flightWindow.orderOut(nil)
         flightIsActive = false
+        flightNeedsOrderFront = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
         finishClose()
@@ -629,13 +639,23 @@ final class MenuBarPanelController: NSObject {
         panel.alphaValue = 0
         panel.orderOut(nil)
         resetClipLayer()
-        // Order out immediately on close so the real menu bar `80%` never shows beside a fading duplicate.
+        // Hide via CoreAnimation layer opacity on the same commit as restoring the
+        // menu bar title, then order out next turn so WindowServer never stacks both.
         flightFadeGeneration &+= 1
-        flightWindow.alphaValue = 1
-        flightWindow.orderOut(nil)
+        let gen = flightFadeGeneration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flightGlyphs.containerLayer.opacity = 0
+        CATransaction.commit()
         flightIsActive = false
+        flightNeedsOrderFront = false
         flightState.isFlightHidden = false
         onStatusTitleHidden(false)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.flightFadeGeneration == gen else { return }
+            self.flightWindow.alphaValue = 1
+            self.flightWindow.orderOut(nil)
+        }
         onRevealProgress(1)
         isShownState = false
         isClosing = false
@@ -742,6 +762,10 @@ final class MenuBarPanelController: NSObject {
                 progress: CGFloat(min(1, max(0, glyphMotion.value))),
                 panelScale: scale
             )
+            if flightNeedsOrderFront {
+                flightNeedsOrderFront = false
+                flightWindow.orderFrontRegardless()
+            }
         }
         onRevealProgress(progress)
     }
@@ -850,9 +874,12 @@ final class MenuBarPanelController: NSObject {
         let rendered = button.attributedTitle.size()
         let width = (rendered.width > 1 && rendered.width < titleRect.width) ? rendered.width : titleRect.width
         let height = (rendered.height > 1 && rendered.height < titleRect.height) ? rendered.height : titleRect.height
+        let baselineOffset: CGFloat = button.attributedTitle.length > 0
+            ? (button.attributedTitle.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? CGFloat ?? 0)
+            : 0
         let clampedRect = NSRect(
             x: titleRect.minX,
-            y: titleRect.minY + (titleRect.height - height) / 2,
+            y: titleRect.minY + (titleRect.height - height) / 2 - baselineOffset,
             width: width,
             height: height
         )
