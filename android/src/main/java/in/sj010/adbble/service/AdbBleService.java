@@ -278,6 +278,7 @@ public class AdbBleService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (startRouter == null) return START_NOT_STICKY;
         return startRouter.handle(intent);
     }
 

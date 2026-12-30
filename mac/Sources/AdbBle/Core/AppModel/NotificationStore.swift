@@ -4,7 +4,7 @@ import Observation
 @Observable
 final class NotificationStore {
     var notifHistory: [NotifEntry] = []
-    var persistNotifWork: DispatchWorkItem?
+    @ObservationIgnored var persistNotifWork: DispatchWorkItem?
     var notifFilterAppHash: UInt16? = nil
     var notifShowAll = false
     var otherActiveNotifs: [NotifEntry] = []
@@ -24,7 +24,7 @@ final class NotificationStore {
     var isStubCall = false
     #endif
     var menuBarNotificationCount = 0
-    var menuBarNotificationTask: Task<Void, Never>?
+    @ObservationIgnored var menuBarNotificationTask: Task<Void, Never>?
     var appSounds: [String: String] = [:]
     var isClearingNotifications = false
 }

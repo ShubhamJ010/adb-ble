@@ -21,12 +21,12 @@ final class LinkStore {
     var isGattConnected = false
     var smartLinkPhase: SmartLinkPhase = .off
     var nextReconnectAt: Date?
-    var backoffStep = 0
-    var reconnectWork: DispatchWorkItem?
-    var linkGeneration = 0
-    var pendingReconnectRetry: (() -> Void)?
-    var reconnectRetryBudget = 0
-    var activityToken: NSObjectProtocol?
+    @ObservationIgnored var backoffStep = 0
+    @ObservationIgnored var reconnectWork: DispatchWorkItem?
+    @ObservationIgnored var linkGeneration = 0
+    @ObservationIgnored var pendingReconnectRetry: (() -> Void)?
+    @ObservationIgnored var reconnectRetryBudget = 0
+    @ObservationIgnored var activityToken: NSObjectProtocol?
 
     @ObservationIgnored private let dependencies: Dependencies
 

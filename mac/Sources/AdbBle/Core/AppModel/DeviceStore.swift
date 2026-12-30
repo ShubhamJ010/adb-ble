@@ -12,7 +12,7 @@ final class DeviceStore {
     var isAdbFetching = false
     var adbAutoConnectBlockedUntil: Date?
     var isAdbRefreshing = false
-    var adbRefreshTimeoutWork: DispatchWorkItem?
+    @ObservationIgnored var adbRefreshTimeoutWork: DispatchWorkItem?
     var rssi: Int?
     var lastSync: Date?
     var errorText: String?
@@ -28,7 +28,7 @@ final class DeviceStore {
     var mirrorErrorText: String?
     var isAdbHeldForScreenOn = false
     var isAdbHeldFetchOnly = false
-    var adbTrackTask: Task<Void, Never>?
+    @ObservationIgnored var adbTrackTask: Task<Void, Never>?
     var hasStartedAdb = false
     var batteryPct: Int?
     var isCharging = false
