@@ -6,7 +6,6 @@ import in.sj010.adbble.ble.BleAdbSettings;
 import in.sj010.adbble.notify.AdbPortNotifications;
 import in.sj010.adbble.notify.HandoverNotifications;
 import in.sj010.adbble.notify.MacMediaNotifier;
-import in.sj010.adbble.notify.NotificationForwarder;
 
 import android.app.AlarmManager;
 import android.app.Notification;
@@ -20,7 +19,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.net.ConnectivityManager;
@@ -54,6 +52,7 @@ final class SystemController {
     private EndpointController endpoint;
     private TelemetryController telemetry;
     private LinkNotificationPresenter notifications;
+    final ShizukuHooks shizuku;
 
     private NotificationManager notificationManager;
     private AdbWifi adbWifi;
@@ -68,52 +67,12 @@ final class SystemController {
     private ConnectivityManager.NetworkCallback wifiCallback;
 
     private final Runnable reinitBleRunnable = this::reinitBle;
-    private final Shizuku.OnBinderReceivedListener shizukuBinderListener = () -> {
-        Log.i(AdbBleService.TAG, "Shizuku binder received");
-        ServiceIo.runOnIo(ioExecutor, () -> {
-            clipboard.rehookClipboardMonitorIfNeeded();
-            if (telemetry.monitor() != null) {
-                telemetry.monitor().refreshAccess();
-            }
-            if (!link.isMacConnected()) return;
-            Log.i(AdbBleService.TAG, "Shizuku binder received -> refreshing ADB state");
-            endpoint.refreshEndpointAsync(false);
-        });
-    };
-    private final Shizuku.OnBinderDeadListener shizukuDeadListener = () -> {
-        Log.i(AdbBleService.TAG, "Shizuku binder dead");
-        clipboard.resetPrivilegedHook();
-        ServiceIo.runOnIo(ioExecutor, () -> {
-            if (telemetry.monitor() != null) {
-                telemetry.monitor().refreshAccess();
-            }
-            if (!link.isMacConnected()) return;
-            Log.i(AdbBleService.TAG, "Shizuku binder dead -> refreshing ADB state");
-            endpoint.refreshEndpointAsync(false);
-        });
-    };
-    private final Shizuku.OnRequestPermissionResultListener shizukuPermListener = (requestCode, grantResult) -> {
-        if (requestCode != AdbBleService.SHIZUKU_PERM_REQUEST_CODE) return;
-        Log.i(AdbBleService.TAG, "Shizuku permission result: grant=" + grantResult);
-        if (grantResult == PackageManager.PERMISSION_GRANTED) {
-            clipboard.rehookClipboardMonitorIfNeeded();
-            clipboard.ensureAppOpsPermissionAsync();
-            if (adbPortNotifications != null) {
-                handler.post(() -> adbPortNotifications.clearPrompt());
-            }
-            if (telemetry.monitor() != null) {
-                ServiceIo.runOnIo(ioExecutor, () -> telemetry.monitor().refreshAccess());
-            }
-            endpoint.refreshEndpointAsync(true);
-        } else if (adbPortNotifications != null) {
-            handler.post(() -> adbPortNotifications.onStatusPrompt(AdbWifi.STATUS_SHIZUKU_NO_PERM));
-        }
-    };
 
     SystemController(Service service, Handler handler, ExecutorService ioExecutor) {
         this.service = service;
         this.handler = handler;
         this.ioExecutor = ioExecutor;
+        this.shizuku = new ShizukuHooks(service, handler, ioExecutor);
     }
 
     void bind(LinkController link, ClipboardController clipboard, TransferController transfer,
@@ -125,6 +84,7 @@ final class SystemController {
         this.endpoint = endpoint;
         this.telemetry = telemetry;
         this.notifications = notifications;
+        shizuku.bind(link, clipboard, endpoint, telemetry);
     }
 
     Service service() { return service; }
@@ -145,6 +105,7 @@ final class SystemController {
         notificationManager = (NotificationManager) service.getSystemService(Service.NOTIFICATION_SERVICE);
         adbWifi = new AdbWifi(service);
         adbPortNotifications = new AdbPortNotifications(service, notificationManager);
+        shizuku.setNotifications(adbWifi, adbPortNotifications);
         handoverNotifications = new HandoverNotifications(service, notificationManager,
                 AdbBleService.HANDOVER_CHANNEL_ID, ioExecutor, adbWifi);
         macMediaNotifier = new MacMediaNotifier(service, notificationManager,
@@ -281,77 +242,6 @@ final class SystemController {
         }
     }
 
-    void registerShizukuListeners() {
-        try {
-            Shizuku.addBinderReceivedListenerSticky(shizukuBinderListener);
-            Shizuku.addBinderDeadListener(shizukuDeadListener);
-            Shizuku.addRequestPermissionResultListener(shizukuPermListener);
-        } catch (Throwable t) {
-            Log.w(AdbBleService.TAG, "Failed registering Shizuku binder listeners", t);
-        }
-    }
-
-    void requestShizukuPermissionFlow() {
-        ServiceIo.runOnIo(ioExecutor, () -> {
-            if (!Shizuku.pingBinder()) {
-                byte status = adbWifi.hasRecognizedShizukuManager()
-                        ? AdbWifi.STATUS_SHIZUKU_STOPPED
-                        : AdbWifi.STATUS_NO_SHIZUKU_APP;
-                if (adbPortNotifications != null) {
-                    handler.post(() -> adbPortNotifications.onStatusPrompt(status));
-                }
-                return;
-            }
-            try {
-                if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                    endpoint.refreshEndpointAsync(true);
-                    return;
-                }
-                if (adbPortNotifications != null) {
-                    handler.post(() -> adbPortNotifications.dismiss());
-                }
-                Shizuku.requestPermission(AdbBleService.SHIZUKU_PERM_REQUEST_CODE);
-            } catch (Throwable t) {
-                Log.w(AdbBleService.TAG, "Shizuku.requestPermission failed", t);
-            }
-        });
-    }
-
-    void grantNotifAndUsagePermissions() {
-        ServiceIo.runOnIo(ioExecutor, () -> {
-            boolean grantedViaShizuku = false;
-            if (Shizuku.pingBinder()) {
-                String pkg = service.getPackageName();
-                String comp = pkg + "/" + NotificationForwarder.class.getName();
-                grantedViaShizuku = adbWifi.grantNotifAndUsagePermissions(pkg, comp);
-            }
-            if (!grantedViaShizuku && telemetry.usageTracker() != null) {
-                if (!telemetry.usageTracker().isNotificationAccessEnabled()) {
-                    openSettings(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                } else if (!telemetry.usageTracker().hasUsagePermission()) {
-                    openSettings(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
-                } else if (!Settings.canDrawOverlays(service)) {
-                    openSettings(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:" + service.getPackageName())));
-                }
-            }
-            if (telemetry.usageTracker() != null) telemetry.usageTracker().refreshNow();
-            // The Mac asked for these grants; report the new access right away
-            // so the Device tab stops listing it as missing.
-            if (telemetry.monitor() != null) telemetry.monitor().refreshAccess();
-            endpoint.broadcastNotifConfig();
-        });
-    }
-
-    private void openSettings(Intent intent) {
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            service.startActivity(intent);
-        } catch (RuntimeException e) {
-            Log.w(AdbBleService.TAG, "settings launch failed", e);
-        }
-    }
-
     void onNotifListenerStateChanged(boolean connected) {
         link.applyForwardingGate(connected);
         if (telemetry.monitor() != null) {
@@ -470,13 +360,7 @@ final class SystemController {
             packageInstallReceiver = null;
         }
         handler.removeCallbacks(reinitBleRunnable);
-        try {
-            Shizuku.removeBinderReceivedListener(shizukuBinderListener);
-            Shizuku.removeBinderDeadListener(shizukuDeadListener);
-            Shizuku.removeRequestPermissionResultListener(shizukuPermListener);
-        } catch (RuntimeException e) {
-            Log.w(AdbBleService.TAG, "Shizuku listener removal failed", e);
-        }
+        shizuku.unregister();
         if (connectivityManager != null && wifiCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(wifiCallback);

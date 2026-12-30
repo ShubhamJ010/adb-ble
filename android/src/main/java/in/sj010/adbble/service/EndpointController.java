@@ -26,7 +26,7 @@ final class EndpointController {
     private TransferController transfer;
     private TelemetryController telemetry;
     private SystemController system;
-    private ApkInstallHandler apkInstall;
+    final AdbCommandHandler commands;
 
     private final AtomicBoolean refreshInFlight = new AtomicBoolean(false);
     private final AtomicBoolean refreshQueued = new AtomicBoolean(false);
@@ -43,6 +43,7 @@ final class EndpointController {
         this.handler = handler;
         this.ioExecutor = ioExecutor;
         this.notifications = notifications;
+        this.commands = new AdbCommandHandler(this, handler, ioExecutor, notifications);
     }
 
     void bind(LinkController link, ClipboardController clipboard, TransferController transfer,
@@ -52,7 +53,7 @@ final class EndpointController {
         this.transfer = transfer;
         this.telemetry = telemetry;
         this.system = system;
-        this.apkInstall = apkInstall;
+        commands.bind(link, transfer, system, apkInstall);
     }
 
     /** True when wireless ADB is active with a valid port and Mac is connected to it. */
@@ -74,6 +75,13 @@ final class EndpointController {
 
     void onLinkDropped() {
         isMacAdbConnected = false;
+    }
+
+    /** Updates Mac ADB connection state; returns true when it changed. */
+    boolean setMacAdbConnected(boolean connected) {
+        if (isMacAdbConnected == connected) return false;
+        isMacAdbConnected = connected;
+        return true;
     }
 
     /**
@@ -199,115 +207,4 @@ final class EndpointController {
         return CborCodec.encode(buildNotifConfigMap());
     }
 
-    /**
-     * Triggered when the Mac writes an ADB command to GATT CB04:
-     * 0x01 = enable/connect, 0x02 = refresh capability/port, 0x03 = disable,
-     * 0x04 = Mac ADB connected feedback, 0x05 = Mac ADB disconnected feedback,
-     * 0x06 = keepalive, 0x07 = pair token proof.
-     */
-    void handleAdbCommandFromMac(byte[] payload) {
-        if (payload == null || payload.length == 0) return;
-        byte opcode = payload[0];
-        if (handleSimpleAdbCommand(opcode, payload)) return;
-        if (!link.pairing.isMacAuthorized()) {
-            Log.w(AdbBleService.TAG, "Ignoring CB04 0x" + String.format("%02x", opcode)
-                    + ": this Android is paired to another Mac");
-            return;
-        }
-        if (handlePostAuthAdbCommand(opcode, payload)) return;
-        submitAdbOnDemandCommand(opcode);
-    }
-
-    private boolean handleSimpleAdbCommand(byte opcode, byte[] payload) {
-        if (opcode == 0x06) {
-            // Keepalive ping: the GATT server already acked it. No work, no thread hop.
-            Log.d(AdbBleService.TAG, "BLE keepalive ping from Mac");
-            return true;
-        }
-        if (opcode == AdbBleService.ADB_OP_PAIR) {
-            link.pairing.verifyPairToken(payload);
-            return true;
-        }
-        return false;
-    }
-
-    private boolean handlePostAuthAdbCommand(byte opcode, byte[] payload) {
-        if (opcode == AdbBleService.FS_OP_START || opcode == AdbBleService.FS_OP_STOP) {
-            transfer.servers.handleStorageCommand(opcode);
-            return true;
-        }
-        if (opcode == AdbBleService.SHARE_OP_MANIFEST) {
-            handler.post(transfer::notifyShareManifest);
-            return true;
-        }
-        if (opcode == AdbBleService.INSTALL_OP_APK) {
-            apkInstall.installApkFromTransfer(payload);
-            return true;
-        }
-        if (opcode == AdbBleService.MIRROR_OP_STATE) {
-            boolean live = payload.length >= 2 && payload[1] == 0x01;
-            link.handover.setScrcpyLive(live);
-            return true;
-        }
-        if (opcode == 0x04 || opcode == 0x05) {
-            postAdbConnected(opcode == 0x04);
-            return true;
-        }
-        return false;
-    }
-
-    private void postAdbConnected(boolean connected) {
-        handler.post(() -> {
-            if (isMacAdbConnected != connected) {
-                isMacAdbConnected = connected;
-                notifications.refreshSilentNotification();
-            }
-            notifications.requestTileUpdateIfChanged();
-        });
-    }
-
-    private void submitAdbOnDemandCommand(byte opcode) {
-        ioExecutor.execute(() -> {
-            if (opcode == 0x02) {
-                publishSnapshot(system.adbWifi().resolveSnapshot(true), true);
-            } else if (opcode == 0x03) {
-                disableAdbFromMac();
-            } else if (opcode == 0x01) {
-                enableAdbFromMac();
-            }
-        });
-    }
-
-    private void disableAdbFromMac() {
-        // Explicit off: Mac disconnect and the end of an on-demand task.
-        Log.i(AdbBleService.TAG, "ADB off requested by Mac; disabling adb_wifi");
-        system.adbWifi().disableAdbWifiViaShizuku();
-        publishSnapshot(system.adbWifi().resolveSnapshot(false), false);
-    }
-
-    private void enableAdbFromMac() {
-        AdbWifi adbWifi = system.adbWifi();
-        AdbWifi.Snapshot initial = adbWifi.resolveSnapshot(false);
-        Log.i(AdbBleService.TAG, "ADB on-demand request: status=" + initial.status + " ip=" + initial.ip);
-        if (initial.status != AdbWifi.STATUS_READY && initial.status != AdbWifi.STATUS_ACTIVE) {
-            Log.w(AdbBleService.TAG, "ADB on-demand unavailable (status=" + initial.status + ")");
-            publishSnapshot(initial, true);
-            return;
-        }
-        Log.i(AdbBleService.TAG, "ADB on-demand: enabling adb_wifi via Shizuku");
-        adbWifi.enableAdbWifiViaShizuku();
-        String freshIp = adbWifi.getLocalWifiIp();
-        if ("0.0.0.0".equals(freshIp) || !adbWifi.hasActiveWifiTransport()) {
-            // adb_wifi was enabled above but Wi-Fi dropped; turn it back off so it never stays exposed.
-            Log.w(AdbBleService.TAG, "ADB on-demand: no Wi-Fi address, disabling adb_wifi");
-            adbWifi.disableAdbWifiViaShizuku();
-            publishSnapshot(new AdbWifi.Snapshot(AdbWifi.STATUS_NO_WIFI, "0.0.0.0", 0), true);
-            return;
-        }
-        int port = adbWifi.awaitAdbPort(6, 350);
-        byte status = port > 0 ? AdbWifi.STATUS_ACTIVE : AdbWifi.STATUS_ERROR;
-        Log.i(AdbBleService.TAG, "ADB on-demand endpoint " + freshIp + ":" + port + " (status=" + status + ")");
-        // The Mac sent this over GATT, so it is already connected. No burst needed.
-        publishSnapshot(new AdbWifi.Snapshot(status, freshIp, port), true);
-    }
 }

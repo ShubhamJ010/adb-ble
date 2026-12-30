@@ -41,8 +41,6 @@ final class ClipboardController {
     volatile ClipItem pendingOfflineClipItem = null;
     volatile int pendingOfflineClipOrigin = ClipItem.ORIGIN_TILE;
     volatile long offlineClipGuardUntilMs = 0L;
-    final Object offlineImageLock = new Object();
-    ClipboardImageTransfer.PendingImage pendingOfflineImage = null;
     final AtomicLong pullSeq = new AtomicLong();
     volatile long activePullId = 0L;
     /** Answer for a parked CB01 read; null when no Tier 2 read is in flight. */
@@ -53,8 +51,6 @@ final class ClipboardController {
 
     static volatile String sPendingOfflineClip = null;
     static volatile int sPendingOfflineClipOrigin = ClipItem.ORIGIN_TILE;
-    static final Object sPendingImageLock = new Object();
-    static ClipboardImageTransfer.PendingRawImage sPendingImageRequest = null;
 
     ClipboardController(Context context, ExecutorService ioExecutor,
                         ExecutorService handoverExecutor, LinkNotificationPresenter notifications) {
@@ -136,7 +132,7 @@ final class ClipboardController {
     }
 
     private void installServerListeners() {
-        bleClipboardServer.setAdbCommandListener(endpoint::handleAdbCommandFromMac);
+        bleClipboardServer.setAdbCommandListener(endpoint.commands::handle);
         bleClipboardServer.setAuthCheck(link.pairing::isMacAuthorized);
         bleClipboardServer.setResponseExecutor(ioExecutor);
         bleClipboardServer.setFreshClipRequestListener(pull::requestFreshClip);
@@ -180,7 +176,7 @@ final class ClipboardController {
         });
         clipboardMonitor.setMacConnected(link.isMacConnected());
         clipboardMonitor.start();
-        system.registerShizukuListeners();
+        system.shizuku.register();
         transfer.servers.syncImageServerState();
         ClipboardImageTransfer.PendingRawImage bootImage = ClipboardImageTransfer.takePendingImageRequest();
         if (bootImage != null) {

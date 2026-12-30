@@ -19,6 +19,12 @@ import java.io.InputStream;
 final class ClipboardImageTransfer {
     private final ClipboardController c;
 
+    private static final Object PENDING_IMAGE_LOCK = new Object();
+    private static PendingRawImage pendingImageRequest = null;
+
+    private final Object offlineImageLock = new Object();
+    private PendingImage pendingOfflineImage = null;
+
     static final class PendingImage {
         final File file;
         final long sizeBytes;
@@ -62,27 +68,27 @@ final class ClipboardImageTransfer {
     }
 
     static PendingRawImage takePendingImageRequest() {
-        synchronized (ClipboardController.sPendingImageLock) {
-            PendingRawImage req = ClipboardController.sPendingImageRequest;
-            ClipboardController.sPendingImageRequest = null;
+        synchronized (PENDING_IMAGE_LOCK) {
+            PendingRawImage req = pendingImageRequest;
+            pendingImageRequest = null;
             return req;
         }
     }
 
     static void queuePendingImageRequest(PendingRawImage request) {
-        synchronized (ClipboardController.sPendingImageLock) {
-            if (ClipboardController.sPendingImageRequest != null) {
-                closeQuietly(ClipboardController.sPendingImageRequest.openedStream);
+        synchronized (PENDING_IMAGE_LOCK) {
+            if (pendingImageRequest != null) {
+                closeQuietly(pendingImageRequest.openedStream);
             }
-            ClipboardController.sPendingImageRequest = request;
+            pendingImageRequest = request;
         }
     }
 
     static void clearPendingImageRequest() {
-        synchronized (ClipboardController.sPendingImageLock) {
-            if (ClipboardController.sPendingImageRequest != null) {
-                closeQuietly(ClipboardController.sPendingImageRequest.openedStream);
-                ClipboardController.sPendingImageRequest = null;
+        synchronized (PENDING_IMAGE_LOCK) {
+            if (pendingImageRequest != null) {
+                closeQuietly(pendingImageRequest.openedStream);
+                pendingImageRequest = null;
             }
         }
     }
@@ -123,8 +129,8 @@ final class ClipboardImageTransfer {
                     }
                     return;
                 }
-                synchronized (c.offlineImageLock) {
-                    c.pendingOfflineImage = new PendingImage(
+                synchronized (offlineImageLock) {
+                    pendingOfflineImage = new PendingImage(
                             canonical, canonical.length(), effectiveMime, staged.sha256, item);
                 }
                 c.system.showToast("Saved for Mac");
@@ -149,12 +155,12 @@ final class ClipboardImageTransfer {
 
     void flushPendingOfflineImage() {
         PendingImage pending;
-        synchronized (c.offlineImageLock) {
-            pending = c.pendingOfflineImage;
+        synchronized (offlineImageLock) {
+            pending = pendingOfflineImage;
             if (pending == null || !c.link.isMacConnected() || c.ble() == null) return;
             if (!c.ble().hasImageSubscribers()) return;
             if (c.clipboardMonitor != null && !c.clipboardMonitor.isSyncClipboardImagesEnabled()) return;
-            c.pendingOfflineImage = null;
+            pendingOfflineImage = null;
         }
         if (pending.file == null || !pending.file.exists() || pending.item == null) return;
         sendImageToMac(pending.file, pending.sizeBytes, pending.sha256, pending.item);
@@ -178,12 +184,12 @@ final class ClipboardImageTransfer {
 
     void clearPendingOnDestroy() {
         clearPendingImageRequest();
-        synchronized (c.offlineImageLock) {
-            if (c.pendingOfflineImage != null && c.pendingOfflineImage.file != null) {
+        synchronized (offlineImageLock) {
+            if (pendingOfflineImage != null && pendingOfflineImage.file != null) {
                 //noinspection ResultOfMethodCallIgnored
-                FileOps.delete(c.pendingOfflineImage.file);
+                FileOps.delete(pendingOfflineImage.file);
             }
-            c.pendingOfflineImage = null;
+            pendingOfflineImage = null;
         }
     }
 

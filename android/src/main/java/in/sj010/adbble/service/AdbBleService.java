@@ -14,7 +14,6 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.util.Log;
 
 import java.io.InputStream;
 import java.util.List;
@@ -110,6 +109,7 @@ public class AdbBleService extends Service {
     private TelemetryController telemetry;
     private NotificationCommandRouter notificationCommands;
     private ApkInstallHandler apkInstall;
+    private ServiceStartRouter startRouter;
 
     public static AdbBleService getInstance() {
         return sInstance;
@@ -235,7 +235,7 @@ public class AdbBleService extends Service {
 
             @Override
             public void requestShizukuPermissionFlow() {
-                system.requestShizukuPermissionFlow();
+                system.shizuku.requestPermissionFlow();
             }
 
             @Override
@@ -272,50 +272,13 @@ public class AdbBleService extends Service {
                 link.pairing.setMacPaired(paired);
             }
         });
+        startRouter = new ServiceStartRouter(this, ioExecutor, streamIntents, system,
+                link, clipboard, transfer, endpoint);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STREAM_OPEN.equals(intent.getAction())) {
-            streamIntents.openStreamFromNotification(intent);
-            return START_STICKY;
-        }
-        if (intent != null && ACTION_COPY_LINK.equals(intent.getAction())) {
-            streamIntents.copyStreamLink(intent);
-            return START_STICKY;
-        }
-        if (intent != null && ACTION_MAC_MEDIA_CMD.equals(intent.getAction())) {
-            link.frames.sendMacMediaCommand(intent.getStringExtra(EXTRA_MAC_MEDIA_CMD));
-            return START_STICKY;
-        }
-        boolean handledSetupExtra = intent != null && streamIntents.applySetupExtras(intent);
-        if (intent != null && (ACTION_FORCE_STOP_RESTART.equals(intent.getAction())
-                || ACTION_RESTART.equals(intent.getAction()))) {
-            Log.i(TAG, "Restart action received, force stopping and restarting...");
-            SystemController.forceStopAndRestart(this);
-            return START_NOT_STICKY;
-        }
-        boolean handledAction = intent != null && applyStateAction(intent);
-        if (!handledAction && !handledSetupExtra && link.isMacConnected()) {
-            endpoint.refreshEndpointAsync(false);
-        }
-        return START_STICKY;
-    }
-
-    /** Action-only intents from tiles, share sheets and other apps. */
-    private boolean applyStateAction(Intent intent) {
-        String action = intent.getAction();
-        if (action == null) return false;
-        if (ACTION_REQUEST_SHIZUKU_PERM.equals(action)) system.requestShizukuPermissionFlow();
-        else if (ACTION_STAGE_SHARE.equals(action)) transfer.stagePendingShare();
-        else if (ACTION_CANCEL_SHARE.equals(action)) ServiceIo.runOnIo(ioExecutor, transfer::cancelShare);
-        else if (ACTION_CANCEL_INCOMING.equals(action)) transfer.uploads.cancel(transfer.servers);
-        else if ("SET_CLIP".equals(action)) clipboard.pull.setClipText(intent.getStringExtra("text"));
-        else if (action.endsWith("SET_CLIP_IMAGE")) clipboard.pull.applyClipImage(intent);
-        else if (action.endsWith("SET_AUTO_SYNC_SCREENSHOTS")) {
-            clipboard.pull.applyAutoSyncScreenshots(intent.getBooleanExtra("enabled", false));
-        } else return false;
-        return true;
+        return startRouter.handle(intent);
     }
 
     @Override

@@ -17,7 +17,6 @@ final class NotificationCommandRouter {
     private final ExecutorService handoverExecutor;
 
     LinkController link;
-    private ClipboardController clipboard;
     private EndpointController endpoint;
     private TelemetryController telemetry;
     SystemController system;
@@ -35,7 +34,6 @@ final class NotificationCommandRouter {
     void bind(LinkController link, ClipboardController clipboard, EndpointController endpoint,
               TelemetryController telemetry, SystemController system) {
         this.link = link;
-        this.clipboard = clipboard;
         this.endpoint = endpoint;
         this.telemetry = telemetry;
         this.system = system;
@@ -71,7 +69,7 @@ final class NotificationCommandRouter {
                 forwarderConfig.apply(map);
                 return true;
             case 0x14:
-                system.grantNotifAndUsagePermissions();
+                system.shizuku.grantNotifAndUsagePermissions();
                 return true;
             case 0x15:
                 clearActiveNotificationsCommand();
