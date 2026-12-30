@@ -85,7 +85,7 @@ final class StreamIntentHandler {
         if (handled) {
             String token = intent.getStringExtra(AdbBleService.EXTRA_PAIR_TOKEN);
             if (token != null && token.matches(AdbBleService.PAIR_TOKEN_PATTERN)) {
-                byte[] tokenBytes = LinkController.hexToBytes(token);
+                byte[] tokenBytes = LinkPairing.hexToBytes(token);
                 boolean unchanged = token.equals(host.storedPairToken());
                 context.getSharedPreferences(AdbBleService.SERVICE_PREFS, Context.MODE_PRIVATE)
                         .edit()

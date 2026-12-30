@@ -53,7 +53,6 @@ final class SystemController {
     private TransferController transfer;
     private EndpointController endpoint;
     private TelemetryController telemetry;
-    private NotificationCommandRouter router;
     private LinkNotificationPresenter notifications;
 
     private NotificationManager notificationManager;
@@ -64,7 +63,7 @@ final class SystemController {
     private BleAdbServer bleServer;
     private ContentObserver settingsObserver;
     private BroadcastReceiver bluetoothReceiver;
-    private BroadcastReceiver packageInstallReceiver;
+    private PackageInstallReceiver packageInstallReceiver;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback wifiCallback;
 
@@ -119,13 +118,12 @@ final class SystemController {
 
     void bind(LinkController link, ClipboardController clipboard, TransferController transfer,
               EndpointController endpoint, TelemetryController telemetry,
-              NotificationCommandRouter router, LinkNotificationPresenter notifications) {
+              LinkNotificationPresenter notifications) {
         this.link = link;
         this.clipboard = clipboard;
         this.transfer = transfer;
         this.endpoint = endpoint;
         this.telemetry = telemetry;
-        this.router = router;
         this.notifications = notifications;
     }
 
@@ -229,7 +227,8 @@ final class SystemController {
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
-        registerPackageInstallReceiver();
+        packageInstallReceiver = new PackageInstallReceiver(service, transfer, link, this);
+        packageInstallReceiver.register();
         registerWifiMonitor();
     }
 
@@ -398,10 +397,10 @@ final class SystemController {
                     telemetry.monitor().stop();
                 }
                 clipboard.setMacConnected(false);
-                if (transfer.l2capServer() != null) {
-                    transfer.l2capServer().stop();
+                if (transfer.servers.l2capServer() != null) {
+                    transfer.servers.l2capServer().stop();
                 }
-                transfer.syncImageServerState();
+                transfer.servers.syncImageServerState();
                 handler.removeCallbacks(reinitBleRunnable);
                 if (bleServer != null) {
                     bleServer.stopAll();
@@ -430,7 +429,7 @@ final class SystemController {
         if (clipboard.ble() != null) {
             clipboard.ble().start();
         }
-        transfer.syncImageServerState();
+        transfer.servers.syncImageServerState();
         if (bleServer != null && !link.isMacConnected()) {
             // Fast burst first (same as post-update), then passive fallback
             // built into burstAdvertise — Mac finds us in seconds, not a
@@ -443,70 +442,6 @@ final class SystemController {
         AdbTileService.requestListeningState(service);
         if (link.isMacConnected()) {
             endpoint.refreshEndpointAsync(false);
-        }
-    }
-
-    /**
-     * Confirms an install the Mac just pushed: the on-demand ADB session is
-     * invisible on the phone, so PACKAGE_ADDED/REPLACED posts the banner.
-     * Only shell-installed (adb) packages notify — Play and manual
-     * installer-UI installs already confirm themselves. No polling: the
-     * system sends this broadcast exactly once per completed install.
-     */
-    private void registerPackageInstallReceiver() {
-        packageInstallReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                handlePackageInstallBroadcast(intent);
-            }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(Intent.ACTION_PACKAGE_ADDED);
-        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
-        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
-        filter.addDataScheme("package");
-        registerNotExported(packageInstallReceiver, filter);
-    }
-
-    private void handlePackageInstallBroadcast(Intent intent) {
-        if (intent == null || intent.getData() == null) return;
-        String pkg = intent.getData().getSchemeSpecificPart();
-        if (pkg == null || pkg.isEmpty() || pkg.equals(service.getPackageName())) return;
-        boolean isRemove = Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction());
-        boolean isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
-        if (transfer.assetStore() != null && !(isRemove && isReplacing)) {
-            transfer.assetStore().invalidateAppList();
-        }
-        if (isRemove) return;
-        String installer = resolveInstaller(pkg);
-        // Shizuku/adb pm installs record a null or shell installer;
-        // Play and installer-UI installs name their package.
-        if (installer != null && !"com.android.shell".equals(installer)) return;
-        boolean replacing = Intent.ACTION_PACKAGE_REPLACED.equals(intent.getAction()) || isReplacing;
-        notifyInstalled(pkg, replacing);
-    }
-
-    private String resolveInstaller(String pkg) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                return service.getPackageManager().getInstallSourceInfo(pkg).getInstallingPackageName();
-            }
-            return service.getPackageManager().getInstallerPackageName(pkg);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private void notifyInstalled(String pkg, boolean replacing) {
-        String label = pkg;
-        try {
-            label = String.valueOf(service.getPackageManager().getApplicationLabel(
-                    service.getPackageManager().getApplicationInfo(pkg, 0)));
-        } catch (Throwable ignored) {
-        }
-        Log.i(AdbBleService.TAG, "install completed · " + pkg);
-        if (handoverNotifications != null) {
-            handoverNotifications.postInstalled(label, replacing, pkg, link.macDeviceName());
         }
     }
 
@@ -531,7 +466,7 @@ final class SystemController {
             bluetoothReceiver = null;
         }
         if (packageInstallReceiver != null) {
-            unregisterQuietly(packageInstallReceiver, "packageInstallReceiver");
+            packageInstallReceiver.unregister();
             packageInstallReceiver = null;
         }
         handler.removeCallbacks(reinitBleRunnable);

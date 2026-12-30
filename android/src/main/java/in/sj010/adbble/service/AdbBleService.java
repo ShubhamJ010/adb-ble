@@ -175,17 +175,17 @@ public class AdbBleService extends Service {
 
             @Override
             public boolean incomingActive() {
-                return transfer.isIncomingActive();
+                return transfer.uploads.isIncomingActive();
             }
 
             @Override
             public long incomingReceived() {
-                return transfer.incomingReceived();
+                return transfer.uploads.incomingReceived();
             }
 
             @Override
             public long incomingTotal() {
-                return transfer.incomingTotal();
+                return transfer.uploads.incomingTotal();
             }
 
             @Override
@@ -194,14 +194,14 @@ public class AdbBleService extends Service {
             }
         });
         link = new LinkController(this, handler, handoverExecutor, linkNotifications);
-        clipboard = new ClipboardController(this, handler, ioExecutor, handoverExecutor, linkNotifications);
+        clipboard = new ClipboardController(this, ioExecutor, handoverExecutor, linkNotifications);
         transfer = new TransferController(this, handler, ioExecutor, linkNotifications);
         endpoint = new EndpointController(handler, ioExecutor, linkNotifications);
         telemetry = new TelemetryController(this, ioExecutor);
         notificationCommands = new NotificationCommandRouter(this, ioExecutor, handoverExecutor);
         apkInstall = new ApkInstallHandler(ioExecutor, clipboard);
 
-        system.bind(link, clipboard, transfer, endpoint, telemetry, notificationCommands, linkNotifications);
+        system.bind(link, clipboard, transfer, endpoint, telemetry, linkNotifications);
         link.bind(clipboard, transfer, endpoint, telemetry, system);
         clipboard.bind(link, transfer, endpoint, telemetry, system);
         transfer.bind(link, clipboard, endpoint, system);
@@ -225,12 +225,12 @@ public class AdbBleService extends Service {
 
             @Override
             public void sendStreamOpened() {
-                link.sendStreamOpened();
+                link.frames.sendStreamOpened();
             }
 
             @Override
             public void sendStreamDismissed() {
-                link.sendStreamDismissed();
+                link.frames.sendStreamDismissed();
             }
 
             @Override
@@ -254,22 +254,22 @@ public class AdbBleService extends Service {
 
             @Override
             public String storedPairToken() {
-                return link.storedPairToken();
+                return link.pairing.storedPairToken();
             }
 
             @Override
             public byte[] pendingPairProof() {
-                return link.pendingPairProof();
+                return link.pairing.pendingPairProof();
             }
 
             @Override
             public void storePairToken(String token, byte[] tokenBytes) {
-                link.storePairToken(token, tokenBytes);
+                link.pairing.storePairToken(token, tokenBytes);
             }
 
             @Override
             public void setMacPaired(boolean paired) {
-                link.setMacPaired(paired);
+                link.pairing.setMacPaired(paired);
             }
         });
     }
@@ -285,7 +285,7 @@ public class AdbBleService extends Service {
             return START_STICKY;
         }
         if (intent != null && ACTION_MAC_MEDIA_CMD.equals(intent.getAction())) {
-            link.sendMacMediaCommand(intent.getStringExtra(EXTRA_MAC_MEDIA_CMD));
+            link.frames.sendMacMediaCommand(intent.getStringExtra(EXTRA_MAC_MEDIA_CMD));
             return START_STICKY;
         }
         boolean handledSetupExtra = intent != null && streamIntents.applySetupExtras(intent);
@@ -309,11 +309,11 @@ public class AdbBleService extends Service {
         if (ACTION_REQUEST_SHIZUKU_PERM.equals(action)) system.requestShizukuPermissionFlow();
         else if (ACTION_STAGE_SHARE.equals(action)) transfer.stagePendingShare();
         else if (ACTION_CANCEL_SHARE.equals(action)) ServiceIo.runOnIo(ioExecutor, transfer::cancelShare);
-        else if (ACTION_CANCEL_INCOMING.equals(action)) transfer.cancelIncomingTransfer();
-        else if ("SET_CLIP".equals(action)) clipboard.setClipText(intent.getStringExtra("text"));
-        else if (action.endsWith("SET_CLIP_IMAGE")) clipboard.applyClipImage(intent);
+        else if (ACTION_CANCEL_INCOMING.equals(action)) transfer.uploads.cancel(transfer.servers);
+        else if ("SET_CLIP".equals(action)) clipboard.pull.setClipText(intent.getStringExtra("text"));
+        else if (action.endsWith("SET_CLIP_IMAGE")) clipboard.pull.applyClipImage(intent);
         else if (action.endsWith("SET_AUTO_SYNC_SCREENSHOTS")) {
-            clipboard.applyAutoSyncScreenshots(intent.getBooleanExtra("enabled", false));
+            clipboard.pull.applyAutoSyncScreenshots(intent.getBooleanExtra("enabled", false));
         } else return false;
         return true;
     }
@@ -323,9 +323,9 @@ public class AdbBleService extends Service {
         sInstance = null;
         system.unregisterAll();
         clipboard.stop();
-        transfer.stopServers();
+        transfer.servers.stopServers();
         system.stop();
-        clipboard.clearPendingOnDestroy();
+        clipboard.images.clearPendingOnDestroy();
         transfer.clearPending();
         handoverExecutor.shutdownNow();
         ioExecutor.shutdownNow();
@@ -358,7 +358,7 @@ public class AdbBleService extends Service {
     }
 
     public void sendMacMediaCommand(String cmd) {
-        if (link != null) link.sendMacMediaCommand(cmd);
+        if (link != null) link.frames.sendMacMediaCommand(cmd);
     }
 
     public void onDeviceNotificationsChanged() {
@@ -370,7 +370,7 @@ public class AdbBleService extends Service {
     }
 
     public void sendNotifFrameToMac(byte[] frame) {
-        if (link != null) link.sendFrameToMac(frame);
+        if (link != null) link.frames.sendFrameToMac(frame);
     }
 
     public UsageTracker getUsageTracker() {
@@ -382,12 +382,12 @@ public class AdbBleService extends Service {
     }
 
     public boolean pushClipToMac(String text, int origin) {
-        return clipboard != null && clipboard.pushClipToMac(text, origin);
+        return clipboard != null && clipboard.manual.pushClipToMac(text, origin);
     }
 
     /** Called by the reader once it holds the clip, or with null when it failed. */
     public void completeFreshClip(long pullId, String text) {
-        if (clipboard != null) clipboard.completeFreshClip(pullId, text);
+        if (clipboard != null) clipboard.pull.completeFreshClip(pullId, text);
     }
 
     public static void forceStopAndRestart(Context context) {
@@ -399,7 +399,7 @@ public class AdbBleService extends Service {
     }
 
     public static void relaunchClipSyncActivity(Context context, Intent intent) {
-        ClipboardController.relaunchClipSyncActivity(context, intent);
+        ClipboardManual.relaunchClipSyncActivity(context, intent);
     }
 
     public static void pushManualShare(Context context, List<ShareStore.Input> inputs) {
@@ -408,10 +408,10 @@ public class AdbBleService extends Service {
 
     public static void pushManualImage(Context context, InputStream openedStream, Uri uri,
                                        String mimeType, boolean isShare) {
-        ClipboardController.pushManualImage(context, openedStream, uri, mimeType, isShare);
+        ClipboardImageTransfer.pushManualImage(context, openedStream, uri, mimeType, isShare);
     }
 
     public static void queueOfflineClip(Context context, String text, int origin) {
-        ClipboardController.queueOfflineClip(context, text, origin);
+        ClipboardManual.queueOfflineClip(context, text, origin);
     }
 }

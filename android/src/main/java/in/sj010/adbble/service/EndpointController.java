@@ -152,9 +152,9 @@ final class EndpointController {
     Map<String, Object> buildNotifConfigMap() {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("apps", collectAppMaps(root));
-        root.put("httpPort", transfer.ensureHttpPort());
+        root.put("httpPort", transfer.servers.ensureHttpPort());
         root.put("httpToken", HttpAuth.token(system.service()));
-        root.put("psm", transfer.l2capPsm());
+        root.put("psm", transfer.servers.l2capPsm());
         NotificationForwarder nf = NotificationForwarder.getInstance();
         root.put("dnd", nf != null ? nf.getCurrentDndFilter() : 1);
         UsageTracker usage = telemetry.usageTracker();
@@ -209,7 +209,7 @@ final class EndpointController {
         if (payload == null || payload.length == 0) return;
         byte opcode = payload[0];
         if (handleSimpleAdbCommand(opcode, payload)) return;
-        if (!link.isMacAuthorized()) {
+        if (!link.pairing.isMacAuthorized()) {
             Log.w(AdbBleService.TAG, "Ignoring CB04 0x" + String.format("%02x", opcode)
                     + ": this Android is paired to another Mac");
             return;
@@ -225,7 +225,7 @@ final class EndpointController {
             return true;
         }
         if (opcode == AdbBleService.ADB_OP_PAIR) {
-            link.verifyPairToken(payload);
+            link.pairing.verifyPairToken(payload);
             return true;
         }
         return false;
@@ -233,7 +233,7 @@ final class EndpointController {
 
     private boolean handlePostAuthAdbCommand(byte opcode, byte[] payload) {
         if (opcode == AdbBleService.FS_OP_START || opcode == AdbBleService.FS_OP_STOP) {
-            transfer.handleStorageCommand(opcode);
+            transfer.servers.handleStorageCommand(opcode);
             return true;
         }
         if (opcode == AdbBleService.SHARE_OP_MANIFEST) {
@@ -246,7 +246,7 @@ final class EndpointController {
         }
         if (opcode == AdbBleService.MIRROR_OP_STATE) {
             boolean live = payload.length >= 2 && payload[1] == 0x01;
-            link.setScrcpyLive(live);
+            link.handover.setScrcpyLive(live);
             return true;
         }
         if (opcode == 0x04 || opcode == 0x05) {

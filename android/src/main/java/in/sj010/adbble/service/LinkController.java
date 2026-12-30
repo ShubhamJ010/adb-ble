@@ -2,50 +2,39 @@ package in.sj010.adbble.service;
 
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.ble.BleClipboardServer;
-import in.sj010.adbble.notify.HandoverNotifications;
 import in.sj010.adbble.notify.NotificationForwarder;
-import in.sj010.adbble.protocol.CborCodec;
 import in.sj010.adbble.transfer.FsServer;
 import in.sj010.adbble.usage.UsageTracker;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.util.Log;
-import android.view.KeyEvent;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 /** Owns link, pairing, handover staging, forwarding gate and media state. */
 final class LinkController {
-    private final Context context;
-    private final Handler handler;
-    private final ExecutorService handoverExecutor;
+    final Context context;
+    final Handler handler;
+    final ExecutorService handoverExecutor;
     private final LinkNotificationPresenter notifications;
 
-    private ClipboardController clipboard;
+    ClipboardController clipboard;
     private TransferController transfer;
     private EndpointController endpoint;
     private TelemetryController telemetry;
-    private SystemController system;
+    SystemController system;
 
     volatile boolean isMacConnected = false;
-    volatile boolean macPaired = false;
-    volatile String storedPairToken = null;
-    volatile byte[] storedPairTokenBytes = null;
-    volatile byte[] pendingPairProof = null;
-    volatile boolean isScrcpyLive = false;
     volatile String macDeviceName = null;
     volatile boolean notifForwardingRequested = false;
-    volatile String stagedMacHandoverClip = null;
-    volatile boolean stagedMacClipNotified = false;
-    volatile long lastMacClipReceivedAt = 0;
+
+    final LinkPairing pairing = new LinkPairing();
+    final LinkFrames frames = new LinkFrames(this);
+    final LinkHandover handover = new LinkHandover(this);
 
     LinkController(Context context, Handler handler, ExecutorService handoverExecutor,
                    LinkNotificationPresenter notifications) {
@@ -72,64 +61,8 @@ final class LinkController {
         return macDeviceName;
     }
 
-    String storedPairToken() {
-        return storedPairToken;
-    }
-
-    byte[] pendingPairProof() {
-        return pendingPairProof;
-    }
-
-    void storePairToken(String token, byte[] tokenBytes) {
-        storedPairToken = token;
-        storedPairTokenBytes = tokenBytes;
-    }
-
-    void setMacPaired(boolean paired) {
-        macPaired = paired;
-    }
-
-    boolean isMacAuthorized() {
-        return macPaired;
-    }
-
     void setNotifForwardingRequested(boolean requested) {
         notifForwardingRequested = requested;
-    }
-
-    void loadPairToken(SharedPreferences prefs) {
-        String savedToken = prefs.getString(AdbBleService.KEY_PAIR_TOKEN, null);
-        if (savedToken != null && savedToken.matches(AdbBleService.PAIR_TOKEN_PATTERN)) {
-            storedPairToken = savedToken;
-            storedPairTokenBytes = hexToBytes(savedToken);
-        }
-    }
-
-    void verifyPairToken(byte[] payload) {
-        byte[] received = new byte[payload.length - 1];
-        System.arraycopy(payload, 1, received, 0, received.length);
-        // Remember the proof for this connection so an in-flight ADB write
-        // that lands right after 0x07 still pairs without requiring a reconnect.
-        pendingPairProof = received;
-        byte[] expected = storedPairTokenBytes;
-        if (expected == null) {
-            Log.w(AdbBleService.TAG, "Pair proof staged: no token stored on this Android yet");
-            return;
-        }
-        macPaired = java.security.MessageDigest.isEqual(expected, received);
-        Log.i(AdbBleService.TAG, macPaired ? "Mac paired" : "Pair token rejected");
-    }
-
-    static byte[] hexToBytes(String hex) {
-        if (hex == null || hex.length() % 2 != 0) return null;
-        byte[] out = new byte[hex.length() / 2];
-        for (int i = 0; i < out.length; i++) {
-            int hi = Character.digit(hex.charAt(i * 2), 16);
-            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
-            if (hi < 0 || lo < 0) return null;
-            out[i] = (byte) ((hi << 4) | lo);
-        }
-        return out;
     }
 
     void installConnectionListener() {
@@ -148,24 +81,6 @@ final class LinkController {
         });
     }
 
-    void handleClipReceived(String text) {
-        if (text == null || text.trim().isEmpty()) return;
-        clipboard.clearOfflineClip();
-        stagedMacHandoverClip = text;
-        stagedMacClipNotified = false;
-        lastMacClipReceivedAt = System.currentTimeMillis();
-        if (clipboard.monitor() != null) {
-            clipboard.applyMacClipText(text);
-        }
-        Log.i(AdbBleService.TAG, "Staged Mac handover clip (" + text.length() + " chars)");
-        // A link shared while the Mac is live gets its rich notification right away.
-        String trimmed = text.trim();
-        if (HandoverNotifications.isLink(trimmed)) {
-            stagedMacClipNotified = true;
-            handoverExecutor.execute(() -> postHandoverNotification(trimmed));
-        }
-    }
-
     void setMacDeviceName(String name) {
         if (name == null) return;
         String trimmed = name.trim();
@@ -176,24 +91,6 @@ final class LinkController {
         Log.i(AdbBleService.TAG, "Mac identified as " + macDeviceName);
         notifications.refreshSilentNotification();
         notifications.requestTileUpdateIfChanged();
-    }
-
-    void setScrcpyLive(boolean live) {
-        boolean wasLive = isScrcpyLive;
-        isScrcpyLive = live;
-        if (wasLive && !live) {
-            handler.post(this::pausePhoneMedia);
-        }
-    }
-
-    void pausePhoneMedia() {
-        NotificationForwarder nf = NotificationForwarder.getInstance();
-        if (nf != null && nf.pauseMedia()) return;
-        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        if (am != null && am.isMusicActive()) {
-            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE));
-            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE));
-        }
     }
 
     void applyForwardingGate(boolean listenerConnected) {
@@ -208,7 +105,7 @@ final class LinkController {
             notifForwardingRequested = false;
         }
         applyForwardingGate(true);
-        transfer.syncImageServerState();
+        transfer.servers.syncImageServerState();
         if (hasSubs && isMacConnected) {
             UsageTracker usage = telemetry.usageTracker();
             if (usage != null) usage.refreshIfStale();
@@ -224,28 +121,16 @@ final class LinkController {
         }
     }
 
-    void fireStagedHandoverIfFresh() {
-        // Mac sleep / disconnected: hand the staged clip over if it is fresh (< 15 min).
-        String staged = stagedMacHandoverClip;
-        long clipAge = System.currentTimeMillis() - lastMacClipReceivedAt;
-        if (staged != null && !stagedMacClipNotified && clipAge < 15 * 60 * 1000) {
-            stagedMacClipNotified = true;
-            handoverExecutor.execute(() -> postHandoverNotification(staged));
-            Log.i(AdbBleService.TAG, "Mac disconnected on sleep -> fired handover notification");
-        }
-    }
-
     void handleMacDisconnected() {
         isMacConnected = false;
-        macPaired = false;
-        pendingPairProof = null;
+        pairing.reset();
         endpoint.onLinkDropped();
-        setScrcpyLive(false);
+        handover.setScrcpyLive(false);
         if (system.macMediaNotifier() != null) system.macMediaNotifier().cancel();
         if (system.handoverNotifications() != null) system.handoverNotifications().cancelStream();
         notifForwardingRequested = false;
         // Crash guard: a dropped Mac never leaves a file port open.
-        FsServer fs = transfer.fsServer();
+        FsServer fs = transfer.servers.fsServer();
         if (fs != null) fs.stop();
         clipboard.clearOfflineGuard();
         if (telemetry.monitor() != null) {
@@ -254,20 +139,19 @@ final class LinkController {
         if (clipboard.monitor() != null) {
             clipboard.setMacConnected(false);
         }
-        if (transfer.l2capServer() != null) {
-            transfer.l2capServer().stop();
+        if (transfer.servers.l2capServer() != null) {
+            transfer.servers.l2capServer().stop();
         }
-        transfer.syncImageServerState();
+        transfer.servers.syncImageServerState();
         restartPassiveBeaconIfEnabled();
-        fireStagedHandoverIfFresh();
+        handover.fireStagedHandoverIfFresh();
         notifications.refreshSilentNotification();
         notifications.requestTileUpdateIfChanged();
     }
 
     void handleMacConnected(BluetoothDevice device) {
         isMacConnected = true;
-        macPaired = false;
-        pendingPairProof = null;
+        pairing.reset();
         String deviceName = null;
         try {
             deviceName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -277,7 +161,7 @@ final class LinkController {
         if (deviceName != null && !deviceName.trim().isEmpty()) {
             setMacDeviceName(deviceName);
         }
-        stagedMacHandoverClip = null;
+        handover.onMacConnected();
         BleAdbServer ble = system.bleServer();
         if (ble != null) {
             // GATT link is active: stop 0xADB0 beacon advertising to save BLE radio power.
@@ -290,7 +174,7 @@ final class LinkController {
             clipboard.setMacConnected(true);
         }
         clipboard.rehookClipboardMonitorIfNeeded();
-        transfer.syncImageServerState();
+        transfer.servers.syncImageServerState();
         endpoint.refreshEndpointAsync(true);
         // Mac awake & connected: clear any pending handover banners.
         if (system.handoverNotifications() != null) {
@@ -301,56 +185,15 @@ final class LinkController {
         notifications.requestTileUpdateIfChanged();
     }
 
-    void postHandoverNotification(String body) {
-        HandoverNotifications handover = system.handoverNotifications();
-        if (handover != null) {
-            handover.postText(body, macDeviceName);
-        }
-    }
-
     void resetLinkOnBluetoothOff() {
         isMacConnected = false;
-        macPaired = false;
-        pendingPairProof = null;
+        pairing.reset();
         endpoint.onLinkDropped();
-        setScrcpyLive(false);
+        handover.setScrcpyLive(false);
         notifForwardingRequested = false;
         NotificationForwarder nf = NotificationForwarder.getInstance();
         if (nf != null) {
             nf.setForwardingEnabled(false);
         }
-    }
-
-    void sendNotifFrame(byte opcode, Map<String, Object> body) {
-        byte[] frame = CborCodec.encodeFrame(opcode, body);
-        handoverExecutor.execute(() -> {
-            BleClipboardServer ble = clipboard.ble();
-            if (ble == null || !isMacConnected) return;
-            ble.sendNotifFrame(frame);
-        });
-    }
-
-    void sendFrameToMac(byte[] frame) {
-        BleClipboardServer ble = clipboard.ble();
-        if (ble != null) {
-            ble.sendNotifFrame(frame);
-        }
-    }
-
-    void sendMacMediaCommand(String cmd) {
-        if (cmd == null) return;
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("cmd", cmd);
-        sendNotifFrame(AdbBleService.MSG_MAC_MEDIA_CMD, m);
-    }
-
-    void sendStreamOpened() {
-        sendNotifFrame(AdbBleService.MSG_STREAM_OPENED, new LinkedHashMap<>());
-    }
-
-    void sendStreamDismissed() {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("dismissed", true);
-        sendNotifFrame(AdbBleService.MSG_STREAM_OPENED, m);
     }
 }
