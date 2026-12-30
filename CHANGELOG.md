@@ -8,7 +8,7 @@ All notable changes to ADB BLE are documented in this file.
 
 1. **Folder Sync UI**: Shared settings primitives, hover row actions, card add form, green Android Sync tag, folder count and last sync time, hover-to-open list, fixed Two-way sync/From truncation.
 2. **Menu bar reveal**: Scale the panel from its arrow tip with a phase-locked battery readout flight adapted from Portal, with Portal credited in About, README and notices.
-3. **BLE range**: Add an off-by-default "Extended BLE range" setting that raises the phone's passive beacon TX power for better range through walls.
+3. **BLE range**: Add a `Room` / `House` segmented switch (`House` raises beacon TX power through walls) with details in the `?` popover.
 
 ### Fixes
 

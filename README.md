@@ -311,6 +311,8 @@ Raw `rclone` commands, exact-case matching and mandatory flags are covered in [d
 ## Credits
 
 - [Portal](https://github.com/Aeastr/Portal) by Aether (MIT): the macOS menu bar reveal, battery readout flight, and handoff motion are adapted from Portal's menu bar example. Full notice: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [Loop](https://github.com/MrKai77/Loop) by MrKai77: the macOS Settings layout and visual design are adapted from Loop.
+- [AndroMeld](https://andromeld.catchingnow.com): inspiration for bridging Android and macOS.
 
 ## Docs and development
 

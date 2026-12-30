@@ -286,6 +286,23 @@ extension MirrorGateTests {
             NSPoint(x: visible.minX + edge + 1, y: visible.midY), side: .left, visibleFrame: visible))
         XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
             NSPoint(x: visible.maxX, y: visible.maxY + 10), side: .right, visibleFrame: visible))
+
+        // Only the tilted visible corner wedge is clickable; empty transparent
+        // space at the middle/bottom of the clipped bounding box passes through.
+        let rightWedgePoint = NSPoint(x: visible.maxX - 10, y: rightCornerY - 30)
+        XCTAssertTrue(MirrorPanelController.isPointInPocketWedge(
+            rightWedgePoint, phoneSize: size, side: .right, visibleFrame: visible))
+        let rightTransparentBottom = NSPoint(x: visible.maxX - 24, y: rightClipped.minY + 16)
+        XCTAssertTrue(rightClipped.contains(rightTransparentBottom))
+        XCTAssertFalse(MirrorPanelController.isPointInPocketWedge(
+            rightTransparentBottom, phoneSize: size, side: .right, visibleFrame: visible))
+        let leftWedgePoint = NSPoint(x: visible.minX + 10, y: rightCornerY - 30)
+        XCTAssertTrue(MirrorPanelController.isPointInPocketWedge(
+            leftWedgePoint, phoneSize: size, side: .left, visibleFrame: visible))
+        let leftTransparentBottom = NSPoint(x: visible.minX + 24, y: leftClipped.minY + 16)
+        XCTAssertTrue(leftClipped.contains(leftTransparentBottom))
+        XCTAssertFalse(MirrorPanelController.isPointInPocketWedge(
+            leftTransparentBottom, phoneSize: size, side: .left, visibleFrame: visible))
     }
 
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {
@@ -326,6 +343,27 @@ extension MirrorGateTests {
         XCTAssertTrue(reloaded.settings.isMirrorPocketAlwaysEnabled)
         XCTAssertFalse(reloaded.settings.isMirrorPocketAutoHideEnabled)
         XCTAssertEqual(reloaded.settings.mirrorPocketAutoHideDelay, 15)
+    }
+
+    func testMediaRemoteInfoCurrentPosSecExtrapolation() {
+        let base = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 0, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 1.0, sampleTimestamp: 1000)
+        XCTAssertEqual(base.currentPosSec(at: 1457), 457)
+        XCTAssertEqual(base.currentPosSec(at: 2000), 600)
+
+        let doubleSpeed = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 10, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 2.0, sampleTimestamp: 1000)
+        XCTAssertEqual(doubleSpeed.currentPosSec(at: 1020), 50)
+
+        let paused = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: false,
+            posSec: 120, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 0, sampleTimestamp: 1000)
+        XCTAssertEqual(paused.currentPosSec(at: 1500), 120)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations

@@ -52,6 +52,40 @@ extension SettingsWindowView {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    SettingDivider()
+                    Button {
+                        if let url = URL(string: "https://github.com/MrKai77/Loop") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        SettingRow(
+                            title: "Loop by MrKai77",
+                            subtitle: "Settings layout and visual style adapted from Loop."
+                        ) {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    SettingDivider()
+                    Button {
+                        if let url = URL(string: "https://andromeld.catchingnow.com") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        SettingRow(
+                            title: "AndroMeld",
+                            subtitle: "Inspiration for bridging Android and macOS."
+                        ) {
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 

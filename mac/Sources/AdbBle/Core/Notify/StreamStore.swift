@@ -124,15 +124,31 @@ final class StreamStore {
         guard dependencies.streamSendResumePos(),
               let copiedURL = text.singleLinkURL,
               !LocalMediaWatcher.isCallSite(copiedURL),
-              let playing = dependencies.lastMediaInfo(),
-              playing.posSec > 5,
-              !playing.title.isEmpty,
-              LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
-              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == playing.bundleID else {
+              let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              LocalMediaWatcher.isBrowserBundleID(frontmost) else {
             completion(text, nil)
             return
         }
-        completion(text, (copiedURL, playing.title, playing.posSec))
+        let finish: (MediaRemoteSource.Info?) -> Void = { playing in
+            guard let playing else {
+                completion(text, nil)
+                return
+            }
+            let posSec = playing.currentPosSec()
+            guard posSec > 5,
+                  !playing.title.isEmpty,
+                  LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
+                  frontmost == playing.bundleID else {
+                completion(text, nil)
+                return
+            }
+            completion(text, (copiedURL, playing.title, posSec))
+        }
+        if let cached = dependencies.lastMediaInfo(), cached.bundleID == frontmost {
+            finish(cached)
+        } else {
+            dependencies.fetchMediaInfoOnce(finish)
+        }
     }
 
     /// Web-page variant of the stream offer: no LAN server, phone opens the
@@ -158,9 +174,10 @@ final class StreamStore {
         // Resume offset: explicit pos wins, else mirror agrees this tab is what's playing.
         var effectivePos = posSec
         if effectivePos <= 0, dependencies.streamSendResumePos(),
-           let playing = dependencies.lastMediaInfo(), playing.posSec > 5,
+           let playing = dependencies.lastMediaInfo(),
+           case let livePos = playing.currentPosSec(), livePos > 5,
            LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
-            effectivePos = playing.posSec
+            effectivePos = livePos
         }
         var target = url
         if effectivePos > 5, Self.isTimestampableWebURL(url) {
@@ -256,10 +273,11 @@ final class StreamStore {
         // when it agrees this file is what's playing (web path parity).
         var effectivePos = posSec
         if effectivePos <= 0, dependencies.streamSendResumePos(),
-           let playing = dependencies.lastMediaInfo(), playing.posSec > 5 {
+           let playing = dependencies.lastMediaInfo(),
+           case let livePos = playing.currentPosSec(), livePos > 5 {
             let stem = fileURL.deletingPathExtension().lastPathComponent
             if LocalMediaWatcher.titlesMatch(playing.title, fileName) || LocalMediaWatcher.titlesMatch(playing.title, stem) {
-                effectivePos = playing.posSec
+                effectivePos = livePos
             }
         }
         dependencies.writeCommand(BleProtocol.streamOpOffer, [

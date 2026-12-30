@@ -18,6 +18,18 @@ final class MediaRemoteSource {
         var posSec: Int
         var durSec: Int
         var bundleID: String = ""
+        /// Playback rate and epoch timestamp of `posSec` so callers can
+        /// extrapolate live elapsed time without polling the helper.
+        var sampleRate: Double = 0
+        var sampleTimestamp: Double = 0
+
+        /// Current playback position extrapolated from sample time while playing.
+        func currentPosSec(at now: TimeInterval = Date().timeIntervalSince1970) -> Int {
+            guard sampleRate > 0, sampleTimestamp > 0 else { return posSec }
+            var pos = Double(posSec) + max(0, now - sampleTimestamp) * sampleRate
+            if durSec > 0 { pos = min(pos, Double(durSec)) }
+            return max(0, Int(pos))
+        }
     }
 
     /// Fired on main queue with the latest info, or nil when nothing plays.
@@ -206,14 +218,17 @@ final class MediaRemoteSource {
         let dur = max(0, num("kMRMediaRemoteNowPlayingInfoDuration"))
         // Extrapolate at the reported rate (2x seeks stay honest), clamp to
         // duration so a stale sample never reports past the end.
+        let now = Date().timeIntervalSince1970
         if rate > 0, ts > 0 {
-            pos += max(0, Date().timeIntervalSince1970 - ts) * rate
+            pos += max(0, now - ts) * rate
         }
         if dur > 0 { pos = min(pos, dur) }
         return Info(
             title: title, artist: artist, playing: rate != 0,
             posSec: max(0, Int(pos)), durSec: Int(dur),
-            bundleID: obj["bundleID"] as? String ?? "")
+            bundleID: obj["bundleID"] as? String ?? "",
+            sampleRate: rate > 0 ? rate : 0,
+            sampleTimestamp: rate > 0 ? now : 0)
     }
 
     private static func helperScriptURL() -> URL {
