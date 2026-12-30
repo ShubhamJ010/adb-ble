@@ -62,7 +62,7 @@ public enum EventBridgeContract {
         return pkg.range(of: "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$", options: .regularExpression) != nil
     }
 
-    public static func amBroadcastSnippet(token: String, topic: String = "location.home", payload: String? = nil) -> String {
+    public static func amBroadcastSnippet(token: String, topic: String = "example.ping", payload: String? = nil) -> String {
         var parts = [
             "am broadcast",
             "-a \(actionEmit)",

@@ -96,11 +96,6 @@ public final class EventBridge {
         }
     }
 
-    public static boolean isEnabled(Context context) {
-        ensureLoaded(context);
-        return enabled;
-    }
-
     public static boolean isValidTopic(String topic) {
         return topic != null && TOPIC_PATTERN.matcher(topic).matches();
     }
@@ -113,10 +108,6 @@ public final class EventBridge {
                 expected.getBytes(StandardCharsets.UTF_8),
                 candidate.getBytes(StandardCharsets.UTF_8)
         );
-    }
-
-    public static String currentToken() {
-        return token;
     }
 
     /**

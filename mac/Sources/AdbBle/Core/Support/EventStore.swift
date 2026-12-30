@@ -7,9 +7,9 @@ import Security
 struct EventRule: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var glob: String
-    /// In-process `ControlServer` method (e.g. `caffeinate.on`, `adb.connect`). Zero subprocess fork.
+    /// In-process `ControlServer` method (zero subprocess fork).
     var action: String?
-    /// Optional integer TTL parameter passed to built-in `caffeinate.on` or rule expiry timer.
+    /// Optional rule expiry timer in seconds.
     var ttlSeconds: Int?
     /// Optional argv executed via `Process` (never shell-interpolated).
     var exec: [String]?
@@ -51,7 +51,7 @@ final class EventStore {
     @ObservationIgnored var sendConfig: (([String: Any]) -> Void)?
     @ObservationIgnored var sendEventFrame: (([String: Any]) -> Void)?
     @ObservationIgnored var isBleConnected: () -> Bool = { false }
-    @ObservationIgnored var runBuiltinAction: ((String, Int?) -> Void)?
+    @ObservationIgnored var runBuiltinAction: ((String) -> Void)?
     @ObservationIgnored var runExec: (([String], [String: String]) -> Void)?
     @ObservationIgnored var log: (String) -> Void = { _ in }
 
@@ -269,7 +269,7 @@ final class EventStore {
     private func dispatchRules(for record: EventRecord) {
         for rule in rules where EventBridgeContract.matchesGlob(rule.glob, topic: record.topic) {
             if let action = rule.action {
-                runBuiltinAction?(action, rule.ttlSeconds)
+                runBuiltinAction?(action)
             }
             if let exec = rule.exec, !exec.isEmpty {
                 runExec?(exec, env(for: record))
@@ -302,7 +302,7 @@ final class EventStore {
     private func fireExpire(for rule: EventRule, reason: String) {
         activeTTLWork.removeValue(forKey: rule.id)
         if let action = rule.onExpireAction {
-            runBuiltinAction?(action, nil)
+            runBuiltinAction?(action)
         }
         if let exec = rule.onExpireExec, !exec.isEmpty {
             runExec?(exec, [
@@ -361,7 +361,11 @@ final class EventStore {
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        try? process.run()
+        do {
+            try process.run()
+        } catch {
+            PersistentLogStore.shared.log("event · exec failed (\(executable)): \(error.localizedDescription)")
+        }
     }
 
     private static func jsonString(_ dict: [String: Any]) -> String? {

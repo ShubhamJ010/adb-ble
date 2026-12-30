@@ -6,11 +6,7 @@
 
 ## Context
 
-Users want phone-to-Mac and Mac-to-phone automation triggers without hard-coding per-feature opcodes or locking into closed-source automation apps (Tasker, MacroDroid, Automate):
-
-- Example 1 (Phone → Mac): arriving home triggers Mac CLI retry logic or `adb.connect`.
-- Example 2 (Mac → Phone): Bluetooth earbuds disconnect on Mac triggers phone automation to reconnect them.
-- Example 3 (Phone → Mac, stateful): opening a specific app on Android keeps the Mac caffeinated while active, releasing automatically if the close event is missed or BLE drops.
+Users want generic phone-to-Mac and Mac-to-phone automation triggers without hard-coding per-feature opcodes or locking into third-party automation apps.
 
 Constraints from this repository:
 
@@ -64,10 +60,10 @@ All configuration, routing, TTLs, and programmability live on the Mac in `EventS
   - `phone.screen.on` / `phone.screen.off`
   - `phone.locked` / `phone.unlocked`
   - `phone.battery` (`{pct, chg}`)
-  Foreground-app automations (such as caffeinate while a target app is open) therefore need no MacroDroid polling or extra BLE frames.
+  State-transition automations therefore need no external polling or extra BLE frames.
 - **In-process built-in actions (zero subprocess fork):** rules accept `--action <method>` to dispatch directly into `ControlStore` (`caffeinate.on`, `caffeinate.off`, `adb.connect`, `adb.disconnect`, `mount`, `unmount`), reusing `ADR-009` safety and TTL handling in-process.
 - **External argv execution:** rules also accept `--exec <cmd>` invoked via `Process` argv (never shell-interpolated) with `ADBBLE_EVENT_TOPIC`, `ADBBLE_EVENT_PAYLOAD`, and `ADBBLE_EVENT_DIR` env vars.
-- **Edge-triggered TTL safety:** rules support `--ttl <sec>` plus `--on-expire-action` / `--on-expire-exec`. Active TTL timers re-arm on repeated match, expire cleanly if a close event is missed, and are cancelled/expired on `ble.disconnected`.
+- **Edge-triggered TTL safety:** rules support `--ttl <sec>` plus `--on-expire-action` / `--on-expire-exec`. Active TTL timers re-arm on repeated match, expire if no subsequent event clears them, and are cancelled/expired on `ble.disconnected`.
 - **Rule persistence:** rules persist in `UserDefaults` (`Keys.eventBridgeRules`) across app relaunches; active TTL timers are runtime-only and cleared on disconnect.
 - **Explicit subscriptions only:** no wildcard `*` rule is installed by default.
 
@@ -90,9 +86,9 @@ Inherits `ADR-009` stdout/stderr/exit-code rules (`0` ok, `1` command error, `2`
 
 ## Alternatives considered
 
-- **Tasker/MacroDroid Plugin API (`taskerpluginlibrary`)**: Rejected. Adds a closed-source third-party dependency, config Activities, and maintenance. Standard Intents work everywhere including Termux and FOSS apps.
+- **Generic intent bridge vs third-party plugin SDKs**: Rejected plugin SDKs because they add closed-source dependencies, config Activities, and maintenance. Standard Intents work with any Intent-capable app or shell script.
 - **Read-only `ContentProvider` in v1**: Deferred. Ordered-broadcast `setResultData()` provides synchronous script ack without cursor boilerplate or a new exported provider surface.
-- **Ping-looping over BLE for app-open detection**: Rejected. `CB07` already reports `fg`, `prev`, `scr`, `lck`, `bat`, and `chg`; synthesizing edge events on Mac uses zero extra BLE bytes.
+- **Ping-looping over BLE for device state transitions**: Rejected. `CB07` already reports `fg`, `prev`, `scr`, `lck`, `bat`, and `chg`; synthesizing edge events on Mac uses zero extra BLE bytes.
 - **Spawning a shell/subprocess for every rule**: Rejected as the only path. Built-in `--action` dispatches into `ControlServer` in-process with zero fork overhead.
 - **Blindly dropping rate-limited bursts**: Rejected. A 1-slot latest-wins coalesce guarantees the final state arrives within 1s without adding threads or polling.
 - **Android-side rules engine, Settings UI, or event history DB**: Rejected. Violates the cheap-Android and headless-app design.

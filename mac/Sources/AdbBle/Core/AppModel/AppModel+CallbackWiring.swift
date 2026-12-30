@@ -389,9 +389,9 @@ extension AppModel {
         events.isBleConnected = { [weak self] in
             self?.link.isGattConnected ?? false
         }
-        events.runBuiltinAction = { [weak self] action, ttl in
+        events.runBuiltinAction = { [weak self] action in
             Task { @MainActor [weak self] in
-                self?.control.runBuiltinEventAction(action, ttlSeconds: ttl)
+                self?.control.runBuiltinEventAction(action)
             }
         }
         events.runExec = { argv, extraEnv in

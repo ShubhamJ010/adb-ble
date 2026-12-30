@@ -331,7 +331,7 @@ public enum ControlCommandSchema {
             summary: "Emit a ready-to-paste am broadcast command with the current eventToken pre-filled",
             mutating: false,
             params: [
-                ControlCommandParam(name: "topic", type: "string", required: false, summary: "Example topic name", defaultValue: .string("location.home")),
+                ControlCommandParam(name: "topic", type: "string", required: false, summary: "Topic name", defaultValue: .string("example.ping")),
                 ControlCommandParam(name: "payload", type: "string", required: false, summary: "Optional JSON payload string")
             ],
             result: "{command, action, package, topic}"
@@ -363,10 +363,10 @@ public enum ControlCommandSchema {
             mutating: true,
             params: [
                 ControlCommandParam(name: "id", type: "string", required: false, summary: "Optional rule id (defaults to generated id)"),
-                ControlCommandParam(name: "glob", type: "string", required: true, summary: "Topic or glob pattern (e.g. app.*, phone.fg.changed, location.home)"),
+                ControlCommandParam(name: "glob", type: "string", required: true, summary: "Topic or glob pattern (e.g. domain.entity.event, domain.*)"),
                 ControlCommandParam(name: "action", type: "string", required: false, summary: "In-process ControlServer action (no subprocess fork)", enumValues: EventBridgeContract.builtinActions),
                 ControlCommandParam(name: "exec", type: "[string]", required: false, summary: "Argv array executed via Process with ADBBLE_EVENT_TOPIC/PAYLOAD env vars"),
-                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Optional TTL seconds (passed to caffeinate.on or rule expiry timer)", minValue: 1, maxValue: 86400),
+                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Optional rule expiry timer in seconds", minValue: 1, maxValue: 86400),
                 ControlCommandParam(name: "onExpireAction", type: "string", required: false, summary: "In-process action on TTL expiry or BLE disconnect", enumValues: EventBridgeContract.builtinActions),
                 ControlCommandParam(name: "onExpireExec", type: "[string]", required: false, summary: "Argv executed on TTL expiry or BLE disconnect")
             ],

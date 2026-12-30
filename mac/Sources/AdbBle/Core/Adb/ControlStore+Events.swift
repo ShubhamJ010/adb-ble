@@ -12,46 +12,13 @@ extension ControlStore {
             return .success(id: request.id, method: request.method, result: events.configSummaryJSON())
 
         case "event.config.set":
-            let enabled = request.params["enabled"]?.boolValue
-            let targetPkg = request.params["targetPkg"]?.stringValue
-            if let targetPkg, !targetPkg.isEmpty, !EventBridgeContract.isValidPackageName(targetPkg) {
-                return .failure(id: request.id, method: request.method, code: "invalid_params",
-                                message: "Invalid Android package name '\(targetPkg)'", exitCode: 1, retryable: false)
-            }
-            events.updateConfig(enabled: enabled, targetPkg: targetPkg)
-            return .success(id: request.id, method: request.method, result: events.configSummaryJSON())
+            return executeEventConfigSet(request)
 
         case "event.token":
-            let rotate = request.params["rotate"]?.boolValue ?? false
-            if rotate && !request.confirm {
-                return .failure(id: request.id, method: request.method, code: "confirmation_required",
-                                message: "'event.token --rotate' invalidates existing callers — retry with --yes to confirm",
-                                exitCode: 1, retryable: false)
-            }
-            let value = rotate ? events.rotateToken() : events.currentToken(createIfMissing: true)
-            return .success(id: request.id, method: request.method, result: [
-                "token": .string(value),
-                "rotated": .bool(rotate)
-            ])
+            return executeEventToken(request)
 
         case "event.snippet":
-            let topic = request.params["topic"]?.stringValue ?? "location.home"
-            guard EventBridgeContract.isValidTopic(topic) else {
-                return .failure(id: request.id, method: request.method, code: "invalid_topic",
-                                message: "Invalid topic '\(topic)'", exitCode: 1, retryable: false)
-            }
-            let payload = request.params["payload"]?.stringValue
-            let cmd = EventBridgeContract.amBroadcastSnippet(
-                token: events.currentToken(createIfMissing: true),
-                topic: topic,
-                payload: payload
-            )
-            return .success(id: request.id, method: request.method, result: [
-                "command": .string(cmd),
-                "action": .string(EventBridgeContract.actionEmit),
-                "package": .string(EventBridgeContract.packageName),
-                "topic": .string(topic)
-            ])
+            return executeEventSnippet(request)
 
         case "event.emit":
             return executeEventEmit(request)
@@ -101,6 +68,54 @@ extension ControlStore {
             return .failure(id: request.id, method: request.method, code: "unknown_method",
                             message: "Unknown method '\(request.method)'", exitCode: 1)
         }
+    }
+
+    @MainActor
+    private func executeEventConfigSet(_ request: ControlRequest) -> ControlResponse {
+        let enabled = request.params["enabled"]?.boolValue
+        let targetPkg = request.params["targetPkg"]?.stringValue
+        if let targetPkg, !targetPkg.isEmpty, !EventBridgeContract.isValidPackageName(targetPkg) {
+            return .failure(id: request.id, method: request.method, code: "invalid_params",
+                            message: "Invalid Android package name '\(targetPkg)'", exitCode: 1, retryable: false)
+        }
+        events.updateConfig(enabled: enabled, targetPkg: targetPkg)
+        return .success(id: request.id, method: request.method, result: events.configSummaryJSON())
+    }
+
+    @MainActor
+    private func executeEventToken(_ request: ControlRequest) -> ControlResponse {
+        let rotate = request.params["rotate"]?.boolValue ?? false
+        if rotate && !request.confirm {
+            return .failure(id: request.id, method: request.method, code: "confirmation_required",
+                            message: "'event.token --rotate' invalidates existing callers — retry with --yes to confirm",
+                            exitCode: 1, retryable: false)
+        }
+        let value = rotate ? events.rotateToken() : events.currentToken(createIfMissing: true)
+        return .success(id: request.id, method: request.method, result: [
+            "token": .string(value),
+            "rotated": .bool(rotate)
+        ])
+    }
+
+    @MainActor
+    private func executeEventSnippet(_ request: ControlRequest) -> ControlResponse {
+        let topic = request.params["topic"]?.stringValue ?? "example.ping"
+        guard EventBridgeContract.isValidTopic(topic) else {
+            return .failure(id: request.id, method: request.method, code: "invalid_topic",
+                            message: "Invalid topic '\(topic)'", exitCode: 1, retryable: false)
+        }
+        let payload = request.params["payload"]?.stringValue
+        let cmd = EventBridgeContract.amBroadcastSnippet(
+            token: events.currentToken(createIfMissing: true),
+            topic: topic,
+            payload: payload
+        )
+        return .success(id: request.id, method: request.method, result: [
+            "command": .string(cmd),
+            "action": .string(EventBridgeContract.actionEmit),
+            "package": .string(EventBridgeContract.packageName),
+            "topic": .string(topic)
+        ])
     }
 
     @MainActor
@@ -155,17 +170,16 @@ extension ControlStore {
         return .success(id: request.id, method: request.method, result: ["rule": ruleJSON(rule)])
     }
 
-    /// Runs an in-process `ControlServer` action from an event rule without spawning a subprocess.
+    /// Runs an allowlisted in-process `ControlServer` action from an event rule without spawning a subprocess.
     @MainActor
-    func runBuiltinEventAction(_ action: String, ttlSeconds: Int?) {
-        var params: [String: JSONValue] = [:]
-        if action == "caffeinate.on", let ttlSeconds {
-            params["ttl"] = .int(ttlSeconds)
+    func runBuiltinEventAction(_ action: String) {
+        guard EventBridgeContract.builtinActions.contains(action) else {
+            appendLog("event · ignored non-allowlisted action '\(action)'")
+            return
         }
         let request = ControlRequest(
             id: "event-\(UUID().uuidString.prefix(8))",
             method: action,
-            params: params,
             confirm: true
         )
         Task { @MainActor [weak self] in

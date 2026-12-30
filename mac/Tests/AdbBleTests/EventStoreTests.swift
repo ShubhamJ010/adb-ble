@@ -11,15 +11,15 @@ final class EventStoreTests: XCTestCase {
     }
 
     func testContractValidationAndGlobMatching() {
-        XCTAssertTrue(EventBridgeContract.isValidTopic("location.home"))
-        XCTAssertTrue(EventBridgeContract.isValidTopic("bt.earbuds.reconnect"))
+        XCTAssertTrue(EventBridgeContract.isValidTopic("alpha.beta"))
+        XCTAssertTrue(EventBridgeContract.isValidTopic("domain.entity.event"))
         XCTAssertFalse(EventBridgeContract.isValidTopic(""))
         XCTAssertFalse(EventBridgeContract.isValidTopic("bad topic with spaces"))
         XCTAssertFalse(EventBridgeContract.isValidTopic("UPPER.CASE"))
 
-        XCTAssertTrue(EventBridgeContract.matchesGlob("app.*", topic: "app.d3.open"))
+        XCTAssertTrue(EventBridgeContract.matchesGlob("alpha.*", topic: "alpha.beta.gamma"))
         XCTAssertTrue(EventBridgeContract.matchesGlob("phone.fg.changed", topic: "phone.fg.changed"))
-        XCTAssertFalse(EventBridgeContract.matchesGlob("bt.*", topic: "location.home"))
+        XCTAssertFalse(EventBridgeContract.matchesGlob("beta.*", topic: "alpha.beta"))
 
         XCTAssertTrue(EventBridgeContract.isValidPackageName("com.example.app"))
         XCTAssertFalse(EventBridgeContract.isValidPackageName("not-a-package"))
@@ -30,8 +30,8 @@ final class EventStoreTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         store.recordTelemetry(
-            foregroundApp: "in.sj010.d3",
-            previousApp: "com.android.launcher",
+            foregroundApp: "com.example.one",
+            previousApp: "com.example.two",
             isScreenOn: true,
             isLocked: false,
             batteryPct: 80,
@@ -39,8 +39,8 @@ final class EventStoreTests: XCTestCase {
         )
         // Repeat identical snapshot — must emit zero extra events.
         store.recordTelemetry(
-            foregroundApp: "in.sj010.d3",
-            previousApp: "com.android.launcher",
+            foregroundApp: "com.example.one",
+            previousApp: "com.example.two",
             isScreenOn: true,
             isLocked: false,
             batteryPct: 80,
@@ -51,8 +51,8 @@ final class EventStoreTests: XCTestCase {
 
         // Battery change emits phone.battery once baseline exists.
         store.recordTelemetry(
-            foregroundApp: "in.sj010.d3",
-            previousApp: "com.android.launcher",
+            foregroundApp: "com.example.one",
+            previousApp: "com.example.two",
             isScreenOn: true,
             isLocked: false,
             batteryPct: 79,
@@ -65,27 +65,26 @@ final class EventStoreTests: XCTestCase {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        var capturedAction: (String, Int?)?
+        var capturedAction: String?
         var capturedExec: ([String], [String: String])?
-        store.runBuiltinAction = { action, ttl in capturedAction = (action, ttl) }
+        store.runBuiltinAction = { action in capturedAction = action }
         store.runExec = { argv, env in capturedExec = (argv, env) }
 
         store.addRule(EventRule(
-            id: "home-adb",
-            glob: "location.*",
+            id: "rule-1",
+            glob: "alpha.*",
             action: "adb.connect",
-            ttlSeconds: 600,
+            ttlSeconds: 60,
             exec: ["/usr/bin/true", "--flag"],
             onExpireAction: nil,
             onExpireExec: nil
         ))
-        store.handleIncoming(topic: "location.home", payload: "{\"zone\":\"home\"}")
+        store.handleIncoming(topic: "alpha.ping", payload: "{\"k\":\"v\"}")
 
-        XCTAssertEqual(capturedAction?.0, "adb.connect")
-        XCTAssertEqual(capturedAction?.1, 600)
+        XCTAssertEqual(capturedAction, "adb.connect")
         XCTAssertEqual(capturedExec?.0, ["/usr/bin/true", "--flag"])
-        XCTAssertEqual(capturedExec?.1["ADBBLE_EVENT_TOPIC"], "location.home")
-        XCTAssertEqual(capturedExec?.1["ADBBLE_EVENT_PAYLOAD"], "{\"zone\":\"home\"}")
+        XCTAssertEqual(capturedExec?.1["ADBBLE_EVENT_TOPIC"], "alpha.ping")
+        XCTAssertEqual(capturedExec?.1["ADBBLE_EVENT_PAYLOAD"], "{\"k\":\"v\"}")
         XCTAssertEqual(capturedExec?.1["ADBBLE_EVENT_DIR"], "in")
     }
 
@@ -94,15 +93,15 @@ final class EventStoreTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         var actions: [String] = []
-        store.runBuiltinAction = { action, _ in actions.append(action) }
+        store.runBuiltinAction = { action in actions.append(action) }
         store.recordBleStatus(connected: true)
         store.addRule(EventRule(
-            id: "fg-awake",
+            id: "rule-2",
             glob: "phone.fg.changed",
-            action: "caffeinate.on",
+            action: "mount",
             ttlSeconds: 300,
             exec: nil,
-            onExpireAction: "caffeinate.off",
+            onExpireAction: "unmount",
             onExpireExec: nil
         ))
         store.recordTelemetry(
@@ -113,10 +112,10 @@ final class EventStoreTests: XCTestCase {
             batteryPct: 50,
             isCharging: false
         )
-        XCTAssertEqual(actions, ["caffeinate.on"])
+        XCTAssertEqual(actions, ["mount"])
 
         store.recordBleStatus(connected: false)
-        XCTAssertEqual(actions, ["caffeinate.on", "caffeinate.off"])
+        XCTAssertEqual(actions, ["mount", "unmount"])
     }
 
     func testConfigSummaryRedactsTokenAndSnippetIncludesIt() {
@@ -127,19 +126,19 @@ final class EventStoreTests: XCTestCase {
         store.isBleConnected = { true }
         store.sendConfig = { pushedBody = $0 }
 
-        store.updateConfig(enabled: true, targetPkg: "com.termux")
+        store.updateConfig(enabled: true, targetPkg: "com.example.client")
         let token = store.currentToken()
         XCTAssertEqual(token.count, 32)
         XCTAssertEqual(pushedBody?["eventEnabled"] as? Bool, true)
         XCTAssertEqual(pushedBody?["eventToken"] as? String, token)
-        XCTAssertEqual(pushedBody?["eventTargetPkg"] as? String, "com.termux")
+        XCTAssertEqual(pushedBody?["eventTargetPkg"] as? String, "com.example.client")
 
         let summary = store.configSummaryJSON()
         XCTAssertEqual(summary["enabled"]?.boolValue, true)
         XCTAssertEqual(summary["hasToken"]?.boolValue, true)
         XCTAssertNil(summary["token"])
 
-        let snippet = EventBridgeContract.amBroadcastSnippet(token: token, topic: "location.home")
+        let snippet = EventBridgeContract.amBroadcastSnippet(token: token, topic: "alpha.ping")
         XCTAssertTrue(snippet.contains(EventBridgeContract.actionEmit))
         XCTAssertTrue(snippet.contains(token))
     }
