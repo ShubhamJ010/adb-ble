@@ -11,7 +11,6 @@ struct SpotlightClipboardView: View {
     @FocusState var searchFocused: Bool
     @State var copyResetWork: DispatchWorkItem?
     @State var saveResetWork: DispatchWorkItem?
-    @Namespace var glassNamespace
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var items: [ClipFeedItem] {
@@ -25,20 +24,35 @@ struct SpotlightClipboardView: View {
         let bodyShown = state.isBodyPresented
         let listAnimation: Animation? = (bodyShown && !reduceMotion) ? .smooth(duration: 0.24) : nil
 
-        GlassGroup(spacing: SpotlightClipLayout.headerGap) {
-            VStack(spacing: SpotlightClipLayout.headerGap) {
-                if headerShown {
-                    header
-                        .spotlightGlassMaterialize()
-                        .onAppear { focusSearchField() }
-                }
-                if bodyShown {
-                    resultCard(items: visible, height: bodyHeight)
-                        .spotlightGlassMaterialize()
-                }
+        VStack(spacing: SpotlightClipLayout.headerGap) {
+            if headerShown {
+                header
+                    .zIndex(2)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .scale(scale: 0.96, anchor: .top).combined(with: .opacity)
+                    )
+                    .onAppear { focusSearchField() }
             }
-            .frame(width: SpotlightClipLayout.contentWidth, alignment: .top)
+            if bodyShown {
+                resultCard(items: visible, height: bodyHeight)
+                    .zIndex(1)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .asymmetric(
+                                insertion: .offset(y: -14)
+                                    .combined(with: .scale(scale: 0.97, anchor: .top))
+                                    .combined(with: .opacity),
+                                removal: .offset(y: -10)
+                                    .combined(with: .scale(scale: 0.98, anchor: .top))
+                                    .combined(with: .opacity)
+                            )
+                    )
+            }
         }
+        .frame(width: SpotlightClipLayout.contentWidth, alignment: .top)
         .padding(.top, SpotlightClipLayout.topBleed)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(listAnimation, value: visible.map(\.id))
@@ -64,12 +78,12 @@ struct SpotlightClipboardView: View {
         return HStack(spacing: 14) {
             ZStack(alignment: .bottomTrailing) {
                 Image(systemName: "smartphone")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.95))
+                    .font(.system(size: 22, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.72))
                     .frame(width: 26, height: 28, alignment: .center)
                 Image(systemName: "list.clipboard.fill")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.white.opacity(0.88))
                     .padding(2)
                     .background(Circle().fill(Color.black.opacity(0.78)))
                     .offset(x: 5, y: 2)
@@ -80,7 +94,7 @@ struct SpotlightClipboardView: View {
             TextField(
                 "",
                 text: $state.query,
-                prompt: Text(promptTitle).foregroundColor(.white.opacity(0.68))
+                prompt: Text(promptTitle).foregroundColor(.white.opacity(0.56))
             )
             .textFieldStyle(.plain)
             .font(.system(size: 20, weight: .regular))
@@ -130,9 +144,7 @@ struct SpotlightClipboardView: View {
         .frame(width: SpotlightClipLayout.contentWidth, height: SpotlightClipLayout.headerHeight)
         .spotlightGlass(
             cornerRadius: SpotlightClipLayout.headerHeight / 2,
-            isHeader: true,
-            glassID: "spotlightHeader",
-            namespace: glassNamespace
+            isHeader: true
         )
     }
 
@@ -202,9 +214,7 @@ struct SpotlightClipboardView: View {
         .frame(width: SpotlightClipLayout.contentWidth, height: height, alignment: .top)
         .spotlightGlass(
             cornerRadius: SpotlightClipLayout.bodyCornerRadius,
-            isHeader: false,
-            glassID: "spotlightBody",
-            namespace: glassNamespace
+            isHeader: false
         )
     }
 

@@ -6,7 +6,7 @@ enum SpotlightClipLayout {
     static let topBleed: CGFloat = 36
     static let bottomBleed: CGFloat = 44
     static let headerHeight: CGFloat = 86
-    static let headerGap: CGFloat = 10
+    static let headerGap: CGFloat = 12
     static let maxBodyHeight: CGFloat = 500
     static let emptyBodyHeight: CGFloat = 160
     static let rowHeight: CGFloat = 62
@@ -14,19 +14,14 @@ enum SpotlightClipLayout {
     static let bodyPadding: CGFloat = 10
     static let bodyCornerRadius: CGFloat = 36
 
-    // Staggered mirror choreography using native Liquid Glass `.materialize`:
-    // Open:  header materializes first -> body materializes 60ms later.
-    // Close: body dematerializes first -> header dematerializes 50ms later.
-    static let headerOpenDuration: TimeInterval = 0.24
-    static let headerCloseDuration: TimeInterval = 0.18
+    // Staggered open/close timing shared by the panel controller.
+    // Open: header enters first, body follows 60ms later.
+    // Close: body retracts first, header follows 50ms later.
     static let bodyOpenDelay: TimeInterval = 0.06
-    static let bodyOpenDuration: TimeInterval = 0.30
-    static let bodyCloseDuration: TimeInterval = 0.20
+    static let headerCloseDuration: TimeInterval = 0.18
     static let headerCloseDelay: TimeInterval = 0.05
     static let totalCloseDuration: TimeInterval = headerCloseDelay + headerCloseDuration + 0.04
     static let resizeDuration: TimeInterval = 0.24
-    static let openCurve: (Double, Double, Double, Double) = (0.16, 1.0, 0.30, 1.0)
-    static let closeCurve: (Double, Double, Double, Double) = (0.40, 0.0, 0.85, 1.0)
 
     static var canvasWidth: CGFloat { contentWidth + horizontalBleed * 2 }
 
