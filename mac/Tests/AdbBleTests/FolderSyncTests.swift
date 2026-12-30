@@ -98,6 +98,104 @@ struct FolderSyncTests {
         #expect(FolderSyncOutcome.isRetryableRcloneExit(7) == false)
     }
 
+    @Test("rcloneArguments bounds retries and timeouts across modes")
+    func rcloneArguments() {
+        let base = FolderSyncRule(
+            id: "notes",
+            macPath: "/tmp/Notes",
+            phonePath: "Notes",
+            mode: .bisync,
+            intervalMinutes: 180,
+            paused: false,
+            readOnly: false,
+            applyVisuals: false,
+            lastRunAt: nil,
+            lastStatus: .waitingPhone
+        )
+        let bisyncArgs = base.rcloneArguments(url: "http://127.0.0.1:9999/", dryRun: true, resync: true)
+        #expect(bisyncArgs?.prefix(3).elementsEqual(["bisync", "/tmp/Notes", ":webdav:/Notes"]) == true)
+        #expect(bisyncArgs?.contains("--resync") == true)
+        #expect(bisyncArgs?.contains("--dry-run") == true)
+        #expect(bisyncArgs?.contains("--max-delete") == true)
+        #expect(bisyncArgs?.contains("--retries") == true)
+        #expect(bisyncArgs?.contains("--low-level-retries") == true)
+        if let idx = bisyncArgs?.firstIndex(of: "--low-level-retries"), let args = bisyncArgs, idx + 1 < args.count {
+            #expect(args[idx + 1] == "2")
+        }
+        #expect(bisyncArgs?.contains("--contimeout") == true)
+        #expect(bisyncArgs?.contains("10s") == true)
+        #expect(bisyncArgs?.contains("--timeout") == true)
+        #expect(bisyncArgs?.contains("30s") == true)
+
+        var readOnlyPull = base
+        readOnlyPull.mode = .pull
+        readOnlyPull.readOnly = true
+        #expect(readOnlyPull.rcloneArguments(url: "http://127.0.0.1:9999/", dryRun: false, resync: false) == nil)
+
+        var copyRule = base
+        copyRule.mode = .copy
+        let copyArgs = copyRule.rcloneArguments(url: "http://127.0.0.1:9999/", dryRun: false, resync: false)
+        #expect(copyArgs?.prefix(3).elementsEqual(["copy", "/tmp/Notes", ":webdav:/Notes"]) == true)
+        #expect(copyArgs?.contains("--max-delete") == false)
+    }
+
+    @Test("classify maps rclone failures to actionable kinds")
+    func classifyFailures() {
+        let rule = FolderSyncRule(
+            id: "docs-sync",
+            macPath: "/tmp/Docs",
+            phonePath: "/Docs",
+            mode: .bisync,
+            intervalMinutes: 0,
+            paused: false,
+            readOnly: false,
+            applyVisuals: false,
+            lastRunAt: nil,
+            lastStatus: .error
+        )
+
+        let cancelled = FolderSyncOutcome.classify(exitCode: 1, output: "anything", rule: rule, dryRun: false, resync: false, cancelled: true)
+        #expect(cancelled.kind == .cancelled)
+        #expect(cancelled.message == "Stopped")
+        #expect(cancelled.retryable == false)
+
+        let missingDry = FolderSyncOutcome.classify(exitCode: 1, output: "cannot find prior Path1", rule: rule, dryRun: true, resync: false)
+        #expect(missingDry.kind == .missingBaseline)
+        #expect(missingDry.message == "No bisync baseline yet; re-run with --resync")
+
+        let tooMany = FolderSyncOutcome.classify(exitCode: 7, output: "2026/12/30 15:40:00 ERROR : Failed to bisync: too many deletes", rule: rule, dryRun: false, resync: false)
+        #expect(tooMany.kind == .tooManyDeletes)
+        #expect(tooMany.message == "Too many deletes; verify folder then run: adbble sync run docs-sync --resync")
+        #expect(tooMany.retryable == false)
+
+        let locked = FolderSyncOutcome.classify(exitCode: 1, output: "prior lock file found: foo.lck", rule: rule, dryRun: false, resync: false)
+        #expect(locked.kind == .locked)
+        #expect(locked.retryable == false)
+
+        let unrelatedLockName = FolderSyncOutcome.classify(exitCode: 1, output: "ERROR : failed to copy 'my lock file.txt'", rule: rule, dryRun: false, resync: false)
+        #expect(unrelatedLockName.kind == .other)
+
+        let unreachable = FolderSyncOutcome.classify(exitCode: 5, output: "PROPFIND /Docs: dial tcp 192.168.1.80:38491: i/o timeout", rule: rule, dryRun: false, resync: false)
+        #expect(unreachable.kind == .unreachable)
+        #expect(unreachable.retryable == true)
+
+        let singleFileTimeout = FolderSyncOutcome.classify(exitCode: 1, output: "ERROR : video.mp4: read timed out", rule: rule, dryRun: false, resync: false)
+        #expect(singleFileTimeout.kind == .other)
+
+        let other = FolderSyncOutcome.classify(exitCode: 1, output: "2026/12/30 15:40:00 ERROR : permission denied\n", rule: rule, dryRun: false, resync: false)
+        #expect(other.kind == .other)
+        #expect(other.message == "permission denied")
+        #expect(other.retryable == false)
+    }
+
+    @Test("RollingOutputBuffer keeps trailing bytes only")
+    func rollingOutputBuffer() {
+        let buf = RollingOutputBuffer(maxBytes: 8)
+        buf.append(Data("12345".utf8))
+        buf.append(Data("67890".utf8))
+        #expect(buf.string() == "34567890")
+    }
+
     @Test("countLocalFiles skips Finder metadata but keeps normal dotfiles")
     func countLocalFiles() throws {
         let dir = FileManager.default.temporaryDirectory
