@@ -186,6 +186,7 @@ extension AdbSetupTests {
         XCTAssertEqual(coordinator.registry.first?.identity, "OP8T-HW-1")
         XCTAssertEqual(coordinator.registry.first?.serial, "192.168.1.80:42555")
 
+        coordinator.preferences.pinQuickTile = true
         await coordinator.applyPreferences()
         XCTAssertEqual(coordinator.step, .done)
         XCTAssertEqual(coordinator.pairResult, .success("Linked"))
@@ -269,7 +270,7 @@ extension AdbSetupTests {
         coordinator.apkPath = apk.url.path
         coordinator.apkVerifier = { _ in true }
 
-        let outcome = await coordinator.runCLI(intent: .addPhone, preferences: .init(), confirm: false)
+        let outcome = await coordinator.runCLI(intent: .addPhone, preferences: .init(pinQuickTile: true), confirm: false)
 
         XCTAssertTrue(outcome.ok, outcome.message)
         XCTAssertEqual(outcome.result?.completed, true)
