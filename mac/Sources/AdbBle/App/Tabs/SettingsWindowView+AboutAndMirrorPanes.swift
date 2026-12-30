@@ -13,9 +13,10 @@ extension SettingsWindowView {
                 }
                 Text(appDisplayName)
                     .font(.system(size: 17, weight: .semibold))
-                Text("Phone bridge over Bluetooth and Wi-Fi.")
+                Text("Notifications, clipboard, files, and screen from your Android phone on your Mac.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
@@ -26,8 +27,8 @@ extension SettingsWindowView {
                 }
                 SettingDivider()
                 SettingRow(
-                    title: "Background process",
-                    subtitle: "Menu bar only. Closing Settings frees its memory."
+                    title: "Connection",
+                    subtitle: "Runs locally over Bluetooth and Wi-Fi with no cloud account."
                 ) {
                     EmptyView()
                 }
