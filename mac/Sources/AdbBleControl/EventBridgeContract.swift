@@ -97,4 +97,117 @@ public enum EventBridgeContract {
             "systemTopics": .array(systemTopics.map(JSONValue.string))
         ]
     }
+
+    public static let commands: [ControlCommandDescriptor] = [
+        ControlCommandDescriptor(
+            method: "event.schema",
+            cli: "adbble event schema",
+            summary: "Return the canonical CB06 event bridge Intent contract, limits, built-in actions, and system topics",
+            mutating: false,
+            result: "{schemaVersion, package, actionIn, actionOut, extras, topicPattern, maxPayloadBytes, rateLimitMs, builtinActions[], systemTopics[]}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.config.get",
+            cli: "adbble event config get",
+            summary: "Return event bridge status and config with eventToken redacted",
+            mutating: false,
+            result: "{enabled, targetPkg, hasToken, ruleCount, bleConnected, lastIn?, lastOut?}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.config.set",
+            cli: "adbble event config set [--enabled true|false] [--target-pkg PKG]",
+            summary: "Update event bridge config and push over CB06 0x06 when BLE is connected",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "enabled", type: "bool", required: false, summary: "Enable or disable the generic event bridge"),
+                ControlCommandParam(name: "targetPkg", type: "string", required: false, summary: "Optional Android package to scope outbound EVENT_RECEIVED broadcasts (empty clears)")
+            ],
+            result: "{enabled, targetPkg, hasToken, ruleCount, bleConnected, lastIn?, lastOut?}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.token",
+            cli: "adbble event token [--rotate --yes]",
+            summary: "Reveal or rotate the revocable event bridge token (separate from BLE pairToken and HTTP token)",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "rotate", type: "bool", required: false, summary: "Generate a new random token and push to phone (invalidates existing callers)")
+            ],
+            result: "{token, rotated}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.snippet",
+            cli: "adbble event snippet [--topic T] [--payload JSON]",
+            summary: "Emit a ready-to-paste am broadcast command with the current eventToken pre-filled",
+            mutating: false,
+            params: [
+                ControlCommandParam(name: "topic", type: "string", required: false, summary: "Topic name", defaultValue: .string("example.ping")),
+                ControlCommandParam(name: "payload", type: "string", required: false, summary: "Optional JSON payload string")
+            ],
+            result: "{command, action, package, topic}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.emit",
+            cli: "adbble event emit <topic> [--json JSON]",
+            summary: "Send a generic event over CB06 0x1D to broadcast EVENT_RECEIVED on Android",
+            mutating: true,
+            requiresBle: true,
+            params: [
+                ControlCommandParam(name: "topic", type: "string", required: true, summary: "Event topic matching ^[a-z0-9][a-z0-9._-]{0,63}$"),
+                ControlCommandParam(name: "payload", type: "string", required: false, summary: "Optional JSON payload string (<= 2048 bytes)")
+            ],
+            result: "{sent:true, topic}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.test",
+            cli: "adbble event test",
+            summary: "Send a synthetic event.test broadcast to Android to verify the bridge end to end",
+            mutating: true,
+            requiresBle: true,
+            result: "{sent:true, topic:\"event.test\", enabled}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.sub",
+            cli: "adbble event sub <glob> [--action METHOD | --exec CMD...] [--ttl SEC] [--on-expire-action METHOD]",
+            summary: "Subscribe a rule to incoming CB06 and synthesized CB04/CB07 topics",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "id", type: "string", required: false, summary: "Optional rule id (defaults to generated id)"),
+                ControlCommandParam(name: "glob", type: "string", required: true, summary: "Topic or glob pattern (e.g. domain.entity.event, domain.*)"),
+                ControlCommandParam(name: "action", type: "string", required: false, summary: "In-process ControlServer action (no subprocess fork)", enumValues: EventBridgeContract.builtinActions),
+                ControlCommandParam(name: "exec", type: "[string]", required: false, summary: "Argv array executed via Process with ADBBLE_EVENT_TOPIC/PAYLOAD env vars"),
+                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Optional rule expiry timer in seconds", minValue: 1, maxValue: 86400),
+                ControlCommandParam(name: "onExpireAction", type: "string", required: false, summary: "In-process action on TTL expiry or BLE disconnect", enumValues: EventBridgeContract.builtinActions),
+                ControlCommandParam(name: "onExpireExec", type: "[string]", required: false, summary: "Argv executed on TTL expiry or BLE disconnect")
+            ],
+            result: "{rule}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.unsub",
+            cli: "adbble event unsub <id>",
+            summary: "Remove an event rule and cancel any active TTL timer",
+            mutating: true,
+            params: [
+                ControlCommandParam(name: "id", type: "string", required: true, summary: "Rule id from event.ls")
+            ],
+            result: "{removed, id}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.ls",
+            cli: "adbble event ls",
+            summary: "List subscribed event rules and recent bridge activity",
+            mutating: false,
+            result: "{count, rules[], lastIn?, lastOut?}"
+        ),
+        ControlCommandDescriptor(
+            method: "event.watch",
+            cli: "adbble event watch [glob] [--since SEQ]",
+            summary: "Return recent wire and synthesized system events since a sequence cursor",
+            mutating: false,
+            params: [
+                ControlCommandParam(name: "glob", type: "string", required: false, summary: "Optional topic glob filter"),
+                ControlCommandParam(name: "since", type: "int", required: false, summary: "Return events with seq > since", defaultValue: .int(0), minValue: 0)
+            ],
+            result: "{count, lastSeq, events[]}"
+        )
+    ]
 }
