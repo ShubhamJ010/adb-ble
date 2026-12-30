@@ -286,6 +286,19 @@ extension MirrorGateTests {
             NSPoint(x: visible.minX + edge + 1, y: visible.midY), side: .left, visibleFrame: visible))
         XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
             NSPoint(x: visible.maxX, y: visible.maxY + 10), side: .right, visibleFrame: visible))
+    }
+
+    func testPocketWedgeHitTest() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 306, height: 660)
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        let right = MirrorPanelController.pocketLayout(phoneSize: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.pocketLayout(phoneSize: size, side: .left, visibleFrame: visible)
+        let rightClipped = MirrorPanelController.pocketClippedFrame(layout: right, visibleFrame: visible)
+        let leftClipped = MirrorPanelController.pocketClippedFrame(layout: left, visibleFrame: visible)
+        let rightCornerY = right.frame.midY
+            - (size.width / 2) * sin(radians)
+            + (size.height / 2) * cos(radians)
 
         // Only the tilted visible corner wedge is clickable; empty transparent
         // space at the middle/bottom of the clipped bounding box passes through.
