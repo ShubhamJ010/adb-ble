@@ -87,7 +87,14 @@ extension MirrorPanelController {
         let radians = -layout.rotation * .pi / 180
         let localX = dx * cos(radians) - dy * sin(radians)
         let localY = dx * sin(radians) + dy * cos(radians)
-        return abs(localX) <= phoneSize.width / 2 && abs(localY) <= phoneSize.height / 2
+        let rect = CGRect(
+            x: -phoneSize.width / 2,
+            y: -phoneSize.height / 2,
+            width: phoneSize.width,
+            height: phoneSize.height)
+        let radius = min(22, min(phoneSize.width, phoneSize.height) / 2)
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            .contains(CGPoint(x: localX, y: localY))
     }
 
     func isCursorOverPocketWedge(_ screenPoint: NSPoint) -> Bool {

@@ -22,11 +22,13 @@ final class MediaRemoteSource {
         /// extrapolate live elapsed time without polling the helper.
         var sampleRate: Double = 0
         var sampleTimestamp: Double = 0
+        var samplePos: Double = 0
 
         /// Current playback position extrapolated from sample time while playing.
         func currentPosSec(at now: TimeInterval = Date().timeIntervalSince1970) -> Int {
             guard sampleRate > 0, sampleTimestamp > 0 else { return posSec }
-            var pos = Double(posSec) + max(0, now - sampleTimestamp) * sampleRate
+            let base = samplePos > 0 ? samplePos : Double(posSec)
+            var pos = base + max(0, now - sampleTimestamp) * sampleRate
             if durSec > 0 { pos = min(pos, Double(durSec)) }
             return max(0, Int(pos))
         }
@@ -228,7 +230,8 @@ final class MediaRemoteSource {
             posSec: max(0, Int(pos)), durSec: Int(dur),
             bundleID: obj["bundleID"] as? String ?? "",
             sampleRate: rate > 0 ? rate : 0,
-            sampleTimestamp: rate > 0 ? now : 0)
+            sampleTimestamp: rate > 0 ? now : 0,
+            samplePos: rate > 0 ? pos : 0)
     }
 
     private static func helperScriptURL() -> URL {

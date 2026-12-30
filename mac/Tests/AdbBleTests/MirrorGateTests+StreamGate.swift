@@ -364,6 +364,12 @@ extension MirrorGateTests {
             posSec: 120, durSec: 600, bundleID: "net.imput.helium",
             sampleRate: 0, sampleTimestamp: 1000)
         XCTAssertEqual(paused.currentPosSec(at: 1500), 120)
+
+        let fractional = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 10, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 1.0, sampleTimestamp: 1000, samplePos: 10.8)
+        XCTAssertEqual(fractional.currentPosSec(at: 1000.3), 11)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations
