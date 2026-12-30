@@ -136,7 +136,7 @@ extension AdbBleCLI {
         if let id { params["id"] = .string(id) }
         if let action { params["action"] = .string(action) }
         if let execCmd {
-            let argv = execCmd.split(separator: " ").map(String.init)
+            let argv = splitArgv(execCmd)
             if !argv.isEmpty { params["exec"] = .array(argv.map(JSONValue.string)) }
         }
         if let ttlStr {
@@ -147,5 +147,27 @@ extension AdbBleCLI {
         }
         if let onExpireAction { params["onExpireAction"] = .string(onExpireAction) }
         runRequest(ControlRequest(method: "event.sub", params: params, dryRun: parsed.dryRun), parsed: parsed)
+    }
+
+    /// Splits a command string into argv tokens respecting single/double quotes and backslash escapes.
+    private static func splitArgv(_ raw: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for ch in raw {
+            if escaped { current.append(ch); escaped = false; continue }
+            if ch == "\\" && !inSingle { escaped = true; continue }
+            if ch == "'" && !inDouble { inSingle.toggle(); continue }
+            if ch == "\"" && !inSingle { inDouble.toggle(); continue }
+            if ch.isWhitespace && !inSingle && !inDouble {
+                if !current.isEmpty { result.append(current); current = "" }
+                continue
+            }
+            current.append(ch)
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
     }
 }
