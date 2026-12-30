@@ -26,6 +26,10 @@ extension BleLink {
         case BleProtocol.streamOpenedFrame:
             let dismissed = (decoded as? [String: Any])?["dismissed"] as? Bool ?? false
             onStreamOpened?(dismissed)
+        case BleProtocol.eventFrame:
+            if let dict = decoded as? [String: Any], let topic = dict["t"] as? String {
+                onEventReceived?(topic, dict["d"] as? String)
+            }
         case 0x0B:
             if let dict = decoded as? [String: Any], let on = dict["on"] as? Bool {
                 onPhoneScreenState?(on)

@@ -2,6 +2,7 @@ package in.sj010.adbble.notify;
 
 import in.sj010.adbble.ble.BleAdbSettings;
 import in.sj010.adbble.clipboard.ClipboardHistory;
+import in.sj010.adbble.receiver.EventBridge;
 import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.usage.UsageTracker;
 
@@ -50,6 +51,7 @@ final class ForwarderConfigApplier {
                     .apply();
         }
         BleAdbSettings.applyMacConfig(context, map, host.bleServer());
+        EventBridge.applyMacConfig(context, map);
         if (Boolean.TRUE.equals(map.get("clearClipHistory")) && history != null) {
             host.clearHistoryAsync();
         }

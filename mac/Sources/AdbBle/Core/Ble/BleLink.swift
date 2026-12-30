@@ -43,6 +43,8 @@ final class BleLink: NSObject, CBPeripheralDelegate {
     var onPhoneBatteryNotification: ((Int, Bool) -> Void)?
     var onTelemetryReceived: ((DeviceTelemetry) -> Void)?
     var onAdbState: ((AdbState, String?) -> Void)?
+    /// Phone -> Mac generic event bridge frame (0x10): (topic, optional payload).
+    var onEventReceived: ((String, String?) -> Void)?
 
     // MARK: - CoreBluetooth Objects
 

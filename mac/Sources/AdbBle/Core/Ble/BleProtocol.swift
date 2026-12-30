@@ -70,4 +70,8 @@ enum BleProtocol {
     static let macMediaCmdFrame: UInt8 = 0x0E
     /// Phone -> Mac frame: user opened the stream offer (stop resume-cancel).
     static let streamOpenedFrame: UInt8 = 0x0F
+    /// Phone -> Mac frame: generic event bridge emit (body: {t, d?}).
+    static let eventFrame: UInt8 = 0x10
+    /// Mac -> Phone command: generic event bridge broadcast (body: {t, d?}).
+    static let eventOpSend: UInt8 = 0x1D
 }

@@ -88,6 +88,7 @@ extension AppModel {
                 self.setup.updateFriendlyName(btName, forIP: self.settings.endpoint?.ip)
             }
             self.link.handleGattStatus(connected)
+            self.events.recordBleStatus(connected: connected)
         }
         ble.onLinkLost = { [weak self] in
             self?.link.handleLinkLost()
@@ -133,7 +134,19 @@ extension AppModel {
             self.appendLog("Android battery low: \(pct)%")
         }
         ble.onTelemetryReceived = { [weak self] telemetry in
-            self?.device.applyTelemetry(telemetry)
+            guard let self else { return }
+            self.device.applyTelemetry(telemetry)
+            self.events.recordTelemetry(
+                foregroundApp: telemetry.foregroundApp,
+                previousApp: telemetry.previousApp,
+                isScreenOn: telemetry.isScreenOn,
+                isLocked: telemetry.isLocked,
+                batteryPct: telemetry.batteryPct,
+                isCharging: telemetry.isCharging
+            )
+        }
+        ble.onEventReceived = { [weak self] topic, payload in
+            self?.events.handleIncoming(topic: topic, payload: payload)
         }
         ble.onAdbState = { [weak self] state, wifiIp in
             self?.device.handleAdbState(state, wifiIp: wifiIp)
@@ -362,10 +375,29 @@ extension AppModel {
             media: { [weak self] in self?.media },
             stream: { [weak self] in self?.stream },
             caffeinate: { [weak self] in self?.caffeinate },
+            events: { [weak self] in self?.events },
             setup: { [weak self] in self?.setup },
             folderSyncSession: { [weak self] in self?.folderSyncSession },
             log: { [weak self] in self?.appendLog($0) }
         ))
+        events.sendConfig = { [weak self] body in
+            self?.ble.writeNotifCommand(opcode: 0x06, body: body)
+        }
+        events.sendEventFrame = { [weak self] body in
+            self?.ble.writeNotifCommand(opcode: BleProtocol.eventOpSend, body: body)
+        }
+        events.isBleConnected = { [weak self] in
+            self?.link.isGattConnected ?? false
+        }
+        events.runBuiltinAction = { [weak self] action, ttl in
+            Task { @MainActor [weak self] in
+                self?.control.runBuiltinEventAction(action, ttlSeconds: ttl)
+            }
+        }
+        events.runExec = { argv, extraEnv in
+            EventStore.defaultExecRunner(argv: argv, extraEnv: extraEnv)
+        }
+        events.log = { [weak self] in self?.appendLog($0) }
     }
 
     private func configureSecondaryStores() {

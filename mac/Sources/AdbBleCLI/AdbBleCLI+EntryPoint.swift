@@ -36,6 +36,8 @@ extension AdbBleCLI {
             handleLinkCommand(first, parsed)
         case "files":
             handleFilesCommand(parsed)
+        case "event":
+            handleEventCommand(parsed)
         case "stream", "mirror":
             handleStreamCommand(first, parsed)
         case "caffeinate", "--setup", "setup", "shizuku":

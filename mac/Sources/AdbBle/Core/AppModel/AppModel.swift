@@ -22,6 +22,7 @@ final class AppModel {
     @ObservationIgnored let transferStore = TransferStore()
     @ObservationIgnored let macShare = MacShareStore()
     @ObservationIgnored let control = ControlStore()
+    @ObservationIgnored let events = EventStore()
     @ObservationIgnored let clipboard = ClipboardStore()
     @ObservationIgnored let notifications = NotificationStore()
     @ObservationIgnored let appList = AppListStore()
