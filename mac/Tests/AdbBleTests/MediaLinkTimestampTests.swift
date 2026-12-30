@@ -33,11 +33,11 @@ final class MediaLinkTimestampTests: XCTestCase {
         let short = URL(string: "https://www.youtube.com/shorts/abc123")!
         let cinejoy = URL(string: "https://cinejoy.pk/watch/tv/1622/4/15")!
 
-        XCTAssertTrue(AppModel.isTimestampableWebURL(yt))
-        XCTAssertFalse(AppModel.isTimestampableWebURL(short))
-        XCTAssertFalse(AppModel.isTimestampableWebURL(cinejoy))
+        XCTAssertTrue(StreamStore.isTimestampableWebURL(yt))
+        XCTAssertFalse(StreamStore.isTimestampableWebURL(short))
+        XCTAssertFalse(StreamStore.isTimestampableWebURL(cinejoy))
 
-        let stamped = AppModel.timestampedURL(yt, posSec: 740)
+        let stamped = StreamStore.timestampedURL(yt, posSec: 740)
         let comps = URLComponents(url: stamped, resolvingAgainstBaseURL: false)
         let tItems = comps?.queryItems?.filter { $0.name == "t" } ?? []
         XCTAssertEqual(tItems.count, 1)

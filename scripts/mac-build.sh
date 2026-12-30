@@ -105,6 +105,7 @@ cp "$CLI_BIN" "$APP/Contents/Helpers/adbble"
 [[ -f "$ROOT/skills/adbble/SKILL.md" ]] || { echo "error: skills/adbble/SKILL.md missing — CLI skill must bundle" >&2; exit 1; }
 cp "$ROOT/skills/adbble/SKILL.md" "$APP/Contents/Resources/SKILL.md"
 cp "$ROOT/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 cp "$ROOT/mac/Resources/scrcpy.svg" "$APP/Contents/Resources/scrcpy.svg"
 cp "$ROOT/mac/Resources/Info.plist" "$APP/Contents/Info.plist"
 ICON_SRC="$ROOT/mac/Resources/AppIcon.icon"
@@ -160,16 +161,19 @@ build_apk_appex() {
   rm -rf "$appex"
   mkdir -p "$appex/Contents/MacOS"
   cp "$APK_QL_SRC/$plist" "$appex/Contents/Info.plist"
+  local apk_sources=()
+  local f
+  for f in "$APK_CORE"/*.swift; do
+    [[ "$(basename "$f")" == "ApkFinderIcons.swift" ]] && continue
+    apk_sources+=("$f")
+  done
   xcrun swiftc -O -parse-as-library -application-extension \
     -target "$(uname -m)-apple-macos14.0" \
     -Xlinker -e -Xlinker _NSExtensionMain \
     -framework AppKit "$@" \
     -o "$appex/Contents/MacOS/$name" \
     "$APK_QL_SRC/$main" \
-    "$APK_CORE/ApkMetadata.swift" \
-    "$APK_CORE/ApkVectorIcon.swift" \
-    "$APK_CORE/FrameworkColors.swift" \
-    "$APK_CORE/ApkIconRenderer.swift"
+    "${apk_sources[@]}"
   chmod +x "$appex/Contents/MacOS/$name"
 }
 if [[ -f "$APK_QL_SRC/APKPreview.swift" || -f "$APK_QL_SRC/APKThumbnail.swift" ]]; then
@@ -306,6 +310,17 @@ resolve_sign_identity() {
   done
   echo "-"
 }
+
+# Release binaries carry ~65% local symbols in __LINKEDIT; strip before signing
+# so the app, CLI helper, and extensions stay lean.
+if [[ "$CONFIG" == "release" ]]; then
+  for bin in \
+    "$APP/Contents/MacOS/AdbBle" \
+    "$APP/Contents/Helpers/adbble" \
+    "$APP"/Contents/PlugIns/*.appex/Contents/MacOS/*; do
+    [[ -f "$bin" ]] && strip -x "$bin"
+  done
+fi
 
 IDENTITY="$(resolve_sign_identity)"
 # PlugInKit refuses an appex that is not sandboxed, so it is signed on its own

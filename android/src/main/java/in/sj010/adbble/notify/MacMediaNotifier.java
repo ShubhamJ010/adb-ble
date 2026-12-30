@@ -5,11 +5,9 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -91,6 +89,18 @@ public final class MacMediaNotifier {
                 .setState(state, posMs, playing ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
                 .build());
 
+        Notification notification = buildNotification(session, title, artist, playing, macName);
+        try {
+            manager.notify(NOTIF_ID, notification);
+        } catch (SecurityException e) {
+            Log.w(TAG, "Mac media notification blocked", e);
+            // session() already setActive(true); undo it or the fake session
+            // stays discoverable forever (cancel() could not clear it).
+            try { session.setActive(false); } catch (Throwable ignored) {}
+        }
+    }
+    private Notification buildNotification(MediaSession session, String title, String artist,
+                                           boolean playing, String macName) {
         Notification.Builder builder = new Notification.Builder(context, channelId);
         String sub = macName != null && !macName.isEmpty() ? macName + " · Mac" : "Mac";
         builder.setSmallIcon(R.drawable.ic_ble_only)
@@ -109,14 +119,7 @@ public final class MacMediaNotifier {
                 ? actionIntent("pause", android.R.drawable.ic_media_pause, "Pause")
                 : actionIntent("play", android.R.drawable.ic_media_play, "Play"));
         builder.addAction(actionIntent("next", android.R.drawable.ic_media_next, "Next"));
-        try {
-            manager.notify(NOTIF_ID, builder.build());
-        } catch (SecurityException e) {
-            Log.w(TAG, "Mac media notification blocked", e);
-            // session() already setActive(true); undo it or the fake session
-            // stays discoverable forever (cancel() could not clear it).
-            try { session.setActive(false); } catch (Throwable ignored) {}
-        }
+        return builder.build();
     }
 
     private Notification.Action actionIntent(String cmd, int icon, String label) {

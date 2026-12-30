@@ -26,7 +26,6 @@ public final class ClipItem {
     public static final int ORIGIN_SCREENSHOT = 1;
     public static final int ORIGIN_TILE = 2;
     public static final int ORIGIN_SHARE = 3;
-    public static final int ORIGIN_MAC_PUSH = 4;
 
     private static final Pattern URL_TOKEN = Pattern.compile("^https?://\\S+$", Pattern.CASE_INSENSITIVE);
     private static final Pattern PHONE_TOKEN = Pattern.compile("^\\+?[0-9][0-9 ()\\-]{5,19}$");
@@ -121,10 +120,6 @@ public final class ClipItem {
         m.put("pi", isPinned);
         m.put("dk", dedupeKey);
         return m;
-    }
-
-    public static int classifyKind(String text) {
-        return classifySubtype(text) == SUBTYPE_URL ? KIND_LINK : KIND_TEXT;
     }
 
     public static int classifySubtype(String text) {

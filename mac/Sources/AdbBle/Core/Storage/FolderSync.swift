@@ -4,21 +4,163 @@ import Foundation
 /// Persisted rule for a Mac folder synced with an Android folder over the
 /// headless WebDAV bridge. Stored in `Application Support/AdbBle/folder-sync.json`
 /// so third-party sync apps never see marker files inside synced folders.
-struct FolderSyncBanner: Equatable, Sendable {
-    let ruleId: String
-    let name: String
-    let mode: FolderSyncRule.Mode
-    let status: FolderSyncRule.Status
-    let detail: String
-    let fileCount: Int?
+struct FolderSyncBatch: Equatable, Sendable {
+    struct Item: Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        let mode: FolderSyncRule.Mode
+        var status: FolderSyncRule.Status
+        var detail: String
+    }
+
+    var items: [Item]
+    var isRunning: Bool
+
+    var completedCount: Int {
+        items.filter { $0.status == .synced || $0.status == .upToDate || $0.status == .error }.count
+    }
+
+    var errorCount: Int {
+        items.filter { $0.status == .error }.count
+    }
+
+    var overallStatus: FolderSyncRule.Status {
+        if isRunning { return .syncing }
+        if errorCount > 0 { return .error }
+        return .synced
+    }
+
+    var title: String {
+        if items.count == 1, let only = items.first {
+            if isRunning { return "Syncing \(only.name)" }
+            return only.status == .error ? "\(only.name) failed" : only.name
+        }
+        if isRunning { return "Syncing \(min(completedCount + 1, items.count)) of \(items.count)" }
+        if errorCount > 0 { return "\(completedCount - errorCount) of \(items.count) · \(errorCount) error" }
+        return "Synced \(items.count) of \(items.count)"
+    }
+}
+
+/// Thread-safe trailing byte buffer so large rclone output never grows unbounded in memory.
+final class RollingOutputBuffer: @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var data = Data()
+
+    init(maxBytes: Int) {
+        self.maxBytes = max(1, maxBytes)
+    }
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        data.append(chunk)
+        if data.count > maxBytes {
+            data.removeFirst(data.count - maxBytes)
+        }
+        lock.unlock()
+    }
+
+    func string() -> String {
+        lock.lock()
+        let copy = data
+        lock.unlock()
+        return String(decoding: copy, as: UTF8.self)
+    }
 }
 
 struct FolderSyncOutcome: Sendable {
+    enum FailureKind: Equatable, Sendable {
+        case cancelled
+        case missingBaseline
+        case tooManyDeletes
+        case locked
+        case unreachable
+        case other
+    }
+
+    struct Failure: Equatable, Sendable {
+        let kind: FailureKind
+        let message: String
+        let retryable: Bool
+    }
+
     let ok: Bool
     let status: FolderSyncRule.Status
     let detail: String
     let output: String
     let rule: FolderSyncRule?
+    var retryable: Bool = false
+
+    /// rclone exit code 5 is the documented temporary error that retries may fix.
+    static func isRetryableRcloneExit(_ exitCode: Int32) -> Bool {
+        exitCode == 5
+    }
+
+    static func classify(
+        exitCode: Int32,
+        output: String,
+        rule: FolderSyncRule,
+        dryRun: Bool,
+        resync: Bool,
+        cancelled: Bool = false
+    ) -> Failure {
+        if cancelled {
+            return Failure(kind: .cancelled, message: "Stopped", retryable: false)
+        }
+        let lower = output.lowercased()
+        if output.contains("cannot find prior Path") {
+            let msg = dryRun && rule.mode == .bisync && !resync
+                ? "No bisync baseline yet; re-run with --resync"
+                : strippedLastLine(output, exitCode: exitCode)
+            return Failure(kind: .missingBaseline, message: msg, retryable: false)
+        }
+        if lower.contains("too many deletes") {
+            return Failure(
+                kind: .tooManyDeletes,
+                message: "Too many deletes; verify folder then run: adbble sync run \(rule.id) --resync",
+                retryable: false
+            )
+        }
+        if lower.contains("prior lock file found") || (lower.contains("bisync") && lower.contains("lock file")) {
+            return Failure(
+                kind: .locked,
+                message: "Bisync locked by a prior run; wait or remove stale lock then retry",
+                retryable: false
+            )
+        }
+        let unreachableTokens = [
+            "connection refused", "dial tcp", "i/o timeout",
+            "no route to host", "network is unreachable",
+            "context deadline exceeded"
+        ]
+        if unreachableTokens.contains(where: { lower.contains($0) }) ||
+            (lower.contains("propfind") && lower.contains("timed out")) {
+            return Failure(
+                kind: .unreachable,
+                message: "Phone file server unreachable — keep phone on this Wi-Fi",
+                retryable: true
+            )
+        }
+        return Failure(
+            kind: .other,
+            message: strippedLastLine(output, exitCode: exitCode),
+            retryable: isRetryableRcloneExit(exitCode)
+        )
+    }
+
+    private static func strippedLastLine(_ output: String, exitCode: Int32) -> String {
+        let rawError = output
+            .split(separator: "\n")
+            .map(String.init)
+            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+            ?? "rclone exited with code \(exitCode)"
+        return rawError.replacingOccurrences(
+            of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+\s*:\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+    }
 }
 
 struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
@@ -32,14 +174,6 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
             case .bisync: return "arrow.left.arrow.right"
             case .pull: return "arrow.left"
             case .copy: return "arrow.right"
-            }
-        }
-
-        var arrowGlyph: String {
-            switch self {
-            case .bisync: return "⇄"
-            case .pull: return "←"
-            case .copy: return "→"
             }
         }
     }
@@ -66,10 +200,8 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
     var macPath: String
     var phonePath: String
     var mode: Mode
-    /// 0 = manual only; positive = scheduled interval in minutes (default 180 = 3h).
+    /// 0 = every BLE connect; positive = on connect when due + scheduled wakeup while connected.
     var intervalMinutes: Int
-    /// Automatically run when BLE connects (with a short settle delay).
-    var onConnect: Bool
     var paused: Bool
     var readOnly: Bool
     var applyVisuals: Bool
@@ -83,6 +215,10 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         URL(fileURLWithPath: macPath).lastPathComponent
     }
 
+    var shouldRunOnConnect: Bool {
+        !paused && (intervalMinutes == 0 || isDueByTime)
+    }
+
     var isDueByTime: Bool {
         guard !paused, intervalMinutes > 0 else { return false }
         guard let lastRunAt else { return true }
@@ -93,6 +229,10 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         guard !paused, intervalMinutes > 0 else { return nil }
         let base = lastRunAt ?? Date()
         return base.addingTimeInterval(TimeInterval(intervalMinutes * 60))
+    }
+
+    static func nextDueDate(for rules: [FolderSyncRule]) -> Date? {
+        rules.compactMap(\.nextRunAt).min()
     }
 
     static func slug(from path: String) -> String {
@@ -146,8 +286,61 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
         return "\(minutes)m"
     }
 
+    var triggerLabel: String {
+        if intervalMinutes > 0 { return "Every \(Self.formatInterval(intervalMinutes))" }
+        return "On connect"
+    }
+
+    var triggerDescription: String {
+        if intervalMinutes > 0 {
+            return "Syncs on connect when due and every \(Self.formatInterval(intervalMinutes)) while connected"
+        }
+        return "Syncs on every BLE connect"
+    }
+
     static func normalizedPhonePath(_ raw: String) -> String {
         raw.hasPrefix("/") ? raw : "/\(raw)"
+    }
+
+    /// Pure rclone argument builder shared by execution and tests.
+    /// Bounds HTTP retries/timeouts so `AppModel` owns the single retry decision
+    /// instead of rclone looping for minutes against an unreachable phone server.
+    func rcloneArguments(url: String, dryRun: Bool, resync: Bool) -> [String]? {
+        let remoteSpec = ":webdav:\(Self.normalizedPhonePath(phonePath))"
+        var args: [String] = []
+        switch mode {
+        case .bisync where !readOnly:
+            args.append(contentsOf: ["bisync", macPath, remoteSpec])
+            if resync { args.append("--resync") }
+            // rclone default: tolerates normal app/browser chunk rotation while blocking >50% wipes.
+            args.append(contentsOf: ["--max-delete", "50"])
+        case .pull:
+            if readOnly { return nil }
+            args.append(contentsOf: ["copy", remoteSpec, macPath])
+        case .copy, .bisync:
+            args.append(contentsOf: ["copy", macPath, remoteSpec])
+        }
+        args.append(contentsOf: [
+            "--config", "/dev/null",
+            "--webdav-url", url,
+            "--webdav-vendor", "other",
+            "--transfers", "4",
+            "--checkers", "4",
+            "--retries", "1",
+            "--low-level-retries", "2",
+            "--contimeout", "10s",
+            "--timeout", "30s",
+            "--size-only",
+            "--exclude", ".DS_Store",
+            "--exclude", "._*",
+            "--exclude", "Icon\r",
+            "--exclude", "Icon\u{240D}",
+            "--exclude", ".git/**",
+            "--stats", "0",
+            "--log-level", "NOTICE"
+        ])
+        if dryRun { args.append("--dry-run") }
+        return args
     }
 }
 
@@ -181,17 +374,10 @@ enum FolderSyncStore {
 /// SF Symbol glyph via `NSWorkspace.setIcon` (rclone excludes `Icon\r`).
 enum FolderSyncVisuals {
     static let tagName = "Android Sync"
+    // Keep the global Finder "Android Sync" tag permanently Green (2);
+    // the folder icon badge carries per-state status color.
+    private static let tagColorCode = 2
     private static let tagXattr = "com.apple.metadata:_kMDItemUserTags"
-
-    private static func tagColorCode(for status: FolderSyncRule.Status) -> Int {
-        // Finder label indices: 0 none, 1 gray, 2 green, 3 purple, 4 blue, 5 yellow, 6 red, 7 orange
-        switch status {
-        case .synced, .upToDate: return 2   // Green
-        case .syncing: return 4             // Blue
-        case .waitingPhone, .paused: return 5 // Yellow / Amber
-        case .error: return 6               // Red
-        }
-    }
 
     private static func symbolName(for status: FolderSyncRule.Status) -> String {
         switch status {
@@ -226,9 +412,8 @@ enum FolderSyncVisuals {
     }
 
     static func applyFinderTag(to path: String, status: FolderSyncRule.Status) {
-        let code = tagColorCode(for: status)
         var tags = readFinderTags(at: path).filter { !$0.hasPrefix("\(tagName)\n") && $0 != tagName }
-        tags.append("\(tagName)\n\(code)")
+        tags.append("\(tagName)\n\(tagColorCode)")
         writeFinderTags(tags, to: path)
     }
 

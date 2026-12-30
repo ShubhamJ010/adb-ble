@@ -100,7 +100,7 @@ final class BatteryStatusTests: XCTestCase {
         locked: Bool = false,
         foregroundApp: String? = nil
     ) -> PhoneStatusLine {
-        PhoneStatusLine.resolve(
+        PhoneStatusLine.resolve(PhoneStatusLine.ResolveInput(
             isCharging: charging,
             chargeText: chargeText,
             screenStateKnown: screenKnown,
@@ -108,7 +108,7 @@ final class BatteryStatusTests: XCTestCase {
             lockStateKnown: lockKnown,
             isLocked: locked,
             foregroundApp: foregroundApp
-        )
+        ))
     }
 
     func testChargingKeepsScreenState() {
@@ -168,11 +168,11 @@ final class BatteryStatusTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: "BatteryStatusTests") }
         let model = AppModel(defaults: defaults, startsControlServer: false)
 
-        model.applyTelemetry(telemetry(80, charging: true), at: t0)
-        model.applyTelemetry(telemetry(84, charging: true), at: t0.addingTimeInterval(600))
-        XCTAssertEqual(model.batteryTrend.minutesToFull(pct: 84), 40)
+        model.device.applyTelemetry(telemetry(80, charging: true), at: t0)
+        model.device.applyTelemetry(telemetry(84, charging: true), at: t0.addingTimeInterval(600))
+        XCTAssertEqual(model.device.batteryTrend.minutesToFull(pct: 84), 40)
 
-        model.resetTelemetry()
-        XCTAssertTrue(model.batteryTrend.samples.isEmpty)
+        model.device.resetTelemetry()
+        XCTAssertTrue(model.device.batteryTrend.samples.isEmpty)
     }
 }

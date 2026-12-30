@@ -5,18 +5,18 @@ struct PinPhoneAppRow: View {
     @State private var isPresented = false
 
     private var pinnedCount: Int {
-        model.topApps.filter(\.pinned).count
+        model.appList.topApps.filter(\.pinned).count
     }
 
     private var subtitle: String {
-        if !model.isTopAppsNotifEnabled {
+        if !model.appList.isTopAppsNotifEnabled {
             return pinnedCount > 0
                 ? "\(pinnedCount) pinned · Forwarding only pinned apps."
                 : "Forwarding only pinned apps."
         }
         return pinnedCount > 0
-            ? "\(pinnedCount) pinned · Pinned apps count in the top \(model.topAppLimit)."
-            : "Keep any phone app inside the top \(model.topAppLimit)."
+            ? "\(pinnedCount) pinned · Pinned apps count in the top \(model.appList.topAppLimit)."
+            : "Keep any phone app inside the top \(model.appList.topAppLimit)."
     }
 
     var body: some View {
@@ -31,16 +31,16 @@ struct PinPhoneAppRow: View {
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
-            .disabled(!model.isGattConnected || model.phoneInstalledApps.isEmpty)
+            .disabled(!model.link.isGattConnected || model.appList.phoneInstalledApps.isEmpty)
             .popover(isPresented: $isPresented, arrowEdge: .trailing) {
                 AllowAppPopover(
                     model: model,
                     activeLabel: "Pinned",
                     inactiveLabel: "Allow",
-                    pinnedPackagesSource: { Set(model.topApps.filter(\.pinned).map(\.pkg)) },
-                    autoIncludedPackagesSource: { Set(model.topApps.filter { $0.enabled && !$0.pinned }.map(\.pkg)) },
+                    pinnedPackagesSource: { Set(model.appList.topApps.filter(\.pinned).map(\.pkg)) },
+                    autoIncludedPackagesSource: { Set(model.appList.topApps.filter { $0.enabled && !$0.pinned }.map(\.pkg)) },
                     usageCounts: [:],
-                    onTogglePin: { pkg, allow in model.pinAppNotifications(pkg: pkg, allow: allow) }
+                    onTogglePin: { pkg, allow in model.appList.pinAppNotifications(pkg: pkg, allow: allow) }
                 )
             }
         }
@@ -52,14 +52,14 @@ struct MirrorPinPhoneAppRow: View {
     @State private var isPresented = false
 
     private var pinnedCount: Int {
-        model.pinnedMirrorPackages.count
+        model.appList.pinnedMirrorPackages.count
     }
 
     var body: some View {
         SettingRow(
             title: "Pin mirrored app",
             subtitle: pinnedCount > 0
-                ? "\(pinnedCount) pinned · Pinned apps count in the top \(model.mirrorTopAppLimit)."
+                ? "\(pinnedCount) pinned · Pinned apps count in the top \(model.appList.mirrorTopAppLimit)."
                 : "Keep any phone app pinned inside top mirrored."
         ) {
             Button {
@@ -69,17 +69,17 @@ struct MirrorPinPhoneAppRow: View {
                     .font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
-            .disabled(!model.isGattConnected || model.phoneInstalledApps.isEmpty)
+            .disabled(!model.link.isGattConnected || model.appList.phoneInstalledApps.isEmpty)
             .popover(isPresented: $isPresented, arrowEdge: .trailing) {
                 AllowAppPopover(
                     model: model,
                     activeLabel: "Pinned",
                     inactiveLabel: "Pin",
-                    pinnedPackagesSource: { model.pinnedMirrorPackages },
-                    usageCounts: model.mirrorLaunchCounts,
+                    pinnedPackagesSource: { model.appList.pinnedMirrorPackages },
+                    usageCounts: model.appList.mirrorLaunchCounts,
                     onTogglePin: { pkg, allow in
-                        if model.pinnedMirrorPackages.contains(pkg) != allow {
-                            model.togglePinMirrorApp(pkg)
+                        if model.appList.pinnedMirrorPackages.contains(pkg) != allow {
+                            model.appList.togglePinMirrorApp(pkg)
                         }
                     }
                 )
@@ -89,7 +89,7 @@ struct MirrorPinPhoneAppRow: View {
 }
 
 struct MirroredAppSettingsRow: View {
-    let app: AppModel.MirroredAppEntry
+    let app: AppListStore.MirroredAppEntry
     let epoch: Int
     let onTogglePin: () -> Void
     let onReset: () -> Void
@@ -166,17 +166,17 @@ private struct AllowAppPopover: View {
         let autoIncluded = autoIncludedPackagesSource()
         let q = trimmedQuery
         let filtered = q.isEmpty
-            ? model.phoneInstalledApps
-            : model.phoneInstalledApps.filter {
+            ? model.appList.phoneInstalledApps
+            : model.appList.phoneInstalledApps.filter {
                 $0.label.lowercased().contains(q) || $0.pkg.lowercased().contains(q)
             }
 
         var usedMins: [String: Int] = [:]
-        for app in model.phoneTopUsedApps {
+        for app in model.appList.phoneTopUsedApps {
             usedMins[app.package] = max(usedMins[app.package] ?? 0, app.foregroundMinutes)
         }
         var topScore: [String: Int] = [:]
-        for app in model.topApps {
+        for app in model.appList.topApps {
             topScore[app.pkg] = max(topScore[app.pkg] ?? 0, app.score)
             usedMins[app.pkg] = max(usedMins[app.pkg] ?? 0, app.foregroundMinutes)
         }
@@ -213,7 +213,7 @@ private struct AllowAppPopover: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                TextField("Search \(model.phoneInstalledApps.count) phone apps…", text: $query)
+                TextField("Search \(model.appList.phoneInstalledApps.count) phone apps…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused($isSearchFocused)
@@ -259,9 +259,9 @@ private struct AllowAppPopover: View {
                                     isAutoIncluded: autoIncluded.contains(app.pkg),
                                     activeLabel: activeLabel,
                                     inactiveLabel: inactiveLabel,
-                                    iconEpoch: model.iconCacheEpoch,
+                                    iconEpoch: model.appList.iconCacheEpoch,
                                     onAppearMissingIcon: {
-                                        Task { _ = await model.loadMirrorAppIcon(package: app.pkg) }
+                                        Task { _ = await model.appList.loadMirrorAppIcon(package: app.pkg) }
                                     },
                                     onToggle: {
                                         let next = !pinnedPackages.contains(app.pkg)
@@ -282,10 +282,10 @@ private struct AllowAppPopover: View {
         }
         .frame(width: 316)
         .onAppear { isSearchFocused = true }
-        .onChange(of: model.topApps.map { "\($0.pkg):\($0.pinned)" }) { _, _ in
+        .onChange(of: model.appList.topApps.map { "\($0.pkg):\($0.pinned)" }) { _, _ in
             pendingState.removeAll()
         }
-        .onChange(of: model.pinnedMirrorPackages) { _, _ in
+        .onChange(of: model.appList.pinnedMirrorPackages) { _, _ in
             pendingState.removeAll()
         }
     }

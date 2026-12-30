@@ -63,8 +63,8 @@ final class MediaSessionRelay {
 
     MediaSessionRelay(NotificationForwarder owner) {
         this.owner = owner;
-        this.handler = owner.handler;
-        this.worker = owner.worker;
+        this.handler = owner.handler();
+        this.worker = owner.worker();
     }
 
     /** Current session, for artwork lookups; null when nothing plays. */
@@ -91,7 +91,7 @@ final class MediaSessionRelay {
      */
     void handleTransportRemoved(StatusBarNotification sbn) {
         String pkg = sbn.getPackageName();
-        if (!owner.forwardingEnabled || controller == null || pkg == null
+        if (!owner.isForwardingEnabled() || controller == null || pkg == null
                 || !pkg.equals(controller.getPackageName())) {
             return;
         }
@@ -225,7 +225,7 @@ final class MediaSessionRelay {
     private void emitClearedOnWorker() {
         lastArtKey = "";
         lastArtHash = null;
-        if (!owner.forwardingEnabled) {
+        if (!owner.isForwardingEnabled()) {
             lastEmittedSig = "";
             return;
         }
@@ -239,7 +239,7 @@ final class MediaSessionRelay {
     }
 
     private void emitCurrent() {
-        if (!owner.forwardingEnabled) return;
+        if (!owner.isForwardingEnabled()) return;
         final MediaController mc = controller;
         if (mc == null) {
             emitCleared();
@@ -273,7 +273,7 @@ final class MediaSessionRelay {
                 }
                 String artHash = lastArtHash;
                 if (artHash == null) {
-                    artHash = owner.assets.prepareAlbumArtHash(meta, pkg, track, artist);
+                    artHash = owner.assets().prepareAlbumArtHash(meta, pkg, track, artist);
                     lastArtHash = artHash;
                 }
 

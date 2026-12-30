@@ -74,10 +74,10 @@ struct DeviceShadeEdgeOverlay: View {
         let canShow = state.isVisible && progress < 0.999
 
         ZStack(alignment: .bottom) {
-            if canShow {
+            if state.isVisible {
                 DeviceShadeGlassBlur()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .opacity(blurOpacity)
+                    .opacity(canShow ? blurOpacity : 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

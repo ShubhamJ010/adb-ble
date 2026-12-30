@@ -137,7 +137,7 @@ struct MirrorQuickSettingsSheet: View {
     private func segmentedControls(spacing: CGFloat) -> some View {
         VStack(spacing: spacing) {
             QuickSegmentRow(label: "Size") {
-                Picker("Size", selection: $model.mirrorSizeRaw) {
+                Picker("Size", selection: Binding(get: { model.settings.mirrorSizeRaw }, set: { model.settings.mirrorSizeRaw = $0 })) {
                     Text("S").tag("s")
                     Text("M").tag("m")
                     Text("L").tag("l")
@@ -166,7 +166,7 @@ struct MirrorQuickSettingsSheet: View {
             }
 
             QuickSegmentRow(label: "Quality") {
-                Picker("Quality", selection: $model.mirrorQualityRaw) {
+                Picker("Quality", selection: Binding(get: { model.settings.mirrorQualityRaw }, set: { model.settings.mirrorQualityRaw = $0 })) {
                     Text("Auto").tag("auto")
                     Text("60 fps").tag("high")
                     Text("Saver").tag("saver")
@@ -184,25 +184,25 @@ struct MirrorQuickSettingsSheet: View {
                 icon: "cursorarrow.motionlines",
                 title: "Focus on hover",
                 rowHeight: rowHeight,
-                isOn: $model.isMirrorHoverFocusEnabled
+                isOn: Binding(get: { model.settings.isMirrorHoverFocusEnabled }, set: { model.settings.isMirrorHoverFocusEnabled = $0 })
             )
             QuickToggleRow(
                 icon: "pin",
                 title: "Always on top",
                 rowHeight: rowHeight,
-                isOn: $model.isMirrorAlwaysOnTop
+                isOn: Binding(get: { model.settings.isMirrorAlwaysOnTop }, set: { model.settings.isMirrorAlwaysOnTop = $0 })
             )
             QuickToggleRow(
                 icon: "moon",
                 title: "Keep screen off",
                 rowHeight: rowHeight,
-                isOn: $model.isMirrorScreenOffEnabled
+                isOn: Binding(get: { model.settings.isMirrorScreenOffEnabled }, set: { model.settings.isMirrorScreenOffEnabled = $0 })
             )
             QuickToggleRow(
                 icon: "iphone.and.arrow.right.inward",
                 title: "Auto pocket",
                 rowHeight: rowHeight,
-                isOn: $model.isMirrorAutoPocketEnabled
+                isOn: Binding(get: { model.settings.isMirrorAutoPocketEnabled }, set: { model.settings.isMirrorAutoPocketEnabled = $0 })
             )
         }
     }

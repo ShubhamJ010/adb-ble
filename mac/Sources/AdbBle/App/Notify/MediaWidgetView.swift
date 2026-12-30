@@ -12,7 +12,7 @@ struct MediaWidgetView: View {
     }
 
     var body: some View {
-        let _ = model.iconCacheEpoch // subscribe to image cache updates
+        let _ = model.appList.iconCacheEpoch // subscribe to image cache updates
         HStack(spacing: 10) {
             albumArtView
 
@@ -57,11 +57,11 @@ struct MediaWidgetView: View {
                     tint: albumArtColor
                 ) {
                     prevClickTrigger += 1
-                    model.sendMediaCommand("prev")
+                    model.media.sendMediaCommand("prev")
                 }
 
                 Button {
-                    model.sendMediaCommand(media.playing ? "pause" : "play")
+                    model.media.sendMediaCommand(media.playing ? "pause" : "play")
                 } label: {
                     Image(systemName: media.playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 12.5, weight: .bold))
@@ -76,7 +76,7 @@ struct MediaWidgetView: View {
                     tint: albumArtColor
                 ) {
                     nextClickTrigger += 1
-                    model.sendMediaCommand("next")
+                    model.media.sendMediaCommand("next")
                 }
             }
         }
@@ -95,7 +95,7 @@ struct MediaWidgetView: View {
         .onChange(of: media.artHash, initial: true) { _, _ in
             refreshAlbumArtColor()
         }
-        .onChange(of: model.iconCacheEpoch) { _, _ in
+        .onChange(of: model.appList.iconCacheEpoch) { _, _ in
             refreshAlbumArtColor()
         }
     }
@@ -126,7 +126,7 @@ struct MediaWidgetView: View {
                 .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 1.5)
                 .overlay(alignment: .bottomTrailing) {
                     if media.appHash != 0 {
-                        AppIconBadge(appHash: media.appHash, epoch: model.iconCacheEpoch, size: 13)
+                        AppIconBadge(appHash: media.appHash, epoch: model.appList.iconCacheEpoch, size: 13)
                             .background(
                                 Circle()
                                     .fill(Color(nsColor: .windowBackgroundColor))

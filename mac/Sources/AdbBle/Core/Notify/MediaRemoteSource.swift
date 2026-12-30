@@ -1,13 +1,15 @@
 import Foundation
 
 /// Reads system Now Playing (any app) via private MediaRemote, through a
-/// long-lived `/usr/bin/swift` helper subprocess printing JSON lines.
+/// long-lived `/usr/bin/python3` helper subprocess printing JSON lines.
 /// Why: compiled/signed binaries get nil from MRMediaRemoteGetNowPlayingInfo
-/// on macOS 15.4+ (entitlement gate), but the Apple-signed swift driver does
-/// not — verified live on macOS 27. Helper is event-only (change
+/// on macOS 15.4+ (entitlement gate), whereas Apple-signed tool binaries
+/// (TeamIdentifier=59GAB85EFG) do not — verified live on macOS 27.3.
+/// Using python3 (~5 MB footprint) instead of swift-frontend -interpret
+/// (~61 MB) saves ~56 MB of resident memory. Helper is event-only (change
 /// notification -> one fetch -> one line), commands ride its stdin.
-/// shortcut: helper needs Command Line Tools' swift at /usr/bin/swift;
-/// if missing, mirror logs unavailable and stays off.
+/// shortcut: helper needs /usr/bin/python3 (Command Line Tools); if missing,
+/// mirror logs unavailable and stays off.
 final class MediaRemoteSource {
     struct Info: Equatable {
         var title: String
@@ -29,22 +31,27 @@ final class MediaRemoteSource {
     /// True between start() and stop(); a dead helper respawns (5s delay
     /// bounds a crash-loop to one swift spawn per 5s) only while set.
     private var shouldRun = false
+    /// True when the helper was started only for `fetchOnce`; stops after the
+    /// fetch lands or times out so an unused helper never stays resident.
+    private var oneShot = false
 
     func start() {
-        guard process == nil else { return }
         shouldRun = true
-        let swift = "/usr/bin/swift"
-        guard FileManager.default.isExecutableFile(atPath: swift) else { return }
+        oneShot = false
+        guard process == nil else { return }
+        let python = "/usr/bin/python3"
+        guard FileManager.default.isExecutableFile(atPath: python) else { return }
         let script = Self.helperScriptURL()
-        try? FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let desired = Data(Self.helperScript.utf8)
+        let dir = script.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let desired = Data(mediaRemoteHelperScript.utf8)
         if (try? Data(contentsOf: script)) != desired {
             try? desired.write(to: script, options: .atomic)
         }
         guard FileManager.default.fileExists(atPath: script.path) else { return }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: swift)
-        proc.arguments = [script.path]
+        proc.executableURL = URL(fileURLWithPath: python)
+        proc.arguments = ["-u", script.path]
         let outPipe = Pipe()
         let inPipe = Pipe()
         proc.standardOutput = outPipe
@@ -88,6 +95,7 @@ final class MediaRemoteSource {
 
     func stop() {
         shouldRun = false
+        oneShot = false
         stdoutHandle?.readabilityHandler = nil
         stdoutHandle = nil
         lock.lock()
@@ -126,20 +134,33 @@ final class MediaRemoteSource {
     func fetchOnce(completion: @escaping (Info?) -> Void) {
         let id = UUID()
         pendingFetches.append(PendingFetch(id: id, completion: completion))
+        let temporary = process == nil && !shouldRun
         if process == nil { start() }
+        if temporary {
+            // start() flips shouldRun on; a one-shot fetch must not keep it on.
+            shouldRun = false
+            oneShot = true
+        }
         refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self,
                   let idx = self.pendingFetches.firstIndex(where: { $0.id == id })
             else { return }
             self.pendingFetches.remove(at: idx).completion(nil)
+            self.stopIfOneShot()
         }
+    }
+
+    private func stopIfOneShot() {
+        guard oneShot, !shouldRun, pendingFetches.isEmpty else { return }
+        stop()
     }
 
     private func drainPendingFetches(with info: Info?) {
         let pending = pendingFetches
         pendingFetches.removeAll()
         pending.forEach { $0.completion(info) }
+        stopIfOneShot()
     }
 
     private func writeLine(_ line: String) {
@@ -198,69 +219,7 @@ final class MediaRemoteSource {
     private static func helperScriptURL() -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AdbBle", isDirectory: true)
-            .appendingPathComponent("mr-helper.swift")
+            .appendingPathComponent("mr-helper.py")
     }
 
-    private static let helperScript = """
-    import Foundation
-    let handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)!
-    typealias GetFn = @convention(c) (DispatchQueue, @escaping (CFDictionary?) -> Void) -> Void
-    typealias GetClientFn = @convention(c) (DispatchQueue, @escaping (AnyObject?) -> Void) -> Void
-    typealias RegFn = @convention(c) (DispatchQueue) -> Void
-    typealias SendFn = @convention(c) (UInt32, CFTypeRef?) -> Void
-    let getFn = unsafeBitCast(dlsym(handle, "MRMediaRemoteGetNowPlayingInfo")!, to: GetFn.self)
-    let getClientSym = dlsym(handle, "MRMediaRemoteGetNowPlayingClient")
-    let getClientFn = getClientSym.map { unsafeBitCast($0, to: GetClientFn.self) }
-    let sendFn = unsafeBitCast(dlsym(handle, "MRMediaRemoteSendCommand")!, to: SendFn.self)
-    let emitLock = NSLock()
-    func writePayload(_ payload: [String: Any]) {
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            emitLock.lock()
-            FileHandle.standardOutput.write(data + Data([0x0A]))
-            emitLock.unlock()
-        }
-    }
-    func emit(_ dict: CFDictionary?, bundleID: String?) {
-        var payload: [String: Any] = ["info": NSNull()]
-        if let bundleID, !bundleID.isEmpty { payload["bundleID"] = bundleID }
-        if let m = dict as? [String: Any] {
-            var clean: [String: Any] = [:]
-            for (k, v) in m {
-                if let d = v as? Date { clean[k] = d.timeIntervalSince1970 }
-                else if v is String || v is NSNumber { clean[k] = v }
-            }
-            if !clean.isEmpty { payload["info"] = clean }
-        }
-        writePayload(payload)
-    }
-    func fetch() {
-        getFn(.global()) { info in
-            guard let getClientFn else { emit(info, bundleID: nil); return }
-            getClientFn(.global()) { client in
-                var bid: String?
-                let sel = NSSelectorFromString("bundleIdentifier")
-                if let client, client.responds(to: sel) {
-                    bid = client.perform(sel)?.takeUnretainedValue() as? String
-                }
-                emit(info, bundleID: bid)
-            }
-        }
-    }
-    let reg = unsafeBitCast(dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications")!, to: RegFn.self)
-    reg(.global())
-    _ = NotificationCenter.default.addObserver(forName: NSNotification.Name("kMRMediaRemoteNowPlayingInfoDidChangeNotification"), object: nil, queue: OperationQueue()) { _ in fetch() }
-    FileHandle.standardInput.readabilityHandler = { h in
-        let data = h.availableData
-        if data.isEmpty { exit(0) }
-        for piece in String(decoding: data, as: UTF8.self).split(separator: "\\n") {
-            let cmd = piece.trimmingCharacters(in: .whitespaces)
-            if cmd == "fetch" { fetch(); continue }
-            let raw: UInt32 = cmd == "play" ? 0 : cmd == "pause" ? 1 : cmd == "next" ? 4 : cmd == "prev" ? 5 : 99
-            if raw != 99 { sendFn(raw, nil) }
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { fetch() }
-    }
-    fetch()
-    RunLoop.main.run()
-    """
 }

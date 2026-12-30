@@ -21,7 +21,7 @@ extension MenuBarView {
     }
 
     func handleScrollEvent(_ event: NSEvent) {
-        guard model.isNotificationsPresented else { return }
+        guard model.settings.isNotificationsPresented else { return }
 
         // Momentum events are inertia from a previous flick, never an active pull.
         // Ignoring them prevents scrolling up to the top from triggering a refresh.
@@ -132,7 +132,7 @@ extension MenuBarView {
         swipe.reset()
         haptic(.levelChange)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-            model.refreshTopApps()
+            model.appList.refreshTopApps()
         }
     }
 

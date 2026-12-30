@@ -6,7 +6,6 @@ import Foundation
 enum ShizukuInstaller {
     static let package = "moe.shizuku.privileged.api"
     static let permission = "moe.shizuku.manager.permission.API_V23"
-    static let forkName = "thedjchi"
     static let forkPageURL = URL(string: "https://github.com/thedjchi/Shizuku/releases/latest")!
     static let apiURL = URL(string: "https://api.github.com/repos/thedjchi/Shizuku/releases/latest")!
     static let fallbackAPKURL = URL(

@@ -35,7 +35,7 @@ struct DeviceLatestClipCard: View {
 
     private var preview: LinkPreview? {
         guard let url = linkURL else { return nil }
-        return model.linkPreview(for: url)
+        return model.link.linkPreview(for: url)
     }
 
     private var bleedColor: Color? {
@@ -87,10 +87,10 @@ struct DeviceLatestClipCard: View {
         .task(id: linkPreviewTaskID) {
             switch item {
             case .link:
-                guard let url = linkURL, model.isLinkPreviewsEnabled else { return }
-                model.ensureLinkPreview(for: url)
+                guard let url = linkURL, model.settings.isLinkPreviewsEnabled else { return }
+                model.link.ensureLinkPreview(for: url)
             case .image(let image):
-                model.ensureThumbnail(for: image)
+                model.clipboard.ensureThumbnail(for: image)
             case .text:
                 break
             }
@@ -102,7 +102,7 @@ struct DeviceLatestClipCard: View {
     }
 
     private var linkPreviewTaskID: String {
-        "\(item.id):\(model.isLinkPreviewsEnabled)"
+        "\(item.id):\(model.settings.isLinkPreviewsEnabled)"
     }
 
     // MARK: - Specimen tile
@@ -110,7 +110,7 @@ struct DeviceLatestClipCard: View {
     @ViewBuilder
     private var specimenTile: some View {
         Button {
-            model.previewClipItem(item)
+            model.clipboard.previewClipItem(item)
         } label: {
             tileContent
                 .frame(width: Self.visualWidth, height: Self.visualHeight)
@@ -286,7 +286,7 @@ struct DeviceLatestClipCard: View {
                         muted: !copied,
                         help: copied ? "Copied" : "Copy image"
                     ) {
-                        model.copyImageToPasteboard(image)
+                        model.clipboard.copyImageToPasteboard(image)
                         flashCopied()
                     }
                     orbButton(
@@ -296,7 +296,7 @@ struct DeviceLatestClipCard: View {
                         muted: false,
                         help: saved ? "Saved" : "Save image to Downloads"
                     ) {
-                        model.saveImageToDownloads(image)
+                        model.clipboard.saveImageToDownloads(image)
                         flashSaved()
                     }
                 }
@@ -339,13 +339,13 @@ struct DeviceLatestClipCard: View {
             }
             Button("Copy Link") { copyText(text) }
         case .image(let image):
-            Button("Open in Preview") { model.openImageInPreview(image) }
+            Button("Open in Preview") { model.clipboard.openImageInPreview(image) }
             Button("Save Image to Downloads") {
-                model.saveImageToDownloads(image)
+                model.clipboard.saveImageToDownloads(image)
                 flashSaved()
             }
             Button("Copy Image") {
-                model.copyImageToPasteboard(image)
+                model.clipboard.copyImageToPasteboard(image)
                 flashCopied()
             }
         }
@@ -356,13 +356,13 @@ struct DeviceLatestClipCard: View {
         case .text(let text, _), .link(let text, _):
             copyText(text)
         case .image(let image):
-            model.copyImageToPasteboard(image)
+            model.clipboard.copyImageToPasteboard(image)
             flashCopied()
         }
     }
 
     private func copyText(_ text: String) {
-        model.copyHistoryItem(text)
+        model.clipboard.copyHistoryItem(text)
         flashCopied()
     }
 

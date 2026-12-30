@@ -13,12 +13,12 @@ import java.security.SecureRandom;
  */
 public final class HttpAuth {
     public static final String HEADER = "X-Phone-Token";
-    public static final String QUERY = "t";
 
     private static final String PREFS = "adb_ble_auth";
     private static final String KEY = "http_token";
     private static final int TOKEN_BYTES = 16;
 
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static volatile String cached;
 
     private HttpAuth() {}
@@ -34,7 +34,7 @@ public final class HttpAuth {
             token = prefs.getString(KEY, null);
             if (token == null || token.length() < TOKEN_BYTES * 2) {
                 byte[] raw = new byte[TOKEN_BYTES];
-                new SecureRandom().nextBytes(raw);
+                RANDOM.nextBytes(raw);
                 token = hex(raw);
                 prefs.edit().putString(KEY, token).apply();
             }

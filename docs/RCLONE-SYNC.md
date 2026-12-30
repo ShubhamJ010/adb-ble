@@ -2,14 +2,23 @@
 
 `adbble mount --headless` serves `/sdcard` via loopback WebDAV, no Finder mount. rclone copies folders either way from scripts, faster/cleaner than Finder mount (numbers: [PERFORMANCE.md](PERFORMANCE.md), Headless WebDAV for rclone).
 
-Headless sync progress/result appears as the auto-opening `headlessSync` activity widget (Device tab carousel and `⌃⌘W`), not a morph of the storage card. It switches to Done after quiet time (`headlessSettleSeconds` default 5 s) and clears 10 s later; the next transfer starts a new session. Saved folder rules (`adbble sync add|list|run|pause|resume|remove`, modes `copy` / `pull` / `bisync`, stored in `Application Support/AdbBle/folder-sync.json`) show in **Settings → Files → Folder Sync** and reuse the same card as a dismissible banner.
+Headless sync progress/result appears as the `headlessSync` activity widget (Device tab carousel and `⌃⌘W`), not a morph of the storage card. Saved folder rules (`adbble sync add|list|run|pause|resume|remove`, modes `copy` / `pull` / `bisync`, stored in `Application Support/AdbBle/folder-sync.json`) show in **Settings → Files → Folder Sync**. Every enabled rule runs over one shared headless WebDAV session per batch, with a single progress widget showing all queued folders (auto-open off by default; toggle in Settings). `--every 0` runs on every BLE connect; `--every 3h` / `3d` runs on connect when due and schedules a single wakeup while connected. Default excludes: `.DS_Store`, `._*`, `Icon␍`, and `.git/**`.
 
 ## Quick start (`adbble sync`)
 
 ```bash
-adbble sync add ~/Music /Music --name music --mode pull --every 24h --no-on-connect
-adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h --on-connect
-adbble sync run ardia-sync --dry-run
+# Phone Music -> Mac (one-way, never deletes)
+adbble sync add ~/Music /Music --name music --mode pull --every 24h
+
+# Two-way sync Ardia Sync with /Ardia on the phone
+adbble sync add "~/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync" /Ardia --name ardia-sync --mode bisync --every 3h
+
+# Two-way sync an Obsidian vault with /Documents/Obsidian
+adbble sync add ~/Documents/Obsidian /Documents/Obsidian --name obsidian --mode bisync --every 3h
+
+# Preview first-time bisync seed, then run
+adbble sync run obsidian --dry-run --resync
+adbble sync run obsidian --resync
 ```
 
 ## Before you start

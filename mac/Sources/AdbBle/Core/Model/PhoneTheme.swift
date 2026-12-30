@@ -44,7 +44,6 @@ struct PhoneTheme: Codable, Equatable, Sendable {
     var primaryContainerColor: Color? { primaryContainer.map(Self.color(rgb:)) }
     var secondaryColor: Color? { secondary.map(Self.color(rgb:)) }
     var tertiaryColor: Color? { tertiary.map(Self.color(rgb:)) }
-    var surfaceColor: Color? { surface.map(Self.color(rgb:)) }
 
     func adaptivePrimary(for colorScheme: ColorScheme) -> Color {
         if colorScheme == .dark, let dark = primaryDarkColor {

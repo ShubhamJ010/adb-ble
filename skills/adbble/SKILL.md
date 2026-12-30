@@ -149,19 +149,19 @@ Real-run traps:
 
 Metadata only: targeted `--root`, not `/`. `download --dest`: stay `~/Downloads` unless user-named (agent paths = trust boundary; dry-run shows dest). `truncated:true`/`errors[]` = partial: narrow/raise caps, distrust empty. `--refresh` after phone change. Semantic: words→tokens+`--ext` (PAN→`find pan --ext jpg,jpeg,png,pdf`, then `card`); ambiguous→shortlist, never guess sensitive docs. Content (photo *of* X/PDF keyword): ≤25 files/≤100 MB → user shares contiguous slice → `download --waiting` → local inspect (1 vision pass; PDF text+rank). `mount`+`fd` optional.
 
-## Exit Codes
-
 ## Folder sync (`adbble sync`)
 
-Saved Mac ↔ Android rules over headless WebDAV (`Application Support/AdbBle/folder-sync.json`, also listed in `Settings > Folder Sync`). Missing rclone `bisync` state auto-resyncs once.
+Saved Mac ↔ Android rules over headless WebDAV (`Application Support/AdbBle/folder-sync.json`, also listed in `Settings > Folder Sync`). Excludes `.DS_Store`, `._*`, `Icon␍`, and `.git/**` by default. Missing rclone `bisync` state auto-resyncs once on normal runs; first-time `--dry-run` needs `--resync`.
 
 ```bash
 adbble sync list --output json
-adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --on-connect --dry-run
-adbble sync run <id> --dry-run        # preview only (no state/tag mutation)
-adbble sync run <id>                  # copy (Mac->phone), pull (phone->Mac), or bisync
+adbble sync add <mac-path> <phone-path> --mode copy|pull|bisync --every 3d|3h|30m|0 --dry-run
+adbble sync run <id> --dry-run [--resync]   # preview only (no state/tag mutation); add --resync before first seed
+adbble sync run <id> [--resync]             # copy (Mac->phone), pull (phone->Mac), or bisync (--resync seeds baseline)
 adbble sync pause <id> | resume <id>
-adbble sync remove <id> --yes         # removes rule only; never deletes files
+adbble sync remove <id> --yes               # removes rule only; never deletes files
 ```
+
+## Exit Codes
 
 `0` ok · `1` command/validation (incl. `partial_failure`, `confirmation_required`, `wifi_ip_missing`): route on `error.code` · `2` app down/control off · `3` BLE down. Follow `hint`/`next`.

@@ -1,5 +1,5 @@
 import AppKit
-import Observation
+import QuartzCore
 import SwiftUI
 
 /// Content mode for the menu bar popover panel.
@@ -18,8 +18,6 @@ struct MenuBarView: View {
     @State var isOverNotificationsHistory = false
     @State var isNotifPillHovered = false
     @State var notificationsHistoryScroll: NSScrollView?
-    /// One-shot highlight on the auto-sync lane when a clip arrives.
-    @State var syncFlash = false
     /// Bumps on every stream-button tap so the symbol morphs even in web
     /// mode, where a tap changes no state (and nothing toggles).
     @State var streamTapCount = 0
@@ -40,12 +38,14 @@ struct MenuBarView: View {
     /// Reports the desired popover height and the full expanded content height.
     let onHeightChange: ((CGFloat, CGFloat) -> Void)?
 
+    @State private var shadeSnapDisplayLink: CADisplayLink?
+    @State private var shadeSnapProxy: ShadeDisplayLinkProxy?
     @State private var shadeSnapTimer: Timer?
     @State private var shadeSnapStartProgress: CGFloat = 0
     @State private var shadeSnapTargetProgress: CGFloat = 0
     @State private var shadeSnapStartTime: TimeInterval = 0
     @State private var shadeSnapDuration: TimeInterval = 0.34
-    @State private var hostWindowBox = WeakWindowBox()
+    @State var hostWindowBox = WeakWindowBox()
     @State private var shadeScrollMonitor: Any?
     @State private var shadeSettleWork: DispatchWorkItem?
     @State private var lastShadeScrollTime: TimeInterval = 0
@@ -55,8 +55,8 @@ struct MenuBarView: View {
     @State private var didHapticFullClose = true
     @State private var didHapticDetent = false
     @State private var isShadeDragging = false
-    @State private var clipCardTop: CGFloat?
-    @State private var shadeTopY: CGFloat = 0
+    @State var clipCardTop: CGFloat?
+    @State var shadeTopY: CGFloat = 0
     @State private var expandedRootHeight: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
@@ -85,7 +85,7 @@ struct MenuBarView: View {
     }
 
     private var isDeviceShadePresented: Bool {
-        mode == .full && !model.isNotificationsPresented && model.isGattConnected
+        mode == .full && !model.settings.isNotificationsPresented && model.link.isGattConnected
     }
 
     private var shadeCollapsedHeight: CGFloat {
@@ -157,7 +157,7 @@ struct MenuBarView: View {
                 .transaction { $0.animation = nil }
 
             ZStack(alignment: .top) {
-                if model.isNotificationsPresented {
+                if model.settings.isNotificationsPresented {
                     notificationsPanel
                         .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
                 } else {
@@ -229,10 +229,10 @@ struct MenuBarView: View {
             }
         }
         if reduceMotion {
-            model.isNotificationsPresented = presented
+            model.settings.isNotificationsPresented = presented
         } else {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
-                model.isNotificationsPresented = presented
+                model.settings.isNotificationsPresented = presented
             }
         }
         if !presented {
@@ -351,52 +351,6 @@ struct MenuBarView: View {
         }
     }
 
-    private func animateShade(to target: CGFloat, duration: TimeInterval = 0.34, easeOut: Bool = false) {
-        cancelShadeSnap()
-        let start = shadeState.progress
-        let clampedTarget = min(1, max(0, target))
-        guard abs(clampedTarget - start) > 0.001 else {
-            setShadeProgress(clampedTarget)
-            return
-        }
-        guard !reduceMotion else {
-            setShadeProgress(clampedTarget)
-            return
-        }
-        shadeSnapStartProgress = start
-        shadeSnapTargetProgress = clampedTarget
-        shadeSnapStartTime = ProcessInfo.processInfo.systemUptime
-        shadeSnapDuration = duration
-        shadeSnapEaseOut = easeOut
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { timer in
-            let elapsed = ProcessInfo.processInfo.systemUptime - shadeSnapStartTime
-            let t = min(1, max(0, elapsed / shadeSnapDuration))
-            let eased: CGFloat
-            if shadeSnapEaseOut {
-                eased = 1 - pow(1 - t, 3)
-            } else {
-                eased = t < 0.5
-                    ? 4 * t * t * t
-                    : 1 - pow(-2 * t + 2, 3) / 2
-            }
-            let progress = shadeSnapStartProgress
-                + (shadeSnapTargetProgress - shadeSnapStartProgress) * eased
-            setShadeProgress(progress)
-            if t >= 1 {
-                timer.invalidate()
-                shadeSnapTimer = nil
-                setShadeProgress(shadeSnapTargetProgress)
-            }
-        }
-        shadeSnapTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func cancelShadeSnap() {
-        shadeSnapTimer?.invalidate()
-        shadeSnapTimer = nil
-    }
-
     private func setShadeProgress(_ progress: CGFloat) {
         let clamped = min(1, max(0, progress))
         if clamped >= 0.999 {
@@ -443,62 +397,16 @@ struct MenuBarView: View {
         onHeightChange?(height, expanded)
     }
 
-    private func scheduleShadeHeightReport() {
+    func scheduleShadeHeightReport() {
         DispatchQueue.main.async {
             guard isDeviceShadePresented else { return }
             reportShadeHeight(at: shadeState.progress)
         }
     }
 
-    private var deviceShadeContent: some View {
-        deviceShadeStack
-            .background(
-                GeometryReader { proxy in
-                    Color.clear
-                        .preference(key: DeviceShadeTopKey.self, value: proxy.frame(in: .named("menuRoot")).minY)
-                }
-            )
-            .fixedSize(horizontal: false, vertical: true)
-            .coordinateSpace(name: "deviceShade")
-            .onPreferenceChange(DeviceClipTopKey.self) { value in
-                guard clipCardTop == nil || abs(value - (clipCardTop ?? 0)) > 0.5 else { return }
-                clipCardTop = value
-                scheduleShadeHeightReport()
-            }
-            .onPreferenceChange(DeviceShadeTopKey.self) { value in
-                guard abs(value - shadeTopY) > 0.5 else { return }
-                shadeTopY = value
-                scheduleShadeHeightReport()
-            }
-    }
 
-    private var deviceShadeStack: some View {
-        VStack(spacing: 18) {
-            ActivityWidgetPanel(
-                model: model,
-                focus: widgetFocus,
-                hostWindow: { hostWindowBox.window }
-            )
-            telemetryCard
-            if model.isGattConnected {
-                deviceClipboardCard
-                DeviceStorageCard(model: model)
-            } else if !model.setup.registry.isEmpty {
-                let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                DeviceSwitcherView(model: model, showsHeader: true) { record in
-                    model.switchToDevice(record)
-                }
-                .padding(14)
-                .background(Color.primary.opacity(0.04), in: cardShape)
-                .overlay(
-                    cardShape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
-    }
 
-    private struct DeviceShadeTopKey: PreferenceKey {
+    struct DeviceShadeTopKey: PreferenceKey {
         static let defaultValue: CGFloat = 0
 
         static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -516,23 +424,86 @@ struct MenuBarView: View {
 
     // MARK: - Header
 
-    var header: some View {
-        HStack(alignment: .center, spacing: 10) {
-            Text(model.reconnectTargetName ?? "ADB BLE")
-                .font(.system(size: 18, weight: .heavy))
-                .foregroundStyle(.white.opacity(0.96))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 6)
-            HeaderStatusControls(model: model)
-        }
-        .frame(height: 28)
-    }
 
 }
 
-private final class WeakWindowBox {
+extension MenuBarView {
+    private func animateShade(to target: CGFloat, duration: TimeInterval = 0.34, easeOut: Bool = false) {
+        cancelShadeSnap()
+        let start = shadeState.progress
+        let clampedTarget = min(1, max(0, target))
+        guard abs(clampedTarget - start) > 0.001 else {
+            setShadeProgress(clampedTarget)
+            return
+        }
+        guard !reduceMotion else {
+            setShadeProgress(clampedTarget)
+            return
+        }
+        shadeSnapStartProgress = start
+        shadeSnapTargetProgress = clampedTarget
+        shadeSnapStartTime = ProcessInfo.processInfo.systemUptime
+        shadeSnapDuration = duration
+        shadeSnapEaseOut = easeOut
+        let step: () -> Void = {
+            let elapsed = ProcessInfo.processInfo.systemUptime - shadeSnapStartTime
+            let t = min(1, max(0, elapsed / shadeSnapDuration))
+            let eased: CGFloat
+            if shadeSnapEaseOut {
+                eased = 1 - pow(1 - t, 3)
+            } else {
+                eased = t < 0.5
+                    ? 4 * t * t * t
+                    : 1 - pow(-2 * t + 2, 3) / 2
+            }
+            let progress = shadeSnapStartProgress
+                + (shadeSnapTargetProgress - shadeSnapStartProgress) * eased
+            setShadeProgress(progress)
+            if t >= 1 {
+                cancelShadeSnap()
+                setShadeProgress(shadeSnapTargetProgress)
+            }
+        }
+        if let window = hostWindowBox.window {
+            let proxy = ShadeDisplayLinkProxy(onTick: step)
+            let link = window.displayLink(target: proxy, selector: #selector(ShadeDisplayLinkProxy.step(_:)))
+            link.add(to: .main, forMode: .common)
+            shadeSnapProxy = proxy
+            shadeSnapDisplayLink = link
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in
+                step()
+            }
+            shadeSnapTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func cancelShadeSnap() {
+        shadeSnapDisplayLink?.invalidate()
+        shadeSnapDisplayLink = nil
+        shadeSnapProxy?.onTick = nil
+        shadeSnapProxy = nil
+        shadeSnapTimer?.invalidate()
+        shadeSnapTimer = nil
+    }
+}
+
+final class WeakWindowBox {
     weak var window: NSWindow?
+}
+
+@MainActor
+private final class ShadeDisplayLinkProxy: NSObject {
+    var onTick: (() -> Void)?
+
+    init(onTick: @escaping () -> Void) {
+        self.onTick = onTick
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        onTick?()
+    }
 }
 
 private struct HostWindowLocator: NSViewRepresentable {

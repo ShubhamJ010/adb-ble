@@ -5,14 +5,14 @@ import SwiftUI
 struct MirrorUsageGate {
     let defaults: UserDefaults
 
-    var hasSeen: Bool { defaults.bool(forKey: AppModel.Keys.mirrorUsageSeen) }
+    var hasSeen: Bool { defaults.bool(forKey: Keys.mirrorUsageSeen) }
 
     func markSeen() {
-        defaults.set(true, forKey: AppModel.Keys.mirrorUsageSeen)
+        defaults.set(true, forKey: Keys.mirrorUsageSeen)
     }
 
     func reset() {
-        defaults.removeObject(forKey: AppModel.Keys.mirrorUsageSeen)
+        defaults.removeObject(forKey: Keys.mirrorUsageSeen)
     }
 }
 
@@ -41,7 +41,7 @@ struct MirrorUsageView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var tint: Color {
-        model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
+        model.device.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
     }
 
     private var shape: RoundedRectangle {

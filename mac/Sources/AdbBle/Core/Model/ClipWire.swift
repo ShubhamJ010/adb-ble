@@ -35,7 +35,6 @@ enum ClipConstants {
     static let maxImageCacheBytes = 150 * 1024 * 1024
     static let duplicateDebounceMs: Int64 = 1200
     static let defaultPageLimit = 100
-    static let maxPageLimit = 200
 }
 
 /// One row in the Mac clipboard store; mirrors Android's `ClipItem` plus the

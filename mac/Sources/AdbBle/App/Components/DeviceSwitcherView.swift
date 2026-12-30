@@ -36,15 +36,15 @@ struct DeviceSwitcherView: View {
                     ForEach(model.setup.registry) { record in
                         DeviceSwitcherRow(
                             record: record,
-                            isCurrent: model.isCurrentPhone(record),
-                            isSwitching: model.switchingDeviceIdentity == record.identity,
+                            isCurrent: model.deviceSwitch.isCurrentPhone(record),
+                            isSwitching: model.deviceSwitch.switchingIdentity == record.identity,
                             onSelect: { onSelect(record) }
                         )
                     }
                 }
             }
 
-            if let notice = model.deviceSwitchNotice {
+            if let notice = model.deviceSwitch.notice {
                 Text(notice)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.orange)
@@ -175,7 +175,7 @@ struct GattInfoPopover: View {
                     select(record)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
-            } else if let notice = model.deviceSwitchNotice {
+            } else if let notice = model.deviceSwitch.notice {
                 Text(notice)
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.orange)
@@ -193,12 +193,12 @@ struct GattInfoPopover: View {
     }
 
     private var gattIconColor: Color {
-        model.bluetoothOK ? .blue : .red
+        model.link.bluetoothOK ? .blue : .red
     }
 
     private var header: some View {
         HStack(spacing: 9) {
-            let popoverIcon = model.isGattConnected
+            let popoverIcon = model.link.isGattConnected
                 ? "antenna.radiowaves.left.and.right"
                 : "antenna.radiowaves.left.and.right.slash"
             LiquidGlassCircleSymbolBadge(
@@ -206,7 +206,7 @@ struct GattInfoPopover: View {
                 tint: gattIconColor,
                 size: 34,
                 symbolSize: 14,
-                tintOpacity: model.isGattConnected ? 0.28 : 0.18,
+                tintOpacity: model.link.isGattConnected ? 0.28 : 0.18,
                 trigger: popoverIcon
             )
 
@@ -223,13 +223,13 @@ struct GattInfoPopover: View {
     }
 
     private var statusText: String {
-        if let target = model.switchingDeviceRecord {
+        if let target = model.deviceSwitch.switchingRecord {
             return "Switching to \(target.name)…"
         }
-        if model.isGattConnected { return "GATT link connected" }
-        if !model.bluetoothOK { return "Bluetooth is off" }
-        if model.isProbing { return "Scanning…" }
-        if model.smartLinkPhase == .reconnecting { return "Reconnecting…" }
+        if model.link.isGattConnected { return "GATT link connected" }
+        if !model.link.bluetoothOK { return "Bluetooth is off" }
+        if model.link.isProbing { return "Scanning…" }
+        if model.link.smartLinkPhase == .reconnecting { return "Reconnecting…" }
         return "Waiting for phone"
     }
 
@@ -237,15 +237,15 @@ struct GattInfoPopover: View {
         VStack(alignment: .leading, spacing: 7) {
             infoRow(
                 label: "Device",
-                value: model.reconnectTargetName ?? "Unknown phone",
-                valueColor: model.isGattConnected ? .primary : .secondary
+                value: model.deviceSwitch.reconnectTargetName ?? "Unknown phone",
+                valueColor: model.link.isGattConnected ? .primary : .secondary
             )
             HStack {
                 Text("Last Sync")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                if let lastSync = model.lastSync {
+                if let lastSync = model.device.lastSync {
                     Text(lastSync, format: .dateTime.hour().minute().second())
                         .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
@@ -301,15 +301,15 @@ struct GattInfoPopover: View {
     }
 
     private var switchSummary: String {
-        if model.switchingDeviceRecord != nil { return "Looking…" }
+        if model.deviceSwitch.switchingRecord != nil { return "Looking…" }
         let count = model.setup.registry.count
         if count == 0 { return "No paired phones" }
         return count == 1 ? "1 paired" : "\(count) paired"
     }
 
     private func select(_ record: SetupDeviceRecord) {
-        if !model.isCurrentPhone(record) {
-            model.switchToDevice(record)
+        if !model.deviceSwitch.isCurrentPhone(record) {
+            model.deviceSwitch.switchToDevice(record)
         }
         withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86)) {
             showDeviceSwitcher = false
@@ -318,7 +318,7 @@ struct GattInfoPopover: View {
 
     @ViewBuilder
     private var phoneAppSection: some View {
-        if model.isGattConnected || model.phoneAppVersionCode != nil {
+        if model.link.isGattConnected || model.device.phoneAppVersionCode != nil {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "shippingbox.fill")
@@ -331,13 +331,13 @@ struct GattInfoPopover: View {
 
                     Spacer(minLength: 8)
 
-                    if let name = model.phoneAppVersionName, let code = model.phoneAppVersionCode {
+                    if let name = model.device.phoneAppVersionName, let code = model.device.phoneAppVersionCode {
                         Text("\(name) (\(code))")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize()
-                            .help(model.phoneAppBuild.map { "Build \($0)" } ?? "Android app version")
+                            .help(model.device.phoneAppBuild.map { "Build \($0)" } ?? "Android app version")
                     } else {
                         Text("—")
                             .font(.system(size: 10, design: .monospaced))
@@ -350,26 +350,26 @@ struct GattInfoPopover: View {
                 HStack(spacing: 8) {
                     phoneAppStatusLine
 
-                    if !model.phoneUpdateState.isBusy {
-                        if model.isPhoneUpdateAvailable {
+                    if !model.onDemand.phoneUpdateState.isBusy {
+                        if model.onDemand.isPhoneUpdateAvailable {
                             Button("Update") {
-                                Task { await model.updatePhoneApp() }
+                                Task { await model.onDemand.updatePhoneApp() }
                             }
                             .font(.system(size: 10, weight: .semibold))
                             .buttonStyle(.borderedProminent)
                             .controlSize(.mini)
                             .fixedSize()
-                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .disabled(model.onDemand.isOnDemandAdbBusy || !model.link.isGattConnected)
                             .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
-                        } else if model.phoneAppVersionCode != nil {
+                        } else if model.device.phoneAppVersionCode != nil {
                             Button("Reinstall") {
-                                Task { await model.updatePhoneApp() }
+                                Task { await model.onDemand.updatePhoneApp() }
                             }
                             .font(.system(size: 10, weight: .medium))
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                             .fixedSize()
-                            .disabled(model.isOnDemandAdbBusy || !model.isGattConnected)
+                            .disabled(model.onDemand.isOnDemandAdbBusy || !model.link.isGattConnected)
                             .help("Push bundled Android app \(SetupConfig.bundledAppVersionName) over On-Demand ADB")
                         }
                     }
@@ -387,25 +387,25 @@ struct GattInfoPopover: View {
 
     private var phoneAppStatusLine: some View {
         HStack(spacing: 6) {
-            if model.phoneUpdateState.isBusy {
+            if model.onDemand.phoneUpdateState.isBusy {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.7)
-                Text(model.phoneUpdateState.message ?? "Updating…")
+                Text(model.onDemand.phoneUpdateState.message ?? "Updating…")
                     .foregroundStyle(.secondary)
-            } else if case .failed(let message) = model.phoneUpdateState {
+            } else if case .failed(let message) = model.onDemand.phoneUpdateState {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                 Text(message)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-            } else if model.missingPhonePermissions.isEmpty {
+            } else if model.onDemand.missingPhonePermissions.isEmpty {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 Text("All access granted")
                     .foregroundStyle(.secondary)
             } else {
-                if model.phonePermissions["shizuku"] == false {
+                if model.device.phonePermissions["shizuku"] == false {
                     HelpTooltip(
                         tooltip: ShizukuHelpContent.availability,
                         title: "Shizuku unavailable",
@@ -422,7 +422,7 @@ struct GattInfoPopover: View {
                 } else {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
+                    Text("Missing: \(model.onDemand.missingPhonePermissions.joined(separator: ", "))")
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -433,7 +433,7 @@ struct GattInfoPopover: View {
     }
 
     private var otherMissingPhonePermissions: [String] {
-        model.missingPhonePermissions.filter { $0 != "Shizuku" }
+        model.onDemand.missingPhonePermissions.filter { $0 != "Shizuku" }
     }
 
     private func infoRow(label: String, value: String, valueColor: Color) -> some View {

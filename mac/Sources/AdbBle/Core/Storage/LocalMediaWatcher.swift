@@ -160,18 +160,6 @@ final class LocalMediaWatcher {
             || t.contains("microsoft teams") || t.hasPrefix("webex") || t.hasPrefix("jitsi meet")
     }
 
-    static func isVideoURL(_ url: URL) -> Bool {
-        let host = (url.host ?? "").lowercased()
-        let path = url.path.lowercased()
-        if path.hasSuffix(".mp4") || path.hasSuffix(".m3u8") { return true }
-        if host.contains("youtube.com") { return path.hasPrefix("/watch") || path.hasPrefix("/shorts/") }
-        if host == "youtu.be" { return true }
-        if host.contains("twitch.tv") || host.contains("vimeo.com") { return true }
-        if host.contains("netflix.com") { return path.hasPrefix("/watch") }
-        if host.contains("bilibili.com") { return path.hasPrefix("/video/") }
-        return false
-    }
-
     /// Now Playing titles carry suffixes the cleaned tab title drops
     /// (" - YouTube"), so resume matching is fuzzy, not exact. Substring
     /// matches need 4+ chars on the short side, or "Up" matches everything.

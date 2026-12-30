@@ -1,31 +1,97 @@
 # Performance and resource profile
 
-`adb-ble`: macOS (`AdbBle.app`), Android (`in.sj010.adbble`, OnePlus 8T, Android 14, 4,500 mAh).
+> **Deprecated:** superseded by [PERFORMANCE_V2.md](PERFORMANCE_V2.md). Kept for historical 0.1.1 measurements; numbers below can differ from the current profile.
+
+`adb-ble` 0.1.1 (101), 2026-12-27. macOS: `AdbBle.app` (arm64, macOS 27.3, Apple M4). Android: `in.sj010.adbble` (OnePlus 8T, Android 14, 4,500 mAh).
+
+> Update scope (2026-12-27): build sizes and idle Mac footprint were re-measured for 0.1.1 (101). A 30 s `xctrace` Time Profiler trace and a `/usr/bin/leaks` snapshot were added for the Mac app. Android was then re-measured on an attached OnePlus 8T over wireless ADB while connected to the Mac (Perfetto 30 s trace, `meminfo`, `batterystats`, `/proc/PID/stat`); away-mode battery and latency tables keep the earlier measurements and their dates.
 
 ## Build sizes
 
+`make mac` (`scripts/mac-build.sh`: `swift build -c release` with Xcode 27.3, then bundle) and `make android-release` (`scripts/android-build.sh`), 2026-12-27:
+
 | Target | Toolchain | Artifact | On disk |
 | :--- | :--- | :--- | :--- |
-| macOS (`AdbBle.app`) | `swift build -c release` | 3.9 MB binary | 6.6 MB bundle |
-| Android (`adb-ble.apk`) | `aapt2`, `d8 --release`, `zipalign`, `apksigner` | 137 KB APK | 140 KB |
+| macOS (`AdbBle.app`) | `scripts/mac-build.sh` (`swift build -c release`) | 19.4 MB binary (`__TEXT` 6.4 MB) | 23 MB bundle |
+| Android (`adb-ble.apk`) | `aapt2`, `d8 --release`, `zipalign`, `apksigner` | 226,362 B APK (221 KB) | 224 KB |
+
+Mac bundle contents: `Contents/MacOS/AdbBle` 19.4 MB, `Assets.car` 1.98 MB, `AppIcon.icns` 777 KB, extensions in `Contents/PlugIns/` (Live Activities 547 KB, APK Quick Look preview 437 KB, APK Quick Look thumbnail 341 KB, Share 121 KB), `Helpers/adbble` CLI 424 KB, bundled `adb-ble.apk` 226 KB.
+
+The 0.0.x build measured 3.9 MB binary / 6.6 MB bundle. 0.1.1 adds the mirror, Settings window, activity carousel / Live Activities, Folder Sync, and extension targets.
 
 ## Resource footprint
 
-macOS (`PID 85899`, 7h 55m), OnePlus 8T (`PID 5201`, 7h 48m):
+### macOS (`AdbBle.app` 0.1.1 (101), 2026-12-27, phone disconnected)
 
-| Metric | macOS (`AdbBle.app`) | Android away | Android connected |
+Fresh launch (`make install` relaunch), sampled 4-10 min later with no window open. Sources: `vmmap -summary`, `top -l`, `ps`, `lsof`.
+
+| Metric | Value | Detail |
+| :--- | :--- | :--- |
+| Memory footprint | 63.0 MB | `vmmap` physical footprint with no window open; 73.2 MB later when a window was open; peak 110.4 MB. `ps` RSS 113-140 MB |
+| Threads / ports | 8 threads | 434 Mach ports idle (9 threads / 452 ports with a window open) |
+| CPU | 0.0-0.6% | `top` samples while idle; CPU time 4.5 s over the first 4 min (startup), +0.23 s over 60 s idle (~0.4% one core) |
+| Sockets | None | `lsof` shows 0 TCP/UDP sockets while idle and disconnected |
+| Idle wakeups | ~30-35/min | `top` IDLEW +9 to +12 per 20 s idle sample (552 at 4 min, 867 at 8 min, 1,978 at 16 min including window activity). Higher than ~2/min in the 2026-11-28 7h 55m run; cause not investigated |
+| Timers | Only while needed | Pasteboard watcher (1.2 s, 0.4 s tolerance) while live sync, pasteboard notifications, or mirror clipboard pause is active. Folder Sync scheduler (60 s, 15 s tolerance) while rules exist. Storage idle watch (60 s) while serving |
+| Process priority | Standard GUI accessory | No idle ADB daemon; BLE scanning only in Smart Link probes with reconnect backoff |
+
+The Live Activities, Share, and APK Quick Look extensions in the bundle were not sampled in this update.
+
+### macOS time profile (`xctrace` Time Profiler, 2026-12-27)
+
+30 s attach to the installed `AdbBle` (0.1.1 (101)), phone disconnected. Trace file: `/tmp/AdbBle-tp.trace` (temporary).
+
+* CPU usage (Time Profiler summary): avg 0.2%, min 0.0%, max 20.0%, std dev 1.7%.
+* Sampled CPU: 69 ms over 30 s, across 3 sampled threads (main + 2). 8 threads existed (`ps -M`); the 5 idle threads got no samples.
+* Hangs: none (`Hangs: No Data`).
+
+| Hot spot (app code) | Weight | Share | Detail |
 | :--- | :--- | :--- | :--- |
-| RAM | 45.6 MB (82.4 MB peak, 12.6 MB heap) | Headless, `Graphics: 0 KB` | 16.6 MB PSS (3.7 MB dirty, 4.7 MB swap, 0 KB graphics) |
-| Threads | 6 threads, 264 Mach ports | 16 threads (idle pools exit after 60s) | 19 threads (`ClipImageServer` x2, 1 worker) |
-| CPU | 0.0% idle, 12.29s/7h 55m (~1.55s/hr) | Event-driven looper, binders | Event-driven looper, Shizuku binder, socket workers |
-| Sockets | None | 0 TCP, 0 L2CAP | HTTP (`MiniHttpServer`, 2 workers), L2CAP CoC subscribed |
-| Background monitors | Pasteboard (1.2s, 0.4s tolerance) | `MediaStore`, telemetry, `MediaSession`, receivers off | Active Mac-connected/subscribed only |
-| Process priority | Standard GUI accessory | `oom_score_adj = 200` (`connectedDevice` FGS) | `oom_score_adj = 200` (`connectedDevice` FGS) |
-| Wakeups/alarms | 959 idle, 7h 55m, 0.0 power | 0 wakeup alarms | 53 ms partial `Icing` over 11h 14m (0 app wakelocks) |
+| `AppDelegate.main()` self | 49 ms | 71.0% | Main-thread event loop wait, not app work |
+| `MediaRemoteSource.consume(_:)` | 6 ms | 8.7% | Main thread; reads the `mr-helper.py` media callback |
+| `Task<>.init` from the `MirrorPanelController.installPocketMouseMonitor()` closure | 3 ms | 4.3% | Main thread; global mouse monitor task |
+| `MediaRemoteSource.start()` worker closure | 2 ms | 2.9% | Second `AdbBle` worker thread; helper process I/O |
+| `BleLink.checkMacPasteboard()` | 1 ms | 1.4% | 1.2 s pasteboard watcher tick |
+| `closure #1 in BleLink.startKeepalive()` | 1 ms | 1.4% | Keepalive timer |
+
+The total sampled weight is small (69 ms in 30 s), so the shares are indicative. A 20% single-sample spike occurred during the window; the trace does not isolate its cause.
+
+### macOS leaks snapshot (`/usr/bin/leaks`, 2026-12-27)
+
+After about 32 min runtime, idle and disconnected: 614 leaks, 48,896 bytes total. Biggest root cycle: 118 entries, 10.3 KB, an `_NSLocalEventObserver` -> `__NSMallocBlock__` (AdbBle NSEvent thunk) -> closure context cycle held through SwiftUI stored locations. The other leaks are small SwiftUI `StoredLocation` and closure-context objects. Not investigated or fixed. (`xctrace` Leaks template recorded no leak track for the run; `/usr/bin/leaks` produced this report.)
+
+### Android 0.1.1 connected idle (OnePlus 8T, `PID 8829`, 2026-12-27, measured)
+
+Wireless ADB (`<phone-lan-ip>:41593`), app 0.1.1 (101), BLE connected to Mac, screen on. Sources: Perfetto 30 s trace (64 MB), `dumpsys meminfo`, `dumpsys batterystats`, `/proc/PID/stat`.
+
+| Metric | Value | Detail |
+| :--- | :--- | :--- |
+| CPU in Perfetto trace | **10.1 ms / 30 s** (0.034% one core) | Main 5.15 ms, `binder:8829_5` 4.24 ms, `binder:8829_3` 0.73 ms, `pool-2-thread-4` 0.30 ms |
+| `/proc/PID/stat` delta | 10 ms over 31 s | 1 user + 1 kernel tick |
+| `batterystats` UID CPU delta | 11 ms over 31 s | UID `u0a1915`, foreground service |
+| Scheduler / wakeups | 30 sched events / 30 s; ~44-60 wakeups/min | Wakers: binder (system/app), BT Service Call, system_server/SystemUI broadcasts |
+| Threads | **19** | 3 threads scheduled: main, 2 binder, 1 pool worker. Idle executor threads slept |
+| RAM | **18.1 MB PSS** | 19.0 MB ~4 min earlier; Java heap 3.5 MB, native 2.8 MB, code 0.55 MB; private dirty 5.4 MB. RSS 101.7 MB includes shared pages |
+| Wake locks | **0** | `dumpsys power` |
+| Perfetto health | 0 data loss, 0 LMK kills | 29.98 s usable window |
+
+Limits: phone stayed connected to Mac, so away mode was not re-measured; no before/after APK A/B (installed APK already has the two Android fixes); battery stats window was not reset. Details and queries: [PERFORMANCE_V2.md](PERFORMANCE_V2.md).
+
+### Android (OnePlus 8T, `PID 5201`, 7h 48m; 2026-11-28 build, older baseline)
+
+| Metric | Android away | Android connected |
+| :--- | :--- | :--- |
+| RAM | Headless, `Graphics: 0 KB` | 16.6 MB PSS (3.7 MB dirty, 4.7 MB swap, 0 KB graphics) |
+| Threads | 16 threads (idle pools exit after 60s) | 19 threads (`ClipImageServer` x2, 1 worker) |
+| CPU | Event-driven looper, binders | Event-driven looper, Shizuku binder, socket workers |
+| Sockets | 0 TCP, 0 L2CAP | HTTP (`MiniHttpServer`, 2 workers), L2CAP CoC subscribed |
+| Background monitors | `MediaStore`, telemetry, `MediaSession`, receivers off | Active Mac-connected/subscribed only |
+| Process priority | `oom_score_adj = 200` (`connectedDevice` FGS) | `oom_score_adj = 200` (`connectedDevice` FGS) |
+| Wakeups/alarms | 0 wakeup alarms | 53 ms partial `Icing` over 11h 14m (0 app wakelocks) |
 
 ## Battery drain
 
-### Android (11h 14m mixed and away-from-laptop run)
+### Android (2026-11-28 build, 11h 14m mixed and away-from-laptop run; not re-run)
 
 Via `adb shell dumpsys batterystats in.sj010.adbble` (`02:06`-`13:52`, `74% -> 37%`, 2h 45m screen-on, ~7h 39m away, `06:08`-`13:47`):
 
@@ -40,7 +106,7 @@ Via `adb shell dumpsys batterystats in.sj010.adbble` (`02:06`-`13:52`, `74% -> 3
 | Wakelocks/alarms | 0.0001 mAh | <0.01% | 53 ms partial `Icing` (3x), 0 app wakelocks, 0 wakeup alarms |
 | Bluetooth (BLE) | **0 mAh** | **0%** | 0 scans, 0 ms (passive `0xADB0` only) |
 
-### macOS (`AdbBle.app`, 7h 55m run)
+### macOS (pre-0.1.1 build, 2026-11-28, 7h 55m run; not re-run)
 
 Via `top`, `vmmap -summary`, `PID 85899`:
 
@@ -52,6 +118,8 @@ Via `top`, `vmmap -summary`, `PID 85899`:
 | Memory footprint | 45.6 MB | 82.4 MB peak, 12.6 MB malloc heap. Images file-backed |
 
 ## Latency benchmarks
+
+Benchmarks below were measured on earlier builds (dates in each section) and were not re-run for 0.1.1. Mirror streaming, Folder Sync (rclone over headless WebDAV), Live Activities, and the Settings window are not benchmarked yet.
 
 ### BLE discovery and GATT text sync
 
@@ -217,3 +285,7 @@ Share: ~2.2x mount Mac->phone, ~1.4x phone->Mac. Reads slower both HTTP paths, a
 4. Lazy encoding (`NotifAssets`, `AssetStore`): bounded LRU keys (`32`/`32`/`16`) at post for pictures/photos/art. Demand: JPEG quality 80 (`<=480 px` notif, `<=160 px` album), WebP quality 80 (`<=128 px` contacts), `/app/*`. Bitmaps recycle `finally`. `AssetStore`: no RAM cache. `NotificationForwarder`: 20 cap.
 5. Streaming 16 KB pipeline (`ClipboardMonitor`, `ClipImageServer`): to 12 MB stream-to-disk, incremental SHA-256, `clip_images` capped 6, `inJustDecodeBounds`+`RGB_565` (`<=512 px`). Mac `~/Library/Caches`: downscaled thumbs.
 6. Screen-gated clipboard (ADR-002): `Copy Only When Screen On`, screen off: `BleHandshake`->`AppModel`, not `CB03`. Images held pre-request/upload. Newest only (one slot, 12 MB). Sent `scr=false -> true`. No BLE/HTTP/L2CAP while unpasteable.
+7. Mirror (ADR-012 to ADR-016): Mac-only scrcpy. Locating scrcpy and touching ADB happen only when the user opens the mirror wedge or window; always-on pocket launch attaches no ADB/scrcpy. The in-window engine runs the scrcpy server and decodes H.264 with VideoToolbox. UHID keyboard attaches on the first Mac keystroke and detaches on blur and pocket. Mic capture opens only while an Android app records (`0x01`/`0x00` demand). Mirror was not profiled in this update.
+8. Folder Sync: one queue. Scheduler timer (60 s, 15 s tolerance) exists only while rules exist; the on-connect trigger waits 4 s after GATT connect. Runs rclone copy/pull/bisync over the existing headless WebDAV server. That server idle-stops after `headlessIdleMinutes` (5/10/15/30/60, default 30). No phone wake lock.
+9. Live Activities (ADR-018): ActivityKit extension `AdbBleLiveActivities.appex` on macOS 27.3+, active only when `useLiveActivitiesForPills` is on and an activity exists. Other activity carousel widgets render in the app.
+10. Settings window: only the selected pane is built; closing the window releases the view tree. Clipboard history uses SQLite with time retention 24-168 h (default 72 h), not count-based.
