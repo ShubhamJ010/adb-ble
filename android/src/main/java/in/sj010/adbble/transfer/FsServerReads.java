@@ -12,13 +12,19 @@ import android.util.Log;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 
-abstract class FsServerReads extends FsServerLifecycle {
+final class FsServerReads {
+    private final FsServerLifecycle lifecycle;
+
+    FsServerReads(FsServerLifecycle lifecycle) {
+        this.lifecycle = lifecycle;
+    }
+
     void deletePath(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
+        if (!lifecycle.beginTransfer(res)) return;
         try {
-            File file = resolve(req.query("path"));
+            File file = lifecycle.resolve(req.query("path"));
             if (file == null) {
-                deny(res);
+                lifecycle.deny(res);
                 return;
             }
             if (!file.exists()) {
@@ -37,10 +43,10 @@ abstract class FsServerReads extends FsServerLifecycle {
                 res.send(403, "Forbidden", "text/plain", "Cannot delete\n".getBytes(StandardCharsets.UTF_8));
                 return;
             }
-            if (wasFile) scanPath(file);
+            if (wasFile) lifecycle.scanPath(file);
             res.send(204, "No Content", "text/plain", new byte[0]);
         } finally {
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     static String escape(String value) {
@@ -52,11 +58,11 @@ abstract class FsServerReads extends FsServerLifecycle {
      * Everything here is a cheap read (no scans, no shell).
      */
     void serveInfo(TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
+        if (!lifecycle.beginTransfer(res)) return;
         try {
             StatFs stat = new StatFs(Environment.getExternalStorageDirectory().getAbsolutePath());
             ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
-            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            ActivityManager am = (ActivityManager) lifecycle.context.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
                 am.getMemoryInfo(mem);
             }
@@ -74,21 +80,21 @@ abstract class FsServerReads extends FsServerLifecycle {
                     + "}";
             res.send(200, "OK", "application/json", json.getBytes(StandardCharsets.UTF_8));
         } finally {
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     /** Makes a new file show up in Gallery/MediaStore right away. */
     void scan(File file) {
         if (file == null || !file.isFile()) return;
-        scanPath(file);
+        lifecycle.scanPath(file);
     }
     void movePath(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
+        if (!lifecycle.beginTransfer(res)) return;
         try {
-            File from = resolve(req.query("from"));
-            File to = resolve(req.query("to"));
+            File from = lifecycle.resolve(req.query("from"));
+            File to = lifecycle.resolve(req.query("to"));
             if (from == null || to == null) {
-                deny(res);
+                lifecycle.deny(res);
                 return;
             }
             if (!from.exists()) {
@@ -110,17 +116,17 @@ abstract class FsServerReads extends FsServerLifecycle {
             scan(to);
             res.send(201, "Created", "text/plain", new byte[0]);
         } finally {
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     void makeDirectory(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
+        if (!lifecycle.beginTransfer(res)) return;
         // Every send and every Retry starts with mkdir; a cancelled file is free again.
-        clearIncomingCancel();
+        lifecycle.clearIncomingCancel();
         try {
-            File dir = resolve(req.query("path"));
+            File dir = lifecycle.resolve(req.query("path"));
             if (dir == null) {
-                deny(res);
+                lifecycle.deny(res);
                 return;
             }
             if (dir.isDirectory()) {
@@ -134,7 +140,7 @@ abstract class FsServerReads extends FsServerLifecycle {
             }
             res.send(201, "Created", "text/plain", new byte[0]);
         } finally {
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     /** Start offset of a resume request, or 0 for a normal upload from byte 0. */
@@ -153,15 +159,15 @@ abstract class FsServerReads extends FsServerLifecycle {
         }
     }
     /** Bound to the Wi-Fi address only; 0 when the Android is not on Wi-Fi. */
-    public int start() {
-        String wifiIp = LanAddress.wifiIpv4(context);
-        bindIp = wifiIp;
+    int start() {
+        String wifiIp = LanAddress.wifiIpv4(lifecycle.context);
+        lifecycle.bindIp = wifiIp;
         if (wifiIp == null) {
             return 0;
         }
-        int port = server.start(wifiIp);
-        scheduleIdleStop();
-        Log.i(TAG, "file server on " + wifiIp + ":" + port);
+        int port = lifecycle.server.start(wifiIp);
+        lifecycle.scheduleIdleStop();
+        Log.i(FsServerLifecycle.TAG, "file server on " + wifiIp + ":" + port);
         return port;
     }
 }

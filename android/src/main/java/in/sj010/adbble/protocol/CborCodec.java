@@ -10,11 +10,15 @@ import java.util.Map;
  * Minimal zero-dependency RFC 8949 CBOR encoder/decoder and raw-deflate codec
  * compatible with Apple's Compression (.zlib / raw deflate) framework.
  */
-public final class CborCodec extends CborCodecPrimitives {
+public final class CborCodec {
+    public static int appHash16(String pkg) { return CborCodecPrimitives.appHash16(pkg); }
+    public static byte[] encode(Object value) { return CborCodecPrimitives.encode(value); }
+    public static byte[] deflateRaw(byte[] input) { return CborCodecPrimitives.deflateRaw(input); }
+
     /** Wraps CBOR payload into [msgType][flags: 0x01=deflated][bytes...]. */
     public static byte[] encodeFrame(byte msgType, Object value) {
-        byte[] raw = encode(value);
-        byte[] comp = deflateRaw(raw);
+        byte[] raw = CborCodecPrimitives.encode(value);
+        byte[] comp = CborCodecPrimitives.deflateRaw(raw);
         boolean useComp = comp != null && comp.length < raw.length;
         byte[] body = useComp ? comp : raw;
         byte[] frame = new byte[2 + body.length];
@@ -65,19 +69,19 @@ public final class CborCodec extends CborCodecPrimitives {
         int mt = (ib >>> 5) & 0x07;
         int ai = ib & 0x1F;
         switch (mt) {
-            case MT_UNSIGNED:
+            case CborCodecPrimitives.MT_UNSIGNED:
                 return readArg(c, ai);
-            case MT_NEGATIVE:
+            case CborCodecPrimitives.MT_NEGATIVE:
                 return -1L - readArg(c, ai);
-            case MT_BYTES:
+            case CborCodecPrimitives.MT_BYTES:
                 return c.readBytes((int) readArg(c, ai));
-            case MT_TEXT:
+            case CborCodecPrimitives.MT_TEXT:
                 return new String(c.readBytes((int) readArg(c, ai)), StandardCharsets.UTF_8);
-            case MT_ARRAY:
+            case CborCodecPrimitives.MT_ARRAY:
                 return readArray(c, ai);
-            case MT_MAP:
+            case CborCodecPrimitives.MT_MAP:
                 return readMap(c, ai);
-            case MT_SIMPLE:
+            case CborCodecPrimitives.MT_SIMPLE:
                 return readSimple(ai);
             default:
                 throw new IllegalStateException("Unsupported major type: " + mt);

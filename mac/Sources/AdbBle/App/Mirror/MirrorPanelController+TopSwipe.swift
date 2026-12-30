@@ -121,14 +121,14 @@ PersistentLogStore.shared.log(
         session.stop()
         startMirrorWhenReady(package: nil)
         } else if wasHardReleased {
-        if let relaunchPackage, model.isMirrorDockIconEnabled {
+        if let relaunchPackage, model.settings.isMirrorDockIconEnabled {
         applySingleAppDockIcon(package: relaunchPackage)
     }
     startMirrorWhenReady(package: relaunchPackage)
 } else {
     if wasSoftReleased && relaunchPackage == nil {
         session.setSoftKeyboardVisible(false)
-        if model.link.isGattConnected && model.isMirrorScreenOffEnabled {
+        if model.link.isGattConnected && model.settings.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false, after: 0.30)
         }
     }

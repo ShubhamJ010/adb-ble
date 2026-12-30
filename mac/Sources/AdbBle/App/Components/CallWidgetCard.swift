@@ -48,14 +48,14 @@ struct CallWidgetCard: View {
                         systemImage: "phone.fill",
                         tint: .green,
                         label: "Answer call",
-                        action: { model.respondToCall("accept") }
+                        action: { model.notifications.respondToCall("accept") }
                     )
                 }
                 WidgetCircleButton(
                     systemImage: "phone.down.fill",
                     tint: .red,
                     label: isRinging ? "Decline call" : "End call",
-                    action: { model.respondToCall("reject") }
+                    action: { model.notifications.respondToCall("reject") }
                 )
             }
         }
@@ -65,7 +65,7 @@ struct CallWidgetCard: View {
                 avatar = nil
                 return
             }
-            avatar = await model.loadCallAvatar(hash: hash)
+            avatar = await model.notifications.loadCallAvatar(hash: hash)
         }
     }
 

@@ -1,5 +1,8 @@
 package in.sj010.adbble.service;
 
+import in.sj010.adbble.notify.HandoverNotifications;
+import in.sj010.adbble.transfer.AssetStore;
+
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,18 +20,16 @@ import android.util.Log;
  */
 final class PackageInstallReceiver {
     private final Context context;
-    private final TransferController transfer;
-    private final LinkController link;
-    private final SystemController system;
+    private final SystemController.Host host;
+    private final java.util.function.Supplier<HandoverNotifications> handoverSupplier;
 
     private BroadcastReceiver receiver;
 
-    PackageInstallReceiver(Context context, TransferController transfer, LinkController link,
-                           SystemController system) {
+    PackageInstallReceiver(Context context, SystemController.Host host,
+                           java.util.function.Supplier<HandoverNotifications> handoverSupplier) {
         this.context = context;
-        this.transfer = transfer;
-        this.link = link;
-        this.system = system;
+        this.host = host;
+        this.handoverSupplier = handoverSupplier;
     }
 
     void register() {
@@ -66,8 +67,9 @@ final class PackageInstallReceiver {
         if (pkg == null || pkg.isEmpty() || pkg.equals(context.getPackageName())) return;
         boolean isRemove = Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction());
         boolean isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false);
-        if (transfer.assetStore() != null && !(isRemove && isReplacing)) {
-            transfer.assetStore().invalidateAppList();
+        AssetStore assetStore = host.assetStore();
+        if (assetStore != null && !(isRemove && isReplacing)) {
+            assetStore.invalidateAppList();
         }
         if (isRemove) return;
         String installer = resolveInstaller(pkg);
@@ -97,8 +99,9 @@ final class PackageInstallReceiver {
         } catch (Throwable ignored) {
         }
         Log.i(AdbBleService.TAG, "install completed · " + pkg);
-        if (system.handoverNotifications() != null) {
-            system.handoverNotifications().postInstalled(label, replacing, pkg, link.macDeviceName());
+        HandoverNotifications handover = handoverSupplier.get();
+        if (handover != null) {
+            handover.postInstalled(label, replacing, pkg, host.macDeviceName());
         }
     }
 }

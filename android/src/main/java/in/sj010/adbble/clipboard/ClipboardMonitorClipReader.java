@@ -8,21 +8,36 @@ import android.util.Log;
 
 import rikka.shizuku.Shizuku;
 
-abstract class ClipboardMonitorClipReader extends ClipboardMonitorHelpers {
+final class ClipboardMonitorClipReader {
+    private final ClipboardMonitorState state;
+    private final ClipboardMonitorPrivilegedBridge bridge;
+    private final ClipboardMonitorContentReader contentReader;
+    private final ClipboardMonitorHelpers helpers;
+
+    ClipboardMonitorClipReader(ClipboardMonitorState state,
+                               ClipboardMonitorPrivilegedBridge bridge,
+                               ClipboardMonitorContentReader contentReader,
+                               ClipboardMonitorHelpers helpers) {
+        this.state = state;
+        this.bridge = bridge;
+        this.contentReader = contentReader;
+        this.helpers = helpers;
+    }
+
     boolean checkAndReadClipboardViaShizuku(boolean force) {
-        if (!force && !macConnected) return false;
+        if (!force && !state.macConnected) return false;
         long now = System.currentTimeMillis();
-        if (!force && now - lastClipTime < DEBOUNCE_MS) {
+        if (!force && now - state.lastClipTime < ClipboardMonitorState.DEBOUNCE_MS) {
             return true;
         }
-        lastClipTime = now;
-        Object svc = shizukuClipboardService;
-        java.lang.reflect.Method readMethod = getPrimaryClipMethod;
+        state.lastClipTime = now;
+        Object svc = state.shizukuClipboardService;
+        java.lang.reflect.Method readMethod = state.getPrimaryClipMethod;
         if (svc == null || readMethod == null) return false;
         try {
             ClipData clip = invokePrimaryClip(svc, readMethod);
             if (clip == null || clip.getItemCount() == 0) {
-                Log.i(TAG, "Primary clip is null or empty");
+                Log.i(ClipboardMonitorState.TAG, "Primary clip is null or empty");
                 return true;
             }
             android.content.ClipDescription desc = clip.getDescription();
@@ -33,8 +48,8 @@ abstract class ClipboardMonitorClipReader extends ClipboardMonitorHelpers {
             handleClipboardText(item, force);
             return true;
         } catch (Throwable t) {
-            if (isDeadBinder(t)) resetPrivilegedHook();
-            Log.e(TAG, "Error reading clipboard via Shizuku", t);
+            if (ClipboardMonitorHelpers.isDeadBinder(t)) bridge.resetPrivilegedHook();
+            Log.e(ClipboardMonitorState.TAG, "Error reading clipboard via Shizuku", t);
             return false;
         }
     }
@@ -50,70 +65,71 @@ abstract class ClipboardMonitorClipReader extends ClipboardMonitorHelpers {
     }
     private static void logPrimaryClip(android.content.ClipDescription desc, android.net.Uri uri,
                                        ClipData.Item item) {
-        Log.i(TAG, "Primary clip check: mimeCount=" + (desc != null ? desc.getMimeTypeCount() : 0)
+        Log.i(ClipboardMonitorState.TAG, "Primary clip check: mimeCount=" + (desc != null ? desc.getMimeTypeCount() : 0)
                 + (desc != null && desc.getMimeTypeCount() > 0 ? " firstMime=" + desc.getMimeType(0) : "")
                 + " uri=" + uri + " hasText=" + (item != null && item.getText() != null));
     }
     private boolean handleClipboardImage(android.content.ClipDescription desc, android.net.Uri uri) {
-        String mimeType = resolveImageMime(context, desc, uri);
+        String mimeType = ClipboardMonitorHelpers.resolveImageMime(state.context, desc, uri);
         if (mimeType == null || uri == null) return false;
-        if (!macConnected) {
-            Log.d(TAG, "Clipboard image ignored (Mac disconnected)");
+        if (!state.macConnected) {
+            Log.d(ClipboardMonitorState.TAG, "Clipboard image ignored (Mac disconnected)");
             return true;
         }
-        if (!syncClipboardImagesEnabled) {
-            Log.i(TAG, "Clipboard image ignored (sync_clipboard_images is off)");
+        if (!state.syncClipboardImagesEnabled) {
+            Log.i(ClipboardMonitorState.TAG, "Clipboard image ignored (sync_clipboard_images is off)");
             return true;
         }
-        StagedImage staged = streamUriToClipFile(uri, mimeType);
+        ClipboardMonitor.StagedImage staged = contentReader.streamUriToClipFile(uri, mimeType);
         if (staged == null) return false;
         if (ClipboardEchoGuard.get().consumeShaEcho(staged.sha256)) {
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(staged.file);
-            Log.i(TAG, "Skipping echo of image pushed from Mac (sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
+            Log.i(ClipboardMonitorState.TAG, "Skipping echo of image pushed from Mac (sha="
+                    + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
             return true;
         }
-        Log.i(TAG, "New image captured via Shizuku (" + staged.sizeBytes + " bytes, mime=" + mimeType +
+        Log.i(ClipboardMonitorState.TAG, "New image captured via Shizuku (" + staged.sizeBytes + " bytes, mime=" + mimeType +
                 ", sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
-        if (imageListener != null) {
-            imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType,
+        if (state.imageListener != null) {
+            state.imageListener.onImageChanged(staged.file, staged.sizeBytes, mimeType,
                     staged.sha256, ClipItem.ORIGIN_PHONE_COPY, null);
         }
         return true;
     }
     private void handleClipboardText(ClipData.Item item, boolean force) {
-        CharSequence text = item != null ? item.coerceToText(context) : null;
+        CharSequence text = item != null ? item.coerceToText(state.context) : null;
         if (text == null || text.length() <= 0) return;
         String str = text.toString();
         // Only the change right after a Mac push can be that push's echo.
         if (ClipboardEchoGuard.get().consumeTextEcho(str)) {
-            Log.i(TAG, "Skipping echo of clip pushed from Mac");
+            Log.i(ClipboardMonitorState.TAG, "Skipping echo of clip pushed from Mac");
             return;
         }
-        ClipItem pushed = history.pushText(str, ClipItem.ORIGIN_PHONE_COPY, null);
+        ClipItem pushed = state.history.pushText(str, ClipItem.ORIGIN_PHONE_COPY, null);
         if (pushed == null) return;
-        Log.i(TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
+        Log.i(ClipboardMonitorState.TAG, "New clip captured via Shizuku (" + str.length() + " chars): " +
                 (str.length() > 30 ? str.substring(0, 30) + "..." : str));
-        if (!force && listener != null) {
-            listener.onClipboardChanged(pushed);
+        if (!force && state.listener != null) {
+            state.listener.onClipboardChanged(pushed);
         }
     }
     /**
      * Synchronously refreshes the primary clip cache through Shizuku on the
      * caller's background thread. Returns false if Shizuku is unhooked or died.
      */
-    public boolean refreshNowSync() {
-        if (!isStarted || !isPrivilegedReadReady()) return false;
+    boolean refreshNowSync() {
+        if (!state.isStarted || !bridge.isPrivilegedReadReady()) return false;
         return checkAndReadClipboardViaShizuku(true);
     }
     void syncScreenshotObserver() {
-        if (macConnected && autoSyncScreenshotsEnabled) {
-            registerScreenshotObserver();
+        if (state.macConnected && state.autoSyncScreenshotsEnabled) {
+            helpers.registerScreenshotObserver();
         } else {
-            unregisterScreenshotObserver();
+            helpers.unregisterScreenshotObserver();
         }
     }
-    public boolean isSyncClipboardImagesEnabled() {
-        return syncClipboardImagesEnabled;
+    boolean isSyncClipboardImagesEnabled() {
+        return state.syncClipboardImagesEnabled;
     }
 }

@@ -5,7 +5,7 @@ import SwiftUI
 struct SetupConnectStep: View {
     @Bindable var setup: SetupCoordinator
     let link: SetupLinkStatus
-    let error: AppModel.ErrorPresentation?
+    let error: DeviceStore.ErrorPresentation?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

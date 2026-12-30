@@ -8,41 +8,41 @@ extension AppDelegate {
             // Finder double-click on an .apk: install it on the phone.
             if url.isFileURL {
                 if url.pathExtension.lowercased() == "apk" {
-                    model.installAPK(url)
+                    model.transferStore.installAPK(url)
                 }
                 continue
             }
             switch url.host {
             case "pull":
-                model.pullClipboard()
+                model.clipboard.pullClipboard()
             case "push":
-                model.pushClipboard()
+                model.clipboard.pushClipboard()
             case "refresh":
-                model.refreshClipboard()
+                model.clipboard.refreshClipboard()
             case "mount":
-                model.toggleStorageMount()
+                model.storage.toggleStorageMount()
             case "share":
-                model.ingestShareURL(url)
+                model.transferStore.ingestShareURL(url)
             case "download-shares":
-                model.downloadAllShares()
+                model.transferStore.downloadAllShares()
             case "call":
                 // Live Activity card buttons (adbble:// links; see
                 // LiveActivityURL for why these are not App Intents).
                 if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first(where: { $0.name == "action" })?.value {
-                    model.respondToCall(action)
+                    model.notifications.respondToCall(action)
                 }
             case "transfer":
                 if let action = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?.first(where: { $0.name == "action" })?.value {
                     switch action {
-                    case "cancel": model.cancelTransfer()
-                    case "accept": model.acceptPendingShares()
-                    case "reject": model.rejectPendingShares()
-                    case "retry": model.retryTransfer()
-                    case "install": model.installSharedAPK()
-                    case "finder": model.revealTransferInFinder()
-                    case "dismiss": model.dismissTransfer()
+                    case "cancel": model.transferStore.cancelTransfer()
+                    case "accept": model.transferStore.acceptPendingShares()
+                    case "reject": model.transferStore.rejectPendingShares()
+                    case "retry": model.transferStore.retryTransfer()
+                    case "install": model.transferStore.installSharedAPK()
+                    case "finder": model.transferStore.revealTransferInFinder()
+                    case "dismiss": model.transferStore.dismissTransfer()
                     default: break
                     }
                 }
@@ -64,7 +64,7 @@ extension AppDelegate {
     ) {
         if let targetPackage, !targetPackage.isEmpty {
             Task { [weak model] in
-                _ = await model?.loadMirrorAppIcon(package: targetPackage)
+                _ = await model?.appList.loadMirrorAppIcon(package: targetPackage)
             }
         }
         let wantsPocket = pocketed
@@ -81,7 +81,7 @@ extension AppDelegate {
             mirrorPendingTarget = targetPackage
             mirrorPendingPocketed = wantsPocket
             mirrorAfterAdb = true
-            model.enableAdb()
+            model.device.enableAdb()
             observeMirrorAdb()
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(30))
@@ -105,7 +105,7 @@ extension AppDelegate {
         if mirrorSession.isAudioOnly && mirrorSession.isMirroring {
             mirrorSession.stop()
         }
-        if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
+        if targetPackage == nil, model.settings.isMirrorPocketAlwaysEnabled {
             if mirrorPanel?.isVisible == true || model.device.isMirrorLive
                 || model.device.isMirrorLaunching || mirrorAfterAdb {
                 removePocketMirror()
@@ -126,11 +126,11 @@ extension AppDelegate {
             return
         }
         guard model.device.isAdbConnected else {
-            model.enableAdb()
+            model.device.enableAdb()
             model.device.mirrorErrorText = "Connect ADB, then click audio only"
             return
         }
-        if model.isMirrorPocketAlwaysEnabled {
+        if model.settings.isMirrorPocketAlwaysEnabled {
             if mirrorPanel?.isVisible == true {
                 if !model.device.isMirrorPocketed {
                     mirrorPanel?.setPocketed(true)
@@ -165,12 +165,12 @@ extension AppDelegate {
         guard !mirrorPocketAlwaysObserved else { return }
         mirrorPocketAlwaysObserved = true
         withObservationTracking {
-            _ = model.isMirrorPocketAlwaysEnabled
+            _ = model.settings.isMirrorPocketAlwaysEnabled
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.mirrorPocketAlwaysObserved = false
-                if self.model.isMirrorPocketAlwaysEnabled {
+                if self.model.settings.isMirrorPocketAlwaysEnabled {
                     if self.mirrorPanel?.isVisible == true {
                         self.mirrorPanel?.setPocketed(true)
                     } else {
@@ -188,7 +188,7 @@ extension AppDelegate {
         let phase = mirrorSession.phase
         let isAudioOnly = mirrorSession.isAudioOnly
         model.device.isAudioOnlyActive = isAudioOnly && (phase == .live || phase == .starting || phase == .checking)
-        model.setMirrorLive(phase == .live && !isAudioOnly)
+        model.device.setMirrorLive(phase == .live && !isAudioOnly)
         model.device.isMirrorLaunching = !isAudioOnly && (mirrorAfterAdb || phase == .checking || phase == .starting)
         switch phase {
         case .failed(let message):
@@ -262,7 +262,7 @@ extension AppDelegate {
         }
         mirrorPanel = controller
         if !idlePocket, let targetPackage, !targetPackage.isEmpty {
-            model.recordMirrorLaunch(targetPackage)
+            model.appList.recordMirrorLaunch(targetPackage)
         }
         controller.show(
             targetPackage: targetPackage,
@@ -305,7 +305,7 @@ extension AppDelegate {
         let autoOpenIDs = ActivityWidget.autoOpenIDs
         if let targetID = currentOrdered.first(where: {
             entered.contains($0) && autoOpenIDs.contains($0)
-                && ($0 != "headlessSync" || model.isFolderSyncAutoOpenEnabled)
+                && ($0 != "headlessSync" || model.settings.isFolderSyncAutoOpenEnabled)
         }) {
             widgetFocus.requestedWidgetID = targetID
             if !isMenuBarPanelShown {

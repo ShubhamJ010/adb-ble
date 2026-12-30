@@ -15,7 +15,7 @@ struct SpotlightClipboardView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var items: [ClipFeedItem] {
-        SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
+        SpotlightClipFilter.items(from: model.clipboard.clipFeed, query: state.query)
     }
 
     var body: some View {
@@ -105,15 +105,15 @@ struct SpotlightClipboardView: View {
             }
 
             Menu {
-                Button("Refresh from Phone") { model.refreshClipboard() }
-                Button("Push Mac Clipboard to Phone") { model.pushClipboard() }
+                Button("Refresh from Phone") { model.clipboard.refreshClipboard() }
+                Button("Push Mac Clipboard to Phone") { model.clipboard.pushClipboard() }
                 Divider()
                 Button("Clear History", role: .destructive) {
-                    model.clearClipHistory()
+                    model.clipboard.clearClipHistory()
                     state.selectedIndex = 0
                     state.isKeyboardSelected = false
                 }
-                .disabled(model.clipFeed.isEmpty)
+                .disabled(model.clipboard.clipFeed.isEmpty)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
@@ -151,7 +151,7 @@ struct SpotlightClipboardView: View {
                         VStack(spacing: 0) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                                 let linkURL = item.text?.singleLinkURL
-                                let preview = linkURL.flatMap { model.linkPreview(for: $0) }
+                                let preview = linkURL.flatMap { model.link.linkPreview(for: $0) }
                                 let rowImage: ClipFeedImage? = {
                                     if case .image(let img) = item { return img }
                                     return nil
@@ -178,9 +178,9 @@ struct SpotlightClipboardView: View {
                                 .transition(.opacity)
                                 .task(id: item.id) {
                                     if let linkURL {
-                                        model.ensureLinkPreview(for: linkURL)
+                                        model.link.ensureLinkPreview(for: linkURL)
                                     } else if let rowImage {
-                                        model.ensureThumbnail(for: rowImage)
+                                        model.clipboard.ensureThumbnail(for: rowImage)
                                     }
                                 }
                             }
@@ -242,7 +242,7 @@ struct SpotlightClipboardView: View {
     }
 
     func saveFromButton(_ image: ClipFeedImage, id: String) {
-        model.saveImageToDownloads(image)
+        model.clipboard.saveImageToDownloads(image)
         state.savedID = id
         saveResetWork?.cancel()
         let currentState = state

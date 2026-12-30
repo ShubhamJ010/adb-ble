@@ -35,7 +35,7 @@ struct DeviceClipboardCard: View {
 
     private var latestClip: some View {
         ZStack {
-            if let item = model.clipFeed.first {
+            if let item = model.clipboard.clipFeed.first {
                 DeviceLatestClipCard(item: item, model: model)
                     .id(item.id)
                     .transition(
@@ -57,7 +57,7 @@ struct DeviceClipboardCard: View {
         .clipped()
         .animation(
             reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),
-            value: model.clipFeed.first?.id
+            value: model.clipboard.clipFeed.first?.id
         )
     }
 

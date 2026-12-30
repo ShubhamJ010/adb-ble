@@ -20,16 +20,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 
-abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
-    static AudioSink createSinkOrThrow(Context systemContext) {
-        AudioSink sink = createSink(systemContext, ROUTE_FLAG_RENDER | ROUTE_FLAG_LOOP_BACK);
+final class VoipAudioSinkSession {
+    private VoipAudioSinkSession() {}
+
+    static VoipAudioSinkApi.AudioSink createSinkOrThrow(Context systemContext) {
+        VoipAudioSinkApi.AudioSink sink = VoipAudioSinkApi.createSink(
+                systemContext, VoipAudioSinkApi.ROUTE_FLAG_RENDER | VoipAudioSinkApi.ROUTE_FLAG_LOOP_BACK);
         if (sink != null) {
-            Log.i(TAG, "policy registered render+loopback");
+            Log.i(VoipAudioSinkApi.TAG, "policy registered render+loopback");
             return sink;
         }
-        sink = createSink(systemContext, ROUTE_FLAG_LOOP_BACK);
+        sink = VoipAudioSinkApi.createSink(systemContext, VoipAudioSinkApi.ROUTE_FLAG_LOOP_BACK);
         if (sink != null) {
-            Log.i(TAG, "policy registered loopback only");
+            Log.i(VoipAudioSinkApi.TAG, "policy registered loopback only");
             return sink;
         }
         throw new IllegalStateException("VoIP sink policy not registered");
@@ -37,11 +40,11 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
     static LocalSocket connectSocket(String name) throws IOException {
         LocalSocket socket = new LocalSocket();
         socket.connect(new LocalSocketAddress(name, LocalSocketAddress.Namespace.ABSTRACT));
-        Log.i(TAG, "VoIP audio channel connected");
+        Log.i(VoipAudioSinkApi.TAG, "VoIP audio channel connected");
         return socket;
     }
     static Thread startTone() {
-        Thread tone = new Thread(VoipAudioSink::playTone, "adbble-voip-tone");
+        Thread tone = new Thread(VoipAudioSinkApi::playTone, "adbble-voip-tone");
         tone.setDaemon(true);
         tone.start();
         return tone;
@@ -50,7 +53,7 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
         HandlerThread thread;
         AudioManager.AudioPlaybackCallback callback;
     }
-    static Monitor startPlaybackMonitor(AudioSink sink, AtomicBoolean callActive,
+    static Monitor startPlaybackMonitor(VoipAudioSinkApi.AudioSink sink, AtomicBoolean callActive,
                                                 ReentrantLock lock, Condition changed) {
         Monitor monitor = new Monitor();
         try {
@@ -59,7 +62,7 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
             monitor.callback = new AudioManager.AudioPlaybackCallback() {
                 @Override
                 public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
-                    boolean active = hasVoipPlayback(configs);
+                    boolean active = VoipAudioSinkApi.hasVoipPlayback(configs);
                     if (callActive.getAndSet(active) != active) {
                         signal(lock, changed);
                     }
@@ -67,9 +70,9 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
             };
             sink.audioManager.registerAudioPlaybackCallback(
                     monitor.callback, new Handler(monitor.thread.getLooper()));
-            callActive.set(hasVoipPlayback(sink.audioManager.getActivePlaybackConfigurations()));
+            callActive.set(VoipAudioSinkApi.hasVoipPlayback(sink.audioManager.getActivePlaybackConfigurations()));
         } catch (Throwable t) {
-            Log.w(TAG, "playback monitor unavailable; keeping VoIP sink active", t);
+            Log.w(VoipAudioSinkApi.TAG, "playback monitor unavailable; keeping VoIP sink active", t);
             callActive.set(true);
         }
         return monitor;
@@ -82,7 +85,7 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
             lock.unlock();
         }
     }
-    static void closeMonitor(Monitor monitor, AudioSink sink) {
+    static void closeMonitor(Monitor monitor, VoipAudioSinkApi.AudioSink sink) {
         if (monitor == null) return;
         if (monitor.callback != null && sink != null) {
             try {
@@ -134,7 +137,7 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
                                            long deadline, boolean selftest)
             throws IOException, InterruptedException {
         StreamStats stats = new StreamStats();
-        byte[] frame = new byte[FRAME_BYTES];
+        byte[] frame = new byte[VoipAudioSinkApi.FRAME_BYTES];
         try (DataOutputStream out = new DataOutputStream(
                 new BufferedOutputStream(socket.getOutputStream()))) {
             while (running.get() && System.currentTimeMillis() < deadline) {
@@ -147,11 +150,11 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
                 int n = record.read(frame, 0, frame.length);
                 if (n < 0) {
                     if (!running.get() || !callActive.get()) continue;
-                    Log.e(TAG, "AudioRecord read failed: " + n);
+                    Log.e(VoipAudioSinkApi.TAG, "AudioRecord read failed: " + n);
                     break;
                 }
-                if (n == 0 || isSilent(frame, n)) continue;
-                stats.peak = Math.max(stats.peak, peakSample(frame, n));
+                if (n == 0 || VoipAudioSinkApi.isSilent(frame, n)) continue;
+                stats.peak = Math.max(stats.peak, VoipAudioSinkApi.peakSample(frame, n));
                 out.writeInt(n);
                 out.write(frame, 0, n);
                 out.flush();
@@ -159,7 +162,7 @@ abstract class VoipAudioSinkSession extends VoipAudioSinkApi {
                 stats.bytes += n;
                 if (!stats.loggedNonSilent) {
                     stats.loggedNonSilent = true;
-                    Log.i(TAG, "VoIP audio flowing (first non-silent frame)");
+                    Log.i(VoipAudioSinkApi.TAG, "VoIP audio flowing (first non-silent frame)");
                 }
             }
         }

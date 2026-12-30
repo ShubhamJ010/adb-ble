@@ -12,7 +12,16 @@ import java.util.Locale;
 
 import rikka.shizuku.Shizuku;
 
-abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner {
+final class ClipboardMonitorHelpers {
+    private final ClipboardMonitorState state;
+    private final ClipboardMonitorScreenshotScanner scanner;
+
+    ClipboardMonitorHelpers(ClipboardMonitorState state,
+                            ClipboardMonitorScreenshotScanner scanner) {
+        this.state = state;
+        this.scanner = scanner;
+    }
+
     static boolean isDeadBinder(Throwable t) {
         for (Throwable cur = t; cur != null; cur = cur.getCause()) {
             if (cur instanceof android.os.DeadObjectException
@@ -29,7 +38,7 @@ abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner
     static boolean isConcreteImageMime(String mime) {
         return mime != null && mime.startsWith("image/") && !"image/*".equals(mime);
     }
-    public static String resolveImageMimeIfImage(Context context, Uri uri, String hintMime) {
+    static String resolveImageMimeIfImage(Context context, Uri uri, String hintMime) {
         if (isConcreteImageMime(hintMime)) {
             return hintMime;
         }
@@ -55,7 +64,7 @@ abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner
         return null;
     }
     /** Resolves a concrete image MIME type from clip metadata or URI, or null if not an image. */
-    public static String resolveImageMime(Context context, android.content.ClipDescription desc, Uri uri) {
+    static String resolveImageMime(Context context, android.content.ClipDescription desc, Uri uri) {
         if (desc != null && desc.hasMimeType("image/*")) {
             for (int i = 0; i < desc.getMimeTypeCount(); i++) {
                 String m = desc.getMimeType(i);
@@ -68,8 +77,8 @@ abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner
         }
         return uri != null ? resolveImageMimeIfImage(context, uri, null) : null;
     }
-    public boolean isAutoSyncScreenshotsEnabled() {
-        return autoSyncScreenshotsEnabled;
+    boolean isAutoSyncScreenshotsEnabled() {
+        return state.autoSyncScreenshotsEnabled;
     }
     static java.lang.reflect.Method findMethod(Class<?> iface, String name) {
         for (java.lang.reflect.Method m : iface.getDeclaredMethods()) {
@@ -88,10 +97,10 @@ abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner
         }
     }
     void registerScreenshotObserver() {
-        handler.post(() -> {
-            if (screenshotObserver != null) return;
-            monitorStartTimeSec = System.currentTimeMillis() / 1000L;
-            screenshotObserver = new ContentObserver(handler) {
+        state.handler.post(() -> {
+            if (state.screenshotObserver != null) return;
+            state.monitorStartTimeSec = System.currentTimeMillis() / 1000L;
+            state.screenshotObserver = new ContentObserver(state.handler) {
                 @Override
                 public void onChange(boolean selfChange) {
                     onChange(selfChange, null);
@@ -99,32 +108,32 @@ abstract class ClipboardMonitorHelpers extends ClipboardMonitorScreenshotScanner
 
                 @Override
                 public void onChange(boolean selfChange, Uri uri) {
-                    handler.removeCallbacks(screenshotCheckRunnable);
-                    handler.postDelayed(screenshotCheckRunnable, DEBOUNCE_MS);
+                    state.handler.removeCallbacks(scanner.screenshotCheckRunnable);
+                    state.handler.postDelayed(scanner.screenshotCheckRunnable, ClipboardMonitorState.DEBOUNCE_MS);
                 }
             };
             try {
-                context.getContentResolver().registerContentObserver(
+                state.context.getContentResolver().registerContentObserver(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         true,
-                        screenshotObserver
+                        state.screenshotObserver
                 );
-                Log.i(TAG, "Registered MediaStore screenshot observer (OEM=" + Build.MANUFACTURER + ")");
+                Log.i(ClipboardMonitorState.TAG, "Registered MediaStore screenshot observer (OEM=" + Build.MANUFACTURER + ")");
             } catch (Throwable t) {
-                Log.e(TAG, "Failed registering screenshot observer", t);
-                screenshotObserver = null;
+                Log.e(ClipboardMonitorState.TAG, "Failed registering screenshot observer", t);
+                state.screenshotObserver = null;
             }
         });
     }
     void unregisterScreenshotObserver() {
-        handler.post(() -> {
-            handler.removeCallbacks(screenshotCheckRunnable);
-            if (screenshotObserver != null) {
+        state.handler.post(() -> {
+            state.handler.removeCallbacks(scanner.screenshotCheckRunnable);
+            if (state.screenshotObserver != null) {
                 try {
-                    context.getContentResolver().unregisterContentObserver(screenshotObserver);
+                    state.context.getContentResolver().unregisterContentObserver(state.screenshotObserver);
                 } catch (Throwable ignored) {}
-                screenshotObserver = null;
-                Log.i(TAG, "Unregistered MediaStore screenshot observer");
+                state.screenshotObserver = null;
+                Log.i(ClipboardMonitorState.TAG, "Unregistered MediaStore screenshot observer");
             }
         });
     }

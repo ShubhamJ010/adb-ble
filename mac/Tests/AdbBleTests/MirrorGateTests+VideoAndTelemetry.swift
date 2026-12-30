@@ -248,11 +248,11 @@ extension MirrorGateTests {
         XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.01, dy: -0.2), .resize(-1))
         XCTAssertEqual(MirrorPanelController.topSwipeAction(dx: 0.02, dy: 0.02), .none)
 
-        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: 1), "m")
-        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("m", direction: 1), "l")
-        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: 1), "l")
-        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("l", direction: -1), "m")
-        XCTAssertEqual(AppModel.resizedMirrorSizeRaw("s", direction: -1), "s")
+        XCTAssertEqual(DeviceStore.resizedMirrorSizeRaw("s", direction: 1), "m")
+        XCTAssertEqual(DeviceStore.resizedMirrorSizeRaw("m", direction: 1), "l")
+        XCTAssertEqual(DeviceStore.resizedMirrorSizeRaw("l", direction: 1), "l")
+        XCTAssertEqual(DeviceStore.resizedMirrorSizeRaw("l", direction: -1), "m")
+        XCTAssertEqual(DeviceStore.resizedMirrorSizeRaw("s", direction: -1), "s")
     }
 
     func testMirrorUsageGateSeenOnlyAfterMarkSeen() {

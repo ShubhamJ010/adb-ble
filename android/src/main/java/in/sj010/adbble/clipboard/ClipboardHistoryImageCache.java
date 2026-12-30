@@ -17,22 +17,27 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-abstract class ClipboardHistoryImageCache {
-    public static final int DEFAULT_RETENTION_HOURS = 72;
-    public static final int MIN_RETENTION_HOURS = 24;
-    public static final int MAX_RETENTION_HOURS = 168;
-    public static final int MAX_ROWS = 200;
-    public static final int MAX_ITEM_BYTES = 16384;
-    public static final long MAX_IMAGE_CACHE_BYTES = 150L * 1024L * 1024L;
+final class ClipboardHistoryImageCache {
+    static final int DEFAULT_RETENTION_HOURS = 72;
+    static final int MIN_RETENTION_HOURS = 24;
+    static final int MAX_RETENTION_HOURS = 168;
+    static final int MAX_ROWS = 200;
+    static final int MAX_ITEM_BYTES = 16384;
+    static final long MAX_IMAGE_CACHE_BYTES = 150L * 1024L * 1024L;
     static final long DUPLICATE_DEBOUNCE_MS = 1200L;
     static final long STAGING_GRACE_MS = 5L * 60L * 1000L;
     static final long PRUNE_INTERVAL_MS = 5L * 60L * 1000L;
     static final int DEFAULT_PAGE_LIMIT = 100;
     static final int MAX_PAGE_LIMIT = 200;
-    Context context;
-    DbHelper helper;
+    final Context context;
+    final DbHelper helper;
     volatile int retentionHours = DEFAULT_RETENTION_HOURS;
     volatile long lastPruneMs = 0L;
+
+    ClipboardHistoryImageCache(Context context) {
+        this.context = context;
+        this.helper = new DbHelper(context);
+    }
     static boolean isContentAddressedName(String name) {
         if (name == null || name.length() < 66) return false;
         for (int i = 0; i < 64; i++) {

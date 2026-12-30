@@ -11,14 +11,14 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         // Persisted ON before the model exists: init alone (no Settings
         // visit, no toggle) must bring the socket up.
-        defaults.set(true, forKey: AppModel.Keys.aiAgentControlEnabled)
+        defaults.set(true, forKey: Keys.aiAgentControlEnabled)
 
         let model = AppModel(defaults: defaults)
         defer {
-            model.cancelControlEnsureTimer()
+            model.control.cancelControlEnsureTimer()
             model.control.controlServer?.stop()
         }
-        XCTAssertTrue(model.aiAgentControlEnabled)
+        XCTAssertTrue(model.settings.aiAgentControlEnabled)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ControlSocketConfig.socketURL.path))
     }
 }

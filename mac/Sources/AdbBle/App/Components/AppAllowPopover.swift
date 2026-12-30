@@ -40,7 +40,7 @@ struct PinPhoneAppRow: View {
                     pinnedPackagesSource: { Set(model.appList.topApps.filter(\.pinned).map(\.pkg)) },
                     autoIncludedPackagesSource: { Set(model.appList.topApps.filter { $0.enabled && !$0.pinned }.map(\.pkg)) },
                     usageCounts: [:],
-                    onTogglePin: { pkg, allow in model.pinAppNotifications(pkg: pkg, allow: allow) }
+                    onTogglePin: { pkg, allow in model.appList.pinAppNotifications(pkg: pkg, allow: allow) }
                 )
             }
         }
@@ -79,7 +79,7 @@ struct MirrorPinPhoneAppRow: View {
                     usageCounts: model.appList.mirrorLaunchCounts,
                     onTogglePin: { pkg, allow in
                         if model.appList.pinnedMirrorPackages.contains(pkg) != allow {
-                            model.togglePinMirrorApp(pkg)
+                            model.appList.togglePinMirrorApp(pkg)
                         }
                     }
                 )
@@ -89,7 +89,7 @@ struct MirrorPinPhoneAppRow: View {
 }
 
 struct MirroredAppSettingsRow: View {
-    let app: AppModel.MirroredAppEntry
+    let app: AppListStore.MirroredAppEntry
     let epoch: Int
     let onTogglePin: () -> Void
     let onReset: () -> Void
@@ -261,7 +261,7 @@ private struct AllowAppPopover: View {
                                     inactiveLabel: inactiveLabel,
                                     iconEpoch: model.appList.iconCacheEpoch,
                                     onAppearMissingIcon: {
-                                        Task { _ = await model.loadMirrorAppIcon(package: app.pkg) }
+                                        Task { _ = await model.appList.loadMirrorAppIcon(package: app.pkg) }
                                     },
                                     onToggle: {
                                         let next = !pinnedPackages.contains(app.pkg)

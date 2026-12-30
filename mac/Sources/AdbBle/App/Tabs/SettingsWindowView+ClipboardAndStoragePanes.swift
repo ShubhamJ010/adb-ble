@@ -14,7 +14,7 @@ extension SettingsWindowView {
                         "",
                         selection: Binding(
                             get: { min(7, max(1, model.clipboard.clipRetentionHours / 24)) },
-                            set: { model.setClipRetentionHours($0 * 24) }
+                            set: { model.clipboard.setClipRetentionHours($0 * 24) }
                         )
                     ) {
                         ForEach(1...7, id: \.self) { day in
@@ -33,11 +33,11 @@ extension SettingsWindowView {
                     title: "Clear History",
                     subtitle: "Remove all items on this Mac and the phone"
                 ) {
-                    Button("Clear") { model.clearClipHistory() }
+                    Button("Clear") { model.clipboard.clearClipHistory() }
                         .buttonStyle(FlowActionButtonStyle(tint: .red))
                         .frame(width: 64)
-                        .disabled(model.clipFeed.isEmpty)
-                        .opacity(model.clipFeed.isEmpty ? 0.4 : 1)
+                        .disabled(model.clipboard.clipFeed.isEmpty)
+                        .opacity(model.clipboard.clipFeed.isEmpty ? 0.4 : 1)
                 }
             }
         }
@@ -52,7 +52,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Auto-connect Bluetooth",
                     subtitle: "Connect when the phone is discovered",
-                    isOn: $model.autoGattConnect
+                    isOn: Binding(get: { model.settings.autoGattConnect }, set: { model.settings.autoGattConnect = $0 })
                 )
 
                 SettingDivider()
@@ -60,7 +60,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Auto-connect ADB",
                     subtitle: "Connect when the phone ADB port is ready",
-                    isOn: $model.autoConnect
+                    isOn: Binding(get: { model.settings.autoConnect }, set: { model.settings.autoConnect = $0 })
                 )
 
                 SettingDivider()
@@ -68,7 +68,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Update Android app",
                     subtitle: "Install this Mac's bundled app over temporary ADB",
-                    isOn: $model.autoUpdatePhoneApp
+                    isOn: Binding(get: { model.settings.autoUpdatePhoneApp }, set: { model.settings.autoUpdatePhoneApp = $0 })
                 )
 
                 SettingDivider()
@@ -76,7 +76,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Extended BLE range",
                     subtitle: "Higher beacon TX power through walls; uses slightly more battery",
-                    isOn: $model.isBleHighTxPowerEnabled
+                    isOn: Binding(get: { model.settings.isBleHighTxPowerEnabled }, set: { model.settings.isBleHighTxPowerEnabled = $0 })
                 )
             }
         }
@@ -89,25 +89,25 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Auto-accept shares",
                     subtitle: "Save without asking",
-                    isOn: $model.isAutoAcceptSharesEnabled
+                    isOn: Binding(get: { model.settings.isAutoAcceptSharesEnabled }, set: { model.settings.isAutoAcceptSharesEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Install shared APKs",
                     subtitle: "Offer install after sending",
-                    isOn: $model.isInstallSharedApksEnabled
+                    isOn: Binding(get: { model.settings.isInstallSharedApksEnabled }, set: { model.settings.isInstallSharedApksEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Preview received files",
                     subtitle: "Quick Look after save",
-                    isOn: $model.isPreviewReceivedFilesEnabled
+                    isOn: Binding(get: { model.settings.isPreviewReceivedFilesEnabled }, set: { model.settings.isPreviewReceivedFilesEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Auto-copy shared images",
                     subtitle: "Single image ≤ 12 MB goes to clipboard",
-                    isOn: $model.isAutoCopySharedImageEnabled
+                    isOn: Binding(get: { model.settings.isAutoCopySharedImageEnabled }, set: { model.settings.isAutoCopySharedImageEnabled = $0 })
                 )
             }
         }
@@ -130,7 +130,7 @@ extension SettingsWindowView {
                     AddFolderSyncSheet(
                         existingIds: showAddFolderSync ? Set(model.folderSyncSession.folderSyncRules.map(\.id)) : []
                     ) { rule in
-                        model.updateFolderSyncRule(rule)
+                        model.folderSyncSession.updateFolderSyncRule(rule)
                     }
                 }
             }
@@ -161,19 +161,19 @@ extension SettingsWindowView {
                             isSyncing: model.folderSyncSession.activeFolderSyncId == rule.id,
                             canSync: model.link.isGattConnected && model.folderSyncSession.activeFolderSyncId == nil,
                             onRun: {
-                                Task { await model.runFolderSync(id: rule.id, reason: "manual") }
+                                Task { await model.folderSyncSession.runFolderSync(id: rule.id, reason: "manual") }
                             },
                             onPreview: {
-                                Task { await model.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
+                                Task { await model.folderSyncSession.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
                             },
                             onTogglePause: {
-                                _ = model.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
+                                _ = model.folderSyncSession.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
                             },
                             onReveal: {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: rule.macPath)])
                             },
                             onRemove: {
-                                _ = model.removeFolderSyncRule(id: rule.id)
+                                _ = model.folderSyncSession.removeFolderSyncRule(id: rule.id)
                             }
                         )
                     }
@@ -184,20 +184,20 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Open menu bar on sync",
                     subtitle: "Show the widgets popup automatically when folder sync starts",
-                    isOn: $model.isFolderSyncAutoOpenEnabled
+                    isOn: Binding(get: { model.settings.isFolderSyncAutoOpenEnabled }, set: { model.settings.isFolderSyncAutoOpenEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Sync notifications",
                     subtitle: "Notify on start, complete, check, and failure",
-                    isOn: $model.isHeadlessSyncNotifyEnabled
+                    isOn: Binding(get: { model.settings.isHeadlessSyncNotifyEnabled }, set: { model.settings.isHeadlessSyncNotifyEnabled = $0 })
                 )
                 SettingDivider()
                 SettingRow(
                     title: "Close idle server",
                     subtitle: "Stop the headless loopback server after inactivity"
                 ) {
-                    Picker("", selection: $model.headlessIdleMinutes) {
+                    Picker("", selection: Binding(get: { model.settings.headlessIdleMinutes }, set: { model.settings.headlessIdleMinutes = $0 })) {
                         ForEach(AppModel.headlessIdleOptions, id: \.self) { min in
                             Text("\(min) min").tag(min)
                         }
@@ -211,7 +211,7 @@ extension SettingsWindowView {
                     title: "Completion delay",
                     subtitle: "Quiet gap before marking a sync finished"
                 ) {
-                    Picker("", selection: $model.headlessSettleSeconds) {
+                    Picker("", selection: Binding(get: { model.settings.headlessSettleSeconds }, set: { model.settings.headlessSettleSeconds = $0 })) {
                         ForEach(AppModel.headlessSettleOptions, id: \.self) { sec in
                             Text("\(sec) s").tag(sec)
                         }
@@ -245,7 +245,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Auto-mount Phone Storage",
                     subtitle: "Mount /sdcard in Finder when the phone connects",
-                    isOn: $model.isAutoMountStorageEnabled
+                    isOn: Binding(get: { model.settings.isAutoMountStorageEnabled }, set: { model.settings.isAutoMountStorageEnabled = $0 })
                 )
 
                 SettingDivider()
@@ -253,17 +253,17 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Mac WebDAV Server",
                     subtitle: "Share Mac folders with Android file apps",
-                    isOn: $model.macShareEnabled
+                    isOn: Binding(get: { model.settings.macShareEnabled }, set: { model.settings.macShareEnabled = $0 })
                 )
 
-                if model.macShareEnabled {
+                if model.settings.macShareEnabled {
                     SettingDivider()
 
                     SettingRow(
                         title: "Folders",
                         subtitle: macShareFoldersSubtitle
                     ) {
-                        Picker("", selection: $model.macShareScopeRaw) {
+                        Picker("", selection: Binding(get: { model.settings.macShareScopeRaw }, set: { model.settings.macShareScopeRaw = $0 })) {
                             Text("Curated").tag(LocalMacFs.Scope.curated.rawValue)
                             Text("Home").tag(LocalMacFs.Scope.home.rawValue)
                             Text("Custom").tag(LocalMacFs.Scope.custom.rawValue)
@@ -274,12 +274,12 @@ extension SettingsWindowView {
                         .accessibilityLabel("Shared folders")
                     }
 
-                    if model.macShareScopeRaw == LocalMacFs.Scope.custom.rawValue {
+                    if model.settings.macShareScopeRaw == LocalMacFs.Scope.custom.rawValue {
                         SettingDivider()
 
                         SettingRow(
                             title: "Folder",
-                            subtitle: model.macShareCustomPath ?? "Not picked yet"
+                            subtitle: model.settings.macShareCustomPath ?? "Not picked yet"
                         ) {
                             Button("Pick") { pickMacShareFolder() }
                                 .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
@@ -292,7 +292,7 @@ extension SettingsWindowView {
                     SettingToggle(
                         title: "Read only",
                         subtitle: "Block uploads, deletes, and renames",
-                        isOn: $model.macShareReadOnly
+                        isOn: Binding(get: { model.settings.macShareReadOnly }, set: { model.settings.macShareReadOnly = $0 })
                     )
 
                     SettingDivider()
@@ -300,7 +300,7 @@ extension SettingsWindowView {
                     SettingToggle(
                         title: "Block when Mac is locked",
                         subtitle: "Deny access while the screen is locked",
-                        isOn: $model.macShareRequireUnlocked
+                        isOn: Binding(get: { model.settings.macShareRequireUnlocked }, set: { model.settings.macShareRequireUnlocked = $0 })
                     )
 
                     SettingDivider()
@@ -311,14 +311,14 @@ extension SettingsWindowView {
                         errorText: model.macShare.macShareLastError,
                         password: model.macShareToken,
                         isGattConnected: model.link.isGattConnected,
-                        onSendToPhone: { model.sendMacShareToPhone() })
+                        onSendToPhone: { model.macShare.sendMacShareToPhone() })
                 }
             }
         }
     }
 
     var macShareFoldersSubtitle: String {
-        switch model.macShareScopeRaw {
+        switch model.settings.macShareScopeRaw {
         case LocalMacFs.Scope.home.rawValue:
             return "Home folder. Hidden files stay hidden."
         case LocalMacFs.Scope.custom.rawValue:

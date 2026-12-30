@@ -15,7 +15,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-abstract class HandoverNotificationsSupport {
+final class HandoverNotificationsSupport {
     static final int HANDOVER_ID = 2001;
     static final int LINK_ID = 2002;
     static final int RECEIVED_ID = 2003;
@@ -29,12 +29,11 @@ abstract class HandoverNotificationsSupport {
     static final int PREVIEW_MAX_PX = 1440;
     static final int PI_FLAGS =
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-    Context context;
-    NotificationManager manager;
-    String channelId;
-    Executor io;
-    AdbWifi adbWifi;
-    InstalledNotifier installed;
+    final Context context;
+    final NotificationManager manager;
+    final String channelId;
+    final Executor io;
+    final AdbWifi adbWifi;
     boolean grantAttempted;
     /** Bumped on each clip and on cancel, so a late preview cannot replace a newer notification. */
     final AtomicInteger linkEpoch = new AtomicInteger();
@@ -43,7 +42,17 @@ abstract class HandoverNotificationsSupport {
     static final long HINT_DEDUPE_MS = 5000L;
     volatile String pendingHintUrl;
     volatile long pendingHintAtMs;
-    public void cancel() {
+
+    HandoverNotificationsSupport(Context context, NotificationManager manager, String channelId,
+                                 Executor io, AdbWifi adbWifi) {
+        this.context = context;
+        this.manager = manager;
+        this.channelId = channelId;
+        this.io = io;
+        this.adbWifi = adbWifi;
+    }
+
+    void cancel() {
         linkEpoch.incrementAndGet();
         streamEpoch.incrementAndGet();
         if (manager == null) return;
@@ -51,11 +60,11 @@ abstract class HandoverNotificationsSupport {
         manager.cancel(LINK_ID);
         manager.cancel(STREAM_ID);
     }
-    public void cancelStream() {
+    void cancelStream() {
         streamEpoch.incrementAndGet();
         if (manager != null) manager.cancel(STREAM_ID);
     }
-    public static boolean isLink(String text) {
+    static boolean isLink(String text) {
         return text.startsWith("http://") || text.startsWith("https://");
     }
     /** Active network with internet. A miss keeps the plain link banner. */
@@ -76,7 +85,7 @@ abstract class HandoverNotificationsSupport {
      * network or a host keeps the plain banner.
      */
     void fetchPreview(AtomicInteger epoch, int mine, String url, Consumer<LinkPreview> then) {
-        if (!LinkPreview.isFetchablePublicUrl(url) || !hasInternet()) return;
+        if (!LinkPreviewUrlPolicy.isFetchablePublicUrl(url) || !hasInternet()) return;
         try {
             io.execute(() -> {
                 LinkPreview preview = LinkPreview.fetch(url);

@@ -12,11 +12,11 @@ extension MenuBarView {
 
     func runLinkAction() {
         if model.link.isProbing {
-            model.cancelProbe()
+            model.device.cancelProbe()
         } else if isRetrying || model.link.smartLinkPhase == .sleeping {
             model.link.forceReconnectSmartLink()
         } else {
-            model.startProbe()
+            model.device.startProbe()
         }
     }
 
@@ -73,8 +73,8 @@ extension MenuBarView {
         let minutesToFull = model.device.batteryPct.map {
             model.device.batteryTrend.minutesToFull(pct: $0)
         } ?? nil
-        let targetPackage = model.mirrorTargetPackage
-        let knownLabel = model.mirrorTargetLabel
+        let targetPackage = model.appList.mirrorTargetPackage
+        let knownLabel = model.appList.mirrorTargetLabel
         return PhoneStatusLine.resolve(PhoneStatusLine.ResolveInput(
             isCharging: model.device.isCharging,
             chargeText: model.device.isCharging
@@ -100,7 +100,7 @@ extension MenuBarView {
             parts.append(name)
         }
         parts.append(batteryStatusLine.text)
-        if let label = model.mirrorTargetLabel {
+        if let label = model.appList.mirrorTargetLabel {
             parts.append("Use the app picker to open \(label) only — the phone stays usable")
         }
         if !model.device.isCharging,
@@ -116,8 +116,8 @@ extension MenuBarView {
     var notificationRow: some View {
         HStack(spacing: 8) {
             notificationCountBox
-            if model.showSoundProfileBadge && (model.isPhoneDndOn || model.device.ringerMode == .silent) {
-                SoundProfileBadge(ringerMode: model.device.ringerMode, isDnd: model.isPhoneDndOn)
+            if model.settings.showSoundProfileBadge && (model.notifications.isPhoneDndOn || model.device.ringerMode == .silent) {
+                SoundProfileBadge(ringerMode: model.device.ringerMode, isDnd: model.notifications.isPhoneDndOn)
                     .liquidGlassMatchedTransition()
             }
             if model.stream.isLocalStreamActive || model.stream.isLocalMediaPlaying {
@@ -242,7 +242,7 @@ extension MenuBarView {
 
     /// Contextual red glass clear button: dismisses every notification on the phone.
     var clearNotificationsButton: some View {
-        Button { model.clearNotifications() } label: {
+        Button { model.device.clearNotifications() } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .bold))
                 .symbolEffect(.bounce, value: reduceMotion ? false : model.notifications.isClearingNotifications)

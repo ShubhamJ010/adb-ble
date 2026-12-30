@@ -10,28 +10,30 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 
-abstract class MicInjectorPolicy extends MicInjectorAudioInjection {
-    static AudioInjection createInjection(Context context) throws Exception {
+final class MicInjectorPolicy {
+    private MicInjectorPolicy() {}
+
+    static MicInjectorAudioInjection.AudioInjection createInjection(Context context) throws Exception {
         Class<?> ruleBuilderClass =
                 Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
         Object ruleBuilder = ruleBuilderClass.getDeclaredConstructor().newInstance();
         try {
             Method setTargetMixRole =
                     ruleBuilderClass.getDeclaredMethod("setTargetMixRole", int.class);
-            setTargetMixRole.invoke(ruleBuilder, MIX_ROLE_INJECTOR);
+            setTargetMixRole.invoke(ruleBuilder, MicInjectorBuffer.MIX_ROLE_INJECTOR);
         } catch (ReflectiveOperationException e) {
             // Added in Android 13; shell lacks permission on older releases.
-            Log.d(TAG, "setTargetMixRole skipped: " + e.getMessage());
+            Log.d(MicInjectorBuffer.TAG, "setTargetMixRole skipped: " + e.getMessage());
         }
         Method addMixRule = ruleBuilderClass.getDeclaredMethod("addMixRule", int.class, Object.class);
-        addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.DEFAULT);
-        addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.MIC);
-        addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_COMMUNICATION);
-        addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.UNPROCESSED);
+        MicInjectorAudioInjection.addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.DEFAULT);
+        MicInjectorAudioInjection.addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.MIC);
+        MicInjectorAudioInjection.addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_COMMUNICATION);
+        MicInjectorAudioInjection.addCapturePreset(ruleBuilder, addMixRule, MediaRecorder.AudioSource.UNPROCESSED);
         // Recorder and speech apps often choose these presets instead of MIC.
-        addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.CAMCORDER);
-        addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_RECOGNITION);
-        addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_PERFORMANCE);
+        MicInjectorAudioInjection.addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.CAMCORDER);
+        MicInjectorAudioInjection.addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_RECOGNITION);
+        MicInjectorAudioInjection.addCapturePresetOptional(ruleBuilder, addMixRule, MediaRecorder.AudioSource.VOICE_PERFORMANCE);
 
         Method buildRule = ruleBuilderClass.getDeclaredMethod("build");
         Object mixingRule = buildRule.invoke(ruleBuilder);
@@ -42,13 +44,13 @@ abstract class MicInjectorPolicy extends MicInjectorAudioInjection {
         Object mixBuilder = mixBuilderCtor.newInstance(mixingRule);
         AudioFormat format = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
+                .setSampleRate(MicInjectorBuffer.SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                 .build();
         mixBuilderClass.getDeclaredMethod("setFormat", AudioFormat.class)
                 .invoke(mixBuilder, format);
         mixBuilderClass.getDeclaredMethod("setRouteFlags", int.class)
-                .invoke(mixBuilder, ROUTE_FLAG_LOOP_BACK);
+                .invoke(mixBuilder, MicInjectorBuffer.ROUTE_FLAG_LOOP_BACK);
         Method buildMix = mixBuilderClass.getDeclaredMethod("build");
         Object audioMix = buildMix.invoke(mixBuilder);
 
@@ -68,16 +70,16 @@ abstract class MicInjectorPolicy extends MicInjectorAudioInjection {
                 "registerAudioPolicy", audioPolicy.getClass());
         Object result = register.invoke(audioManager, audioPolicy);
         if (result instanceof Integer && ((Integer) result).intValue() != 0) {
-            Log.e(TAG, "registerAudioPolicy returned " + result);
+            Log.e(MicInjectorBuffer.TAG, "registerAudioPolicy returned " + result);
             return null;
         }
         Method createTrack = audioPolicy.getClass().getDeclaredMethod(
                 "createAudioTrackSource", audioMix.getClass());
         AudioTrack track = (AudioTrack) createTrack.invoke(audioPolicy, audioMix);
         if (track == null) {
-            unregisterPolicy(audioManager, audioPolicy);
+            MicInjectorAudioInjection.unregisterPolicy(audioManager, audioPolicy);
             return null;
         }
-        return new AudioInjection(track, audioManager, audioPolicy);
+        return new MicInjectorAudioInjection.AudioInjection(track, audioManager, audioPolicy);
     }
 }

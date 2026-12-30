@@ -84,7 +84,7 @@ struct TransferWidgetCard: View {
         }
         .widgetCardRow(tint: tint)
         .autoDismiss(after: autoDismissAfter, key: "\(transfer.id)-\(subtitle)", onDismiss: {
-            model.dismissTransfer()
+            model.transferStore.dismissTransfer()
         })
     }
 
@@ -97,25 +97,25 @@ struct TransferWidgetCard: View {
                 tint: .secondary,
                 label: "Cancel transfer",
                 tintOpacity: 0.18,
-                action: { Task { @MainActor in model.cancelTransfer() } }
+                action: { Task { @MainActor in model.transferStore.cancelTransfer() } }
             )
         case .awaitingAcceptance:
             HStack(spacing: 6) {
-                Button("Accept") { Task { @MainActor in model.acceptPendingShares() } }
+                Button("Accept") { Task { @MainActor in model.transferStore.acceptPendingShares() } }
                     .buttonStyle(NoticePillButtonStyle(tint: .green))
                 WidgetCircleButton(
                     systemImage: "xmark",
                     tint: .red,
                     label: "Reject share",
-                    action: { Task { @MainActor in model.rejectPendingShares() } }
+                    action: { Task { @MainActor in model.transferStore.rejectPendingShares() } }
                 )
             }
         case .succeeded:
             if transfer.installURL != nil {
-                Button("Install") { Task { @MainActor in model.installSharedAPK() } }
+                Button("Install") { Task { @MainActor in model.transferStore.installSharedAPK() } }
                     .buttonStyle(NoticePillButtonStyle(tint: .green))
             } else if transfer.isIncoming {
-                Button("Finder") { Task { @MainActor in model.revealTransferInFinder() } }
+                Button("Finder") { Task { @MainActor in model.transferStore.revealTransferInFinder() } }
                     .buttonStyle(NoticePillButtonStyle(tint: .green))
             } else {
                 WidgetCircleButton(
@@ -123,11 +123,11 @@ struct TransferWidgetCard: View {
                     tint: .secondary,
                     label: "Dismiss",
                     tintOpacity: 0.16,
-                    action: { model.dismissTransfer() }
+                    action: { model.transferStore.dismissTransfer() }
                 )
             }
         case .failed:
-            Button("Retry") { Task { @MainActor in model.retryTransfer() } }
+            Button("Retry") { Task { @MainActor in model.transferStore.retryTransfer() } }
                 .buttonStyle(NoticePillButtonStyle(tint: .red))
         }
     }

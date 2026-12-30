@@ -7,10 +7,12 @@ import in.sj010.adbble.notify.HandoverNotificationsPreview.Banner;
 
 /** Install-result banner. Posts through the host's one `post` path. */
 final class InstalledNotifier {
-    private final HandoverNotifications host;
+    private final HandoverNotificationsSupport support;
+    private final HandoverNotificationsPreview preview;
 
-    InstalledNotifier(HandoverNotifications host) {
-        this.host = host;
+    InstalledNotifier(HandoverNotificationsSupport support, HandoverNotificationsPreview preview) {
+        this.support = support;
+        this.preview = preview;
     }
 
     /**
@@ -24,13 +26,13 @@ final class InstalledNotifier {
         Banner banner = new Banner(label, text, text).sub(macName);
         if (pkg != null) {
             try {
-                Intent launch = host.context.getPackageManager().getLaunchIntentForPackage(pkg);
-                if (launch != null) banner.open(host.activityPending(7, launch));
+                Intent launch = support.context.getPackageManager().getLaunchIntentForPackage(pkg);
+                if (launch != null) banner.open(preview.activityPending(7, launch));
             } catch (RuntimeException e) {
                 // No launcher entry: the banner still confirms the install.
-                Log.w(HandoverNotifications.TAG, "Launcher lookup failed for " + pkg, e);
+                Log.w(HandoverNotificationsSupport.TAG, "Launcher lookup failed for " + pkg, e);
             }
         }
-        host.post(banner, HandoverNotifications.INSTALLED_ID, "installed");
+        preview.post(banner, HandoverNotificationsSupport.INSTALLED_ID, "installed");
     }
 }

@@ -21,7 +21,41 @@ import java.util.Map;
  * Text bodies are capped at 16 KiB; images live content-addressed under
  * {@code cache/clip_images/<sha256>.<ext>} and rows only keep metadata.
  */
-public class ClipboardHistory extends ClipboardHistoryImageStore {
+public class ClipboardHistory {
+    public static final int DEFAULT_RETENTION_HOURS = ClipboardHistoryImageCache.DEFAULT_RETENTION_HOURS;
+    public static final int MAX_ITEM_BYTES = ClipboardHistoryImageCache.MAX_ITEM_BYTES;
+
+    private final ClipboardHistoryImageCache cache;
+    private final ClipboardHistoryTextStore textStore;
+    private final ClipboardHistoryImageStore imageStore;
+
+    public ClipboardHistory(Context context) {
+        this.cache = new ClipboardHistoryImageCache(context.getApplicationContext());
+        this.textStore = new ClipboardHistoryTextStore(this.cache);
+        this.imageStore = new ClipboardHistoryImageStore(this.cache);
+        this.cache.prune();
+    }
+
+    public static String clampUtf8(String text, int maxBytes) {
+        return ClipboardHistoryImageCache.clampUtf8(text, maxBytes);
+    }
+
+    public void setRetentionHours(int value) { cache.setRetentionHours(value); }
+    public int getRetentionHours() { return cache.getRetentionHours(); }
+    public void prune() { cache.prune(); }
+    public ClipItem pushText(String text, int origin, String sourceApp) {
+        return textStore.pushText(text, origin, sourceApp);
+    }
+    public ClipItem push(String text) { return textStore.push(text); }
+    public ClipItem getLatest() { return textStore.getLatest(); }
+    public List<ClipItem> getPage(long sinceSeq, long sinceTs, int limit, long beforeTs, long beforeSeq) {
+        return textStore.getPage(sinceSeq, sinceTs, limit, beforeTs, beforeSeq);
+    }
+    public ClipItem recordImage(File stagedFile, String mimeType, String sha256,
+                                int origin, String displayName, String sourceApp) {
+        return imageStore.recordImage(stagedFile, mimeType, sha256, origin, displayName, sourceApp);
+    }
+
     public static byte[] encodeEnvelope(long seq, long lastCopiedAtMs, String text) {
         return encodeEnvelope(seq, lastCopiedAtMs,
                 text != null ? text.getBytes(StandardCharsets.UTF_8) : new byte[0]);
@@ -45,25 +79,28 @@ public class ClipboardHistory extends ClipboardHistoryImageStore {
                 ? item.textBody.getBytes(StandardCharsets.UTF_8) : new byte[0];
         return encodeEnvelope(seq, ts, text);
     }
-    public synchronized long getLatestSeq() {
-        SQLiteDatabase db = helper.getReadableDatabase();
-        long max = 0L;
-        Cursor c = db.rawQuery("SELECT MAX(seq) FROM clip_items", null);
-        try {
-            if (c.moveToFirst() && !c.isNull(0)) max = c.getLong(0);
-        } finally {
-            c.close();
+    public long getLatestSeq() {
+        synchronized (cache) {
+            SQLiteDatabase db = cache.helper.getReadableDatabase();
+            long max = 0L;
+            Cursor c = db.rawQuery("SELECT MAX(seq) FROM clip_items", null);
+            try {
+                if (c.moveToFirst() && !c.isNull(0)) max = c.getLong(0);
+            } finally {
+                c.close();
+            }
+            try (Cursor s = db.rawQuery(
+                    "SELECT seq FROM sqlite_sequence WHERE name='clip_items'", null)) {
+                if (s.moveToFirst() && !s.isNull(0)) max = Math.max(max, s.getLong(0));
+            } catch (Throwable ignored) {
+            }
+            return max;
         }
-        try (Cursor s = db.rawQuery(
-                "SELECT seq FROM sqlite_sequence WHERE name='clip_items'", null)) {
-            if (s.moveToFirst() && !s.isNull(0)) max = Math.max(max, s.getLong(0));
-        } catch (Throwable ignored) {
-        }
-        return max;
     }
     public Map<String, Object> getPageMap(
             long sinceSeq, long sinceTs, int limit, long beforeTs, long beforeSeq) {
-        int clamped = limit > 0 ? Math.min(MAX_PAGE_LIMIT, limit) : DEFAULT_PAGE_LIMIT;
+        int clamped = limit > 0 ? Math.min(ClipboardHistoryImageCache.MAX_PAGE_LIMIT, limit)
+                : ClipboardHistoryImageCache.DEFAULT_PAGE_LIMIT;
         List<ClipItem> page = getPage(sinceSeq, sinceTs, clamped, beforeTs, beforeSeq);
         List<Object> items = new ArrayList<>(page.size());
         for (ClipItem item : page) items.add(item.toCborMap());
@@ -79,15 +116,15 @@ public class ClipboardHistory extends ClipboardHistoryImageStore {
     }
     /** Deletes all history rows and cached clip images. */
     public void clearAll() {
-        synchronized (this) {
+        synchronized (cache) {
             try {
-                SQLiteDatabase db = helper.getWritableDatabase();
+                SQLiteDatabase db = cache.helper.getWritableDatabase();
                 db.delete("clip_items", null, null);
-                lastPruneMs = System.currentTimeMillis();
+                cache.lastPruneMs = System.currentTimeMillis();
             } catch (Throwable ignored) {
             }
         }
-        File dir = ClipImageServer.imageDir(context);
+        File dir = ClipImageServer.imageDir(cache.context);
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
@@ -96,10 +133,5 @@ public class ClipboardHistory extends ClipboardHistoryImageStore {
                 FileOps.delete(f);
             }
         }
-    }
-    public ClipboardHistory(Context context) {
-        this.context = context.getApplicationContext();
-        this.helper = new DbHelper(this.context);
-        prune();
     }
 }

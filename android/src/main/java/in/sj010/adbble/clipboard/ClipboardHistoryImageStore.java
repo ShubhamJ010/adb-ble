@@ -10,30 +10,38 @@ import android.database.sqlite.SQLiteDatabase;
 
 import java.io.File;
 
-abstract class ClipboardHistoryImageStore extends ClipboardHistoryTextStore {
-    public synchronized ClipItem recordImage(File stagedFile, String mimeType, String sha256,
-                                             int origin, String displayName, String sourceApp) {
-        if (invalidImageInput(stagedFile, sha256)) return null;
-        String mime = normalizeImageMime(mimeType);
-        File canonical = adoptImage(stagedFile, sha256, mime);
-        if (canonical == null) return null;
-        //noinspection ResultOfMethodCallIgnored
-        FileOps.setLastModified(canonical, System.currentTimeMillis());
-        SQLiteDatabase db = helper.getWritableDatabase();
-        long now = System.currentTimeMillis();
-        String dedupeKey = "i:" + sha256;
-        String display = normalizeDisplayName(displayName);
-        ExistingImage existing = findExistingImage(db, dedupeKey, now);
-        if (existing != null && existing.duplicate) return null;
-        deleteExistingImageRow(db, existing);
-        String fileName = canonical.getName();
-        ContentValues cv = buildImageValues(dedupeKey, origin, now, canonical.length(),
-                fileName, display, mime, sourceApp, existing);
-        long rowId = db.insertOrThrow("clip_items", null, cv);
-        ClipItem item = buildImageItem(rowId, dedupeKey, origin, now, canonical.length(),
-                fileName, display, mime, sourceApp, existing);
-        pruneLocked(db);
-        return item;
+final class ClipboardHistoryImageStore {
+    private final ClipboardHistoryImageCache cache;
+
+    ClipboardHistoryImageStore(ClipboardHistoryImageCache cache) {
+        this.cache = cache;
+    }
+
+    ClipItem recordImage(File stagedFile, String mimeType, String sha256,
+                         int origin, String displayName, String sourceApp) {
+        synchronized (cache) {
+            if (invalidImageInput(stagedFile, sha256)) return null;
+            String mime = normalizeImageMime(mimeType);
+            File canonical = adoptImage(stagedFile, sha256, mime);
+            if (canonical == null) return null;
+            //noinspection ResultOfMethodCallIgnored
+            FileOps.setLastModified(canonical, System.currentTimeMillis());
+            SQLiteDatabase db = cache.helper.getWritableDatabase();
+            long now = System.currentTimeMillis();
+            String dedupeKey = "i:" + sha256;
+            String display = normalizeDisplayName(displayName);
+            ExistingImage existing = findExistingImage(db, dedupeKey, now);
+            if (existing != null && existing.duplicate) return null;
+            deleteExistingImageRow(db, existing);
+            String fileName = canonical.getName();
+            ContentValues cv = buildImageValues(dedupeKey, origin, now, canonical.length(),
+                    fileName, display, mime, sourceApp, existing);
+            long rowId = db.insertOrThrow("clip_items", null, cv);
+            ClipItem item = buildImageItem(rowId, dedupeKey, origin, now, canonical.length(),
+                    fileName, display, mime, sourceApp, existing);
+            cache.pruneLocked(db);
+            return item;
+        }
     }
     private static boolean invalidImageInput(File stagedFile, String sha256) {
         return stagedFile == null || !stagedFile.exists() || sha256 == null || sha256.isEmpty();
@@ -91,13 +99,13 @@ abstract class ClipboardHistoryImageStore extends ClipboardHistoryTextStore {
                 fileName, display, 0, 0, sourceApp, false, isPinned(existing));
     }
     private File adoptImage(File stagedFile, String sha256, String mime) {
-        File canonical = ClipImageServer.contentAddressedFile(context, sha256, mime);
+        File canonical = ClipImageServer.contentAddressedFile(cache.context, sha256, mime);
         if (canonical.getAbsolutePath().equals(stagedFile.getAbsolutePath())) return canonical;
         if (canonical.exists()) {
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(stagedFile);
         } else if (!stagedFile.renameTo(canonical)) {
-            if (!copyFile(stagedFile, canonical)) return null;
+            if (!ClipboardHistoryTextStore.copyFile(stagedFile, canonical)) return null;
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(stagedFile);
         }
@@ -125,7 +133,7 @@ abstract class ClipboardHistoryImageStore extends ClipboardHistoryTextStore {
         try {
             if (!existing.moveToFirst()) return null;
             long lastAt = existing.getLong(2);
-            if (now - lastAt <= DUPLICATE_DEBOUNCE_MS) {
+            if (now - lastAt <= ClipboardHistoryImageCache.DUPLICATE_DEBOUNCE_MS) {
                 return new ExistingImage(true, 0, 0, 0, false);
             }
             return new ExistingImage(false, existing.getLong(0), existing.getLong(1),

@@ -130,26 +130,26 @@ extension MirrorGateTests {
         }
 
         // Not live, not connected -> no-op.
-        model.updatePhoneScreenState(true)
+        model.clipboard.updatePhoneScreenState(true)
         XCTAssertTrue(calls.isEmpty)
 
         // Reset off, mark live + connected -> false->true schedules display off.
-        model.updatePhoneScreenState(false)
+        model.clipboard.updatePhoneScreenState(false)
         model.link.isGattConnected = true
-        model.setMirrorLive(true)
-        model.updatePhoneScreenState(true)
+        model.device.setMirrorLive(true)
+        model.clipboard.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls[0].0, false)
         XCTAssertEqual(calls[0].1, 0.25, accuracy: 0.001)
 
         // Repeated true->true does not re-trigger.
-        model.updatePhoneScreenState(true)
+        model.clipboard.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
 
         // While pocketed (soft-released), waking the phone must not turn display back off.
-        model.updatePhoneScreenState(false)
+        model.clipboard.updatePhoneScreenState(false)
         model.device.isMirrorPocketed = true
-        model.updatePhoneScreenState(true)
+        model.clipboard.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
     }
 
@@ -292,40 +292,40 @@ extension MirrorGateTests {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
 
-        XCTAssertTrue(model.isMirrorHoverFocusEnabled)
-        XCTAssertTrue(model.isMirrorScreenOffEnabled)
-        XCTAssertTrue(model.isMirrorAlwaysOnTop)
-        XCTAssertEqual(model.mirrorQualityRaw, "auto")
-        XCTAssertEqual(model.mirrorSizeRaw, "m")
-        XCTAssertTrue(model.isMirrorAutoPocketEnabled)
-        XCTAssertFalse(model.isMirrorPocketAlwaysEnabled)
-        XCTAssertTrue(model.isMirrorPocketAutoHideEnabled)
-        XCTAssertEqual(model.mirrorPocketAutoHideDelay, 5)
+        XCTAssertTrue(model.settings.isMirrorHoverFocusEnabled)
+        XCTAssertTrue(model.settings.isMirrorScreenOffEnabled)
+        XCTAssertTrue(model.settings.isMirrorAlwaysOnTop)
+        XCTAssertEqual(model.settings.mirrorQualityRaw, "auto")
+        XCTAssertEqual(model.settings.mirrorSizeRaw, "m")
+        XCTAssertTrue(model.settings.isMirrorAutoPocketEnabled)
+        XCTAssertFalse(model.settings.isMirrorPocketAlwaysEnabled)
+        XCTAssertTrue(model.settings.isMirrorPocketAutoHideEnabled)
+        XCTAssertEqual(model.settings.mirrorPocketAutoHideDelay, 5)
         XCTAssertFalse(model.device.isMirrorPocketed)
-        XCTAssertEqual(model.mirrorWindowHeight, 540)
-        XCTAssertFalse(model.isMirrorLowPower)
-        XCTAssertFalse(model.isMirrorMicForwardingEnabled)
+        XCTAssertEqual(model.device.mirrorWindowHeight, 540)
+        XCTAssertFalse(model.device.isMirrorLowPower)
+        XCTAssertFalse(model.settings.isMirrorMicForwardingEnabled)
 
-        model.mirrorSizeRaw = "s"
-        XCTAssertEqual(model.mirrorWindowHeight, 440)
-        model.mirrorSizeRaw = "l"
-        XCTAssertEqual(model.mirrorWindowHeight, 660)
+        model.settings.mirrorSizeRaw = "s"
+        XCTAssertEqual(model.device.mirrorWindowHeight, 440)
+        model.settings.mirrorSizeRaw = "l"
+        XCTAssertEqual(model.device.mirrorWindowHeight, 660)
 
-        model.mirrorQualityRaw = "saver"
-        XCTAssertTrue(model.isMirrorLowPower)
-        model.mirrorQualityRaw = "high"
-        XCTAssertFalse(model.isMirrorLowPower)
+        model.settings.mirrorQualityRaw = "saver"
+        XCTAssertTrue(model.device.isMirrorLowPower)
+        model.settings.mirrorQualityRaw = "high"
+        XCTAssertFalse(model.device.isMirrorLowPower)
 
         // New pocket settings persist across a reload.
-        model.isMirrorAutoPocketEnabled = false
-        model.isMirrorPocketAlwaysEnabled = true
-        model.isMirrorPocketAutoHideEnabled = false
-        model.mirrorPocketAutoHideDelay = 15
+        model.settings.isMirrorAutoPocketEnabled = false
+        model.settings.isMirrorPocketAlwaysEnabled = true
+        model.settings.isMirrorPocketAutoHideEnabled = false
+        model.settings.mirrorPocketAutoHideDelay = 15
         let reloaded = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
-        XCTAssertFalse(reloaded.isMirrorAutoPocketEnabled)
-        XCTAssertTrue(reloaded.isMirrorPocketAlwaysEnabled)
-        XCTAssertFalse(reloaded.isMirrorPocketAutoHideEnabled)
-        XCTAssertEqual(reloaded.mirrorPocketAutoHideDelay, 15)
+        XCTAssertFalse(reloaded.settings.isMirrorAutoPocketEnabled)
+        XCTAssertTrue(reloaded.settings.isMirrorPocketAlwaysEnabled)
+        XCTAssertFalse(reloaded.settings.isMirrorPocketAutoHideEnabled)
+        XCTAssertEqual(reloaded.settings.mirrorPocketAutoHideDelay, 15)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations

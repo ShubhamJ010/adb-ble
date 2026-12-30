@@ -15,7 +15,19 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-abstract class NotificationForwarderRouting extends NotificationForwarderPolicy {
+final class NotificationForwarderRouting {
+    private final NotificationForwarderState state;
+    private final NotificationForwarderSnapshot snapshot;
+    private final NotificationForwarderPolicy policy;
+
+    NotificationForwarderRouting(NotificationForwarderState state,
+                                 NotificationForwarderSnapshot snapshot,
+                                 NotificationForwarderPolicy policy) {
+        this.state = state;
+        this.snapshot = snapshot;
+        this.policy = policy;
+    }
+
     void buildAndQueueNotification(StatusBarNotification sbn, UsageTracker tracker) {
         Notification n = sbn.getNotification();
         Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
@@ -28,8 +40,8 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
         String body = NotificationMeta.clamp(NotificationMeta.safeStr(rawText), 600);
 
         String senderName = NotificationMeta.extractSenderName(extras, title);
-        String contactHash = assets.prepareContactPhotoHash(extras, sbn.getKey(), senderName);
-        String imgKey = assets.prepareNotifImageKey(extras, sbn.getKey(), sbn.getPostTime());
+        String contactHash = state.assets.prepareContactPhotoHash(extras, sbn.getKey(), senderName);
+        String imgKey = state.assets.prepareNotifImageKey(extras, sbn.getKey(), sbn.getPostTime());
 
         boolean hasRemoteInput = NotificationMeta.findReplyAction(n) != null;
         boolean hasMarkRead = NotificationMeta.findMarkReadAction(n) != null;
@@ -61,7 +73,7 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
         }
 
         // High priority messaging or first event queues into 500ms batch window
-        handler.post(() -> enqueueBatch(m));
+        state.handler.post(() -> policy.enqueueBatch(m));
     }
     void routePostedNotification(StatusBarNotification sbn, Notification n, String pkg, UsageTracker tracker) {
         Bundle extras = n.extras != null ? n.extras : Bundle.EMPTY;
@@ -77,50 +89,49 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
         Notification.Action markReadAction = NotificationMeta.findMarkReadAction(n);
 
         // Delta update check for existing notification key
-        ActiveNotifRecord prev = activeNotifs.get(key);
+        ActiveNotifRecord prev = state.activeNotifs.get(key);
         if (prev != null) {
             if (bodyHash.equals(prev.lastBodyHash)) {
                 return;
             }
-            activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
+            state.activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
             Map<String, Object> delta = new LinkedHashMap<>();
             delta.put("nk", key);
             delta.put("t", NotificationMeta.clamp(title, 120));
             delta.put("b", NotificationMeta.clamp(body, 600));
-            emitFrame(MSG_DELTA, delta);
+            state.emitFrame(NotificationForwarderState.MSG_DELTA, delta);
             return;
         }
 
         // Dedup ring check (pkg + title + body within 30s)
         String dedupKey = NotificationMeta.sha1Short(pkg + "|" + title + "|" + body);
         long now = System.currentTimeMillis();
-        synchronized (dedupLock()) {
-            Long seenAt = dedupRing.get(dedupKey);
-            if (seenAt != null && (now - seenAt) < DEDUP_WINDOW_MS) {
+        synchronized (state.dedupLock()) {
+            Long seenAt = state.dedupRing.get(dedupKey);
+            if (seenAt != null && (now - seenAt) < NotificationForwarderState.DEDUP_WINDOW_MS) {
                 return;
             }
-            dedupRing.put(dedupKey, now);
-            while (dedupRing.size() > DEDUP_RING_MAX) {
-                Iterator<String> it = dedupRing.keySet().iterator();
+            state.dedupRing.put(dedupKey, now);
+            while (state.dedupRing.size() > NotificationForwarderState.DEDUP_RING_MAX) {
+                Iterator<String> it = state.dedupRing.keySet().iterator();
                 if (it.hasNext()) { it.next(); it.remove(); }
             }
         }
 
         // Bound active cache
-        if (activeNotifs.size() >= ACTIVE_NOTIF_MAX) {
-            Iterator<String> it = activeNotifs.keySet().iterator();
+        if (state.activeNotifs.size() >= NotificationForwarderState.ACTIVE_NOTIF_MAX) {
+            Iterator<String> it = state.activeNotifs.keySet().iterator();
             if (it.hasNext()) { it.next(); it.remove(); }
         }
-        activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
+        state.activeNotifs.put(key, new ActiveNotifRecord(pkg, bodyHash, replyAction, markReadAction, n.contentIntent));
 
         // Build full CBOR payload off main binder path if images/contacts need extraction
         final StatusBarNotification sbnRef = sbn;
-        worker.execute(() -> buildAndQueueNotification(sbnRef, tracker));
+        state.worker.execute(() -> buildAndQueueNotification(sbnRef, tracker));
     }
     // MARK: - Notification Capture
 
-    @Override
-    public void onNotificationPosted(StatusBarNotification sbn) {
+    void onNotificationPosted(StatusBarNotification sbn) {
         if (sbn == null) return;
         Notification n = sbn.getNotification();
         if (n == null) return;
@@ -128,25 +139,25 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
         // Idle gate: no Mac and no forwarding means no capture, ranking,
         // stats persistence, or device-change wakeups on every notification.
         AdbBleService svc = AdbBleService.getInstance();
-        if (svc == null || !svc.isMacConnected() || !forwardingEnabled) return;
+        if (svc == null || !svc.isMacConnected() || !state.forwardingEnabled) return;
 
-        media.refreshFromNotification(sbn);
+        state.media.refreshFromNotification(sbn);
 
         boolean isCall = Notification.CATEGORY_CALL.equals(n.category);
-        if (isSuppressedPost(sbn, n, isCall)) return;
+        if (policy.isSuppressedPost(sbn, n, isCall)) return;
 
         String pkg = sbn.getPackageName();
         UsageTracker tracker = svc.getUsageTracker();
-        recordPosted(sbn, n, pkg, tracker, isCall);
-        notifyDeviceChange();
+        policy.recordPosted(sbn, n, pkg, tracker, isCall);
+        state.notifyDeviceChange();
 
         // Special handling: incoming call notification gives us reliable caller name
         if (isCall) {
-            handleCallNotification(sbn);
+            policy.handleCallNotification(sbn);
             return;
         }
 
-        if (isForwardingBlocked(tracker, pkg, n)) return;
+        if (policy.isForwardingBlocked(tracker, pkg, n)) return;
 
         routePostedNotification(sbn, n, pkg, tracker);
     }
@@ -161,7 +172,7 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
     void executeCallAction(String action) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return;
         try {
-            TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+            TelecomManager tm = (TelecomManager) state.service.getSystemService(Context.TELECOM_SERVICE);
             if (tm == null) return;
             if ("accept".equals(action)) {
                 tm.acceptRingingCall();
@@ -169,13 +180,13 @@ abstract class NotificationForwarderRouting extends NotificationForwarderPolicy 
                 tm.endCall();
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Call action failed (" + action + ")", t);
+            Log.w(NotificationForwarderState.TAG, "Call action failed (" + action + ")", t);
         }
     }
     /** Answers an explicit Mac request even when forwarding is currently idle. */
-    public void emitCurrentScreenState() {
-        boolean on = isScreenOn();
-        emitScreenState(on, true);
-        Log.i(TAG, "Reported requested screen state: " + on);
+    void emitCurrentScreenState() {
+        boolean on = state.isScreenOn();
+        snapshot.emitScreenState(on, true);
+        Log.i(NotificationForwarderState.TAG, "Reported requested screen state: " + on);
     }
 }

@@ -25,42 +25,47 @@ import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
-abstract class BleClipboardServerGattState {
+final class BleClipboardServerGattState {
     static final String TAG = "BleClipboardServer";
-    public static final UUID SERVICE_UUID = UUID.fromString("adbb0000-cb00-4400-8000-adb0cb000001");
-    public static final UUID CHAR_LATEST_UUID = UUID.fromString("adbb0000-cb01-4400-8000-adb0cb000001");
-    public static final UUID CHAR_HISTORY_UUID = UUID.fromString("adbb0000-cb02-4400-8000-adb0cb000001");
-    public static final UUID CHAR_WRITE_UUID = UUID.fromString("adbb0000-cb03-4400-8000-adb0cb000001");
-    public static final UUID CHAR_CONTROL_UUID = UUID.fromString("adbb0000-cb04-4400-8000-adb0cb000001");
-    public static final UUID CHAR_IMAGE_UUID = UUID.fromString("adbb0000-cb05-4400-8000-adb0cb000001");
-    public static final UUID CHAR_NOTIF_UUID = UUID.fromString("adbb0000-cb06-4400-8000-adb0cb000001");
-    public static final UUID CHAR_TELEMETRY_UUID = UUID.fromString("adbb0000-cb07-4400-8000-adb0cb000001");
-    public static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
-    OnClipReceivedListener clipReceivedListener;
-    OnAdbCommandListener adbCommandListener;
-    OnFreshClipRequest freshClipRequest;
+    static final UUID SERVICE_UUID = UUID.fromString("adbb0000-cb00-4400-8000-adb0cb000001");
+    static final UUID CHAR_LATEST_UUID = UUID.fromString("adbb0000-cb01-4400-8000-adb0cb000001");
+    static final UUID CHAR_HISTORY_UUID = UUID.fromString("adbb0000-cb02-4400-8000-adb0cb000001");
+    static final UUID CHAR_WRITE_UUID = UUID.fromString("adbb0000-cb03-4400-8000-adb0cb000001");
+    static final UUID CHAR_CONTROL_UUID = UUID.fromString("adbb0000-cb04-4400-8000-adb0cb000001");
+    static final UUID CHAR_IMAGE_UUID = UUID.fromString("adbb0000-cb05-4400-8000-adb0cb000001");
+    static final UUID CHAR_NOTIF_UUID = UUID.fromString("adbb0000-cb06-4400-8000-adb0cb000001");
+    static final UUID CHAR_TELEMETRY_UUID = UUID.fromString("adbb0000-cb07-4400-8000-adb0cb000001");
+    static final UUID CLIENT_CONFIG_DESC_UUID = UUID.fromString("00002902-0000-1000-8000-00805F9B34FB");
+    BleClipboardServer.OnClipReceivedListener clipReceivedListener;
+    BleClipboardServer.OnAdbCommandListener adbCommandListener;
+    BleClipboardServer.OnFreshClipRequest freshClipRequest;
     Runnable freshClipTimeoutListener;
     volatile Executor responseExecutor;
-    volatile AuthCheck authCheck;
-    TelemetryProvider telemetryProvider;
-    OnTelemetrySubscriptionListener telemetrySubscriptionListener;
-    OnImageSubscriptionListener imageSubscriptionListener;
-    OnClipSubscriptionListener clipSubscriptionListener;
-    OnScreenshotSyncToggleListener screenshotSyncToggleListener;
-    OnClipboardImageSyncToggleListener clipboardImageSyncToggleListener;
-    OnImagePushRequestedListener imagePushRequestedListener;
-    OnConnectionStateListener connectionStateListener;
-    OnNotifCommandListener notifCommandListener;
-    OnNotifSubscriptionListener notifSubscriptionListener;
-    NotifConfigProvider notifConfigProvider;
+    volatile BleClipboardServer.AuthCheck authCheck;
+    BleClipboardServer.TelemetryProvider telemetryProvider;
+    BleClipboardServer.OnTelemetrySubscriptionListener telemetrySubscriptionListener;
+    BleClipboardServer.OnImageSubscriptionListener imageSubscriptionListener;
+    BleClipboardServer.OnClipSubscriptionListener clipSubscriptionListener;
+    BleClipboardServer.OnScreenshotSyncToggleListener screenshotSyncToggleListener;
+    BleClipboardServer.OnClipboardImageSyncToggleListener clipboardImageSyncToggleListener;
+    BleClipboardServer.OnImagePushRequestedListener imagePushRequestedListener;
+    BleClipboardServer.OnConnectionStateListener connectionStateListener;
+    BleClipboardServer.OnNotifCommandListener notifCommandListener;
+    BleClipboardServer.OnNotifSubscriptionListener notifSubscriptionListener;
+    BleClipboardServer.NotifConfigProvider notifConfigProvider;
     BooleanSupplier l2capReadySupplier;
     static final int MAX_GATT_READ_BYTES = 512;
     /** 1-byte CB01 marker telling the Mac to fetch full text from L2CAP `/clip/latest`. */
-    static final byte[] CLIP_OVERFLOW_MARKER = new byte[]{0x00}
-;
-    Context context;
-    ClipboardHistory history;
-    BluetoothManager bluetoothManager;
+    static final byte[] CLIP_OVERFLOW_MARKER = new byte[]{0x00};
+    final Context context;
+    final ClipboardHistory history;
+    final BluetoothManager bluetoothManager;
+
+    BleClipboardServerGattState(Context context, ClipboardHistory history) {
+        this.context = context;
+        this.history = history;
+        this.bluetoothManager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+    }
     final Handler handler = new Handler(Looper.getMainLooper());
     int startRetryCount = 0;
     volatile BluetoothGattServer gattServer;
@@ -109,65 +114,12 @@ abstract class BleClipboardServerGattState {
             freshClipTimeoutListener.run();
         }
         finishPendingReads();
-    }
-;
-;
-    /**
-     * A Mac clipboard pull is a CB01 read. The callback is dispatched off the
-     * BLE binder thread and invokes {@code onCacheRefreshed} once the cache is
-     * ready to answer the parked GATT read.
-     */
-    public interface OnFreshClipRequest {
-        void onFreshClipRequested(Runnable onCacheRefreshed);
-    }
-    public interface OnAdbCommandListener {
-        void onAdbCommand(byte[] payload);
-    }
+    };
     boolean isAuthorized() {
         return authCheck != null && authCheck.isAuthorized();
     }
-    public interface AuthCheck {
-        boolean isAuthorized();
-    }
-    public interface TelemetryProvider {
-        byte[] getTelemetryCbor();
-    }
-    public interface OnTelemetrySubscriptionListener {
-        void onTelemetrySubscribed(BluetoothDevice device);
-    }
-    public interface OnImageSubscriptionListener {
-        void onImageSubscribed(BluetoothDevice device);
-    }
-    public interface OnClipSubscriptionListener {
-        void onClipSubscribed(BluetoothDevice device);
-    }
-    public interface OnScreenshotSyncToggleListener {
-        void onScreenshotSyncToggled(boolean enabled);
-    }
-    public interface OnClipboardImageSyncToggleListener {
-        void onClipboardImageSyncToggled(boolean enabled);
-    }
-    public interface OnImagePushRequestedListener {
-        void onImagePushRequested(BluetoothDevice device);
-    }
-    public interface OnNotifCommandListener {
-        void onNotifCommand(BluetoothDevice device, byte opcode, byte[] cborBody);
-    }
-    public interface OnNotifSubscriptionListener {
-        void onNotifSubscriptionChanged(boolean hasSubscribers);
-    }
-    public interface NotifConfigProvider {
-        byte[] getNotifConfigCbor();
-    }
     boolean isL2capReady() {
         return l2capReadySupplier != null && l2capReadySupplier.getAsBoolean();
-    }
-    public interface OnClipReceivedListener {
-        void onClipReceived(String text);
-    }
-    public interface OnConnectionStateListener {
-        void onConnected(BluetoothDevice device);
-        void onDisconnected(BluetoothDevice device);
     }
     /**
      * Slice of the cached top clip for a CB01 read, or null on a bad offset.

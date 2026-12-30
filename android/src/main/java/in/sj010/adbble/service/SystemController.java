@@ -3,9 +3,16 @@ package in.sj010.adbble.service;
 import in.sj010.adbble.adb.AdbWifi;
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.ble.BleAdbSettings;
+import in.sj010.adbble.ble.BleClipboardServer;
+import in.sj010.adbble.ble.LinkNotificationPresenter;
+import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.notify.AdbPortNotifications;
 import in.sj010.adbble.notify.HandoverNotifications;
 import in.sj010.adbble.notify.MacMediaNotifier;
+import in.sj010.adbble.transfer.AssetStore;
+import in.sj010.adbble.transfer.L2capAssetServer;
+import in.sj010.adbble.usage.DeviceTelemetryMonitor;
+import in.sj010.adbble.usage.UsageTracker;
 
 import android.app.AlarmManager;
 import android.app.Notification;
@@ -42,16 +49,56 @@ import rikka.shizuku.Shizuku;
 
 /** Owns foreground setup, notification channels, system observers/receivers and Shizuku hooks. */
 final class SystemController {
-    private final Service service;
-    private Handler handler;
-    private ExecutorService ioExecutor;
+    interface Host {
+        boolean isMacConnected();
 
-    private LinkController link;
-    private ClipboardController clipboard;
-    private TransferController transfer;
-    private EndpointController endpoint;
-    private TelemetryController telemetry;
-    private LinkNotificationPresenter notifications;
+        String macDeviceName();
+
+        void resetLinkOnBluetoothOff();
+
+        void applyForwardingGate(boolean listenerConnected);
+
+        ClipboardHistory history();
+
+        BleClipboardServer ble();
+
+        void clearOfflineGuard();
+
+        void setClipboardMacConnected(boolean connected);
+
+        void rehookClipboardMonitorIfNeeded();
+
+        void resetPrivilegedHook();
+
+        void ensureAppOpsPermissionAsync();
+
+        void initShareStore();
+
+        AssetStore assetStore();
+
+        L2capAssetServer l2capServer();
+
+        void syncImageServerState();
+
+        void refreshEndpointAsync(boolean force);
+
+        void broadcastNotifConfig();
+
+        void broadcastNotifConfigIfSubscribed();
+
+        DeviceTelemetryMonitor telemetryMonitor();
+
+        UsageTracker usageTracker();
+
+        void stopTelemetry();
+
+        LinkNotificationPresenter notifications();
+    }
+
+    private final Service service;
+    private final Handler handler;
+    private final ExecutorService ioExecutor;
+    private final Host host;
     final ShizukuHooks shizuku;
 
     private NotificationManager notificationManager;
@@ -68,23 +115,21 @@ final class SystemController {
 
     private final Runnable reinitBleRunnable = this::reinitBle;
 
-    SystemController(Service service, Handler handler, ExecutorService ioExecutor) {
+    SystemController(Service service, Handler handler, ExecutorService ioExecutor, Host host) {
         this.service = service;
         this.handler = handler;
         this.ioExecutor = ioExecutor;
-        this.shizuku = new ShizukuHooks(service, handler, ioExecutor);
-    }
-
-    void bind(LinkController link, ClipboardController clipboard, TransferController transfer,
-              EndpointController endpoint, TelemetryController telemetry,
-              LinkNotificationPresenter notifications) {
-        this.link = link;
-        this.clipboard = clipboard;
-        this.transfer = transfer;
-        this.endpoint = endpoint;
-        this.telemetry = telemetry;
-        this.notifications = notifications;
-        shizuku.bind(link, clipboard, endpoint, telemetry);
+        this.host = host;
+        this.shizuku = new ShizukuHooks(service, handler, ioExecutor, new ShizukuHooks.Host() {
+            @Override public boolean isMacConnected() { return host.isMacConnected(); }
+            @Override public void rehookClipboardMonitorIfNeeded() { host.rehookClipboardMonitorIfNeeded(); }
+            @Override public void resetPrivilegedHook() { host.resetPrivilegedHook(); }
+            @Override public void ensureAppOpsPermissionAsync() { host.ensureAppOpsPermissionAsync(); }
+            @Override public DeviceTelemetryMonitor telemetryMonitor() { return host.telemetryMonitor(); }
+            @Override public UsageTracker usageTracker() { return host.usageTracker(); }
+            @Override public void refreshEndpointAsync(boolean force) { host.refreshEndpointAsync(force); }
+            @Override public void broadcastNotifConfig() { host.broadcastNotifConfig(); }
+        });
     }
 
     Service service() { return service; }
@@ -110,14 +155,14 @@ final class SystemController {
                 AdbBleService.HANDOVER_CHANNEL_ID, ioExecutor, adbWifi);
         macMediaNotifier = new MacMediaNotifier(service, notificationManager,
                 AdbBleService.HANDOVER_CHANNEL_ID);
-        transfer.initShareStore();
+        host.initShareStore();
         createSilentNotificationChannel();
         createHandoverChannel();
 
         // The foreground notification is what keeps this process alive. Hiding
         // the Mac card only makes its content minimal; it never removes the
         // notification or moves it to a blocked channel.
-        Notification silentNotif = notifications.buildSilentNotification();
+        Notification silentNotif = host.notifications().buildSilentNotification();
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 service.startForeground(AdbBleService.NOTIF_ID, silentNotif,
@@ -188,7 +233,7 @@ final class SystemController {
         bleServer.startPassiveBeacon();
         registerSettingsObserver();
         registerBluetoothReceiver();
-        packageInstallReceiver = new PackageInstallReceiver(service, transfer, link, this);
+        packageInstallReceiver = new PackageInstallReceiver(service, host, this::handoverNotifications);
         packageInstallReceiver.register();
         registerWifiMonitor();
     }
@@ -199,9 +244,9 @@ final class SystemController {
             @Override
             public void onChange(boolean selfChange, Uri uri) {
                 super.onChange(selfChange, uri);
-                if (!link.isMacConnected()) return;
+                if (!host.isMacConnected()) return;
                 Log.i(AdbBleService.TAG, "adb_wifi_enabled changed! Triggering check...");
-                endpoint.refreshEndpointAsync(false);
+                host.refreshEndpointAsync(false);
             }
         };
         if (adbWifiUri != null) {
@@ -225,12 +270,12 @@ final class SystemController {
             wifiCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
-                    if (link.isMacConnected()) endpoint.refreshEndpointAsync(false);
+                    if (host.isMacConnected()) host.refreshEndpointAsync(false);
                 }
 
                 @Override
                 public void onLost(Network network) {
-                    if (link.isMacConnected()) endpoint.refreshEndpointAsync(false);
+                    if (host.isMacConnected()) host.refreshEndpointAsync(false);
                 }
             };
             NetworkRequest req = new NetworkRequest.Builder()
@@ -243,11 +288,12 @@ final class SystemController {
     }
 
     void onNotifListenerStateChanged(boolean connected) {
-        link.applyForwardingGate(connected);
-        if (telemetry.monitor() != null) {
-            ServiceIo.runOnIo(ioExecutor, () -> telemetry.monitor().refreshAccess());
+        host.applyForwardingGate(connected);
+        DeviceTelemetryMonitor monitor = host.telemetryMonitor();
+        if (monitor != null) {
+            ServiceIo.runOnIo(ioExecutor, monitor::refreshAccess);
         }
-        endpoint.broadcastNotifConfigIfSubscribed();
+        host.broadcastNotifConfigIfSubscribed();
     }
 
     private void registerBluetoothReceiver() {
@@ -262,10 +308,10 @@ final class SystemController {
                 } else if ("in.sj010.adbble.PUSH_CLIP".equals(action)) {
                     String clipText = intent.getStringExtra("text");
                     if (clipText != null && !clipText.isEmpty()) {
-                        in.sj010.adbble.clipboard.ClipItem item = clipboard.history().pushText(
+                        in.sj010.adbble.clipboard.ClipItem item = host.history().pushText(
                                 clipText, in.sj010.adbble.clipboard.ClipItem.ORIGIN_TILE, null);
-                        if (item != null && clipboard.ble() != null) {
-                            clipboard.ble().notifyNewClip(item);
+                        if (item != null && host.ble() != null) {
+                            host.ble().notifyNewClip(item);
                         }
                     }
                 }
@@ -281,24 +327,25 @@ final class SystemController {
             case BluetoothAdapter.STATE_TURNING_OFF:
             case BluetoothAdapter.STATE_OFF:
                 Log.i(AdbBleService.TAG, "Bluetooth disabled: tearing down BLE & GATT servers");
-                link.resetLinkOnBluetoothOff();
-                clipboard.clearOfflineGuard();
-                if (telemetry.monitor() != null) {
-                    telemetry.monitor().stop();
+                host.resetLinkOnBluetoothOff();
+                host.clearOfflineGuard();
+                DeviceTelemetryMonitor monitor = host.telemetryMonitor();
+                if (monitor != null) {
+                    monitor.stop();
                 }
-                clipboard.setMacConnected(false);
-                if (transfer.servers.l2capServer() != null) {
-                    transfer.servers.l2capServer().stop();
+                host.setClipboardMacConnected(false);
+                if (host.l2capServer() != null) {
+                    host.l2capServer().stop();
                 }
-                transfer.servers.syncImageServerState();
+                host.syncImageServerState();
                 handler.removeCallbacks(reinitBleRunnable);
                 if (bleServer != null) {
                     bleServer.stopAll();
                 }
-                if (clipboard.ble() != null) {
-                    clipboard.ble().stop();
+                if (host.ble() != null) {
+                    host.ble().stop();
                 }
-                notifications.refreshSilentNotification();
+                host.notifications().refreshSilentNotification();
                 AdbTileService.requestListeningState(service);
                 break;
             case BluetoothAdapter.STATE_ON:
@@ -315,12 +362,12 @@ final class SystemController {
         Log.i(AdbBleService.TAG, "Re-initializing BLE stack after Bluetooth turned ON");
         BluetoothAdapter btNow = BluetoothAdapter.getDefaultAdapter();
         Log.i(AdbBleService.TAG, "BLE re-init state: btEnabled=" + (btNow != null && btNow.isEnabled())
-                + " macConnected=" + link.isMacConnected() + " bleServer=" + (bleServer != null));
-        if (clipboard.ble() != null) {
-            clipboard.ble().start();
+                + " macConnected=" + host.isMacConnected() + " bleServer=" + (bleServer != null));
+        if (host.ble() != null) {
+            host.ble().start();
         }
-        transfer.servers.syncImageServerState();
-        if (bleServer != null && !link.isMacConnected()) {
+        host.syncImageServerState();
+        if (bleServer != null && !host.isMacConnected()) {
             // Fast burst first (same as post-update), then passive fallback
             // built into burstAdvertise — Mac finds us in seconds, not a
             // minute of LOW_POWER beacon vs its 60s sleeping probe.
@@ -328,10 +375,10 @@ final class SystemController {
         }
         // Notification + tile still show the old "Bluetooth off" text;
         // rebuild them now that the adapter is back.
-        notifications.refreshSilentNotification();
+        host.notifications().refreshSilentNotification();
         AdbTileService.requestListeningState(service);
-        if (link.isMacConnected()) {
-            endpoint.refreshEndpointAsync(false);
+        if (host.isMacConnected()) {
+            host.refreshEndpointAsync(false);
         }
     }
 
@@ -346,7 +393,7 @@ final class SystemController {
 
     void postImageNotification(File imageFile, String mimeType) {
         if (handoverNotifications != null) {
-            handoverNotifications.postImage(imageFile, mimeType, link.macDeviceName());
+            handoverNotifications.postImage(imageFile, mimeType, host.macDeviceName());
         }
     }
 
@@ -380,7 +427,7 @@ final class SystemController {
     }
 
     void stop() {
-        if (telemetry != null) telemetry.stop();
+        host.stopTelemetry();
         if (settingsObserver != null) {
             service.getContentResolver().unregisterContentObserver(settingsObserver);
         }

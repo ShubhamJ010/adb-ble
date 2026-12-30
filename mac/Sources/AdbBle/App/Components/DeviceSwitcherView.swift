@@ -351,9 +351,9 @@ struct GattInfoPopover: View {
                     phoneAppStatusLine
 
                     if !model.onDemand.phoneUpdateState.isBusy {
-                        if model.isPhoneUpdateAvailable {
+                        if model.onDemand.isPhoneUpdateAvailable {
                             Button("Update") {
-                                Task { await model.updatePhoneApp() }
+                                Task { await model.onDemand.updatePhoneApp() }
                             }
                             .font(.system(size: 10, weight: .semibold))
                             .buttonStyle(.borderedProminent)
@@ -363,7 +363,7 @@ struct GattInfoPopover: View {
                             .help("Install Android app version \(SetupConfig.bundledAppVersionName) from this Mac")
                         } else if model.device.phoneAppVersionCode != nil {
                             Button("Reinstall") {
-                                Task { await model.updatePhoneApp() }
+                                Task { await model.onDemand.updatePhoneApp() }
                             }
                             .font(.system(size: 10, weight: .medium))
                             .buttonStyle(.bordered)
@@ -399,7 +399,7 @@ struct GattInfoPopover: View {
                 Text(message)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-            } else if model.missingPhonePermissions.isEmpty {
+            } else if model.onDemand.missingPhonePermissions.isEmpty {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 Text("All access granted")
@@ -422,7 +422,7 @@ struct GattInfoPopover: View {
                 } else {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("Missing: \(model.missingPhonePermissions.joined(separator: ", "))")
+                    Text("Missing: \(model.onDemand.missingPhonePermissions.joined(separator: ", "))")
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -433,7 +433,7 @@ struct GattInfoPopover: View {
     }
 
     private var otherMissingPhonePermissions: [String] {
-        model.missingPhonePermissions.filter { $0 != "Shizuku" }
+        model.onDemand.missingPhonePermissions.filter { $0 != "Shizuku" }
     }
 
     private func infoRow(label: String, value: String, valueColor: Color) -> some View {

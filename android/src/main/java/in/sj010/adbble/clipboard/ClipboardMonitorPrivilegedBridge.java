@@ -12,24 +12,24 @@ import java.util.concurrent.RejectedExecutionException;
 
 import rikka.shizuku.Shizuku;
 
-abstract class ClipboardMonitorPrivilegedBridge extends ClipboardMonitorState {
-    public void setListener(OnClipboardChangeListener listener) {
-        this.listener = listener;
+final class ClipboardMonitorPrivilegedBridge {
+    private final ClipboardMonitorState state;
+
+    ClipboardMonitorPrivilegedBridge(ClipboardMonitorState state) {
+        this.state = state;
     }
-    public void setImageListener(OnImageChangeListener listener) {
-        this.imageListener = listener;
-    }
+
     /** True when the privileged (Shizuku) clipboard path can serve a pull. */
-    public boolean isPrivilegedReadReady() {
-        return shizukuClipboardService != null && getPrimaryClipMethod != null;
+    boolean isPrivilegedReadReady() {
+        return state.shizukuClipboardService != null && state.getPrimaryClipMethod != null;
     }
     /** Clears cached Shizuku binder references so dead binders can re-hook. */
-    public void resetPrivilegedHook() {
-        hookGeneration.incrementAndGet();
-        shizukuClipboardService = null;
-        clipListenerProxy = null;
-        getPrimaryClipMethod = null;
-        cachedSetPrimaryClipMethod = null;
+    void resetPrivilegedHook() {
+        state.hookGeneration.incrementAndGet();
+        state.shizukuClipboardService = null;
+        state.clipListenerProxy = null;
+        state.getPrimaryClipMethod = null;
+        state.cachedSetPrimaryClipMethod = null;
     }
     /** The `IClipboard` interface exposed by a Shizuku clipboard binder, if valid. */
     static Class<?> clipboardInterface(Object svc) {
@@ -57,32 +57,32 @@ abstract class ClipboardMonitorPrivilegedBridge extends ClipboardMonitorState {
                 if (pTypes.length > 3) args[3] = 0;    // userId
                 if (pTypes.length > 4) args[4] = 0;    // deviceId
                 m.invoke(svc, args);
-                Log.i(TAG, "Unregistered IOnPrimaryClipChangedListener via Shizuku Shell");
+                Log.i(ClipboardMonitorState.TAG, "Unregistered IOnPrimaryClipChangedListener via Shizuku Shell");
                 break;
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Failed removing Shizuku clipboard listener", t);
+            Log.w(ClipboardMonitorState.TAG, "Failed removing Shizuku clipboard listener", t);
         }
     }
     /** Removes the Shizuku clipboard listener; async avoids binder work on BLE callbacks. */
     void unhookPrivileged() {
-        final Object svc = shizukuClipboardService;
-        final Object proxy = clipListenerProxy;
+        final Object svc = state.shizukuClipboardService;
+        final Object proxy = state.clipListenerProxy;
         resetPrivilegedHook();
         if (svc == null || proxy == null) return;
         try {
-            ioExecutor.execute(() -> removeClipboardListener(svc, proxy));
+            state.ioExecutor.execute(() -> removeClipboardListener(svc, proxy));
         } catch (RejectedExecutionException ignored) {
         }
     }
-    StagedImage streamFromFileScheme(Uri uri, File destFile) {
+    ClipboardMonitor.StagedImage streamFromFileScheme(Uri uri, File destFile) {
         if (!"file".equalsIgnoreCase(uri.getScheme())) return null;
         try {
             File f = new File(uri.getPath());
             if (!f.exists()) return null;
             try (InputStream is = new FileInputStream(f)) {
                 String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
-                if (sha != null) return new StagedImage(destFile, destFile.length(), sha);
+                if (sha != null) return new ClipboardMonitor.StagedImage(destFile, destFile.length(), sha);
             }
         } catch (Throwable ignored) {}
         return null;

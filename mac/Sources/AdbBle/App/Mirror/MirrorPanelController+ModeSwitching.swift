@@ -3,7 +3,7 @@ import SwiftUI
 
 extension MirrorPanelController {
     func popOutCurrentApp() {
-        guard let serial = model.endpoint?.address, model.device.isAdbConnected else {
+        guard let serial = model.settings.endpoint?.address, model.device.isAdbConnected else {
             if let pkg = MirrorTarget.resolve(foreground: model.notifications.phoneForegroundApp, previous: nil) {
                 PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> single-app \(pkg)")
                 switchMirrorMode(to: pkg)
@@ -33,7 +33,7 @@ extension MirrorPanelController {
     func switchMirrorMode(to targetPackage: String?) {
         appIconTask?.cancel()
         appIconTask = nil
-        if let targetPackage, model.isMirrorDockIconEnabled {
+        if let targetPackage, model.settings.isMirrorDockIconEnabled {
             applySingleAppDockIcon(package: targetPackage)
         } else {
             hideDockIcon()
@@ -57,7 +57,7 @@ extension MirrorPanelController {
         guard model.device.isAdbConnected else {
             pendingMirrorStart = true
             pendingMirrorStartPackage = package
-            model.enableAdb()
+            model.device.enableAdb()
             observePendingAdbStart()
             return
         }
@@ -124,7 +124,7 @@ extension MirrorPanelController {
     /// scrcpy and returns the panel to the pocket wedge instead of removing it.
     /// Otherwise closes and hides the mirror window.
     func closeMirrorByShortcut() {
-        guard model.isMirrorPocketAlwaysEnabled else {
+        guard model.settings.isMirrorPocketAlwaysEnabled else {
             hide()
             return
         }
@@ -192,9 +192,9 @@ extension MirrorPanelController {
             hideDockIcon()
             appIconTask = Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard let icon = await self.model.loadMirrorAppIcon(package: package)
+                guard let icon = await self.model.appList.loadMirrorAppIcon(package: package)
                 else { return }
-                guard !Task.isCancelled, self.model.isMirrorDockIconEnabled,
+                guard !Task.isCancelled, self.model.settings.isMirrorDockIconEnabled,
                       self.session.requestedSingleAppPackage == package else { return }
                 self.applyDockIcon(icon)
             }
@@ -251,7 +251,7 @@ extension MirrorPanelController {
             if session.singleAppPackage != nil {
                 session.detachSingleAppKeyboard()
             }
-            guard model.isMirrorHoverFocusEnabled else { return }
+            guard model.settings.isMirrorHoverFocusEnabled else { return }
             guard hosting?.isDragging != true, NSEvent.pressedMouseButtons == 0 else { return }
             guard panel.isKeyWindow else {
                 previousApp = nil
@@ -262,17 +262,17 @@ extension MirrorPanelController {
             }
             previousApp = nil
             if session.phase == .live && !isPocketed && session.singleAppPackage == nil
-                && model.link.isGattConnected && model.isMirrorScreenOffEnabled {
+                && model.link.isGattConnected && model.settings.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false)
             }
             return
         }
 
         isHovering = true
-        guard model.isMirrorHoverFocusEnabled else { return }
+        guard model.settings.isMirrorHoverFocusEnabled else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isHovering, !self.isPocketed,
-                  self.model.isMirrorHoverFocusEnabled, self.panel.isVisible else { return }
+                  self.model.settings.isMirrorHoverFocusEnabled, self.panel.isVisible else { return }
             if !self.panel.isKeyWindow,
                let front = NSWorkspace.shared.frontmostApplication,
                front.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -297,7 +297,7 @@ extension MirrorPanelController {
         guard !isSingleAppMode else { return }
         if model.notifications.phoneScreenStateKnown && !model.notifications.isPhoneScreenOn {
             session.wakeDevice()
-            if model.link.isGattConnected && model.isMirrorScreenOffEnabled {
+            if model.link.isGattConnected && model.settings.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false, after: 0.30)
             }
         }
@@ -310,8 +310,8 @@ extension MirrorPanelController {
             _ = model.link.isGattConnected
             _ = model.notifications.phoneScreenStateKnown
             _ = model.notifications.isPhoneScreenOn
-            _ = model.isMirrorAutoPocketEnabled
-            _ = model.mirrorAutoPocketDelay
+            _ = model.settings.isMirrorAutoPocketEnabled
+            _ = model.settings.mirrorAutoPocketDelay
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }

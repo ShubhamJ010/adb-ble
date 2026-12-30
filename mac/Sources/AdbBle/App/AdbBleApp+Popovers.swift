@@ -16,13 +16,13 @@ extension AppDelegate {
             ?? NSScreen.main
 
         if openNotifications {
-            model.isNotificationsPresented = true
-        } else if model.isNotificationsPresented {
-            model.clearMenuBarNotifications()
+            model.settings.isNotificationsPresented = true
+        } else if model.settings.isNotificationsPresented {
+            model.notifications.clearMenuBarNotifications()
         }
-        if !model.device.isAdbConnected && !model.isAdbAutoConnectBlocked {
+        if !model.device.isAdbConnected && !model.device.isAdbAutoConnectBlocked {
             Task { @MainActor [model] in
-                _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+                _ = await model.device.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
         }
 
@@ -72,7 +72,7 @@ extension AppDelegate {
                 self.menuBarPanel = nil
                 self.popoverMode = .full
                 self.wasAutoOpenedPopover = false
-                self.model.isNotificationsPresented = false
+                self.model.settings.isNotificationsPresented = false
             }
         )
         menuBarPanel = controller
@@ -131,10 +131,10 @@ extension AppDelegate {
         wasAutoOpenedPopover = false
         if isMenuBarPanelShown {
             if popoverMode == .full {
-                if model.isNotificationsPresented {
+                if model.settings.isNotificationsPresented {
                     closePopover()
                 } else {
-                    model.isNotificationsPresented = true
+                    model.settings.isNotificationsPresented = true
                 }
                 return
             }
@@ -144,7 +144,7 @@ extension AppDelegate {
 
     func toggleMountPopover() {
         wasAutoOpenedPopover = false
-        model.toggleStorageMount()
+        model.storage.toggleStorageMount()
         if isMenuBarPanelShown && popoverMode == .mount {
             // Keep open so the user sees the card morph between mount/eject.
             return

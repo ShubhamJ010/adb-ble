@@ -123,7 +123,7 @@ final class MirrorPanelController: NSObject {
             defer: false
         )
         panel.isFloatingPanel = true
-        panel.level = model.isMirrorAlwaysOnTop ? .floating : .normal
+        panel.level = model.settings.isMirrorAlwaysOnTop ? .floating : .normal
         panel.isOpaque = false
         panel.backgroundColor = .clear
         // Window shadow follows the backing-store alpha, which the view

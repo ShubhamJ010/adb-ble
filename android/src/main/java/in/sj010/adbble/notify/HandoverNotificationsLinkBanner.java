@@ -7,7 +7,13 @@ import android.net.Uri;
 
 import java.util.Locale;
 
-abstract class HandoverNotificationsLinkBanner extends HandoverNotificationsPreview {
+final class HandoverNotificationsLinkBanner {
+    private final HandoverNotificationsPreview previewHelper;
+
+    HandoverNotificationsLinkBanner(HandoverNotificationsPreview previewHelper) {
+        this.previewHelper = previewHelper;
+    }
+
     /** Parses numeric seconds from a URL `t=` query param (e.g. `t=740s` or `t=740`). */
     static long parseTimeParamSec(String url) {
         try {
@@ -38,15 +44,15 @@ abstract class HandoverNotificationsLinkBanner extends HandoverNotificationsPrev
      * {@code t=} param) is positive, shows "Resume m:ss" as the body line and
      * "Open · m:ss" on the action so description text never hides it.
      */
-    Banner linkBanner(String url, String macName, LinkPreview preview, long explicitPosSec) {
-        String host = displayHost(url);
+    HandoverNotificationsPreview.Banner linkBanner(String url, String macName, LinkPreview preview, long explicitPosSec) {
+        String host = HandoverNotificationsPreview.displayHost(url);
         String title = host != null ? host : (macName != null ? macName : "From Mac");
         long posSec = explicitPosSec > 0 ? explicitPosSec : parseTimeParamSec(url);
-        String startHint = posSec > 0 ? "Resume " + clock(posSec) : null;
+        String startHint = posSec > 0 ? "Resume " + HandoverNotificationsSupport.clock(posSec) : null;
         LinkContent content = buildLinkContent(preview, url, host, startHint, title);
-        String openLabel = posSec > 0 ? "Open \u00b7 " + clock(posSec) : "Open";
-        PendingIntent open = activityPending(0, new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        return new Banner(content.title, content.content, content.big)
+        String openLabel = posSec > 0 ? "Open \u00b7 " + HandoverNotificationsSupport.clock(posSec) : "Open";
+        PendingIntent open = previewHelper.activityPending(0, new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        return new HandoverNotificationsPreview.Banner(content.title, content.content, content.big)
                 .sub(content.sub)
                 .picture(content.picture)
                 .open(open)
@@ -66,9 +72,9 @@ abstract class HandoverNotificationsLinkBanner extends HandoverNotificationsPrev
         out.content = startHint != null ? startHint : "Tap to open";
         out.big = startHint != null ? startHint + "\n" + url : url;
         if (preview == null) return out;
-        String siteName = limit(preview.siteName, 88);
+        String siteName = HandoverNotificationsPreview.limit(preview.siteName, 88);
         String siteOrHost = siteName != null ? siteName : host;
-        String pageTitle = limit(stripSiteSuffix(preview.title, siteOrHost), 88);
+        String pageTitle = HandoverNotificationsPreview.limit(stripSiteSuffix(preview.title, siteOrHost), 88);
         if (pageTitle != null) {
             out.title = pageTitle;
             out.sub = siteOrHost;
@@ -76,13 +82,14 @@ abstract class HandoverNotificationsLinkBanner extends HandoverNotificationsPrev
             out.title = siteName;
         }
         applyPreviewText(out, preview, url, siteOrHost, pageTitle, startHint);
-        out.picture = decodePreview(preview.image);
+        out.picture = HandoverNotificationsPreview.decodePreview(preview.image);
         return out;
     }
     private static void applyPreviewText(LinkContent out, LinkPreview preview, String url,
                                          String siteOrHost, String pageTitle, String startHint) {
-        String description = limit(preview.description, 120);
-        String expanded = limit(preview.description, CLIP_PREVIEW_CHARS);
+        String description = HandoverNotificationsPreview.limit(preview.description, 120);
+        String expanded = HandoverNotificationsPreview.limit(preview.description,
+                HandoverNotificationsSupport.CLIP_PREVIEW_CHARS);
         if (startHint != null) {
             out.content = startHint;
             out.big = startHint + "\n" + (expanded != null ? expanded : url);

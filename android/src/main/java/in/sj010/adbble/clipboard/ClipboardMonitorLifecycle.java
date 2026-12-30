@@ -16,114 +16,148 @@ import java.util.concurrent.RejectedExecutionException;
 
 import rikka.shizuku.Shizuku;
 
-abstract class ClipboardMonitorLifecycle extends ClipboardMonitorHookScheduler {
-    public synchronized void start() {
-        if (isStarted) return;
-        isStarted = true;
-        // Connection-gated: the Shizuku clipboard listener is not installed
-        // while the Mac is away, so copies on the phone stay local and cheap.
-        if (macConnected) hookPrivileged();
-        syncScreenshotObserver();
-        Log.i(TAG, "Clipboard monitor started (autoSyncScreenshots=" + isAutoSyncScreenshotsEnabled() + ")");
+final class ClipboardMonitorLifecycle {
+    private final ClipboardMonitorState state;
+    private final ClipboardMonitorPrivilegedBridge bridge;
+    private final ClipboardMonitorContentReader contentReader;
+    private final ClipboardMonitorHelpers helpers;
+    private final ClipboardMonitorClipReader clipReader;
+    private final ClipboardMonitorHookScheduler hookScheduler;
+
+    ClipboardMonitorLifecycle(ClipboardMonitorState state,
+                              ClipboardMonitorPrivilegedBridge bridge,
+                              ClipboardMonitorContentReader contentReader,
+                              ClipboardMonitorHelpers helpers,
+                              ClipboardMonitorClipReader clipReader,
+                              ClipboardMonitorHookScheduler hookScheduler) {
+        this.state = state;
+        this.bridge = bridge;
+        this.contentReader = contentReader;
+        this.helpers = helpers;
+        this.clipReader = clipReader;
+        this.hookScheduler = hookScheduler;
     }
-    public void stop() {
+
+    void start() {
+        synchronized (state) {
+            if (state.isStarted) return;
+            state.isStarted = true;
+            // Connection-gated: the Shizuku clipboard listener is not installed
+            // while the Mac is away, so copies on the phone stay local and cheap.
+            if (state.macConnected) hookScheduler.hookPrivileged();
+            clipReader.syncScreenshotObserver();
+            Log.i(ClipboardMonitorState.TAG, "Clipboard monitor started (autoSyncScreenshots="
+                    + helpers.isAutoSyncScreenshotsEnabled() + ")");
+        }
+    }
+    void stop() {
         final Object svc;
         final Object proxy;
-        synchronized (this) {
-            if (!isStarted) return;
-            isStarted = false;
-            svc = shizukuClipboardService;
-            proxy = clipListenerProxy;
-            resetPrivilegedHook();
-            unregisterScreenshotObserver();
+        synchronized (state) {
+            if (!state.isStarted) return;
+            state.isStarted = false;
+            svc = state.shizukuClipboardService;
+            proxy = state.clipListenerProxy;
+            bridge.resetPrivilegedHook();
+            helpers.unregisterScreenshotObserver();
         }
         if (svc != null && proxy != null) {
             try {
-                ioExecutor.execute(() -> removeClipboardListener(svc, proxy));
+                state.ioExecutor.execute(() -> ClipboardMonitorPrivilegedBridge.removeClipboardListener(svc, proxy));
             } catch (RejectedExecutionException ignored) {
             }
         }
-        ioExecutor.shutdown();
-        Log.i(TAG, "Clipboard monitor stopped");
+        state.ioExecutor.shutdown();
+        Log.i(ClipboardMonitorState.TAG, "Clipboard monitor stopped");
     }
     /** Gates screenshot observer and clipboard image staging on Mac connection state. */
-    public synchronized void setMacConnected(boolean connected) {
-        if (this.macConnected == connected) return;
-        this.macConnected = connected;
-        if (!isStarted) return;
-        if (connected) {
-            hookPrivileged();
-        } else {
-            unhookPrivileged();
+    void setMacConnected(boolean connected) {
+        synchronized (state) {
+            if (state.macConnected == connected) return;
+            state.macConnected = connected;
+            if (!state.isStarted) return;
+            if (connected) {
+                hookScheduler.hookPrivileged();
+            } else {
+                bridge.unhookPrivileged();
+            }
+            clipReader.syncScreenshotObserver();
         }
-        syncScreenshotObserver();
     }
-    public synchronized void setSyncClipboardImages(boolean enabled) {
-        this.syncClipboardImagesEnabled = enabled;
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = prefs.edit().putBoolean(KEY_SYNC_CLIPBOARD_IMAGES, enabled);
-        if (!enabled) {
-            autoSyncScreenshotsEnabled = false;
-            editor.putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, false);
+    void setSyncClipboardImages(boolean enabled) {
+        synchronized (state) {
+            state.syncClipboardImagesEnabled = enabled;
+            SharedPreferences prefs = state.context.getSharedPreferences(
+                    ClipboardMonitorState.PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit().putBoolean(
+                    ClipboardMonitorState.KEY_SYNC_CLIPBOARD_IMAGES, enabled);
+            if (!enabled) {
+                state.autoSyncScreenshotsEnabled = false;
+                editor.putBoolean(ClipboardMonitorState.KEY_AUTO_SYNC_SCREENSHOTS, false);
+            }
+            editor.apply();
+            Log.i(ClipboardMonitorState.TAG, "Sync clipboard images set to " + enabled);
+            if (!enabled && state.isStarted) clipReader.syncScreenshotObserver();
         }
-        editor.apply();
-        Log.i(TAG, "Sync clipboard images set to " + enabled);
-        if (!enabled && isStarted) syncScreenshotObserver();
     }
-    public synchronized void setAutoSyncScreenshots(boolean enabled) {
-        enabled = enabled && syncClipboardImagesEnabled;
-        this.autoSyncScreenshotsEnabled = enabled;
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_AUTO_SYNC_SCREENSHOTS, enabled).apply();
-        Log.i(TAG, "Auto-sync screenshots set to " + enabled);
-        if (!isStarted) return;
-        syncScreenshotObserver();
+    void setAutoSyncScreenshots(boolean enabled) {
+        synchronized (state) {
+            enabled = enabled && state.syncClipboardImagesEnabled;
+            state.autoSyncScreenshotsEnabled = enabled;
+            SharedPreferences prefs = state.context.getSharedPreferences(
+                    ClipboardMonitorState.PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putBoolean(ClipboardMonitorState.KEY_AUTO_SYNC_SCREENSHOTS, enabled).apply();
+            Log.i(ClipboardMonitorState.TAG, "Auto-sync screenshots set to " + enabled);
+            if (!state.isStarted) return;
+            clipReader.syncScreenshotObserver();
+        }
     }
     /**
      * Stages an image from an already-opened stream (while temporary URI grants
      * were held) or falls back to reading {@code fallbackUri} via ContentResolver/Shizuku.
      */
-    public StagedImage stageImageInput(InputStream openedStream, Uri fallbackUri, String mimeType) {
+    ClipboardMonitor.StagedImage stageImageInput(InputStream openedStream, Uri fallbackUri, String mimeType) {
         String effectiveMime = (mimeType != null && mimeType.startsWith("image/")) ? mimeType : "image/png";
         if (openedStream != null) {
-            File destFile = ClipImageServer.newClipImageFile(context, "phone_clip_", effectiveMime);
+            File destFile = ClipImageServer.newClipImageFile(state.context, "phone_clip_", effectiveMime);
             try (InputStream is = openedStream) {
                 String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
                 if (sha != null) {
-                    return new StagedImage(destFile, destFile.length(), sha);
+                    return new ClipboardMonitor.StagedImage(destFile, destFile.length(), sha);
                 }
             } catch (Throwable t) {
-                Log.w(TAG, "Error streaming opened image input", t);
+                Log.w(ClipboardMonitorState.TAG, "Error streaming opened image input", t);
             }
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(destFile);
         }
-        return fallbackUri != null ? streamUriToClipFile(fallbackUri, effectiveMime) : null;
+        return fallbackUri != null ? contentReader.streamUriToClipFile(fallbackUri, effectiveMime) : null;
     }
     boolean invokeShizukuSetPrimaryClip(ClipData clip) {
-        Object svc = shizukuClipboardService;
+        Object svc = state.shizukuClipboardService;
         if (svc == null) {
-            Log.w(TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
+            Log.w(ClipboardMonitorState.TAG, "Cannot set clipboard, Shizuku clipboard service not ready");
             return false;
         }
         try {
-            if (cachedSetPrimaryClipMethod == null) {
-                Class<?> iface = clipboardInterface(svc);
-                cachedSetPrimaryClipMethod = iface != null ? findMethod(iface, "setPrimaryClip") : null;
+            if (state.cachedSetPrimaryClipMethod == null) {
+                Class<?> iface = ClipboardMonitorPrivilegedBridge.clipboardInterface(svc);
+                state.cachedSetPrimaryClipMethod = iface != null
+                        ? ClipboardMonitorHelpers.findMethod(iface, "setPrimaryClip") : null;
             }
-            if (cachedSetPrimaryClipMethod == null) return false;
-            Class<?>[] pTypes = cachedSetPrimaryClipMethod.getParameterTypes();
+            if (state.cachedSetPrimaryClipMethod == null) return false;
+            Class<?>[] pTypes = state.cachedSetPrimaryClipMethod.getParameterTypes();
             Object[] invokeArgs = new Object[pTypes.length];
             invokeArgs[0] = clip;
             if (pTypes.length > 1) invokeArgs[1] = "com.android.shell";
             if (pTypes.length > 2) invokeArgs[2] = null; // attributionTag
             if (pTypes.length > 3) invokeArgs[3] = 0;    // userId
             if (pTypes.length > 4) invokeArgs[4] = 0;    // deviceId
-            cachedSetPrimaryClipMethod.invoke(svc, invokeArgs);
+            state.cachedSetPrimaryClipMethod.invoke(svc, invokeArgs);
             return true;
         } catch (Throwable t) {
-            if (isDeadBinder(t)) resetPrivilegedHook();
-            Log.e(TAG, "Failed setting clipboard via Shizuku", t);
+            if (ClipboardMonitorHelpers.isDeadBinder(t)) bridge.resetPrivilegedHook();
+            Log.e(ClipboardMonitorState.TAG, "Failed setting clipboard via Shizuku", t);
             return false;
         }
     }

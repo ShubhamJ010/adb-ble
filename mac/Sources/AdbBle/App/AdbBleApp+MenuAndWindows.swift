@@ -191,7 +191,7 @@ extension AppDelegate {
             let state = CommandLine.arguments[idx + 1]
             if state == "ringing" || state == "active" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-                    self?.model.simulateCall(state: state)
+                    self?.model.notifications.simulateCall(state: state)
                 }
             }
         }
@@ -214,7 +214,7 @@ extension AppDelegate {
         model.setup.startIfNeeded()
         showWhatsNewIfNeeded()
         observeMirrorPocketAlways()
-        if model.isMirrorPocketAlwaysEnabled {
+        if model.settings.isMirrorPocketAlwaysEnabled {
             DispatchQueue.main.async { [weak self] in
                 self?.showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
             }
@@ -231,7 +231,7 @@ extension AppDelegate {
             drop.onSecondaryClick = { [weak self] in self?.showDeviceSwitcher() }
             drop.onFiles = { [weak self] urls in
                 guard let self else { return }
-                self.model.shareToPhone(urls)
+                self.model.transferStore.shareToPhone(urls)
             }
             button.addSubview(drop)
             statusDropView = drop
@@ -259,7 +259,7 @@ extension AppDelegate {
             }
         }
         IconCache.shared.onAppIconStored = { [weak model] pkg in
-            guard let model, model.isSpotlightAppsEnabled,
+            guard let model, model.settings.isSpotlightAppsEnabled,
                   let installed = model.appList.phoneInstalledApps.first(where: { $0.pkg == pkg })
             else { return }
             SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: model.device.deviceName ?? "Android")
@@ -289,8 +289,8 @@ extension AppDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        model.ensureControlServer()
-        model.startFolderSyncScheduler()
+        model.control.ensureControlServer()
+        model.folderSyncSession.startFolderSyncScheduler()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -305,16 +305,16 @@ extension AppDelegate {
     func setupDistributedNotifications() {
         let center = DistributedNotificationCenter.default()
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.pull"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.pullClipboard()
+            self?.model.clipboard.pullClipboard()
         }
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.push"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.pushClipboard()
+            self?.model.clipboard.pushClipboard()
         }
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.refresh"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.refreshClipboard()
+            self?.model.clipboard.refreshClipboard()
         }
         center.addObserver(forName: NSNotification.Name("in.sj010.adbble.mount"), object: nil, queue: .main) { [weak self] _ in
-            self?.model.toggleStorageMount()
+            self?.model.storage.toggleStorageMount()
         }
     }
 

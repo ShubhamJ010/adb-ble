@@ -22,7 +22,7 @@ struct SettingsWindowView: View {
                     title: "Incoming call",
                     subtitle: "Ringing pill. Answer turns it into an ongoing call."
                 ) {
-                    Button("Simulate") { model.simulateCall(state: "ringing") }
+                    Button("Simulate") { model.notifications.simulateCall(state: "ringing") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
                         .frame(width: 84)
                         .disabled(model.notifications.isStubCall)
@@ -34,7 +34,7 @@ struct SettingsWindowView: View {
                     title: "Ongoing call",
                     subtitle: "Collapsed pill with the red hang-up button"
                 ) {
-                    Button("Simulate") { model.simulateCall(state: "active") }
+                    Button("Simulate") { model.notifications.simulateCall(state: "active") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
                         .frame(width: 84)
                         .disabled(model.notifications.isStubCall)
@@ -47,7 +47,7 @@ struct SettingsWindowView: View {
                         title: "Previewing a call",
                         subtitle: model.notifications.activeCall?.state == "ringing" ? "Ringing now" : "Ongoing now"
                     ) {
-                        Button("End preview") { model.endStubCall() }
+                        Button("End preview") { model.notifications.endStubCall() }
                             .buttonStyle(FlowActionButtonStyle(tint: .red))
                             .frame(width: 96)
                     }

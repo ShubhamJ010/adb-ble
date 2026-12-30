@@ -23,7 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
-abstract class NotifAssetsCache {
+final class NotifAssetsCache {
     static final char[] HEX = "0123456789abcdef".toCharArray();
     static final String DIR_NOTIF_IMAGES = "notif_images";
     static final String DIR_CONTACT_PHOTOS = "contact_photos";
@@ -38,9 +38,17 @@ abstract class NotifAssetsCache {
     static final int PENDING_NOTIF_MAX = 32;
     static final int PENDING_CONTACT_MAX = 32;
     static final int PENDING_ALBUM_MAX = 16;
-    Context context;
-    Supplier<StatusBarNotification[]> activeNotifications;
-    Supplier<MediaController> activeMediaController;
+    final Context context;
+    final Supplier<StatusBarNotification[]> activeNotifications;
+    final Supplier<MediaController> activeMediaController;
+
+    NotifAssetsCache(Context context,
+                     Supplier<StatusBarNotification[]> activeNotifications,
+                     Supplier<MediaController> activeMediaController) {
+        this.context = context;
+        this.activeNotifications = activeNotifications;
+        this.activeMediaController = activeMediaController;
+    }
     final Map<String, String> pendingNotifImages = boundedMap(PENDING_NOTIF_MAX);
     final Map<String, ContactSource> pendingContactPhotos = boundedMap(PENDING_CONTACT_MAX);
     final Map<String, AlbumArtSource> pendingAlbumArt = boundedMap(PENDING_ALBUM_MAX);

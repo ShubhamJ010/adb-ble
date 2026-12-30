@@ -13,16 +13,27 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-abstract class UsageTrackerUsageSignals extends UsageTrackerPersistence {
+final class UsageTrackerUsageSignals {
+    private final UsageTrackerModel model;
+    private final UsageTrackerRanking ranking;
+    private final UsageTrackerPersistence persistence;
+
+    UsageTrackerUsageSignals(UsageTrackerModel model, UsageTrackerRanking ranking,
+                             UsageTrackerPersistence persistence) {
+        this.model = model;
+        this.ranking = ranking;
+        this.persistence = persistence;
+    }
+
     void queryUsageSignals(long now) {
         try {
-            UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
+            UsageStatsManager usm = (UsageStatsManager) model.context.getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return;
-            long startWeek = now - WEEKLY_WINDOW_MS;
+            long startWeek = now - UsageTrackerModel.WEEKLY_WINDOW_MS;
             applyForegroundUsage(usm, startWeek, now);
             scanForegroundEvents(usm, startWeek, now);
         } catch (Throwable t) {
-            Log.w(TAG, "UsageSignals query failed", t);
+            Log.w(UsageTrackerModel.TAG, "UsageSignals query failed", t);
         }
     }
     private void applyForegroundUsage(UsageStatsManager usm, long start, long now) {
@@ -31,17 +42,17 @@ abstract class UsageTrackerUsageSignals extends UsageTrackerPersistence {
         Map<String, Long> totals = new HashMap<>();
         for (UsageStats us : stats) {
             String pkg = us.getPackageName();
-            if (!isEligiblePackage(pkg)) continue;
+            if (!model.isEligiblePackage(pkg)) continue;
             long fg = us.getTotalTimeInForeground();
             if (fg > 0) totals.put(pkg, totals.getOrDefault(pkg, 0L) + fg);
         }
         for (Map.Entry<String, Long> e : totals.entrySet()) {
-            PkgStat ps = statsMap.get(e.getKey());
+            UsageTrackerModel.PkgStat ps = model.statsMap.get(e.getKey());
             if (ps != null) ps.foregroundMinutes = e.getValue() / 60000L;
         }
     }
     private void scanForegroundEvents(UsageStatsManager usm, long startWeek, long now) {
-        long lastScan = prefs.getLong(KEY_LAST_EVENTS_SCAN_MS, 0L);
+        long lastScan = model.prefs.getLong(UsageTrackerModel.KEY_LAST_EVENTS_SCAN_MS, 0L);
         long eventsStart = Math.max(startWeek, lastScan > 0 ? lastScan : now - 6L * 60 * 60 * 1000);
         if (eventsStart >= now) return;
         UsageEvents events = usm.queryEvents(eventsStart, now);
@@ -52,104 +63,115 @@ abstract class UsageTrackerUsageSignals extends UsageTrackerPersistence {
                 creditForegroundEvent(ev);
             }
         }
-        prefs.edit().putLong(KEY_LAST_EVENTS_SCAN_MS, now).apply();
+        model.prefs.edit().putLong(UsageTrackerModel.KEY_LAST_EVENTS_SCAN_MS, now).apply();
     }
     private void creditForegroundEvent(UsageEvents.Event ev) {
         String pkg = ev.getPackageName();
-        if (!isEligiblePackage(pkg)) return;
+        if (!model.isEligiblePackage(pkg)) return;
         // Only credit post-notification app opens (1.5s..45s after a non-silent notif)
-        PkgStat ps = statsMap.get(pkg);
+        UsageTrackerModel.PkgStat ps = model.statsMap.get(pkg);
         if (ps == null || ps.lastPostMs <= 0) return;
         long delta = ev.getTimeStamp() - ps.lastPostMs;
-        if (delta < POST_OPEN_MIN_MS || delta > POST_OPEN_MAX_MS) return;
+        if (delta < UsageTrackerModel.POST_OPEN_MIN_MS || delta > UsageTrackerModel.POST_OPEN_MAX_MS) return;
         ps.rawPoints += 2;
         ps.interactions += 1;
         ps.lastPostMs = 0;
         ps.lastUpdatedMs = ev.getTimeStamp();
     }
-    public synchronized List<AppEntry> refreshNow() {
-        long now = System.currentTimeMillis();
-        launchableCache = queryLaunchablePackages();
+    List<UsageTracker.AppEntry> refreshNow() {
+        synchronized (model) {
+            long now = System.currentTimeMillis();
+            model.launchableCache = model.queryLaunchablePackages();
 
-        applyWeeklyDecayIfNeeded(now);
+            persistence.applyWeeklyDecayIfNeeded(now);
 
-        if (hasUsagePermission()) {
-            queryUsageSignals(now);
+            if (persistence.hasUsagePermission()) {
+                queryUsageSignals(now);
+            }
+
+            if (model.statsMap.isEmpty()) {
+                persistence.seedColdStart(now);
+            }
+
+            List<String> ranked = ranking.rankPackages();
+
+            model.persistRanking(ranked);
+            model.prefs.edit().putLong(UsageTrackerModel.KEY_LAST_REFRESH_MS, now).apply();
+            model.persistStats();
+
+            model.rebuildEntries(ranked);
+            Log.i(UsageTrackerModel.TAG, "Top apps refreshed by CTR interaction ("
+                    + model.currentApps.size() + " apps, usagePerm=" + persistence.hasUsagePermission() + ")");
+            return model.getTopApps();
         }
-
-        if (statsMap.isEmpty()) {
-            seedColdStart(now);
-        }
-
-        List<String> ranked = rankPackages();
-
-        persistRanking(ranked);
-        prefs.edit().putLong(KEY_LAST_REFRESH_MS, now).apply();
-        persistStats();
-
-        rebuildEntries(ranked);
-        Log.i(TAG, "Top apps refreshed by CTR interaction (" + currentApps.size() + " apps, usagePerm=" + hasUsagePermission() + ")");
-        return getTopApps();
     }
-    public synchronized void refreshIfStale() {
-        long last = prefs.getLong(KEY_LAST_REFRESH_MS, 0L);
-        if (currentApps.isEmpty()
-                || prefs.getInt(KEY_STATS_VERSION, 1) < STATS_VERSION
-                || !prefs.contains(KEY_INTERACTION_STATS)
-                || System.currentTimeMillis() - last > REFRESH_INTERVAL_MS) {
-            refreshNow();
+    void refreshIfStale() {
+        synchronized (model) {
+            long last = model.prefs.getLong(UsageTrackerModel.KEY_LAST_REFRESH_MS, 0L);
+            if (model.currentApps.isEmpty()
+                    || model.prefs.getInt(UsageTrackerModel.KEY_STATS_VERSION, 1) < UsageTrackerModel.STATS_VERSION
+                    || !model.prefs.contains(UsageTrackerModel.KEY_INTERACTION_STATS)
+                    || System.currentTimeMillis() - last > UsageTrackerModel.REFRESH_INTERVAL_MS) {
+                refreshNow();
+            }
         }
     }
     void schedulePersistStats() {
-        statsDirty = true;
-        handler.removeCallbacks(flushRunnable);
-        handler.postDelayed(flushRunnable, STATS_FLUSH_DEBOUNCE_MS);
+        model.markStatsDirty();
+        model.handler.removeCallbacks(model.flushRunnable);
+        model.handler.postDelayed(model.flushRunnable, UsageTrackerModel.STATS_FLUSH_DEBOUNCE_MS);
     }
-    public synchronized void recordNotifPosted(String pkg, boolean isInteractiveType, boolean isNewPost) {
-        if (!isEligiblePackage(pkg)) return;
-        long now = System.currentTimeMillis();
-        PkgStat stat = getOrCreateStat(pkg);
-        if (isNewPost) {
-            stat.posts += 1;
-        }
-        stat.lastPostMs = now;
-        stat.lastUpdatedMs = now;
-        if (isInteractiveType) {
-            stat.interactiveHint = true;
-            if (stat.rawPoints < 3) {
-                stat.rawPoints += 1;
+    void recordNotifPosted(String pkg, boolean isInteractiveType, boolean isNewPost) {
+        synchronized (model) {
+            if (!model.isEligiblePackage(pkg)) return;
+            long now = System.currentTimeMillis();
+            UsageTrackerModel.PkgStat stat = persistence.getOrCreateStat(pkg);
+            if (isNewPost) {
+                stat.posts += 1;
             }
+            stat.lastPostMs = now;
+            stat.lastUpdatedMs = now;
+            if (isInteractiveType) {
+                stat.interactiveHint = true;
+                if (stat.rawPoints < 3) {
+                    stat.rawPoints += 1;
+                }
+            }
+            schedulePersistStats();
         }
-        schedulePersistStats();
     }
-    public synchronized boolean recordDismiss(String pkg, int penalty) {
-        if (pkg == null || penalty <= 0) return false;
-        PkgStat stat = statsMap.get(pkg);
-        if (stat == null) return false;
-        stat.rawPoints = Math.max(0, stat.rawPoints - penalty);
-        stat.dismisses += 1;
-        stat.lastPostMs = 0;
-        stat.lastUpdatedMs = System.currentTimeMillis();
-        schedulePersistStats();
+    boolean recordDismiss(String pkg, int penalty) {
+        synchronized (model) {
+            if (pkg == null || penalty <= 0) return false;
+            UsageTrackerModel.PkgStat stat = model.statsMap.get(pkg);
+            if (stat == null) return false;
+            stat.rawPoints = Math.max(0, stat.rawPoints - penalty);
+            stat.dismisses += 1;
+            stat.lastPostMs = 0;
+            stat.lastUpdatedMs = System.currentTimeMillis();
+            schedulePersistStats();
 
-        for (AppEntry e : currentApps) {
-            if (e.pkg.equals(pkg)) {
-                rerank();
-                return true;
+            for (UsageTracker.AppEntry e : model.currentApps) {
+                if (e.pkg.equals(pkg)) {
+                    ranking.rerank();
+                    return true;
+                }
             }
+            return false;
         }
-        return false;
     }
     /** Zeroes all tracked stats for an app and reranks so the next app fills its slot. */
-    public synchronized void resetAppStats(int appHash) {
-        String pkg = hashToPkg.get(appHash);
-        if (pkg == null) return;
-        statsMap.remove(pkg);
-        Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
-        if (pinned.remove(pkg)) {
-            prefs.edit().putStringSet(KEY_PINNED_PKGS, pinned).apply();
+    void resetAppStats(int appHash) {
+        synchronized (model) {
+            String pkg = model.hashToPkg.get(appHash);
+            if (pkg == null) return;
+            model.statsMap.remove(pkg);
+            Set<String> pinned = new HashSet<>(model.prefs.getStringSet(UsageTrackerModel.KEY_PINNED_PKGS, Collections.emptySet()));
+            if (pinned.remove(pkg)) {
+                model.prefs.edit().putStringSet(UsageTrackerModel.KEY_PINNED_PKGS, pinned).apply();
+            }
+            model.persistStats();
+            ranking.rerank(pkg);
         }
-        persistStats();
-        rerank(pkg);
     }
 }

@@ -17,13 +17,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport {
-    /** Power-of-two sample that keeps at least {@link #PREVIEW_MAX_PX}; 0 when too small. */
+final class HandoverNotificationsPreview {
+    private final HandoverNotificationsSupport support;
+
+    HandoverNotificationsPreview(HandoverNotificationsSupport support) {
+        this.support = support;
+    }
+
+    /** Power-of-two sample that keeps at least {@link HandoverNotificationsSupport#PREVIEW_MAX_PX}; 0 when too small. */
     static int sampleFor(BitmapFactory.Options bounds) {
         if (bounds.outWidth < 8 || bounds.outHeight < 8) return 0;
         int sample = 1;
         int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
-        while (maxDim / (sample * 2) >= PREVIEW_MAX_PX) sample *= 2;
+        while (maxDim / (sample * 2) >= HandoverNotificationsSupport.PREVIEW_MAX_PX) sample *= 2;
         return sample;
     }
     /** Banner-sized bitmap from link-preview bytes. Rejects tiny or undecodable images. */
@@ -40,14 +46,14 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (RuntimeException e) {
-            Log.w(TAG, "Could not decode preview image", e);
+            Log.w(HandoverNotificationsSupport.TAG, "Could not decode preview image", e);
             return null;
         }
     }
     PendingIntent servicePending(int requestCode, String action, Consumer<Intent> fill) {
-        Intent intent = new Intent(action).setClass(context, AdbBleService.class);
+        Intent intent = new Intent(action).setClass(support.context, AdbBleService.class);
         fill.accept(intent);
-        return PendingIntent.getService(context, requestCode, intent, PI_FLAGS);
+        return PendingIntent.getService(support.context, requestCode, intent, HandoverNotificationsSupport.PI_FLAGS);
     }
     static String limit(String value, int max) {
         if (value == null) return null;
@@ -106,18 +112,19 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
     }
     Banner streamBanner(String url, String title, String mime,
                                 long posSec, String macName, LinkPreview preview) {
-        String name = blank(title) ? "Video from Mac" : title;
+        String name = HandoverNotificationsSupport.blank(title) ? "Video from Mac" : title;
         String verb = "Tap to stream";
         String content = posSec > 0
-                ? verb + " \u00b7 resume " + clock(posSec)
+                ? verb + " \u00b7 resume " + HandoverNotificationsSupport.clock(posSec)
                 : verb + " from Mac";
         // Route every tap through the service so the Mac learns the offer was
         // opened (0x0F) before the player launches — local files included,
         // else Mac resume can cancel the server under a starting player.
-        PendingIntent open = servicePending(STREAM_ID, AdbBleService.ACTION_STREAM_OPEN, intent -> {
+        PendingIntent open = servicePending(HandoverNotificationsSupport.STREAM_ID,
+                AdbBleService.ACTION_STREAM_OPEN, intent -> {
             intent.putExtra(AdbBleService.EXTRA_STREAM_URL, url);
             intent.putExtra(AdbBleService.EXTRA_STREAM_MIME,
-                    blank(mime) ? VIDEO : mime);
+                    HandoverNotificationsSupport.blank(mime) ? HandoverNotificationsSupport.VIDEO : mime);
             intent.putExtra(AdbBleService.EXTRA_STREAM_POS, posSec);
             intent.putExtra(AdbBleService.EXTRA_STREAM_TITLE, name);
         });
@@ -131,21 +138,21 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
     }
     boolean hasPermission() {
         return Build.VERSION.SDK_INT < 33
-                || context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+                || support.context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
     }
     void ensurePermission() {
-        if (grantAttempted || hasPermission()) return;
-        grantAttempted = true;
+        if (support.grantAttempted || hasPermission()) return;
+        support.grantAttempted = true;
         // Bounded IO pool: the Shizuku shell call blocks, must never stall handover posts.
-        io.execute(adbWifi::grantPostNotifications);
+        support.io.execute(support.adbWifi::grantPostNotifications);
     }
     /**
      * The one place a banner becomes a Notification. A picture replaces the
      * summary text; without one the expanded text carries the detail.
      */
     void post(Banner banner, int notifId, String kind) {
-        if (manager == null) return;
-        Notification.Builder builder = new Notification.Builder(context, channelId)
+        if (support.manager == null) return;
+        Notification.Builder builder = new Notification.Builder(support.context, support.channelId)
                 .setSmallIcon(R.drawable.ic_ble_only)
                 .setAutoCancel(!banner.sticky)
                 .setShowWhen(true)
@@ -165,10 +172,10 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
         if (banner.open != null) builder.setContentIntent(banner.open);
         for (Notification.Action action : banner.actions) builder.addAction(action);
         try {
-            manager.notify(notifId, builder.build());
-            Log.i(TAG, "Notification posted (" + kind + ", id=" + notifId + ")");
+            support.manager.notify(notifId, builder.build());
+            Log.i(HandoverNotificationsSupport.TAG, "Notification posted (" + kind + ", id=" + notifId + ")");
         } catch (SecurityException e) {
-            Log.w(TAG, "Notification blocked by POST_NOTIFICATIONS", e);
+            Log.w(HandoverNotificationsSupport.TAG, "Notification blocked by POST_NOTIFICATIONS", e);
         }
     }
     static String displayHost(String url) {
@@ -183,8 +190,8 @@ abstract class HandoverNotificationsPreview extends HandoverNotificationsSupport
     }
     PendingIntent activityPending(int requestCode, Intent intent) {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Intent wrapper = new Intent(context, HandoverOpenActivity.class)
+        Intent wrapper = new Intent(support.context, HandoverOpenActivity.class)
                 .putExtra(HandoverOpenActivity.EXTRA_TARGET_INTENT, intent);
-        return PendingIntent.getActivity(context, requestCode, wrapper, PI_FLAGS);
+        return PendingIntent.getActivity(support.context, requestCode, wrapper, HandoverNotificationsSupport.PI_FLAGS);
     }
 }

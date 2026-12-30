@@ -57,11 +57,11 @@ struct MediaWidgetView: View {
                     tint: albumArtColor
                 ) {
                     prevClickTrigger += 1
-                    model.sendMediaCommand("prev")
+                    model.media.sendMediaCommand("prev")
                 }
 
                 Button {
-                    model.sendMediaCommand(media.playing ? "pause" : "play")
+                    model.media.sendMediaCommand(media.playing ? "pause" : "play")
                 } label: {
                     Image(systemName: media.playing ? "pause.fill" : "play.fill")
                         .font(.system(size: 12.5, weight: .bold))
@@ -76,7 +76,7 @@ struct MediaWidgetView: View {
                     tint: albumArtColor
                 ) {
                     nextClickTrigger += 1
-                    model.sendMediaCommand("next")
+                    model.media.sendMediaCommand("next")
                 }
             }
         }

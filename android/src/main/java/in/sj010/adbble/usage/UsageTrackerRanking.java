@@ -14,7 +14,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-abstract class UsageTrackerRanking extends UsageTrackerModel {
+final class UsageTrackerRanking {
+    private final UsageTrackerModel model;
+
+    UsageTrackerRanking(UsageTrackerModel model) {
+        this.model = model;
+    }
+
     static List<String> commonMessagingPackages() {
         return Arrays.asList(
                 "com.whatsapp", "org.telegram.messenger", "com.instagram.android",
@@ -24,10 +30,10 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
         );
     }
     List<String> rankPackages(String skipPkg) {
-        PackageManager pm = context.getPackageManager();
+        PackageManager pm = model.context.getPackageManager();
         List<String> eligible = new ArrayList<>();
         int interactedCount = collectEligiblePackages(pm, skipPkg, eligible);
-        final int limit = maxTopApps;
+        final int limit = model.maxTopApps;
         eligible.sort(new PackageRanker(interactedCount >= limit));
         List<String> ranked = new ArrayList<>();
         if (limit > 0) {
@@ -42,10 +48,10 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
     }
     private int collectEligiblePackages(PackageManager pm, String skipPkg, List<String> eligible) {
         int interactedCount = 0;
-        for (Map.Entry<String, PkgStat> entry : statsMap.entrySet()) {
+        for (Map.Entry<String, UsageTrackerModel.PkgStat> entry : model.statsMap.entrySet()) {
             String pkg = entry.getKey();
             if (pkg.equals(skipPkg)) continue;
-            if (!isEligiblePackage(pkg)) continue;
+            if (!model.isEligiblePackage(pkg)) continue;
             try {
                 pm.getPackageInfo(pkg, 0);
                 eligible.add(pkg);
@@ -61,8 +67,8 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
         }
         @Override
         public int compare(String a, String b) {
-            PkgStat sa = statsMap.get(a);
-            PkgStat sb = statsMap.get(b);
+            UsageTrackerModel.PkgStat sa = model.statsMap.get(a);
+            UsageTrackerModel.PkgStat sb = model.statsMap.get(b);
             if (requireMultiClick) {
                 boolean qa = sa.interactions >= 2;
                 boolean qb = sb.interactions >= 2;
@@ -77,7 +83,7 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
     }
     private void fillRankedByScore(List<String> eligible, List<String> ranked, int limit) {
         for (String pkg : eligible) {
-            PkgStat st = statsMap.get(pkg);
+            UsageTrackerModel.PkgStat st = model.statsMap.get(pkg);
             if (st.effectiveScore() <= 0 && !st.interactiveHint) continue;
             ranked.add(pkg);
             if (ranked.size() >= limit) break;
@@ -99,15 +105,15 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
             if (pkg.equals(skipPkg) || ranked.contains(pkg)) continue;
             try {
                 ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-                if (!isGameApp(ai)) ranked.add(pkg);
+                if (!UsageTrackerModel.isGameApp(ai)) ranked.add(pkg);
             } catch (PackageManager.NameNotFoundException e) {
-                Log.d(TAG, "seedColdStart package missing", e);
+                Log.d(UsageTrackerModel.TAG, "seedColdStart package missing", e);
             }
         }
     }
     // Ensure pinned apps are always included (even when limit == 0).
     private void addPinnedPackages(List<String> ranked, int limit, String skipPkg) {
-        Set<String> pinned = new HashSet<>(prefs.getStringSet(KEY_PINNED_PKGS, Collections.emptySet()));
+        Set<String> pinned = new HashSet<>(model.prefs.getStringSet(UsageTrackerModel.KEY_PINNED_PKGS, Collections.emptySet()));
         for (String p : pinned) {
             if (p.equals(skipPkg)) continue;
             if (ranked.contains(p)) continue;
@@ -127,30 +133,34 @@ abstract class UsageTrackerRanking extends UsageTrackerModel {
     List<String> rankPackages() {
         return rankPackages(null);
     }
-    synchronized List<AppEntry> rerank(String skipPkg) {
-        List<String> ranked = rankPackages(skipPkg);
-        persistRanking(ranked);
-        rebuildEntries(ranked);
-        return getTopApps();
+    List<UsageTracker.AppEntry> rerank(String skipPkg) {
+        synchronized (model) {
+            List<String> ranked = rankPackages(skipPkg);
+            model.persistRanking(ranked);
+            model.rebuildEntries(ranked);
+            return model.getTopApps();
+        }
     }
     /**
      * Recomputes the top-app order from in-memory stats only. Interactions use this
      * so a tap never pays for a full PackageManager + UsageStats + UsageEvents scan.
      */
-    synchronized List<AppEntry> rerank() {
+    List<UsageTracker.AppEntry> rerank() {
         return rerank(null);
     }
-    public synchronized boolean setMaxTopApps(int max) {
-        int clamped = clampMaxApps(max);
-        if (clamped == this.maxTopApps) return false;
-        this.maxTopApps = clamped;
-        prefs.edit().putInt(KEY_MAX_TOP_APPS, clamped).apply();
-        rerank();
-        return true;
+    boolean setMaxTopApps(int max) {
+        synchronized (model) {
+            int clamped = UsageTrackerModel.clampMaxApps(max);
+            if (clamped == model.maxTopApps) return false;
+            model.maxTopApps = clamped;
+            model.prefs.edit().putInt(UsageTrackerModel.KEY_MAX_TOP_APPS, clamped).apply();
+            rerank();
+            return true;
+        }
     }
     static boolean isColdStartExcludedGame(PackageManager pm, String pkg) {
         try {
-            return isGameApp(pm.getApplicationInfo(pkg, 0));
+            return UsageTrackerModel.isGameApp(pm.getApplicationInfo(pkg, 0));
         } catch (PackageManager.NameNotFoundException e) {
             return false;
         }

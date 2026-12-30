@@ -13,22 +13,34 @@ import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 
-abstract class ClipboardSyncActivityShare extends ClipboardSyncActivityTimeout {
+final class ClipboardSyncActivityShare {
+    private final ClipboardSyncActivityHost host;
+    private final ClipboardSyncActivityDelivery delivery;
+    private final ClipboardSyncActivityIntents intents;
+
+    ClipboardSyncActivityShare(ClipboardSyncActivityHost host,
+                               ClipboardSyncActivityDelivery delivery,
+                               ClipboardSyncActivityIntents intents) {
+        this.host = host;
+        this.delivery = delivery;
+        this.intents = intents;
+    }
+
     ShareStore.Input buildShareInput(Uri uri, String name, long size, String mime, String path) {
         if (path != null) return new ShareStore.Input(name, size, mime, path, null);
         if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) return null;
         try {
-            return new ShareStore.Input(name, size, mime, path, openContentStream(uri));
+            return new ShareStore.Input(name, size, mime, path, delivery.openContentStream(uri));
         } catch (Throwable t) {
-            Log.w(TAG, "Could not open shared URI: " + uri, t);
+            Log.w(ClipboardSyncActivityHost.TAG, "Could not open shared URI: " + uri, t);
             return null;
         }
     }
     String resolveMime(Uri uri, String hint) {
-        String image = ClipboardMonitor.resolveImageMimeIfImage(this, uri, hint);
+        String image = ClipboardMonitor.resolveImageMimeIfImage(host.activity, uri, hint);
         if (image != null) return image;
         if (hint != null && !hint.isEmpty() && !hint.contains("*")) return hint;
-        String resolved = getContentResolver().getType(uri);
+        String resolved = host.activity.getContentResolver().getType(uri);
         return resolved != null ? resolved : "application/octet-stream";
     }
     /**
@@ -38,29 +50,29 @@ abstract class ClipboardSyncActivityShare extends ClipboardSyncActivityTimeout {
     void deliverShare(List<Uri> uris, String typeHint) {
         List<ShareStore.Input> inputs = new ArrayList<>();
         for (Uri uri : uris) {
-            if (!isSafeContentUri(uri)) continue;
-            String[] meta = ShareStore.describe(this, uri);
+            if (!delivery.isSafeContentUri(uri)) continue;
+            String[] meta = ShareStore.describe(host.activity, uri);
             long size;
             try {
                 size = Long.parseLong(meta[1]);
             } catch (NumberFormatException e) {
                 size = -1;
             }
-            String path = ShareStore.sdcardPath(this, uri);
+            String path = ShareStore.sdcardPath(host.activity, uri);
             ShareStore.Input input = buildShareInput(uri, meta[0], size, resolveMime(uri, typeHint), path);
             if (input == null) continue;
             inputs.add(input);
         }
         if (inputs.isEmpty()) {
-            toast("Nothing to send");
+            delivery.toast("Nothing to send");
             return;
         }
-        AdbBleService.pushManualShare(this, inputs);
-        toast("Waiting for Mac");
+        AdbBleService.pushManualShare(host.activity, inputs);
+        delivery.toast("Waiting for Mac");
     }
     long shareSize(Uri uri) {
         try {
-            return Long.parseLong(ShareStore.describe(this, uri)[1]);
+            return Long.parseLong(ShareStore.describe(host.activity, uri)[1]);
         } catch (Throwable ignored) {
             return -1;
         }
@@ -71,19 +83,19 @@ abstract class ClipboardSyncActivityShare extends ClipboardSyncActivityTimeout {
         String text = rawText != null ? rawText.trim() : "";
         if (text.isEmpty()) return;
         try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipboardManager cm = (ClipboardManager) host.activity.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
-                Log.w(TAG, "Clipboard service missing; Mac clip not applied");
+                Log.w(ClipboardSyncActivityHost.TAG, "Clipboard service missing; Mac clip not applied");
                 return;
             }
             // The focused window is allowed to own the clip, and the guard keeps
             // the Android from sending this push straight back to the Mac.
             ClipboardEchoGuard.get().markText(text);
             cm.setPrimaryClip(ClipData.newPlainText("mac_ble_sync", text));
-            Log.i(TAG, "Applied Mac clip via focus reader (" + text.length() + " chars)");
+            Log.i(ClipboardSyncActivityHost.TAG, "Applied Mac clip via focus reader (" + text.length() + " chars)");
         } catch (Throwable t) {
             ClipboardEchoGuard.get().clearTextIfMatches(text);
-            Log.w(TAG, "Failed applying Mac clip", t);
+            Log.w(ClipboardSyncActivityHost.TAG, "Failed applying Mac clip", t);
         }
     }
     static final class ClipReadResult {
@@ -101,44 +113,42 @@ abstract class ClipboardSyncActivityShare extends ClipboardSyncActivityTimeout {
 
     ClipReadResult readPrimaryClip() {
         try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipboardManager cm = (ClipboardManager) host.activity.getSystemService(Context.CLIPBOARD_SERVICE);
             ClipData clip = cm != null ? cm.getPrimaryClip() : null;
             if (clip == null || clip.getItemCount() == 0) {
                 return new ClipReadResult(null, null, null);
             }
             ClipData.Item item = clip.getItemAt(0);
             Uri uri = item != null ? item.getUri() : null;
-            String imageMime = ClipboardMonitor.resolveImageMime(this, clip.getDescription(), uri);
+            String imageMime = ClipboardMonitor.resolveImageMime(host.activity, clip.getDescription(), uri);
             if (imageMime != null) {
                 return new ClipReadResult(null, uri, imageMime);
             }
-            CharSequence coerced = item != null ? item.coerceToText(this) : null;
+            CharSequence coerced = item != null ? item.coerceToText(host.activity) : null;
             String text = coerced != null ? coerced.toString().trim() : "";
             if (text.isEmpty()) {
                 return new ClipReadResult(null, null, null);
             }
             if (ClipboardEchoGuard.get().consumeTextEcho(text)) {
-                Log.i(TAG, "Skipping echo of clip pushed from Mac");
+                Log.i(ClipboardSyncActivityHost.TAG, "Skipping echo of clip pushed from Mac");
                 return new ClipReadResult(null, null, null);
             }
             return new ClipReadResult(text, null, null);
         } catch (Throwable t) {
-            Log.w(TAG, "Failed reading primary clip", t);
+            Log.w(ClipboardSyncActivityHost.TAG, "Failed reading primary clip", t);
             return new ClipReadResult(null, null, null);
         }
     }
     static boolean isImageMime(String mime) {
         return mime != null && mime.startsWith("image/");
     }
-    @Override
-    protected void onDestroy() {
-        handler.removeCallbacksAndMessages(null);
-        boolean doPull = wantPull;
-        long pullId = pendingPullId;
-        clearPendingWork();
+    void onDestroy() {
+        host.handler.removeCallbacksAndMessages(null);
+        boolean doPull = host.wantPull;
+        long pullId = host.pendingPullId;
+        delivery.clearPendingWork();
         if (doPull) {
-            completePull(pullId, null);
+            intents.completePull(pullId, null);
         }
-        super.onDestroy();
     }
 }

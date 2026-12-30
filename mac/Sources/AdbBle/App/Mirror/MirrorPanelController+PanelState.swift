@@ -27,7 +27,7 @@ extension MirrorPanelController {
     /// True while the settings window must not drop the app back to accessory:
     /// single-app mirror with its Dock icon enabled owns the regular policy.
     var keepsRegularActivation: Bool {
-        panel.isVisible && session.singleAppPackage != nil && model.isMirrorDockIconEnabled
+        panel.isVisible && session.singleAppPackage != nil && model.settings.isMirrorDockIconEnabled
     }
 
     enum SnapSide: Equatable {
@@ -109,7 +109,7 @@ extension MirrorPanelController {
         session.requestedSingleAppPackage = targetPackage
         appIconTask?.cancel()
         appIconTask = nil
-        if let targetPackage, model.isMirrorDockIconEnabled {
+        if let targetPackage, model.settings.isMirrorDockIconEnabled {
             applySingleAppDockIcon(package: targetPackage)
         } else {
             // Dock icon is opt-in (Settings → Mirror, default off); full
@@ -198,7 +198,7 @@ extension MirrorPanelController {
     }
 
     func presentPanel() {
-        panel.level = model.isMirrorAlwaysOnTop ? .floating : .normal
+        panel.level = model.settings.isMirrorAlwaysOnTop ? .floating : .normal
         if !panel.isVisible && !hasUserMoved, let screen = activeScreen() {
             panel.setFrameOrigin(defaultOrigin(for: panel.frame.size, on: screen))
         }
@@ -263,7 +263,7 @@ extension MirrorPanelController {
                     self.observeSessionVisibility()
                 case .idle, .needsScrcpy, .failed:
                     if self.isPocketed,
-                       self.isPocketHardReleased || self.model.isMirrorPocketAlwaysEnabled,
+                       self.isPocketHardReleased || self.model.settings.isMirrorPocketAlwaysEnabled,
                        self.session.phase == .idle {
                         self.observeSessionVisibility()
                         return

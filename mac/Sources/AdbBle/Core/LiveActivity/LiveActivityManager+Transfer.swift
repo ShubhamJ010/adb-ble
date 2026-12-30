@@ -242,7 +242,7 @@ extension LiveActivityManager {
                         return
                     }
                 } else {
-                    _ = await self.model.loadCallAvatar(hash: hash)
+                    _ = await self.model.notifications.loadCallAvatar(hash: hash)
                     guard !Task.isCancelled else { return }
                 }
                 try? await Task.sleep(for: .milliseconds(700))

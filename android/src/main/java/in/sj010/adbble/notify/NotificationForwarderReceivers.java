@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -15,7 +16,16 @@ import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 
-abstract class NotificationForwarderReceivers extends NotificationForwarderSnapshot {
+final class NotificationForwarderReceivers {
+    private final NotificationForwarderState state;
+    private final NotificationForwarderSnapshot snapshot;
+
+    NotificationForwarderReceivers(NotificationForwarderState state,
+                                   NotificationForwarderSnapshot snapshot) {
+        this.state = state;
+        this.snapshot = snapshot;
+    }
+
     void handleBatteryIntent(Intent intent) {
         int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
@@ -25,35 +35,35 @@ abstract class NotificationForwarderReceivers extends NotificationForwarderSnaps
         if (level < 0 || scale <= 0) return;
         int pct = (level * 100) / scale;
         if (charging || pct > 20) {
-            lastLowBatteryThreshold = 100;
+            state.lastLowBatteryThreshold = 100;
             return;
         }
-        if (!forwardingEnabled) return;
-        if (pct <= 5 && lastLowBatteryThreshold > 5) {
-            lastLowBatteryThreshold = 5;
-            emitBatteryAlert(pct);
-        } else if (pct <= 15 && lastLowBatteryThreshold > 15) {
-            lastLowBatteryThreshold = 15;
-            emitBatteryAlert(pct);
+        if (!state.forwardingEnabled) return;
+        if (pct <= 5 && state.lastLowBatteryThreshold > 5) {
+            state.lastLowBatteryThreshold = 5;
+            snapshot.emitBatteryAlert(pct);
+        } else if (pct <= 15 && state.lastLowBatteryThreshold > 15) {
+            state.lastLowBatteryThreshold = 15;
+            snapshot.emitBatteryAlert(pct);
         }
     }
     // MARK: - System Receivers (Screen, Battery, Calls)
 
     void registerSystemReceivers() {
-        if (systemReceiver != null) return;
-        systemReceiver = new BroadcastReceiver() {
+        if (state.systemReceiver != null) return;
+        state.systemReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent == null || intent.getAction() == null) return;
                 String act = intent.getAction();
                 if (Intent.ACTION_SCREEN_ON.equals(act)) {
-                    emitScreenState(true, false);
+                    snapshot.emitScreenState(true, false);
                 } else if (Intent.ACTION_SCREEN_OFF.equals(act)) {
-                    emitScreenState(false, false);
+                    snapshot.emitScreenState(false, false);
                 } else if (Intent.ACTION_BATTERY_CHANGED.equals(act)) {
                     handleBatteryIntent(intent);
                 } else if (TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(act)) {
-                    handlePhoneStateIntent(intent);
+                    snapshot.handlePhoneStateIntent(intent);
                 }
             }
         };
@@ -63,37 +73,37 @@ abstract class NotificationForwarderReceivers extends NotificationForwarderSnaps
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED);
+            state.service.registerReceiver(state.systemReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
-            registerReceiver(systemReceiver, filter);
+            state.service.registerReceiver(state.systemReceiver, filter);
         }
     }
-    public void setForwardingEnabled(boolean enabled) {
-        this.forwardingEnabled = enabled;
-        handler.post(() -> {
-            if (forwardingEnabled && listenerConnected) {
+    void setForwardingEnabled(boolean enabled) {
+        state.forwardingEnabled = enabled;
+        state.handler.post(() -> {
+            if (state.forwardingEnabled && state.listenerConnected) {
                 registerSystemReceivers();
-                media.setEnabled(true);
-                emitScreenState();
+                state.media.setEnabled(true);
+                snapshot.emitScreenState();
             } else {
-                media.setEnabled(false);
-                unregisterSystemReceivers();
-                if (!forwardingEnabled) {
-                    batchQueue.clear();
-                    handler.removeCallbacks(flushBatchRunnable);
+                state.media.setEnabled(false);
+                state.unregisterSystemReceivers();
+                if (!state.forwardingEnabled) {
+                    state.batchQueue.clear();
+                    state.handler.removeCallbacks(state.flushBatchRunnable);
                 }
             }
         });
     }
-    public void setDndSyncEnabled(boolean enabled) {
-        this.dndSyncEnabled = enabled;
+    void setDndSyncEnabled(boolean enabled) {
+        state.dndSyncEnabled = enabled;
     }
-    public List<String> getActivePackageHints() {
+    List<String> getActivePackageHints() {
         List<String> pkgs = new ArrayList<>();
         try {
-            StatusBarNotification[] active = getActiveNotifications();
-            RankingMap rm = getCurrentRanking();
-            Ranking ranking = new Ranking();
+            StatusBarNotification[] active = state.service.getActiveNotifications();
+            NotificationListenerService.RankingMap rm = state.service.getCurrentRanking();
+            NotificationListenerService.Ranking ranking = new NotificationListenerService.Ranking();
             if (active != null) {
                 for (StatusBarNotification sbn : active) {
                     if (sbn == null || sbn.getPackageName() == null || sbn.isOngoing()) continue;
@@ -110,19 +120,19 @@ abstract class NotificationForwarderReceivers extends NotificationForwarderSnaps
     }
     boolean isLowImportance(StatusBarNotification sbn, Notification n) {
         try {
-            RankingMap rm = getCurrentRanking();
+            NotificationListenerService.RankingMap rm = state.service.getCurrentRanking();
             if (rm != null) {
-                Ranking ranking = new Ranking();
+                NotificationListenerService.Ranking ranking = new NotificationListenerService.Ranking();
                 if (rm.getRanking(sbn.getKey(), ranking)) {
                     return ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW;
                 }
             }
         } catch (RuntimeException e) {
-            Log.w(TAG, "Ranking lookup failed, fell back to priority", e);
+            Log.w(NotificationForwarderState.TAG, "Ranking lookup failed, fell back to priority", e);
         }
         return n.priority <= Notification.PRIORITY_MIN;
     }
-    public boolean pauseMedia() {
-        return media.pause();
+    boolean pauseMedia() {
+        return state.media.pause();
     }
 }

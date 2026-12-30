@@ -4,7 +4,9 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.Locale;
 
-abstract class LinkPreviewUrlPolicy extends LinkPreviewHtmlParser {
+final class LinkPreviewUrlPolicy {
+    private LinkPreviewUrlPolicy() {}
+
     /**
      * Blocks loopback, link-local, {@code .local}, and RFC1918 / ULA hosts.
      * Host-string check only, same as the Mac preview fetch.

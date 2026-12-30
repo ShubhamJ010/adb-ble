@@ -62,7 +62,7 @@ extension DeviceStorageCard {
         .task(id: mounted) {
             // Mounting already read the facts; this covers a failed first read.
             guard mounted, model.storage.storageInfoAt == nil else { return }
-            await model.refreshStorageInfo()
+            await model.storage.refreshStorageInfo()
         }
     }
 
@@ -268,7 +268,7 @@ extension DeviceStorageCard {
             Spacer(minLength: 4)
 
             Button {
-                model.toggleStorageMount()
+                model.storage.toggleStorageMount()
             } label: {
                 HStack(spacing: 5) {
                     if model.storage.isStorageBusy {

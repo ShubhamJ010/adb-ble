@@ -99,7 +99,7 @@ extension SettingsWindowView {
         case .general:
             phonesCategory
             systemCategory
-            AIAgenticSection(isEnabled: $model.aiAgentControlEnabled)
+            AIAgenticSection(isEnabled: Binding(get: { model.settings.aiAgentControlEnabled }, set: { model.settings.aiAgentControlEnabled = $0 }))
         case .shortcuts:
             shortcutsCategory
         case .about:
@@ -197,7 +197,7 @@ extension SettingsWindowView {
                     subtitle: "Start in the menu bar when you log in",
                     isOn: Binding(
                         get: { model.device.launchAtLogin },
-                        set: { model.setLaunchAtLogin($0) }
+                        set: { model.device.setLaunchAtLogin($0) }
                     )
                 )
                 #if !NO_LIVE_ACTIVITIES
@@ -207,8 +207,8 @@ extension SettingsWindowView {
                         title: "Live Activities for calls & transfers",
                         subtitle: "Off uses the built-in widgets popover (⌃⌘W)",
                         isOn: Binding(
-                            get: { model.useLiveActivitiesForPills },
-                            set: { model.useLiveActivitiesForPills = $0 }
+                            get: { model.settings.useLiveActivitiesForPills },
+                            set: { model.settings.useLiveActivitiesForPills = $0 }
                         )
                     )
                 }

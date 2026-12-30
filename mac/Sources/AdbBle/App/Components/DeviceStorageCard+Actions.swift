@@ -33,20 +33,20 @@ extension DeviceStorageCard {
                             canSync: model.link.isGattConnected && model.folderSyncSession.activeFolderSyncId == nil,
                             onRun: {
                                 syncListShown = false
-                                Task { await model.runFolderSync(id: rule.id, reason: "manual") }
+                                Task { await model.folderSyncSession.runFolderSync(id: rule.id, reason: "manual") }
                             },
                             onPreview: {
                                 syncListShown = false
-                                Task { await model.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
+                                Task { await model.folderSyncSession.runFolderSync(id: rule.id, dryRun: true, reason: "manual") }
                             },
                             onTogglePause: {
-                                _ = model.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
+                                _ = model.folderSyncSession.setFolderSyncPaused(id: rule.id, paused: !rule.paused)
                             },
                             onReveal: {
                                 NSWorkspace.shared.open(URL(fileURLWithPath: rule.macPath))
                             },
                             onRemove: {
-                                _ = model.removeFolderSyncRule(id: rule.id)
+                                _ = model.folderSyncSession.removeFolderSyncRule(id: rule.id)
                             }
                         )
                     }
@@ -74,7 +74,7 @@ extension DeviceStorageCard {
 
     var mountButton: some View {
         Button {
-            model.toggleStorageMount()
+            model.storage.toggleStorageMount()
         } label: {
             HStack(spacing: 5) {
                 if model.storage.isStorageBusy {
@@ -142,7 +142,7 @@ extension DeviceStorageCard {
 
     var refreshButton: some View {
         Button {
-            Task { await model.refreshStorageInfo() }
+            Task { await model.storage.refreshStorageInfo() }
         } label: {
             Group {
                 if model.storage.isStorageRefreshing {

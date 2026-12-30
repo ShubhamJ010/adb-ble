@@ -17,47 +17,47 @@ extension AdbSetupTests {
             AdbDevice(serial: "192.168.1.80:42131", model: "KB2001", state: "device"),
         ]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.link.isGattConnected = true
-        model.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
+        model.device.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         XCTAssertTrue(model.device.isAdbConnected)
-        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
-        XCTAssertEqual(model.adbNextAction, .disconnect)
+        XCTAssertEqual(model.settings.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
+        XCTAssertEqual(model.device.adbNextAction, .disconnect)
 
         let mismatchModel = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
-        mismatchModel.autoConnect = false
+        mismatchModel.settings.autoConnect = false
         mismatchModel.link.isGattConnected = true
-        mismatchModel.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        mismatchModel.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
         adb.hardwareIds["192.168.1.80:42131"] = "different-phone"
-        let rejected = await mismatchModel.syncExternalAdbConnection(startDaemonIfNeeded: false)
+        let rejected = await mismatchModel.device.syncExternalAdbConnection(startDaemonIfNeeded: false)
         XCTAssertFalse(rejected)
         XCTAssertFalse(mismatchModel.device.isAdbConnected)
         adb.hardwareIds["192.168.1.80:42131"] = "426bf558"
 
         // Tracked endpoints without this phone's IP must drop isAdbConnected
         // instead of adopting a different device's IP.
-        model.handleTrackedAdbDevices([Endpoint(ip: "192.168.1.99", port: 5555)])
+        model.device.handleTrackedAdbDevices([Endpoint(ip: "192.168.1.99", port: 5555)])
         XCTAssertFalse(model.device.isAdbConnected)
-        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 0))
+        XCTAssertEqual(model.settings.endpoint, Endpoint(ip: "192.168.1.80", port: 0))
 
         // Refresh adopts matching device even when Shizuku is unpermitted.
-        model.refreshAdb()
+        model.device.refreshAdb()
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertTrue(model.device.isAdbConnected)
         XCTAssertFalse(model.device.isAdbRefreshing)
-        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
+        XCTAssertEqual(model.settings.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
 
         // Different IP on Mac must never be adopted.
         let model2 = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
-        model2.autoConnect = false
+        model2.settings.autoConnect = false
         model2.link.isGattConnected = true
         adb.devicesToList = [
             AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
             AdbDevice(serial: "USB123", model: "Phone", state: "device"),
         ]
-        model2.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
+        model2.device.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(model2.device.isAdbConnected)
         XCTAssertEqual(adb.killServerCount, 0)
@@ -96,12 +96,12 @@ extension AdbSetupTests {
         let adb = MockAdbRunner()
         adb.readySerials = ["192.168.1.80:41929"]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.link.isGattConnected = true
-        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
-        XCTAssertEqual(model.adbNextAction, .connect)
-        model.adbConnect()
+        XCTAssertEqual(model.device.adbNextAction, .connect)
+        model.device.adbConnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         XCTAssertTrue(model.device.isAdbConnected)
@@ -119,11 +119,11 @@ extension AdbSetupTests {
         let adb = MockAdbRunner()
         adb.connectError = AdbRunner.AdbError.failed("connection refused")
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.link.isGattConnected = true
-        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
-        model.adbConnect()
+        model.device.adbConnect()
         try? await Task.sleep(nanoseconds: 100_000_000)
 
         // Cached value was tried first, then the flow fell back to fetching
@@ -134,7 +134,7 @@ extension AdbSetupTests {
         XCTAssertTrue(model.device.logs.contains { $0.text.contains("fetching IP & port from phone") })
         XCTAssertTrue(model.device.logs.contains { $0.text.contains("requesting ADB from Android") })
         XCTAssertFalse(model.device.isAdbFetching)
-        XCTAssertEqual(model.endpoint?.port, 0)
+        XCTAssertEqual(model.settings.endpoint?.port, 0)
     }
 
     @MainActor
@@ -146,10 +146,10 @@ extension AdbSetupTests {
         AdbEndpointCache.save(Endpoint(ip: "192.168.1.80", port: 41929), to: url)
 
         let model = AppModel(defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
-        model.endpoint = Endpoint(ip: "10.0.0.5", port: 0)
+        model.settings.endpoint = Endpoint(ip: "10.0.0.5", port: 0)
 
-        XCTAssertNil(model.usableCachedAdbEndpoint)
-        XCTAssertNotEqual(model.adbNextAction, .connect)
+        XCTAssertNil(model.device.usableCachedAdbEndpoint)
+        XCTAssertNotEqual(model.device.adbNextAction, .connect)
     }
 
     @MainActor
@@ -267,7 +267,7 @@ extension AdbSetupTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let model = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertFalse(model.isMacMediaMirrorEnabled)
+        XCTAssertFalse(model.settings.isMacMediaMirrorEnabled)
     }
 
     @MainActor

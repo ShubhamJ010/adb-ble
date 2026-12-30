@@ -6,18 +6,20 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.Locale;
 
-abstract class LinkPreviewFetcher extends LinkPreviewUrlPolicy {
-    static Body get(String start, String userAgent, String accept, int maxBytes, boolean htmlHead) {
+final class LinkPreviewFetcher {
+    private LinkPreviewFetcher() {}
+
+    static LinkPreviewHtmlParser.Body get(String start, String userAgent, String accept, int maxBytes, boolean htmlHead) {
         String current = start;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!isFetchablePublicUrl(current)) return null;
+        for (int hop = 0; hop <= LinkPreviewHtmlParser.MAX_REDIRECTS; hop++) {
+            if (!LinkPreviewUrlPolicy.isFetchablePublicUrl(current)) return null;
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(current);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(TIMEOUT_MS);
-                conn.setReadTimeout(TIMEOUT_MS);
+                conn.setConnectTimeout(LinkPreviewHtmlParser.TIMEOUT_MS);
+                conn.setReadTimeout(LinkPreviewHtmlParser.TIMEOUT_MS);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("User-Agent", userAgent);
                 conn.setRequestProperty("Accept", accept);
@@ -35,10 +37,10 @@ abstract class LinkPreviewFetcher extends LinkPreviewUrlPolicy {
                 String contentType = conn.getContentType();
                 byte[] bytes;
                 try (InputStream in = conn.getInputStream()) {
-                    bytes = readCapped(in, maxBytes, htmlHead);
+                    bytes = LinkPreviewHtmlParser.readCapped(in, maxBytes, htmlHead);
                 }
                 if (bytes == null) return null;
-                return new Body(current, contentType, bytes);
+                return new LinkPreviewHtmlParser.Body(current, contentType, bytes);
             } catch (Throwable ignored) {
                 return null;
             } finally {
@@ -48,25 +50,27 @@ abstract class LinkPreviewFetcher extends LinkPreviewUrlPolicy {
         return null;
     }
     static byte[] downloadImage(String url) {
-        Body body = get(url, BROWSER_UA, "image/*,*/*;q=0.8", MAX_IMAGE_BYTES, false);
+        LinkPreviewHtmlParser.Body body = get(url, LinkPreviewHtmlParser.BROWSER_UA,
+                "image/*,*/*;q=0.8", LinkPreviewHtmlParser.MAX_IMAGE_BYTES, false);
         if (body == null || body.bytes.length == 0) return null;
         String type = body.contentType == null ? "" : body.contentType.toLowerCase(Locale.US);
         if (!type.isEmpty() && !type.startsWith("image/") && !type.contains("octet-stream")) return null;
         return body.bytes;
     }
-    static Page fetchHtml(String url, String userAgent) {
-        Body body = get(url, userAgent, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-                MAX_HTML_BYTES, true);
+    static LinkPreviewHtmlParser.Page fetchHtml(String url, String userAgent) {
+        LinkPreviewHtmlParser.Body body = get(url, userAgent,
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+                LinkPreviewHtmlParser.MAX_HTML_BYTES, true);
         if (body == null) return null;
         String type = body.contentType == null ? "" : body.contentType.toLowerCase(Locale.US);
         if (!type.isEmpty() && !type.contains("html") && !type.contains("xhtml")) return null;
-        String html = decodeHtml(body.bytes, body.contentType);
+        String html = LinkPreviewHtmlParser.decodeHtml(body.bytes, body.contentType);
         if (html == null || html.isEmpty()) return null;
-        return new Page(html, body.finalUrl);
+        return new LinkPreviewHtmlParser.Page(html, body.finalUrl);
     }
     static String resolveUrl(String raw, String baseUrl) {
-        if (!notBlank(raw) || !notBlank(baseUrl)) return null;
-        String unescaped = decodeEntities(raw).trim();
+        if (!LinkPreviewHtmlParser.notBlank(raw) || !LinkPreviewHtmlParser.notBlank(baseUrl)) return null;
+        String unescaped = LinkPreviewHtmlParser.decodeEntities(raw).trim();
         if (unescaped.isEmpty() || unescaped.regionMatches(true, 0, "data:", 0, 5)) return null;
         try {
             return new URL(new URL(baseUrl), unescaped).toString();

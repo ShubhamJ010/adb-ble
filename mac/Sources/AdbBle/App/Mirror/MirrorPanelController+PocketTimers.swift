@@ -5,19 +5,19 @@ extension MirrorPanelController {
     func schedulePocketAutoHideIfNeeded() {
         cancelPocketAutoHideWork()
         guard panel.isVisible, isPocketed, !isPocketEdgeHidden,
-              model.isMirrorPocketAutoHideEnabled,
+              model.settings.isMirrorPocketAutoHideEnabled,
               !isHovering, !isHoveringPocketApps, !isPocketAppsPopoverOpen else { return }
         if let screen = panel.screen ?? activeScreen(),
            Self.isCursorNearPocketEdge(
                NSEvent.mouseLocation, side: pocketSide, visibleFrame: screen.visibleFrame) {
             return
         }
-        let delay = TimeInterval(model.mirrorPocketAutoHideDelay)
+        let delay = TimeInterval(model.settings.mirrorPocketAutoHideDelay)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pocketAutoHideWork = nil
             guard self.panel.isVisible, self.isPocketed, !self.isPocketEdgeHidden,
-                  self.model.isMirrorPocketAutoHideEnabled,
+                  self.model.settings.isMirrorPocketAutoHideEnabled,
                   !self.isHovering, !self.isHoveringPocketApps,
                   !self.isPocketAppsPopoverOpen else { return }
             if let screen = self.panel.screen ?? self.activeScreen(),
@@ -71,15 +71,15 @@ extension MirrorPanelController {
     // release immediate) -> 15 s -> hard release. Wake never pockets.
     func scheduleAutoPocketIfNeeded() {
         cancelAutoPocketWork()
-        guard panel.isVisible, !isPocketed, model.isMirrorAutoPocketEnabled,
+        guard panel.isVisible, !isPocketed, model.settings.isMirrorAutoPocketEnabled,
               model.link.isGattConnected, model.notifications.phoneScreenStateKnown,
               !model.notifications.isPhoneScreenOn else { return }
-        let delay = TimeInterval(model.mirrorAutoPocketDelay)
+        let delay = TimeInterval(model.settings.mirrorAutoPocketDelay)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.autoPocketWork = nil
             guard self.panel.isVisible, !self.isPocketed,
-                  self.model.isMirrorAutoPocketEnabled, self.model.link.isGattConnected,
+                  self.model.settings.isMirrorAutoPocketEnabled, self.model.link.isGattConnected,
                   self.model.notifications.phoneScreenStateKnown, !self.model.notifications.isPhoneScreenOn else { return }
             self.setPocketed(true)
             PersistentLogStore.shared.log(
@@ -91,21 +91,21 @@ extension MirrorPanelController {
 
     func observeMirrorSettings() {
         withObservationTracking {
-            _ = model.isMirrorAlwaysOnTop
-            _ = model.mirrorSizeRaw
-            _ = model.isMirrorDockIconEnabled
-            _ = model.isMirrorPocketAutoHideEnabled
-            _ = model.mirrorPocketAutoHideDelay
+            _ = model.settings.isMirrorAlwaysOnTop
+            _ = model.settings.mirrorSizeRaw
+            _ = model.settings.isMirrorDockIconEnabled
+            _ = model.settings.isMirrorPocketAutoHideEnabled
+            _ = model.settings.mirrorPocketAutoHideDelay
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.panel.level = self.model.isMirrorAlwaysOnTop ? .floating : .normal
+                self.panel.level = self.model.settings.isMirrorAlwaysOnTop ? .floating : .normal
                 self.pocketAppsPanel?.level = self.panel.level
                 if self.panel.isVisible {
                     await self.fitToDevice(animated: !self.isPocketed)
                 }
                 if self.isPocketed {
-                    if self.model.isMirrorPocketAutoHideEnabled {
+                    if self.model.settings.isMirrorPocketAutoHideEnabled {
                         self.schedulePocketAutoHideIfNeeded()
                     } else {
                         self.cancelPocketAutoHideWork()
@@ -116,7 +116,7 @@ extension MirrorPanelController {
                 }
                 // Dock icon toggled live: off drops it now; on (re)shows
                 // the single-app target's icon, full mirror stays bare.
-                if !self.model.isMirrorDockIconEnabled {
+                if !self.model.settings.isMirrorDockIconEnabled {
                     self.appIconTask?.cancel()
                     self.appIconTask = nil
                     self.hideDockIcon()

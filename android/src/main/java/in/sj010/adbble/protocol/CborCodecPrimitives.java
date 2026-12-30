@@ -6,7 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.Deflater;
 
-abstract class CborCodecPrimitives {
+final class CborCodecPrimitives {
+    private CborCodecPrimitives() {}
     static final int MT_UNSIGNED = 0;
     static final int MT_NEGATIVE = 1;
     static final int MT_BYTES = 2;

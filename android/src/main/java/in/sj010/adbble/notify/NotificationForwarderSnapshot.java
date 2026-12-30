@@ -7,6 +7,7 @@ import android.app.Notification;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -16,24 +17,30 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-abstract class NotificationForwarderSnapshot extends NotificationForwarderState {
-    public int countVisibleNotifications() {
-        if (!listenerConnected) return 0;
+final class NotificationForwarderSnapshot {
+    private final NotificationForwarderState state;
+
+    NotificationForwarderSnapshot(NotificationForwarderState state) {
+        this.state = state;
+    }
+
+    int countVisibleNotifications() {
+        if (!state.listenerConnected) return 0;
         try {
-            StatusBarNotification[] active = getActiveNotifications();
+            StatusBarNotification[] active = state.service.getActiveNotifications();
             if (active == null) return 0;
-            RankingMap rm = getCurrentRanking();
-            Ranking ranking = new Ranking();
-            String ownPkg = getPackageName();
+            NotificationListenerService.RankingMap rm = state.service.getCurrentRanking();
+            NotificationListenerService.Ranking ranking = new NotificationListenerService.Ranking();
+            String ownPkg = state.service.getPackageName();
             int count = 0;
             for (StatusBarNotification sbn : active) {
-                if (isVisibleNotification(sbn, rm, ranking, ownPkg)) {
+                if (state.isVisibleNotification(sbn, rm, ranking, ownPkg)) {
                     count++;
                 }
             }
             return count;
         } catch (Throwable t) {
-            Log.w(TAG, "Could not count visible notifications", t);
+            Log.w(NotificationForwarderState.TAG, "Could not count visible notifications", t);
             return 0;
         }
     }
@@ -42,32 +49,32 @@ abstract class NotificationForwarderSnapshot extends NotificationForwarderState 
      * already covered by pinned/top forwarding. Read-only: no banners, no images,
      * no reply/mark-read metadata.
      */
-    public byte[] snapshotNonAllowedActiveCbor(UsageTracker tracker) {
+    byte[] snapshotNonAllowedActiveCbor(UsageTracker tracker) {
         List<Map<String, Object>> out = new ArrayList<>();
-        if (!listenerConnected) return CborCodec.encode(out);
+        if (!state.listenerConnected) return CborCodec.encode(out);
         try {
-            StatusBarNotification[] active = getActiveNotifications();
+            StatusBarNotification[] active = state.service.getActiveNotifications();
             if (active == null || active.length == 0) return CborCodec.encode(out);
             List<StatusBarNotification> filtered = filterSnapshotNotifications(active, tracker);
             filtered.sort((a, b) -> Long.compare(b.getPostTime(), a.getPostTime()));
-            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.PackageManager pm = state.service.getPackageManager();
             int limit = Math.min(40, filtered.size());
             for (int i = 0; i < limit; i++) {
                 out.add(snapshotEntry(filtered.get(i), pm));
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Could not snapshot non-allowed active notifications", t);
+            Log.w(NotificationForwarderState.TAG, "Could not snapshot non-allowed active notifications", t);
         }
         return CborCodec.encode(out);
     }
     private List<StatusBarNotification> filterSnapshotNotifications(StatusBarNotification[] active,
                                                                    UsageTracker tracker) {
-        RankingMap rm = getCurrentRanking();
-        Ranking ranking = new Ranking();
-        String ownPkg = getPackageName();
+        NotificationListenerService.RankingMap rm = state.service.getCurrentRanking();
+        NotificationListenerService.Ranking ranking = new NotificationListenerService.Ranking();
+        String ownPkg = state.service.getPackageName();
         List<StatusBarNotification> filtered = new ArrayList<>();
         for (StatusBarNotification sbn : active) {
-            if (!isVisibleNotification(sbn, rm, ranking, ownPkg)) continue;
+            if (!state.isVisibleNotification(sbn, rm, ranking, ownPkg)) continue;
             String pkg = sbn.getPackageName();
             if (tracker != null && tracker.isAppAllowed(pkg)) continue;
             filtered.add(sbn);
@@ -101,35 +108,35 @@ abstract class NotificationForwarderSnapshot extends NotificationForwarderState 
         if (!sender.isEmpty()) m.put("sn", NotificationMeta.clamp(sender, 64));
         return m;
     }
-    public void emitScreenState() {
-        emitScreenState(isScreenOn(), false);
+    void emitScreenState() {
+        emitScreenState(state.isScreenOn(), false);
     }
     void emitScreenState(boolean on, boolean force) {
-        if (!force && !forwardingEnabled) return;
+        if (!force && !state.forwardingEnabled) return;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("on", on);
-        emitFrame(MSG_SCREEN, m);
+        state.emitFrame(NotificationForwarderState.MSG_SCREEN, m);
     }
     void handlePhoneStateIntent(Intent intent) {
-        String state = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
-        if (state == null || state.equals(lastCallState)) return;
-        lastCallState = state;
-        if (!forwardingEnabled) return;
+        String callState = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+        if (callState == null || callState.equals(state.lastCallState)) return;
+        state.lastCallState = callState;
+        if (!state.forwardingEnabled) return;
 
         String mapped;
-        if (TelephonyManager.EXTRA_STATE_RINGING.equals(state)) mapped = "ringing";
-        else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) mapped = "active";
+        if (TelephonyManager.EXTRA_STATE_RINGING.equals(callState)) mapped = "ringing";
+        else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(callState)) mapped = "active";
         else mapped = "ended";
 
         final String rawNumber = NotificationMeta.safeStr(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
-        worker.execute(() -> {
-            if (!forwardingEnabled) return;
+        state.worker.execute(() -> {
+            if (!state.forwardingEnabled) return;
             String number = rawNumber;
             if (number.isEmpty() && "active".equals(mapped)) {
-                number = assets.lastOutgoingNumber();
+                number = state.assets.lastOutgoingNumber();
             }
-            String callerName = number.isEmpty() ? "" : assets.contactName(number);
-            String contactHash = !number.isEmpty() ? assets.prepareContactPhotoByLookup(callerName, number) : null;
+            String callerName = number.isEmpty() ? "" : state.assets.contactName(number);
+            String contactHash = !number.isEmpty() ? state.assets.prepareContactPhotoByLookup(callerName, number) : null;
 
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("state", mapped);
@@ -139,16 +146,16 @@ abstract class NotificationForwarderSnapshot extends NotificationForwarderState 
                 m.put("cp", true);
                 m.put("ch", contactHash);
             }
-            emitFrame(MSG_CALL, m);
+            state.emitFrame(NotificationForwarderState.MSG_CALL, m);
         });
     }
     void emitBatteryAlert(int pct) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("pct", pct);
         m.put("charging", false);
-        emitFrame(MSG_BATTERY, m);
+        state.emitFrame(NotificationForwarderState.MSG_BATTERY, m);
     }
-    public void setScreenGateEnabled(boolean enabled) {
-        this.screenGateEnabled = enabled;
+    void setScreenGateEnabled(boolean enabled) {
+        state.screenGateEnabled = enabled;
     }
 }

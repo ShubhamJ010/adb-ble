@@ -27,8 +27,8 @@ enum MenuBarIconStyle {
 
     /// DND always takes precedence over Silent; both respect `showSoundProfileBadge`.
     static func activeProfileBadge(for model: AppModel) -> ProfileBadge? {
-        guard model.showSoundProfileBadge else { return nil }
-        if model.isPhoneDndOn { return .dnd }
+        guard model.settings.showSoundProfileBadge else { return nil }
+        if model.notifications.isPhoneDndOn { return .dnd }
         if model.device.ringerMode == .silent { return .silent }
         return nil
     }
@@ -78,7 +78,7 @@ enum MenuBarIconStyle {
             return Style(symbol: "dot.radiowaves.left.and.right", title: nil)
         }
 
-        if model.isSmartAutoSync {
+        if model.settings.isSmartAutoSync {
             switch model.link.smartLinkPhase {
             case .reconnecting:
                 if !model.link.isGattConnected {
@@ -108,7 +108,7 @@ enum MenuBarIconStyle {
             )
         }
 
-        let unread = model.isNotifForwardEnabled ? model.notifications.menuBarNotificationCount : 0
+        let unread = model.settings.isNotifForwardEnabled ? model.notifications.menuBarNotificationCount : 0
 
         guard model.link.isGattConnected else {
             return unread > 0

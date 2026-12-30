@@ -21,7 +21,7 @@ struct NotificationsTabView: View {
 
             // Forwarding off only stops new notifications arriving; the
             // filters and history stay visible instead of vanishing.
-            if !model.isNotifForwardEnabled {
+            if !model.settings.isNotifForwardEnabled {
                 enableCard
             } else if !model.notifications.phoneNotifPermGranted || !model.notifications.phoneUsagePermGranted {
                 permissionStrip
@@ -75,7 +75,7 @@ struct NotificationsTabView: View {
                 }
             }
             Button {
-                model.setNotifForwardEnabled(true)
+                model.notifications.setNotifForwardEnabled(true)
             } label: {
                 Text("Enable Notification Forwarding")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -103,7 +103,7 @@ struct NotificationsTabView: View {
             }
             Spacer(minLength: 4)
             Button("Grant") {
-                model.requestPhonePermissions()
+                model.notifications.requestPhonePermissions()
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.mini)
@@ -144,7 +144,7 @@ struct NotificationsTabView: View {
                         ForEach(enabledApps) { app in
                             let selected = !model.notifications.notifShowAll && model.notifications.notifFilterAppHash == app.hash
                             Button {
-                                model.setNotifShowAll(false)
+                                model.notifications.setNotifShowAll(false)
                                 model.notifications.notifFilterAppHash = selected ? nil : app.hash
                             } label: {
                                 HStack(spacing: 5) {
@@ -176,7 +176,7 @@ struct NotificationsTabView: View {
 
                         // Last tab: lazily fetches active non-top notifications (muted, view-only).
                         Button {
-                            model.setNotifShowAll(!model.notifications.notifShowAll)
+                            model.notifications.setNotifShowAll(!model.notifications.notifShowAll)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "tray")
@@ -205,15 +205,15 @@ struct NotificationsTabView: View {
             }
         }
         .onDisappear {
-            model.setNotifShowAll(false)
+            model.notifications.setNotifShowAll(false)
         }
     }
 
     private var notificationsGateBadge: (icon: String, tint: Color, help: String)? {
-        if model.notifications.isPhoneScreenOn && model.isScreenGateEnabled {
+        if model.notifications.isPhoneScreenOn && model.settings.isScreenGateEnabled {
             return ("iphone.gen3", .orange, "Notifications are paused while the phone screen is ON.")
         }
-        if model.isInQuietHours {
+        if model.settings.isInQuietHours {
             return ("moon.zzz.fill", .indigo, "Quiet hours")
         }
         return nil
@@ -245,7 +245,7 @@ struct NotificationsTabView: View {
             if !model.notifications.notifHistory.isEmpty {
                 ClearAllIconButton {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        model.clearNotifHistory()
+                        model.notifications.clearNotifHistory()
                     }
                 }
             }
@@ -253,7 +253,7 @@ struct NotificationsTabView: View {
     }
 
     private var historyList: some View {
-        let items = model.filteredNotifHistory
+        let items = model.notifications.filteredNotifHistory
         return Group {
             if items.isEmpty {
                 VStack(spacing: 4) {
@@ -274,7 +274,7 @@ struct NotificationsTabView: View {
                                 NotifHistoryRow(
                                     entry: entry,
                                     epoch: model.appList.iconCacheEpoch,
-                                    viewOnly: model.isOtherActiveNotif(entry.notifKey),
+                                    viewOnly: model.notifications.isOtherActiveNotif(entry.notifKey),
                                     isReplying: replyingKey == entry.notifKey,
                                     replyDraft: $replyDraft,
                                     onToggleReply: {
@@ -288,13 +288,13 @@ struct NotificationsTabView: View {
                                     onSendReply: {
                                         let text = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                                         guard !text.isEmpty else { return }
-                                        model.replyToNotif(notifKey: entry.notifKey, text: text)
+                                        model.notifications.replyToNotif(notifKey: entry.notifKey, text: text)
                                         replyDraft = ""
                                         replyingKey = nil
                                     },
-                                    onMarkRead: { model.markNotifRead(notifKey: entry.notifKey) },
-                                    onSwipeRead: { model.clearNotifFromMac(notifKey: entry.notifKey) },
-                                    onDismiss: { model.dismissNotif(notifKey: entry.notifKey) }
+                                    onMarkRead: { model.notifications.markNotifRead(notifKey: entry.notifKey) },
+                                    onSwipeRead: { model.notifications.clearNotifFromMac(notifKey: entry.notifKey) },
+                                    onDismiss: { model.notifications.dismissNotif(notifKey: entry.notifKey) }
                                 )
                             }
                         }

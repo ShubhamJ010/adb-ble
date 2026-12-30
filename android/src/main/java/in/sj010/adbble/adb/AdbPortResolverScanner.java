@@ -3,7 +3,9 @@ package in.sj010.adbble.adb;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
+final class AdbPortResolverScanner {
+    private AdbPortResolverScanner() {}
+
     static void parseProcListenRow(String line, Set<Integer> procWildcardShell) {
         String[] parts = line.split("\\s+");
         if (parts.length < 8 || !"0A".equalsIgnoreCase(parts[3])) {
@@ -16,36 +18,36 @@ abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
         }
 
         String hexAddr = parts[1].substring(0, colon);
-        if (!isWildcardHexAddr(hexAddr)) {
+        if (!AdbPortResolverSupport.isWildcardHexAddr(hexAddr)) {
             return;
         }
 
-        int port = parseHexPort(parts[1].substring(colon + 1));
+        int port = AdbPortResolverSupport.parseHexPort(parts[1].substring(colon + 1));
         if (port <= 0) {
             return;
         }
 
-        int uid = parseIntSafe(parts[7], -1);
-        if (uid == UID_SHELL || uid == UID_ROOT) {
+        int uid = AdbPortResolverSupport.parseIntSafe(parts[7], -1);
+        if (uid == AdbPortResolverSupport.UID_SHELL || uid == AdbPortResolverSupport.UID_ROOT) {
             procWildcardShell.add(port);
         }
     }
     static Scan scan(String shellOutput) {
         Scan scan = new Scan();
-        Section section = Section.NONE;
+        AdbPortResolverSupport.Section section = AdbPortResolverSupport.Section.NONE;
         for (String rawLine : shellOutput.split("\\r?\\n")) {
             String line = rawLine.trim();
             if (line.isEmpty()) continue;
-            if (MARKER_PROP.equals(line)) {
-                section = Section.PROP;
+            if (AdbPortResolverSupport.MARKER_PROP.equals(line)) {
+                section = AdbPortResolverSupport.Section.PROP;
                 continue;
             }
-            if (MARKER_NETSTAT.equals(line)) {
-                section = Section.NETSTAT;
+            if (AdbPortResolverSupport.MARKER_NETSTAT.equals(line)) {
+                section = AdbPortResolverSupport.Section.NETSTAT;
                 continue;
             }
-            if (MARKER_PROC.equals(line)) {
-                section = Section.PROC;
+            if (AdbPortResolverSupport.MARKER_PROC.equals(line)) {
+                section = AdbPortResolverSupport.Section.PROC;
                 continue;
             }
             switch (section) {
@@ -59,8 +61,8 @@ abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
     }
     static void scanPropLine(Scan scan, String line) {
         if (scan.propPort != 0) return;
-        int parsed = parseDecimalPort(line);
-        if (parsed > 0 && parsed != EXCLUDED_PORT) {
+        int parsed = AdbPortResolverSupport.parseDecimalPort(line);
+        if (parsed > 0 && parsed != AdbPortResolverSupport.EXCLUDED_PORT) {
             scan.propPort = parsed;
         }
     }
@@ -69,7 +71,7 @@ abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
             scan.hasNetstatPidCol = true;
             return;
         }
-        if (parseNetstatListenRow(line, scan.netstatAdbdWildcard,
+        if (AdbPortResolverSupport.parseNetstatListenRow(line, scan.netstatAdbdWildcard,
                 scan.netstatUnnamedWildcard, scan.netstatNamedOther)) {
             scan.hasNetstatPidCol = true;
         }
@@ -94,7 +96,7 @@ abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
     }
     static int pickUnnamedWildcard(Scan scan) {
         for (int port : scan.netstatUnnamedWildcard) {
-            if (port != EXCLUDED_PORT && !scan.netstatNamedOther.contains(port)
+            if (port != AdbPortResolverSupport.EXCLUDED_PORT && !scan.netstatNamedOther.contains(port)
                     && scan.procWildcardShell.contains(port)) {
                 return port;
             }
@@ -103,7 +105,7 @@ abstract class AdbPortResolverScanner extends AdbPortResolverSupport {
     }
     static int pickProcFallback(Scan scan) {
         for (int port : scan.procWildcardShell) {
-            if (port != EXCLUDED_PORT && !scan.netstatNamedOther.contains(port)) {
+            if (port != AdbPortResolverSupport.EXCLUDED_PORT && !scan.netstatNamedOther.contains(port)) {
                 return port;
             }
         }

@@ -13,12 +13,21 @@ import android.telephony.TelephonyManager;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-abstract class NotificationForwarderPolicy extends NotificationForwarderReceivers {
+final class NotificationForwarderPolicy {
+    private final NotificationForwarderState state;
+    private final NotificationForwarderReceivers receivers;
+
+    NotificationForwarderPolicy(NotificationForwarderState state,
+                                NotificationForwarderReceivers receivers) {
+        this.state = state;
+        this.receivers = receivers;
+    }
+
     void recordPosted(StatusBarNotification sbn, Notification n, String pkg, UsageTracker tracker, boolean isCall) {
         if (!isCall && tracker != null && pkg != null) {
             String key = sbn.getKey();
-            boolean isNewPost = !seenNotifPkgs.containsKey(key);
-            seenNotifPkgs.put(key, pkg);
+            boolean isNewPost = !state.seenNotifPkgs.containsKey(key);
+            state.seenNotifPkgs.put(key, pkg);
             boolean interactiveType = Notification.CATEGORY_MESSAGE.equals(n.category)
                     || Notification.CATEGORY_EMAIL.equals(n.category)
                     || Notification.CATEGORY_EVENT.equals(n.category)
@@ -30,7 +39,7 @@ abstract class NotificationForwarderPolicy extends NotificationForwarderReceiver
 
     boolean isBlockedByDnd(Notification n) {
         try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            NotificationManager nm = (NotificationManager) state.service.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return false;
             int filter = nm.getCurrentInterruptionFilter();
             if (filter == NotificationManager.INTERRUPTION_FILTER_NONE
@@ -50,11 +59,11 @@ abstract class NotificationForwarderPolicy extends NotificationForwarderReceiver
         tracker.refreshIfStale();
         if (!tracker.isAppAllowed(pkg)) return true;
 
-        if (screenGateEnabled && isScreenOn()) {
+        if (state.screenGateEnabled && state.isScreenOn()) {
             return true;
         }
 
-        if (dndSyncEnabled && isBlockedByDnd(n)) {
+        if (state.dndSyncEnabled && isBlockedByDnd(n)) {
             return true;
         }
         return false;
@@ -68,7 +77,7 @@ abstract class NotificationForwarderPolicy extends NotificationForwarderReceiver
             return true;
         }
 
-        if (!isCall && isLowImportance(sbn, n)) {
+        if (!isCall && receivers.isLowImportance(sbn, n)) {
             return true;
         }
         return false;
@@ -79,32 +88,32 @@ abstract class NotificationForwarderPolicy extends NotificationForwarderReceiver
         String caller = NotificationMeta.safeStr(extras.getCharSequence(Notification.EXTRA_TITLE));
         if (caller.isEmpty()) return;
         final StatusBarNotification ref = sbn;
-        worker.execute(() -> {
-            String contactHash = assets.prepareContactPhotoHash(extras, ref.getKey(), caller);
+        state.worker.execute(() -> {
+            String contactHash = state.assets.prepareContactPhotoHash(extras, ref.getKey(), caller);
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("state", TelephonyManager.EXTRA_STATE_RINGING.equals(lastCallState) ? "ringing" : "active");
+            m.put("state", TelephonyManager.EXTRA_STATE_RINGING.equals(state.lastCallState) ? "ringing" : "active");
             m.put("name", NotificationMeta.clamp(caller, 80));
             m.put("nk", ref.getKey());
             if (contactHash != null) {
                 m.put("cp", true);
                 m.put("ch", contactHash);
             }
-            emitFrame(MSG_CALL, m);
+            state.emitFrame(NotificationForwarderState.MSG_CALL, m);
         });
     }
     void enqueueBatch(Map<String, Object> notifMap) {
-        batchQueue.add(notifMap);
-        handler.removeCallbacks(flushBatchRunnable);
-        if (batchQueue.size() >= 6) {
-            flushBatch();
+        state.batchQueue.add(notifMap);
+        state.handler.removeCallbacks(state.flushBatchRunnable);
+        if (state.batchQueue.size() >= 6) {
+            state.flushBatch();
         } else {
-            handler.postDelayed(flushBatchRunnable, BATCH_WINDOW_MS);
+            state.handler.postDelayed(state.flushBatchRunnable, NotificationForwarderState.BATCH_WINDOW_MS);
         }
     }
     boolean isDefaultDialerPackage(String pkg) {
         if (pkg == null) return false;
         try {
-            TelecomManager tm = (TelecomManager) getSystemService(Context.TELECOM_SERVICE);
+            TelecomManager tm = (TelecomManager) state.service.getSystemService(Context.TELECOM_SERVICE);
             return tm != null && pkg.equals(tm.getDefaultDialerPackage());
         } catch (Throwable t) {
             return false;

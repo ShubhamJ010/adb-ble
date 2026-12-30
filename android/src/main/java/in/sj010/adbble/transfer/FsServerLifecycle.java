@@ -16,7 +16,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
-abstract class FsServerLifecycle {
+final class FsServerLifecycle {
     static final String TAG = "FsServer";
     /** Invisible idle sleep: Android closes its port, the Mac mount stays up. */
     static final long IDLE_STOP_MS = 5 * 60_000L;
@@ -24,13 +24,13 @@ abstract class FsServerLifecycle {
     static final String PERMISSION_DENIED = "All files access not granted\n";
     /** Below this a PUT is metadata, not a transfer worth a progress line. */
     static final long MIN_PROGRESS_BYTES = 256 * 1024;
-    Context context;
-    MiniHttpServer server;
+    final Context context;
+    final MiniHttpServer server;
     final Handler handler = new Handler(Looper.getMainLooper());
     final AtomicInteger activeTransfers = new AtomicInteger();
     volatile String bindIp;
-    Listener listener;
-    volatile TransferListener transferListener;
+    FsServer.Listener listener;
+    volatile FsServer.TransferListener transferListener;
     /** Set by the phone's Cancel action; aborts the PUT body the Mac is streaming. */
     volatile boolean incomingCancelled;
     /** The aborted path: a retry of the same file stays cancelled, a new file does not. */
@@ -48,32 +48,21 @@ abstract class FsServerLifecycle {
                 listener.onIdle();
             }
         }
+    };
+
+    FsServerLifecycle(Context context, MiniHttpServer server) {
+        this.context = context;
+        this.server = server;
     }
-;
-    public interface Listener {
-        /** Fired after the idle timeout stopped the listener. */
-        void onIdle();
-    }
-    public void setListener(Listener listener) {
+
+    void setListener(FsServer.Listener listener) {
         this.listener = listener;
     }
-    /**
-     * PUT body progress for the ongoing notification, so a Mac -> phone send
-     * shows the same live percentage as a pull. Calls arrive on the server
-     * thread, already throttled to one per 250 ms.
-     */
-    public interface TransferListener {
-        void onUploadStart(String label, long total, boolean appShare);
-
-        void onUploadProgress(long received, long total);
-
-        void onUploadEnd(boolean stored, String path);
-    }
-    public void setTransferListener(TransferListener listener) {
+    void setTransferListener(FsServer.TransferListener listener) {
         this.transferListener = listener;
     }
     /** Phone-side Cancel: the Mac's next read sees the flag and the PUT fails there. */
-    public void cancelIncoming() {
+    void cancelIncoming() {
         incomingCancelled = true;
     }
     /** A new send starts with `mkdir`, so a manual Retry is never blocked by a cancel. */

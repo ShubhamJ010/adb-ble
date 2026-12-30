@@ -40,19 +40,19 @@ extension StorageTests {
         components.second = 5
         let date = Calendar(identifier: .gregorian).date(from: components) ?? Date()
         XCTAssertEqual(
-            AppModel.batchFolderName(now: date, words: ("calm", "heron")),
+            TransferStore.batchFolderName(now: date, words: ("calm", "heron")),
             "calm_heron_20261208_143005"
         )
-        XCTAssertEqual(AppModel.pillTitle(forBatch: "calm_heron_20261208_143005"), "calm_heron")
-        XCTAssertEqual(AppModel.pillTitle(forBatch: "holiday.mov"), "holiday.mov")
+        XCTAssertEqual(TransferStore.pillTitle(forBatch: "calm_heron_20261208_143005"), "calm_heron")
+        XCTAssertEqual(TransferStore.pillTitle(forBatch: "holiday.mov"), "holiday.mov")
 
         // Generated names stay lowercase snake_case with no spaces or punctuation.
-        let generated = AppModel.batchFolderName(now: date)
+        let generated = TransferStore.batchFolderName(now: date)
         XCTAssertEqual(generated, generated.lowercased())
         XCTAssertNil(generated.rangeOfCharacter(from: CharacterSet(charactersIn: " .-:/")))
         XCTAssertEqual(generated.split(separator: "_").count, 4)
-        XCTAssertEqual(AppModel.safeFileName("a/b.txt"), "b.txt")
-        XCTAssertEqual(AppModel.safeFileName(""), "shared_file")
+        XCTAssertEqual(TransferStore.safeFileName("a/b.txt"), "b.txt")
+        XCTAssertEqual(TransferStore.safeFileName(""), "shared_file")
     }
 
     func testParsesRangeHeaders() {

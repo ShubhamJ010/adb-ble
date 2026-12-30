@@ -74,7 +74,6 @@ extension MenuBarPanelController {
             materialView.frame = targetFrame
         }
         rootContainer.needsLayout = true
-        rootContainer.layoutSubtreeIfNeeded()
     }
 
     func layoutHostingView() {

@@ -43,7 +43,7 @@ final class DeviceSwitchTests: XCTestCase {
         XCTAssertFalse(model.deviceSwitch.isCurrentPhone(pixel))
 
         model.device.deviceName = nil
-        model.endpoint = Endpoint(ip: "192.168.1.91", port: 0)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.91", port: 0)
         XCTAssertTrue(model.deviceSwitch.isCurrentPhone(galaxy))
         XCTAssertFalse(model.deviceSwitch.isCurrentPhone(onePlus))
     }
@@ -103,24 +103,24 @@ final class DeviceSwitchTests: XCTestCase {
         ]
 
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: cacheURL)
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.setup.seedSnapshotDevices([onePlus, pixel])
         model.link.isGattConnected = true
         model.device.deviceName = "SJ's OnePlus 8T"
-        model.endpoint = Endpoint(ip: "192.168.1.84", port: 0) // wrong paired phone's IP
+        model.settings.endpoint = Endpoint(ip: "192.168.1.84", port: 0) // wrong paired phone's IP
 
-        let adoptedOther = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+        let adoptedOther = await model.device.syncExternalAdbConnection(startDaemonIfNeeded: false)
         XCTAssertFalse(adoptedOther)
         XCTAssertFalse(model.device.isAdbConnected)
 
-        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
-        let adoptedBle = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        let adoptedBle = await model.device.syncExternalAdbConnection(startDaemonIfNeeded: false)
         XCTAssertTrue(adoptedBle)
         XCTAssertTrue(model.device.isAdbConnected)
-        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 38003))
+        XCTAssertEqual(model.settings.endpoint, Endpoint(ip: "192.168.1.80", port: 38003))
         XCTAssertEqual(model.deviceSwitch.activeBlePairedDevice?.identity, onePlus.identity)
 
-        model.adbDisconnect()
+        model.device.adbDisconnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(model.device.isAdbConnected)
         XCTAssertEqual(adb.killServerCount, 0)

@@ -20,15 +20,24 @@ import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
 import rikka.shizuku.Shizuku;
 
-abstract class ClipboardMonitorContentReader extends ClipboardMonitorPrivilegedBridge {
-    StagedImage streamFromContentResolver(Uri uri, File destFile) {
-        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+final class ClipboardMonitorContentReader {
+    private final ClipboardMonitorState state;
+    private final ClipboardMonitorPrivilegedBridge bridge;
+
+    ClipboardMonitorContentReader(ClipboardMonitorState state,
+                                  ClipboardMonitorPrivilegedBridge bridge) {
+        this.state = state;
+        this.bridge = bridge;
+    }
+
+    ClipboardMonitor.StagedImage streamFromContentResolver(Uri uri, File destFile) {
+        try (InputStream is = state.context.getContentResolver().openInputStream(uri)) {
             String sha = ClipImageServer.streamBoundedToFileWithSha256(is, destFile, ClipImageServer.MAX_IMAGE_BYTES);
-            if (sha != null) return new StagedImage(destFile, destFile.length(), sha);
+            if (sha != null) return new ClipboardMonitor.StagedImage(destFile, destFile.length(), sha);
         } catch (SecurityException se) {
-            Log.w(TAG, "ContentResolver cannot read URI directly, trying Shizuku shell: " + uri);
+            Log.w(ClipboardMonitorState.TAG, "ContentResolver cannot read URI directly, trying Shizuku shell: " + uri);
         } catch (Throwable t) {
-            Log.w(TAG, "Error opening URI via ContentResolver, trying Shizuku shell", t);
+            Log.w(ClipboardMonitorState.TAG, "Error opening URI via ContentResolver, trying Shizuku shell", t);
         }
         return null;
     }
@@ -44,7 +53,7 @@ abstract class ClipboardMonitorContentReader extends ClipboardMonitorPrivilegedB
                 }
             }
         } catch (Throwable ignored) {}
-        Log.w(TAG, "Shizuku content read returned empty for " + uri + " exit=" + proc.exitValue() + " err=" + errText);
+        Log.w(ClipboardMonitorState.TAG, "Shizuku content read returned empty for " + uri + " exit=" + proc.exitValue() + " err=" + errText);
     }
     static String streamProcessOutput(IRemoteProcess proc, File destFile) throws Exception {
         String sha = null;
@@ -56,7 +65,7 @@ abstract class ClipboardMonitorContentReader extends ClipboardMonitorPrivilegedB
         }
         return sha;
     }
-    StagedImage streamViaShizuku(Uri uri, File destFile) {
+    ClipboardMonitor.StagedImage streamViaShizuku(Uri uri, File destFile) {
         if (!Shizuku.pingBinder()) return null;
         try {
             IShizukuService shizukuService = IShizukuService.Stub.asInterface(Shizuku.getBinder());
@@ -68,19 +77,19 @@ abstract class ClipboardMonitorContentReader extends ClipboardMonitorPrivilegedB
             String sha = streamProcessOutput(proc, destFile);
             proc.waitFor();
             if (sha != null) {
-                Log.i(TAG, "Streamed " + destFile.length() + " bytes from URI via Shizuku shell!");
-                return new StagedImage(destFile, destFile.length(), sha);
+                Log.i(ClipboardMonitorState.TAG, "Streamed " + destFile.length() + " bytes from URI via Shizuku shell!");
+                return new ClipboardMonitor.StagedImage(destFile, destFile.length(), sha);
             }
             logShizukuReadError(proc, uri);
         } catch (Throwable t) {
-            Log.e(TAG, "Failed reading URI via Shizuku shell", t);
+            Log.e(ClipboardMonitorState.TAG, "Failed reading URI via Shizuku shell", t);
         }
         return null;
     }
     /** Streams an image URI directly to cache/clip_images without buffering full image in RAM. */
-    StagedImage streamUriToClipFile(Uri uri, String mimeType) {
-        File destFile = ClipImageServer.newClipImageFile(context, "phone_clip_", mimeType);
-        StagedImage staged = streamFromFileScheme(uri, destFile);
+    ClipboardMonitor.StagedImage streamUriToClipFile(Uri uri, String mimeType) {
+        File destFile = ClipImageServer.newClipImageFile(state.context, "phone_clip_", mimeType);
+        ClipboardMonitor.StagedImage staged = bridge.streamFromFileScheme(uri, destFile);
         if (staged != null) return staged;
         // 1. Try standard ContentResolver first
         staged = streamFromContentResolver(uri, destFile);
@@ -102,14 +111,14 @@ abstract class ClipboardMonitorContentReader extends ClipboardMonitorPrivilegedB
             queryArgs.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args);
             queryArgs.putString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER, baseSort);
             queryArgs.putInt(android.content.ContentResolver.QUERY_ARG_SQL_LIMIT, 5);
-            return context.getContentResolver().query(
+            return state.context.getContentResolver().query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     projection,
                     queryArgs,
                     null
             );
         }
-        return context.getContentResolver().query(
+        return state.context.getContentResolver().query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection,
                 selection,

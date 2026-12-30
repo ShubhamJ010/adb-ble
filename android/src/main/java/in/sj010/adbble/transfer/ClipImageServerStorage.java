@@ -13,17 +13,18 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Locale;
 
-abstract class ClipImageServerStorage {
+final class ClipImageServerStorage {
     static final String TAG = "ClipImageServer";
     public static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024;
     static final int THUMB_MAX_PX = 160;
     static final int THUMB_JPEG_QUALITY = 70;
     static final char[] HEX = "0123456789abcdef".toCharArray();
-    Context context;
-    MiniHttpServer server;
-    /** Wi-Fi address the listener is bound to; null when only loopback is bound. */
-    volatile String bindWifiIp;
-    OnImageReceivedListener onImageReceivedListener;
+    final Context context;
+    volatile ClipImageServer.OnImageReceivedListener onImageReceivedListener;
+
+    ClipImageServerStorage(Context context) {
+        this.context = context;
+    }
     /** Content-addressed image directory: {@code cache/clip_images}. */
     public static File imageDir(Context context) {
         File dir = new File(context.getCacheDir(), "clip_images");

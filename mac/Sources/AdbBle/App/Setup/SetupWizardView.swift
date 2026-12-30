@@ -30,7 +30,7 @@ struct SetupWizardView: View {
             reconnecting: model.link.smartLinkPhase == .reconnecting,
             adbReady: model.device.isAdbConnected,
             shizukuReady: model.device.phonePermissions["shizuku"],
-            endpoint: model.endpoint,
+            endpoint: model.settings.endpoint,
             phoneName: model.device.deviceName
         )
     }
@@ -121,7 +121,7 @@ struct SetupWizardView: View {
             SetupConnectStep(
                 setup: setup,
                 link: linkStatus,
-                error: model.errorPresentation
+                error: model.device.errorPresentation
             )
         case .install:
             SetupInstallStep(setup: setup, link: linkStatus)
@@ -153,7 +153,7 @@ struct SetupWizardView: View {
             SetupConnectFooter(
                 setup: setup,
                 link: linkStatus,
-                onEnableADB: { model.enableAdb() },
+                onEnableADB: { model.device.enableAdb() },
                 onReconnectLink: {
                     guard !model.ble.isProbing else { return }
                     model.link.forceReconnectSmartLink()

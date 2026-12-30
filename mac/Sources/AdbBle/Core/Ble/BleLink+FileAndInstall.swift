@@ -308,3 +308,14 @@ extension BleLink {
         return nil
     }
 }
+
+extension BleLink {
+    /// Reads the live PSM on each call, so a restarted phone listen socket is
+    /// picked up instead of pinning a dead channel captured at subscription time.
+    func makeL2capFetcher() -> ((String) async -> Data?)? {
+        return { [weak self] path in
+            guard let self, let psm = await self.ensureL2capPsm() else { return nil }
+            return await self.fetchViaL2cap(psm: psm, path: path)
+        }
+    }
+}

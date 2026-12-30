@@ -158,7 +158,7 @@ extension AppDelegate {
             return
         }
 
-        let dnd = model.isPhoneDndOn
+        let dnd = model.notifications.isPhoneDndOn
         let ringer = model.device.ringerMode
 
         var pending: MenuBarIconStyle.SoundNotice?
@@ -315,7 +315,7 @@ extension AppDelegate {
     }
 
     var canFlyBatteryPct: Bool {
-        model.link.isGattConnected && model.device.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.isNotificationsPresented
+        model.link.isGattConnected && model.device.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.settings.isNotificationsPresented
     }
 
     /// Same as clicking the menu bar icon: show the pane, or close it when open.

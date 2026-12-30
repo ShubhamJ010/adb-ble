@@ -134,7 +134,7 @@ extension SpotlightClipboardController {
     }
 
     func isInsideVisibleCards(_ point: NSPoint) -> Bool {
-        let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
+        let count = SpotlightClipFilter.items(from: model.clipboard.clipFeed, query: state.query).count
         let visibleBodyHeight = SpotlightClipLayout.bodyHeight(itemCount: count)
         let left = SpotlightClipLayout.horizontalBleed
         let right = left + SpotlightClipLayout.contentWidth
@@ -190,7 +190,7 @@ extension SpotlightClipboardController {
         let wasVisible = panel.isVisible
         isHiding = false
         state.reset()
-        let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
+        let count = SpotlightClipFilter.items(from: model.clipboard.clipFeed, query: state.query).count
         placePanel()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -238,7 +238,7 @@ extension SpotlightClipboardController {
         installGlobalClickMonitor()
         // Nothing cached yet: ask the phone for its history once on open.
         if count == 0, model.link.bluetoothOK, !model.clipboard.isClipOperating {
-            model.refreshClipboard()
+            model.clipboard.refreshClipboard()
         }
     }
 

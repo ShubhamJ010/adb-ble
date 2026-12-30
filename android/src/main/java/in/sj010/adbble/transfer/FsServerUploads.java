@@ -13,39 +13,48 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 
-abstract class FsServerUploads extends FsServerReads {
+final class FsServerUploads {
+    private final FsServerLifecycle lifecycle;
+    private final FsServerReads reads;
+
+    FsServerUploads(FsServerLifecycle lifecycle, FsServerReads reads) {
+        this.lifecycle = lifecycle;
+        this.reads = reads;
+    }
+
     void receiveFile(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
-        TransferListener progress = null;
+        if (!lifecycle.beginTransfer(res)) return;
+        FsServer.TransferListener progress = null;
         boolean stored = false;
         try {
-            File target = resolve(req.query("path"));
+            File target = lifecycle.resolve(req.query("path"));
             if (target == null) {
-                deny(res);
+                lifecycle.deny(res);
                 return;
             }
             UploadPlan plan = planUpload(req, target, res);
             if (plan == null) return;
             // Tiny PUTs (Finder's empty files, WebDAV probes) are not a transfer
             // worth a progress bar; shares still report their result.
-            progress = (plan.appShare || plan.total >= MIN_PROGRESS_BYTES) ? transferListener : null;
+            progress = (plan.appShare || plan.total >= FsServerLifecycle.MIN_PROGRESS_BYTES)
+                    ? lifecycle.transferListener : null;
             if (progress != null) {
                 progress.onUploadStart(target.getName(), plan.total, plan.appShare);
             }
             if (plan.resumeAt > 0) {
-                Log.i(TAG, "resuming " + plan.targetPath + " at " + plan.resumeAt + " bytes");
+                Log.i(FsServerLifecycle.TAG, "resuming " + plan.targetPath + " at " + plan.resumeAt + " bytes");
             }
             PutResult result = putBody(req, plan, progress);
             if (!finalizeUpload(plan, target, result, res)) return;
             stored = true;
-            scan(target);
+            reads.scan(target);
             res.send(201, "Created", "text/plain", new byte[0]);
-            Log.i(TAG, "stored " + req.query("path") + " (" + req.contentLength + " bytes)");
+            Log.i(FsServerLifecycle.TAG, "stored " + req.query("path") + " (" + req.contentLength + " bytes)");
         } finally {
             if (progress != null) {
                 progress.onUploadEnd(stored, req.query("path"));
             }
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     private static final class UploadPlan {
@@ -77,13 +86,13 @@ abstract class FsServerUploads extends FsServerReads {
         // leaves a half file under the real name.
         plan.temp = new File(parent, "." + target.getName() + ".part");
         plan.targetPath = req.query("path");
-        if (incomingCancelled && !java.util.Objects.equals(plan.targetPath, cancelledPath)) {
+        if (lifecycle.incomingCancelled && !java.util.Objects.equals(plan.targetPath, lifecycle.cancelledPath)) {
             // Another file: a fresh transfer, not the retried cancelled one.
-            clearIncomingCancel();
+            lifecycle.clearIncomingCancel();
         }
         // A `Range: bytes=N-` PUT continues the staged `.part` file when the
         // byte count still matches; anything else starts from zero.
-        long resumeAt = resumeOffset(req);
+        long resumeAt = FsServerReads.resumeOffset(req);
         long staged = plan.temp.isFile() ? plan.temp.length() : 0;
         plan.resume = resumeAt > 0 && resumeAt == staged;
         if (!plan.resume) resumeAt = 0;
@@ -95,14 +104,14 @@ abstract class FsServerUploads extends FsServerReads {
         return plan;
     }
     private PutResult putBody(TransferRoutes.Request req, UploadPlan plan,
-                              TransferListener progress) throws Exception {
+                              FsServer.TransferListener progress) throws Exception {
         PutResult result = new PutResult();
         result.written = plan.resumeAt;
         long lastPost = 0;
         try (OutputStream out = new FileOutputStream(plan.temp, plan.resume)) {
             byte[] buf = new byte[64 * 1024];
             long remaining = plan.expected;
-            while (remaining > 0 && !incomingCancelled) {
+            while (remaining > 0 && !lifecycle.incomingCancelled) {
                 int read = req.body.read(buf, 0, (int) Math.min(buf.length, remaining));
                 if (read == -1) break;
                 out.write(buf, 0, read);
@@ -110,14 +119,14 @@ abstract class FsServerUploads extends FsServerReads {
                 result.written += read;
                 lastPost = reportUploadProgress(progress, plan.total, result.written, lastPost);
             }
-            result.complete = remaining == 0 && !incomingCancelled;
+            result.complete = remaining == 0 && !lifecycle.incomingCancelled;
         }
-        result.cancelled = incomingCancelled;
+        result.cancelled = lifecycle.incomingCancelled;
         return result;
     }
-    private static long reportUploadProgress(TransferListener progress, long total,
+    private static long reportUploadProgress(FsServer.TransferListener progress, long total,
                                              long written, long lastPost) {
-        if (progress == null || total < MIN_PROGRESS_BYTES) return lastPost;
+        if (progress == null || total < FsServerLifecycle.MIN_PROGRESS_BYTES) return lastPost;
         long now = SystemClock.uptimeMillis();
         if (now - lastPost < 250) return lastPost;
         progress.onUploadProgress(written, total);
@@ -128,15 +137,15 @@ abstract class FsServerUploads extends FsServerReads {
         if (result.cancelled) {
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(plan.temp);
-            cancelledPath = plan.targetPath;
-            Log.i(TAG, "cancelled " + plan.targetPath + " at " + result.written + "/" + plan.total + " bytes");
+            lifecycle.cancelledPath = plan.targetPath;
+            Log.i(FsServerLifecycle.TAG, "cancelled " + plan.targetPath + " at " + result.written + "/" + plan.total + " bytes");
             res.send(409, "Conflict", "text/plain", "Cancelled\n".getBytes(StandardCharsets.UTF_8));
             return false;
         }
         if (!result.complete) {
             // Keep the staged `.part` bytes: the Mac's retry asks for
             // `/fs/stat`, sees `partSize`, and continues from there.
-            Log.i(TAG, "short body " + plan.targetPath + " at " + result.written + "/" + plan.total + " bytes · kept for resume");
+            Log.i(FsServerLifecycle.TAG, "short body " + plan.targetPath + " at " + result.written + "/" + plan.total + " bytes · kept for resume");
             res.send(400, "Bad Request", "text/plain", "Short body\n".getBytes(StandardCharsets.UTF_8));
             return false;
         }
@@ -197,11 +206,11 @@ abstract class FsServerUploads extends FsServerReads {
             file.close();
         }
     }
-    public String getIp() {
-        String ip = bindIp;
+    String getIp() {
+        String ip = lifecycle.bindIp;
         return ip != null ? ip : "0.0.0.0";
     }
-    public int getPort() {
-        return server.getPort();
+    int getPort() {
+        return lifecycle.server.getPort();
     }
 }

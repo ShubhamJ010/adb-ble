@@ -12,126 +12,91 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-abstract class ShareStoreState {
+final class ShareStoreState {
 
-    protected static final String TAG = "ShareStore";
+    static final String TAG = "ShareStore";
 
-    protected static final String CACHE_DIR = "shares";
+    static final String CACHE_DIR = "shares";
 
-    protected Context context;
+    final Context context;
 
-    protected List<Item> items = new ArrayList<>();
+    final List<ShareStore.Item> items = new ArrayList<>();
 
-    protected Listener listener;
+    ShareStore.Listener listener;
 
-    protected volatile ProgressListener progressListener;
+    volatile ShareStore.ProgressListener progressListener;
 
     /** Human-readable container name shared with the Mac for multi-item sends. */
-    protected String batchName;
+    String batchName;
 
     /** True when the Mac link was up when this batch landed. */
-    protected boolean batchLive;
+    boolean batchLive;
 
-    protected long totalBytes;
+    long totalBytes;
 
-    protected volatile long servedBytes;
+    volatile long servedBytes;
 
-    protected volatile boolean transferActive;
+    volatile boolean transferActive;
 
-    protected volatile boolean cancelRequested;
+    volatile boolean cancelRequested;
 
-    protected long lastProgressAt;
+    long lastProgressAt;
 
-    protected static final String[] BATCH_ADJECTIVES = {
+    ShareStoreState(Context context) {
+        this.context = context;
+    }
+
+    static final String[] BATCH_ADJECTIVES = {
             "amber", "brisk", "calm", "clever", "coral", "crisp", "dusky", "eager",
             "fleet", "gentle", "golden", "hazel", "ivory", "jolly", "lunar", "mellow",
             "misty", "nimble", "opal", "placid", "quick", "quiet", "rapid", "rosy",
             "sable", "silent", "silver", "sunny", "swift", "tidy", "velvet", "witty"
-    }
+    };
 
-;
-
-    protected static final String[] BATCH_NOUNS = {
+    static final String[] BATCH_NOUNS = {
             "atlas", "beacon", "cedar", "comet", "cove", "delta", "ember", "falcon",
             "fern", "glade", "harbor", "heron", "island", "juniper", "kite", "lagoon",
             "lantern", "maple", "marble", "meadow", "nebula", "otter", "pebble", "pine",
             "quartz", "raven", "river", "sparrow", "summit", "thunder", "willow", "zephyr"
-    }
+    };
 
-;
-
-    public interface Listener {
-        void onShareChanged();
-    }
-
-    public void setListener(Listener listener) {
-        this.listener = listener;
-    }
-
-    /** Throttled progress tick used to refresh the ongoing notification. */
-    public interface ProgressListener {
-        void onProgress();
-    }
-
-    public void setProgressListener(ProgressListener listener) {
-        this.progressListener = listener;
-    }
-
-    public synchronized int count() {
+    synchronized int count() {
         return items.size();
     }
 
-    public synchronized boolean isEmpty() {
+    synchronized boolean isEmpty() {
         return items.isEmpty();
     }
 
     /** Human-readable slot name: the batch folder, or the single file's name. */
-    public synchronized String batchName() {
+    synchronized String batchName() {
         return items.isEmpty() ? null : batchName;
     }
 
-    public synchronized boolean isFolderBatch() {
+    synchronized boolean isFolderBatch() {
         return items.size() > 1;
     }
 
-    public synchronized long totalBytes() {
+    synchronized long totalBytes() {
         return totalBytes;
     }
 
-    public synchronized float fraction() {
+    synchronized float fraction() {
         return totalBytes > 0 ? Math.min(1f, (float) servedBytes / (float) totalBytes) : 0f;
     }
 
-    public boolean isTransferActive() {
+    boolean isTransferActive() {
         return transferActive;
     }
 
-    public static final class Item {
-        public final String id;
-        public final String name;
-        public final String mime;
-        public final String path;
-        public final long size;
-        protected final boolean transientFile;
-
-        Item(String id, String name, String mime, String path, long size, boolean transientFile) {
-            this.id = id;
-            this.name = name;
-            this.mime = mime;
-            this.path = path;
-            this.size = size;
-            this.transientFile = transientFile;
-        }
-    }
-
-    public synchronized Item find(String id) {
-        for (Item item : items) {
+    synchronized ShareStore.Item find(String id) {
+        for (ShareStore.Item item : items) {
             if (item.id.equals(id)) return item;
         }
         return null;
     }
 
-    protected static String escape(String value) {
+    static String escape(String value) {
         if (value == null) return "";
         return value.replace("\\", "\\\\")
                 .replace("\"", "\\\"")
@@ -141,13 +106,13 @@ abstract class ShareStoreState {
     }
 
     /** JSON manifest for the Mac, written by hand: no JSON dependency on the Android. */
-    public synchronized String manifestJson() {
+    synchronized String manifestJson() {
         StringBuilder json = new StringBuilder(128);
         json.append("{\"batch\":\"").append(escape(batchName))
                 .append("\",\"live\":").append(batchLive)
                 .append(",\"items\":[");
         for (int i = 0; i < items.size(); i++) {
-            Item item = items.get(i);
+            ShareStore.Item item = items.get(i);
             if (i > 0) json.append(',');
             json.append("{\"id\":\"").append(escape(item.id))
                     .append("\",\"name\":\"").append(escape(item.name))
@@ -158,31 +123,12 @@ abstract class ShareStoreState {
         return json.append("]}").toString();
     }
 
-    protected void notifyChanged() {
-        Listener current = listener;
+    void notifyChanged() {
+        ShareStore.Listener current = listener;
         if (current != null) current.onShareChanged();
     }
 
-    /** A file the Share Sheet handed us, before it is staged. */
-    public static final class Input {
-        public final String name;
-        public final long size;
-        public final String mime;
-        /** Set when the source already lives under `/sdcard`; no copy is made. */
-        public final String path;
-        /** Read when {@link #path} is null. Closed by the store either way. */
-        public final InputStream stream;
-
-        public Input(String name, long size, String mime, String path, InputStream stream) {
-            this.name = name;
-            this.size = size;
-            this.mime = mime;
-            this.path = path;
-            this.stream = stream;
-        }
-    }
-
-    protected static void closeQuietly(Input input) {
+    static void closeQuietly(ShareStore.Input input) {
         if (input.stream == null) return;
         try {
             input.stream.close();
@@ -200,7 +146,7 @@ abstract class ShareStoreState {
         return name.length() > 120 ? name.substring(0, 120) : name;
     }
 
-    protected static String pickWord(String[] words) {
+    static String pickWord(String[] words) {
         return words[(int) (Math.random() * words.length)];
     }
 
@@ -214,8 +160,8 @@ abstract class ShareStoreState {
                 + "_" + format.format(new Date());
     }
 
-    protected void clearLocked() {
-        for (Item item : items) {
+    void clearLocked() {
+        for (ShareStore.Item item : items) {
             if (item.transientFile) {
                 //noinspection ResultOfMethodCallIgnored
                 FileOps.delete(new File(item.path));
@@ -224,7 +170,7 @@ abstract class ShareStoreState {
         items.clear();
     }
 
-    public void clear() {
+    void clear() {
         boolean changed;
         synchronized (this) {
             changed = !items.isEmpty();

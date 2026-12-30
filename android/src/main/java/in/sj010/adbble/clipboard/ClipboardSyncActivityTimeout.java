@@ -2,23 +2,35 @@ package in.sj010.adbble.clipboard;
 
 import android.util.Log;
 
-abstract class ClipboardSyncActivityTimeout extends ClipboardSyncActivityIntents {
+final class ClipboardSyncActivityTimeout {
+    private final ClipboardSyncActivityHost host;
+    private final ClipboardSyncActivityDelivery delivery;
+    private final ClipboardSyncActivityIntents intents;
+
+    ClipboardSyncActivityTimeout(ClipboardSyncActivityHost host,
+                                 ClipboardSyncActivityDelivery delivery,
+                                 ClipboardSyncActivityIntents intents) {
+        this.host = host;
+        this.delivery = delivery;
+        this.intents = intents;
+    }
+
     void onFocusTimeout() {
-        if (!hasPendingWork()) return;
-        boolean doPull = wantPull;
-        long pullId = pendingPullId;
-        boolean hadPush = pendingPushText != null || pendingPushImageName != null;
-        clearPendingWork();
+        if (!intents.hasPendingWork()) return;
+        boolean doPull = host.wantPull;
+        long pullId = host.pendingPullId;
+        boolean hadPush = host.pendingPushText != null || host.pendingPushImageName != null;
+        delivery.clearPendingWork();
 
         if (doPull) {
-            completePull(pullId, null);
+            intents.completePull(pullId, null);
         }
         if (hadPush) {
-            Log.w(TAG, "Window focus timed out; Mac clip left unapplied");
+            Log.w(ClipboardSyncActivityHost.TAG, "Window focus timed out; Mac clip left unapplied");
         } else {
-            Log.w(TAG, "Window focus timed out; answering from cache");
+            Log.w(ClipboardSyncActivityHost.TAG, "Window focus timed out; answering from cache");
         }
-        finishNow();
+        intents.finishNow();
     }
     final Runnable focusTimeout = this::onFocusTimeout;
 }

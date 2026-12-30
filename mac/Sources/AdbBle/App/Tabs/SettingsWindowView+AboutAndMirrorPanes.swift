@@ -97,19 +97,19 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Focus on hover",
                     subtitle: "Hover focuses and wakes. Off: click to focus.",
-                    isOn: $model.isMirrorHoverFocusEnabled
+                    isOn: Binding(get: { model.settings.isMirrorHoverFocusEnabled }, set: { model.settings.isMirrorHoverFocusEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Always on top",
-                    isOn: $model.isMirrorAlwaysOnTop
+                    isOn: Binding(get: { model.settings.isMirrorAlwaysOnTop }, set: { model.settings.isMirrorAlwaysOnTop = $0 })
                 )
                 SettingDivider()
                 SettingRow(
                     title: "Window size",
                     subtitle: "Mirror panel height"
                 ) {
-                    Picker("", selection: $model.mirrorSizeRaw) {
+                    Picker("", selection: Binding(get: { model.settings.mirrorSizeRaw }, set: { model.settings.mirrorSizeRaw = $0 })) {
                         Text("S").tag("s")
                         Text("M").tag("m")
                         Text("L").tag("l")
@@ -124,7 +124,7 @@ extension SettingsWindowView {
                     title: "Stream quality",
                     subtitle: "Auto drops to 30 fps on low battery"
                 ) {
-                    Picker("", selection: $model.mirrorQualityRaw) {
+                    Picker("", selection: Binding(get: { model.settings.mirrorQualityRaw }, set: { model.settings.mirrorQualityRaw = $0 })) {
                         Text("Auto").tag("auto")
                         Text("60 fps").tag("high")
                         Text("Saver").tag("saver")
@@ -139,16 +139,16 @@ extension SettingsWindowView {
     }
 
     var mirrorAppsCategory: some View {
-        let mirroredList = model.topMirroredApps()
+        let mirroredList = model.appList.topMirroredApps()
         return VStack(alignment: .leading, spacing: 6) {
             SettingSectionHeader(title: "Apps & Spotlight", icon: "magnifyingglass")
             SettingCard {
                 SettingToggle(
                     title: "Show top mirrored apps",
                     subtitle: "Lists your most-opened and pinned apps in the mirror picker.",
-                    isOn: $model.isMirrorTopAppsEnabled
+                    isOn: Binding(get: { model.settings.isMirrorTopAppsEnabled }, set: { model.settings.isMirrorTopAppsEnabled = $0 })
                 )
-                if model.isMirrorTopAppsEnabled {
+                if model.settings.isMirrorTopAppsEnabled {
                     SettingDivider()
                     SettingRow(
                         title: "Top mirrored apps",
@@ -157,7 +157,7 @@ extension SettingsWindowView {
                         Stepper(
                             value: Binding(
                                 get: { model.appList.mirrorTopAppLimit },
-                                set: { model.setMirrorTopAppLimit($0) }
+                                set: { model.appList.setMirrorTopAppLimit($0) }
                             ),
                             in: 1...12
                         ) {
@@ -184,8 +184,8 @@ extension SettingsWindowView {
                                 MirroredAppSettingsRow(
                                     app: app,
                                     epoch: model.appList.iconCacheEpoch,
-                                    onTogglePin: { model.togglePinMirrorApp(app.package) },
-                                    onReset: { model.resetMirrorAppStats(app.package) }
+                                    onTogglePin: { model.appList.togglePinMirrorApp(app.package) },
+                                    onReset: { model.appList.resetMirrorAppStats(app.package) }
                                 )
                             }
                         }
@@ -195,7 +195,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Search phone apps in Spotlight",
                     subtitle: "Type any phone app name in Spotlight to open it in Mirror.",
-                    isOn: $model.isSpotlightAppsEnabled
+                    isOn: Binding(get: { model.settings.isSpotlightAppsEnabled }, set: { model.settings.isSpotlightAppsEnabled = $0 })
                 )
                 Text("Icons load the first time you open an app. Spotlight shows the AdbBle badge on them.")
                     .font(.system(size: 11.5))
@@ -214,33 +214,33 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Keep screen off",
                     subtitle: "While mirroring",
-                    isOn: $model.isMirrorScreenOffEnabled
+                    isOn: Binding(get: { model.settings.isMirrorScreenOffEnabled }, set: { model.settings.isMirrorScreenOffEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Auto pocket",
                     subtitle: "When phone sleeps",
-                    isOn: $model.isMirrorAutoPocketEnabled
+                    isOn: Binding(get: { model.settings.isMirrorAutoPocketEnabled }, set: { model.settings.isMirrorAutoPocketEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Pocket at launch",
                     subtitle: "Open as corner wedge",
-                    isOn: $model.isMirrorPocketAlwaysEnabled
+                    isOn: Binding(get: { model.settings.isMirrorPocketAlwaysEnabled }, set: { model.settings.isMirrorPocketAlwaysEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Auto-hide pocket",
                     subtitle: "Hide wedge when idle; reveal near edge",
-                    isOn: $model.isMirrorPocketAutoHideEnabled
+                    isOn: Binding(get: { model.settings.isMirrorPocketAutoHideEnabled }, set: { model.settings.isMirrorPocketAutoHideEnabled = $0 })
                 )
-                if model.isMirrorPocketAutoHideEnabled {
+                if model.settings.isMirrorPocketAutoHideEnabled {
                     SettingDivider()
                     SettingRow(
                         title: "Hide pocket after",
                         subtitle: "Idle time before hiding the wedge"
                     ) {
-                        Picker("", selection: $model.mirrorPocketAutoHideDelay) {
+                        Picker("", selection: Binding(get: { model.settings.mirrorPocketAutoHideDelay }, set: { model.settings.mirrorPocketAutoHideDelay = $0 })) {
                             ForEach(AppModel.mirrorPocketAutoHideDelayOptions, id: \.self) { seconds in
                                 Text("\(seconds) s")
                                     .tag(seconds)
@@ -256,21 +256,21 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Close app on exit",
                     subtitle: "Single-app mirror",
-                    isOn: $model.isMirrorCloseAppOnExitEnabled
+                    isOn: Binding(get: { model.settings.isMirrorCloseAppOnExitEnabled }, set: { model.settings.isMirrorCloseAppOnExitEnabled = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Show app in Dock",
                     subtitle: "Single-app mirror",
-                    isOn: $model.isMirrorDockIconEnabled
+                    isOn: Binding(get: { model.settings.isMirrorDockIconEnabled }, set: { model.settings.isMirrorDockIconEnabled = $0 })
                 )
-                if model.isMirrorAutoPocketEnabled {
+                if model.settings.isMirrorAutoPocketEnabled {
                     SettingDivider()
                     SettingRow(
                         title: "Auto pocket after",
                         subtitle: "Time asleep before pocketing"
                     ) {
-                        Picker("", selection: $model.mirrorAutoPocketDelay) {
+                        Picker("", selection: Binding(get: { model.settings.mirrorAutoPocketDelay }, set: { model.settings.mirrorAutoPocketDelay = $0 })) {
                             ForEach(AppModel.mirrorAutoPocketDelayOptions, id: \.self) { seconds in
                                 Text(seconds >= 60 ? "\(seconds / 60) min" : "\(seconds) s")
                                     .tag(seconds)
@@ -287,7 +287,7 @@ extension SettingsWindowView {
                     title: "Forward Mac microphone",
                     subtitle: "Calls and voice notes. VoIP audio plays on the Mac.",
                     tooltip: "Uses a separate ADB reverse tunnel while the mirror runs. Android 13 or later. Applies when a mirror starts.",
-                    isOn: $model.isMirrorMicForwardingEnabled
+                    isOn: Binding(get: { model.settings.isMirrorMicForwardingEnabled }, set: { model.settings.isMirrorMicForwardingEnabled = $0 })
                 )
             }
         }

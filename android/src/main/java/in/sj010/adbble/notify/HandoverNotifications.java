@@ -23,7 +23,44 @@ import java.util.function.Consumer;
  * stream offers, received shares, the Mac Drive card, and install results.
  * Every banner is a {@link Banner} value; {@link #post} is the only builder.
  */
-public final class HandoverNotifications extends HandoverNotificationsPosting {
+public final class HandoverNotifications {
+    private final HandoverNotificationsSupport support;
+    private final HandoverNotificationsPreview preview;
+    private final HandoverNotificationsPosting posting;
+
+    public HandoverNotifications(Context context, NotificationManager manager, String channelId,
+                                 Executor io, AdbWifi adbWifi) {
+        this.support = new HandoverNotificationsSupport(context, manager, channelId, io, adbWifi);
+        this.preview = new HandoverNotificationsPreview(this.support);
+        HandoverNotificationsLinkBanner linkBanner = new HandoverNotificationsLinkBanner(this.preview);
+        InstalledNotifier installed = new InstalledNotifier(this.support, this.preview);
+        this.posting = new HandoverNotificationsPosting(this.support, this.preview, linkBanner, installed);
+    }
+
+    public static boolean isLink(String text) {
+        return HandoverNotificationsSupport.isLink(text);
+    }
+
+    public void cancel() {
+        support.cancel();
+    }
+
+    public void cancelStream() {
+        support.cancelStream();
+    }
+
+    public void postStream(String url, String title, String mime, long posSec, String macName) {
+        posting.postStream(url, title, mime, posSec, macName);
+    }
+
+    public void postText(String body, String macName) {
+        posting.postText(body, macName);
+    }
+
+    public void postInstalled(String label, boolean replacing, String pkg, String macName) {
+        posting.postInstalled(label, replacing, pkg, macName);
+    }
+
     /** Content URI via {@link ClipFileProvider} so any viewer/installer can open the file. */
     Intent openFileIntent(String path) {
         String relative = path.startsWith("/") ? path.substring(1) : path;
@@ -51,16 +88,16 @@ public final class HandoverNotifications extends HandoverNotificationsPosting {
         String where = folder.substring(folder.lastIndexOf('/') + 1);
         String text = where.isEmpty() ? "Saved to Download" : "Saved to " + where;
 
-        Intent open = count == 1 ? openFileIntent(path) : openFolderIntent(folder);
-        PendingIntent pi = activityPending(count == 1 ? 1 : 0, open);
-        post(new Banner(count > 1 ? count + " files received" : name, text, text)
-                .sub(macName).open(pi).action("Open", pi), RECEIVED_ID, "received");
+        Intent open = count == 1 ? openFileIntent(path) : posting.openFolderIntent(folder);
+        PendingIntent pi = preview.activityPending(count == 1 ? 1 : 0, open);
+        preview.post(new HandoverNotificationsPreview.Banner(count > 1 ? count + " files received" : name, text, text)
+                .sub(macName).open(pi).action("Open", pi), HandoverNotificationsSupport.RECEIVED_ID, "received");
     }
     PendingIntent broadcastPending(int requestCode, Class<?> receiver, String action,
                                            Consumer<Intent> fill) {
-        Intent intent = new Intent(context, receiver).setAction(action);
+        Intent intent = new Intent(support.context, receiver).setAction(action);
         fill.accept(intent);
-        return PendingIntent.getBroadcast(context, requestCode, intent, PI_FLAGS);
+        return PendingIntent.getBroadcast(support.context, requestCode, intent, HandoverNotificationsSupport.PI_FLAGS);
     }
     PendingIntent copyPendingIntent(String value, String label, int requestCode) {
         return broadcastPending(requestCode, MacShareCopyReceiver.class,
@@ -81,13 +118,13 @@ public final class HandoverNotifications extends HandoverNotificationsPosting {
         String hostUrl = "http://" + ip + ":" + port + "/";
         String detail = hostUrl + "\nHost: " + ip + "\nPort: " + port
                 + "\nUsername: " + user + "\nUse Copy Pass for the password.";
-        Banner banner = new Banner("Mac Drive ready", hostUrl, detail)
+        HandoverNotificationsPreview.Banner banner = new HandoverNotificationsPreview.Banner("Mac Drive ready", hostUrl, detail)
                 .sticky()
                 .action("Copy Host", copyPendingIntent(ip, "Host copied", 201));
         if (pass != null && !pass.isEmpty()) {
             banner.action("Copy Pass", copyPendingIntent(pass, "Password copied", 202));
         }
-        post(banner, MAC_SHARE_ID, "mac-share");
+        preview.post(banner, HandoverNotificationsSupport.MAC_SHARE_ID, "mac-share");
     }
     /** Banner-sized bitmap from a staged clip image. */
     static Bitmap decodeFile(File file) {
@@ -95,20 +132,20 @@ public final class HandoverNotifications extends HandoverNotificationsPosting {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-            int sample = sampleFor(bounds);
+            int sample = HandoverNotificationsPreview.sampleFor(bounds);
             if (sample == 0) return null;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
         } catch (RuntimeException e) {
-            Log.w(TAG, "Could not decode image for notification", e);
+            Log.w(HandoverNotificationsSupport.TAG, "Could not decode image for notification", e);
             return null;
         }
     }
     public void postImage(File imageFile, String mimeType, String macName) {
         if (imageFile == null || !imageFile.exists()) return;
-        ensurePermission();
+        preview.ensurePermission();
         String title = macName != null ? macName : "Image from Mac";
         String text = "Tap to open \u00b7 Copied to clipboard";
         Uri contentUri = Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + imageFile.getName());
@@ -121,23 +158,15 @@ public final class HandoverNotifications extends HandoverNotificationsPosting {
         save.putExtra(Intent.EXTRA_STREAM, contentUri);
         save.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
-        post(new Banner(title, text, text)
+        preview.post(new HandoverNotificationsPreview.Banner(title, text, text)
                         .picture(decodeFile(imageFile))
-                        .open(activityPending(101, view))
+                        .open(preview.activityPending(101, view))
                         .action("Save to Downloads", broadcastPending(102, SaveImageReceiver.class,
                                 SaveImageReceiver.ACTION_SAVE_DOWNLOAD, intent -> {
                                     intent.putExtra(SaveImageReceiver.EXTRA_FILE_PATH, imageFile.getAbsolutePath());
                                     intent.putExtra(SaveImageReceiver.EXTRA_MIME_TYPE, mimeType);
                                 }))
-                        .action("Share", activityPending(103, Intent.createChooser(save, "Share image"))),
-                HANDOVER_ID, "image");
-    }
-    public HandoverNotifications(Context context, NotificationManager manager, String channelId, Executor io, AdbWifi adbWifi) {
-        this.context = context;
-        this.manager = manager;
-        this.channelId = channelId;
-        this.io = io;
-        this.adbWifi = adbWifi;
-        this.installed = new InstalledNotifier(this);
+                        .action("Share", preview.activityPending(103, Intent.createChooser(save, "Share image"))),
+                HandoverNotificationsSupport.HANDOVER_ID, "image");
     }
 }

@@ -361,15 +361,15 @@ final class ClipSyncTests: XCTestCase {
             lastCopied: 9_000
         )
         XCTAssertNotNil(store.upsertRemoteWireItem(deviceID: "phone", item: pushed))
-        model.publishClipboardState()
+        model.clipboard.publishClipboardState()
 
-        XCTAssertEqual(model.visibleClipRecords.map(\.dedupeKey), [secretRecord.dedupeKey])
-        let feed = model.clipFeed
+        XCTAssertEqual(model.clipboard.visibleClipRecords.map(\.dedupeKey), [secretRecord.dedupeKey])
+        let feed = model.clipboard.clipFeed
         XCTAssertEqual(feed.count, 1)
         let display = try XCTUnwrap(feed.first?.text)
         XCTAssertEqual(display, secretRecord.maskedText)
         XCTAssertFalse(display.contains("hunter2"))
-        XCTAssertEqual(model.resolveClipText(display), "password: hunter2")
+        XCTAssertEqual(model.clipboard.resolveClipText(display), "password: hunter2")
         XCTAssertEqual(model.clipboard.clipboardHistory, ["password: hunter2"])
     }
 
@@ -381,14 +381,14 @@ final class ClipSyncTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(defaults: defaults, startsControlServer: false, clipStore: store)
 
-        model.setClipRetentionHours(1)
+        model.clipboard.setClipRetentionHours(1)
         XCTAssertEqual(model.clipboard.clipRetentionHours, 24)
-        XCTAssertEqual(defaults.integer(forKey: AppModel.Keys.clipRetentionHours), 24)
+        XCTAssertEqual(defaults.integer(forKey: Keys.clipRetentionHours), 24)
         XCTAssertEqual(store.retentionHours, 24)
 
-        model.setClipRetentionHours(300)
+        model.clipboard.setClipRetentionHours(300)
         XCTAssertEqual(model.clipboard.clipRetentionHours, 168)
-        XCTAssertEqual(defaults.integer(forKey: AppModel.Keys.clipRetentionHours), 168)
+        XCTAssertEqual(defaults.integer(forKey: Keys.clipRetentionHours), 168)
         XCTAssertEqual(store.retentionHours, 168)
     }
 
@@ -410,10 +410,10 @@ final class ClipSyncTests: XCTestCase {
             byteSize: 2
         )
         _ = try XCTUnwrap(store.upsertRemoteWireItem(deviceID: "phone", item: remoteImage))
-        model.publishClipboardState()
-        let first = try XCTUnwrap(model.clipFeed.first)
+        model.clipboard.publishClipboardState()
+        let first = try XCTUnwrap(model.clipboard.clipFeed.first)
         let image = try XCTUnwrap(first.imageCard)
-        let url = await model.ensureImageFile(for: image)
+        let url = await model.clipboard.ensureImageFile(for: image)
         XCTAssertNil(url)
     }
 }

@@ -15,13 +15,17 @@ import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
-abstract class AssetStoreCache {
+final class AssetStoreCache {
     static final String TAG = "AssetStore";
     static final int MAX_ICONS_PER_BUNDLE = 10;
     static final int ICON_SIZE_PX = 128;
-    Context context;
+    final Context context;
     volatile String cachedAppListVersion;
     volatile byte[] cachedAppListJson;
+
+    AssetStoreCache(Context context) {
+        this.context = context;
+    }
     /** Clears the cached launcher app list after a package install, update, or removal. */
     public synchronized void invalidateAppList() {
         cachedAppListVersion = null;
@@ -44,7 +48,7 @@ abstract class AssetStoreCache {
         }
         return null;
     }
-    public static final class AppIconData {
+    static final class AppIconData {
         public final byte[] png;
         public final String label;
         public final long versionCode;

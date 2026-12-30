@@ -89,19 +89,19 @@ extension MenuBarView {
 
                         HStack(alignment: .center, spacing: 10) {
                             MirrorAppPickerButton(
-                                pinnedPackage: model.mirrorTargetPackage,
-                                pinnedLabel: model.mirrorTargetLabel,
-                                mirroredApps: model.topMirroredApps(),
-                                showTopApps: model.isMirrorTopAppsEnabled,
+                                pinnedPackage: model.appList.mirrorTargetPackage,
+                                pinnedLabel: model.appList.mirrorTargetLabel,
+                                mirroredApps: model.appList.topMirroredApps(),
+                                showTopApps: model.settings.isMirrorTopAppsEnabled,
                                 iconEpoch: model.appList.iconCacheEpoch,
                                 isEnabled: model.device.isAdbConnected,
                                 theme: model.device.phoneTheme,
-                                onOpen: { model.refreshTopApps() },
+                                onOpen: { model.appList.refreshTopApps() },
                                 onPick: { package in
                                     onMirror?(package)
                                 },
                                 onTogglePin: { package in
-                                    model.togglePinMirrorApp(package)
+                                    model.appList.togglePinMirrorApp(package)
                                 }
                             )
                             ScrcpyLaunchTile(
@@ -110,7 +110,7 @@ extension MenuBarView {
                                 isAudioOnlyActive: model.device.isAudioOnlyActive,
                                 theme: model.device.phoneTheme,
                                 errorText: model.device.mirrorErrorText,
-                                isPocketAlways: model.isMirrorPocketAlwaysEnabled,
+                                isPocketAlways: model.settings.isMirrorPocketAlwaysEnabled,
                                 isPocketVisible: model.device.isMirrorPocketed || model.device.isMirrorLive || model.device.isMirrorLaunching,
                                 onAudioOnly: onAudioOnly
                             ) {
@@ -128,7 +128,7 @@ extension MenuBarView {
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .onAppear {
-                model.refreshTopApps()
+                model.appList.refreshTopApps()
             }
             .animation(
                 reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),

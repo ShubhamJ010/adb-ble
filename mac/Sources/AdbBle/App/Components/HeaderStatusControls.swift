@@ -194,12 +194,12 @@ struct HeaderStatusControls: View {
     private var gattIcon: String {
         if model.link.isGattConnected { return "checkmark.circle.fill" }
         if !model.link.bluetoothOK { return "bluetooth.slash" }
-        if model.isSmartAutoSync { return "antenna.radiowaves.left.and.right.slash" }
+        if model.settings.isSmartAutoSync { return "antenna.radiowaves.left.and.right.slash" }
         return "antenna.radiowaves.left.and.right"
     }
 
     private var gattIconOpacity: Double {
-        (!model.link.isGattConnected && model.link.bluetoothOK && !model.isSmartAutoSync) ? 0.55 : 1.0
+        (!model.link.isGattConnected && model.link.bluetoothOK && !model.settings.isSmartAutoSync) ? 0.55 : 1.0
     }
 
     private func gattControl(size: CGFloat) -> some View {
@@ -256,7 +256,7 @@ struct HeaderStatusControls: View {
     private var gattHelpText: String {
         if !model.link.bluetoothOK { return "Mac Bluetooth is off" }
         if model.link.isGattConnected { return "Phone Bluetooth connected" }
-        if model.isSmartAutoSync { return "Phone Bluetooth disconnected" }
+        if model.settings.isSmartAutoSync { return "Phone Bluetooth disconnected" }
         return "Phone Bluetooth"
     }
 

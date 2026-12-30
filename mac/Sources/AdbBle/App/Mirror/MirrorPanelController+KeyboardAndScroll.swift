@@ -199,7 +199,7 @@ extension MirrorPanelController {
         let available = screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let newSize = Self.fittedSize(
             aspect: video.width / video.height,
-            preferredLongSide: model.mirrorWindowHeight,
+            preferredLongSide: model.device.mirrorWindowHeight,
             available: available,
             topInset: activeTopInset)
         if isPocketed {
@@ -319,9 +319,9 @@ extension MirrorPanelController {
 
     /// Change the window size preset one step (-1 smaller, +1 larger).
     func resizeMirror(by step: Int) {
-        let next = AppModel.resizedMirrorSizeRaw(model.mirrorSizeRaw, direction: step)
-        guard next != model.mirrorSizeRaw else { return }
-        model.mirrorSizeRaw = next
+        let next = DeviceStore.resizedMirrorSizeRaw(model.settings.mirrorSizeRaw, direction: step)
+        guard next != model.settings.mirrorSizeRaw else { return }
+        model.settings.mirrorSizeRaw = next
         PersistentLogStore.shared.log("mirror · resize \(next) (top swipe)")
     }
 }

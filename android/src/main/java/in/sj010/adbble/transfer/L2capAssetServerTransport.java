@@ -16,18 +16,23 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
-abstract class L2capAssetServerTransport {
+final class L2capAssetServerTransport {
     static final String TAG = "L2capAssetServer";
     static final int MAX_HEADER_BYTES = 4096;
     static final int TRANSFER_THREADS = 3;
-    Context context;
-    TransferRoutes routes;
+    final Context context;
+    final TransferRoutes routes;
     volatile BluetoothServerSocket serverSocket;
     Thread acceptThread;
     volatile ExecutorService pool;
     volatile boolean running = false;
     final AtomicInteger generation = new AtomicInteger();
     volatile int psm = 0;
+
+    L2capAssetServerTransport(Context context, TransferRoutes routes) {
+        this.context = context;
+        this.routes = routes;
+    }
     public synchronized int getPsm() {
         return running ? psm : 0;
     }

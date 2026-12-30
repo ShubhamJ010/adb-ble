@@ -21,28 +21,34 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-abstract class AssetStoreIconBundle extends AssetStoreCache {
+final class AssetStoreIconBundle {
+    private final AssetStoreCache cache;
+
+    AssetStoreIconBundle(AssetStoreCache cache) {
+        this.cache = cache;
+    }
+
     /**
      * Packs multiple app icons into one sprite bundle:
      * [magic:"ICNB" 4B][count:2B BE] ([pkgLen:1B][pkg UTF-8][ver:4B BE][pngLen:4B BE][png])*
      */
-    public byte[] buildIconSpriteBundle(String[] pkgs) {
+    byte[] buildIconSpriteBundle(String[] pkgs) {
         try {
             ByteArrayOutputStream entries = new ByteArrayOutputStream();
             int count = 0;
             for (String raw : pkgs) {
                 String pkg = raw == null ? "" : raw.trim();
                 if (pkg.isEmpty()) continue;
-                AppIconData icon = extractAppIcon(pkg);
+                AssetStoreCache.AppIconData icon = cache.extractAppIcon(pkg);
                 if (icon == null) continue;
                 byte[] pkgBytes = pkg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 if (pkgBytes.length > 255) continue;
                 entries.write(pkgBytes.length & 0xFF);
                 entries.write(pkgBytes);
-                writeInt(entries, (int) icon.versionCode);
-                writeInt(entries, icon.png.length);
+                AssetStoreCache.writeInt(entries, (int) icon.versionCode);
+                AssetStoreCache.writeInt(entries, icon.png.length);
                 entries.write(icon.png);
-                if (++count >= MAX_ICONS_PER_BUNDLE) break;
+                if (++count >= AssetStoreCache.MAX_ICONS_PER_BUNDLE) break;
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream(6 + entries.size());
             out.write('I');
@@ -57,46 +63,46 @@ abstract class AssetStoreIconBundle extends AssetStoreCache {
             return new byte[]{'I', 'C', 'N', 'B', 0, 0};
         }
     }
-    Asset iconsBundle(String path) {
-        String pkgsParam = queryParam(path, "pkgs");
+    AssetStoreCache.Asset iconsBundle(String path) {
+        String pkgsParam = AssetStoreCache.queryParam(path, "pkgs");
         if (pkgsParam == null || pkgsParam.isEmpty()) return null;
-        return new Asset("application/octet-stream",
+        return new AssetStoreCache.Asset("application/octet-stream",
                 buildIconSpriteBundle(pkgsParam.split(",")));
     }
     /** Resolves an `/app/*` request path, or null when unknown/missing. */
-    public Asset resolve(String path) {
+    AssetStoreCache.Asset resolve(String path) {
         if (path == null) return null;
         try {
             if (path.startsWith("/app/icons")) return iconsBundle(path);
-            if (path.startsWith("/app/icon")) return singleIcon(path);
+            if (path.startsWith("/app/icon")) return cache.singleIcon(path);
             if (path.startsWith("/app/notif-image")) {
-                return resolveLazyAsset(path, "key", "notif_images", ".jpg", "image/jpeg",
+                return cache.resolveLazyAsset(path, "key", "notif_images", ".jpg", "image/jpeg",
                         key -> {
                             NotificationForwarder nf = NotificationForwarder.getInstance();
                             if (nf != null) nf.materializeNotifImage(key);
                         });
             }
             if (path.startsWith("/app/contact-photo")) {
-                return resolveLazyAsset(path, "hash", "contact_photos", ".webp", "image/webp",
+                return cache.resolveLazyAsset(path, "hash", "contact_photos", ".webp", "image/webp",
                         hash -> {
                             NotificationForwarder nf = NotificationForwarder.getInstance();
                             if (nf != null) nf.materializeContactPhoto(hash);
                         });
             }
             if (path.startsWith("/app/album-art")) {
-                return resolveLazyAsset(path, "hash", "album_art", ".jpg", "image/jpeg",
+                return cache.resolveLazyAsset(path, "hash", "album_art", ".jpg", "image/jpeg",
                         hash -> {
                             NotificationForwarder nf = NotificationForwarder.getInstance();
                             if (nf != null) nf.materializeAlbumArt(hash);
                         });
             }
         } catch (Throwable t) {
-            Log.w(TAG, "asset resolve failed for " + path, t);
+            Log.w(AssetStoreCache.TAG, "asset resolve failed for " + path, t);
         }
         return null;
     }
     void buildAppListCache() {
-        PackageManager pm = context.getPackageManager();
+        PackageManager pm = cache.context.getPackageManager();
         Intent main = new Intent(Intent.ACTION_MAIN);
         main.addCategory(Intent.CATEGORY_LAUNCHER);
         Map<String, JSONObject> byPkg = new LinkedHashMap<>();
@@ -105,11 +111,11 @@ abstract class AssetStoreIconBundle extends AssetStoreCache {
             for (ResolveInfo ri : resolved) {
                 if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
                 String pkg = ri.activityInfo.packageName;
-                if (pkg.isEmpty() || pkg.equals(context.getPackageName()) || byPkg.containsKey(pkg)) continue;
+                if (pkg.isEmpty() || pkg.equals(cache.context.getPackageName()) || byPkg.containsKey(pkg)) continue;
                 byPkg.put(pkg, buildAppListItem(pm, pkg));
             }
         } catch (Throwable t) {
-            Log.w(TAG, "launcher app list failed", t);
+            Log.w(AssetStoreCache.TAG, "launcher app list failed", t);
         }
 
         List<JSONObject> sorted = new ArrayList<>(byPkg.values());
@@ -126,10 +132,10 @@ abstract class AssetStoreIconBundle extends AssetStoreCache {
             root.put("v", version);
             root.put("apps", apps);
         } catch (Throwable t) {
-            Log.w(TAG, "failed serializing app list", t);
+            Log.w(AssetStoreCache.TAG, "failed serializing app list", t);
         }
-        cachedAppListVersion = version;
-        cachedAppListJson = root.toString().getBytes(StandardCharsets.UTF_8);
+        cache.cachedAppListVersion = version;
+        cache.cachedAppListJson = root.toString().getBytes(StandardCharsets.UTF_8);
     }
     private JSONObject buildAppListItem(PackageManager pm, String pkg) throws Exception {
         String label = pkg;

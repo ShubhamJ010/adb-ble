@@ -16,23 +16,28 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-abstract class ShareStoreStaging extends ShareStoreState {
+final class ShareStoreStaging {
+    private final ShareStoreState state;
 
-    protected Item stage(Input input) {
+    ShareStoreStaging(ShareStoreState state) {
+        this.state = state;
+    }
+
+    ShareStore.Item stage(ShareStore.Input input) {
         String id = UUID.randomUUID().toString().substring(0, 8);
-        String name = sanitizeName(input.name);
+        String name = ShareStoreState.sanitizeName(input.name);
         if (input.path != null) {
             File file = new File(input.path);
-            closeQuietly(input);
+            ShareStoreState.closeQuietly(input);
             if (!file.isFile() || !file.canRead()) {
-                Log.w(TAG, "share path unreadable: " + input.path);
+                Log.w(ShareStoreState.TAG, "share path unreadable: " + input.path);
                 return null;
             }
             long size = input.size > 0 ? input.size : file.length();
-            return new Item(id, name, input.mime, file.getAbsolutePath(), size, false);
+            return new ShareStore.Item(id, name, input.mime, file.getAbsolutePath(), size, false);
         }
         if (input.stream == null) return null;
-        File dir = new File(context.getCacheDir(), CACHE_DIR);
+        File dir = new File(state.context.getCacheDir(), ShareStoreState.CACHE_DIR);
         //noinspection ResultOfMethodCallIgnored
         FileOps.mkdirs(dir);
         File target = new File(dir, id + "-" + name);
@@ -45,54 +50,54 @@ abstract class ShareStoreStaging extends ShareStoreState {
                 size += read;
             }
         } catch (Throwable t) {
-            Log.w(TAG, "share copy failed: " + t.getMessage());
+            Log.w(ShareStoreState.TAG, "share copy failed: " + t.getMessage());
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(target);
             return null;
         }
-        return new Item(id, name, input.mime, target.getAbsolutePath(), size, true);
+        return new ShareStore.Item(id, name, input.mime, target.getAbsolutePath(), size, true);
     }
 
     /**
      * Replaces the slot with a new batch. Runs off the BLE thread (the service
      * calls it on its IO executor): copying a large share must never block.
      */
-    public void replace(List<Input> inputs, boolean macLive) {
-        List<Item> staged = new ArrayList<>();
-        for (Input input : inputs) {
-            Item item = stage(input);
+    void replace(List<ShareStore.Input> inputs, boolean macLive) {
+        List<ShareStore.Item> staged = new ArrayList<>();
+        for (ShareStore.Input input : inputs) {
+            ShareStore.Item item = stage(input);
             if (item != null) staged.add(item);
         }
         if (staged.isEmpty()) {
-            Log.w(TAG, "share batch had no readable file");
-            notifyChanged();
+            Log.w(ShareStoreState.TAG, "share batch had no readable file");
+            state.notifyChanged();
             return;
         }
         long bytes = 0;
-        for (Item item : staged) bytes += item.size;
-        String name = staged.size() > 1 ? defaultBatchName() : staged.get(0).name;
-        synchronized (this) {
-            clearLocked();
-            items.addAll(staged);
-            batchName = name;
-            batchLive = macLive;
-            totalBytes = bytes;
-            servedBytes = 0;
-            transferActive = false;
-            cancelRequested = false;
-            lastProgressAt = 0;
+        for (ShareStore.Item item : staged) bytes += item.size;
+        String name = staged.size() > 1 ? ShareStoreState.defaultBatchName() : staged.get(0).name;
+        synchronized (state) {
+            state.clearLocked();
+            state.items.addAll(staged);
+            state.batchName = name;
+            state.batchLive = macLive;
+            state.totalBytes = bytes;
+            state.servedBytes = 0;
+            state.transferActive = false;
+            state.cancelRequested = false;
+            state.lastProgressAt = 0;
         }
-        Log.i(TAG, "staged share batch (" + staged.size() + " file(s), live=" + macLive + ")");
-        notifyChanged();
+        Log.i(ShareStoreState.TAG, "staged share batch (" + staged.size() + " file(s), live=" + macLive + ")");
+        state.notifyChanged();
     }
 
-    public void remove(String id) {
+    void remove(String id) {
         boolean changed;
-        synchronized (this) {
-            Item item = null;
-            for (int i = 0; i < items.size(); i++) {
-                if (items.get(i).id.equals(id)) {
-                    item = items.remove(i);
+        synchronized (state) {
+            ShareStore.Item item = null;
+            for (int i = 0; i < state.items.size(); i++) {
+                if (state.items.get(i).id.equals(id)) {
+                    item = state.items.remove(i);
                     break;
                 }
             }
@@ -102,49 +107,49 @@ abstract class ShareStoreStaging extends ShareStoreState {
                 FileOps.delete(new File(item.path));
             }
         }
-        if (changed) notifyChanged();
+        if (changed) state.notifyChanged();
     }
 
     // Transfer progress (server thread -> notification)
 
     /** Called before a file body starts streaming to the Mac. */
-    public void beginServe() {
-        transferActive = true;
+    void beginServe() {
+        state.transferActive = true;
     }
 
     /** Bytes that made it onto the wire; throttled so a 10 MB/s link stays quiet. */
-    public void addServed(long bytes) {
+    void addServed(long bytes) {
         if (bytes <= 0) return;
-        ProgressListener notify = null;
-        synchronized (this) {
-            servedBytes += bytes;
+        ShareStore.ProgressListener notify = null;
+        synchronized (state) {
+            state.servedBytes += bytes;
             long now = SystemClock.uptimeMillis();
-            if (now - lastProgressAt >= 250) {
-                lastProgressAt = now;
-                notify = progressListener;
+            if (now - state.lastProgressAt >= 250) {
+                state.lastProgressAt = now;
+                notify = state.progressListener;
             }
         }
         if (notify != null) notify.onProgress();
     }
 
-    public void endServe() {
-        transferActive = false;
+    void endServe() {
+        state.transferActive = false;
     }
 
-    public boolean isCancelRequested() {
-        return cancelRequested;
+    boolean isCancelRequested() {
+        return state.cancelRequested;
     }
 
     /** Notification Cancel: abort the live stream and free the slot immediately. */
-    public void cancel() {
-        cancelRequested = true;
-        clear();
+    void cancel() {
+        state.cancelRequested = true;
+        state.clear();
     }
 
     // Share Sheet reading (called from the activity, before it finishes)
 
     /** Display name + size for a Share Sheet URI; never throws. */
-    public static String[] describe(Context context, Uri uri) {
+    static String[] describe(Context context, Uri uri) {
         String name = null;
         long size = -1;
         try (Cursor cursor = context.getContentResolver().query(

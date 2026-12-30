@@ -10,7 +10,16 @@ import android.os.Build;
 import java.util.ArrayList;
 import java.util.List;
 
-abstract class ClipboardSyncActivityIntents extends ClipboardSyncActivityDelivery {
+final class ClipboardSyncActivityIntents {
+    private final ClipboardSyncActivityHost host;
+    private final ClipboardSyncActivityDelivery delivery;
+
+    ClipboardSyncActivityIntents(ClipboardSyncActivityHost host,
+                                 ClipboardSyncActivityDelivery delivery) {
+        this.host = host;
+        this.delivery = delivery;
+    }
+
     @SuppressWarnings("deprecation")
     Uri extractSharedUri(Intent intent) {
         Uri stream = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -21,7 +30,7 @@ abstract class ClipboardSyncActivityIntents extends ClipboardSyncActivityDeliver
         }
         // Some shell/legacy senders put the file in `data` instead of EXTRA_STREAM.
         if (stream == null) stream = intent.getData();
-        return isSafeContentUri(stream) ? stream : null;
+        return delivery.isSafeContentUri(stream) ? stream : null;
     }
     @SuppressWarnings("deprecation")
     List<Uri> extractSharedUris(Intent intent) {
@@ -41,7 +50,7 @@ abstract class ClipboardSyncActivityIntents extends ClipboardSyncActivityDeliver
             Uri single = extractSharedUri(intent);
             if (single != null) uris.add(single);
         }
-        uris.removeIf(uri -> !isSafeContentUri(uri));
+        uris.removeIf(uri -> !delivery.isSafeContentUri(uri));
         return uris;
     }
     @SuppressWarnings("deprecation")
@@ -50,22 +59,22 @@ abstract class ClipboardSyncActivityIntents extends ClipboardSyncActivityDeliver
             if (Build.VERSION.SDK_INT >= 34) {
                 // Reflective so the source still compiles against an older android.jar.
                 Activity.class.getMethod("overrideActivityTransition", int.class, int.class, int.class)
-                        .invoke(this, 0, 0, 0); // OVERRIDE_TRANSITION_OPEN
+                        .invoke(host.activity, 0, 0, 0); // OVERRIDE_TRANSITION_OPEN
                 Activity.class.getMethod("overrideActivityTransition", int.class, int.class, int.class)
-                        .invoke(this, 1, 0, 0); // OVERRIDE_TRANSITION_CLOSE
+                        .invoke(host.activity, 1, 0, 0); // OVERRIDE_TRANSITION_CLOSE
             } else {
-                overridePendingTransition(0, 0);
+                host.activity.overridePendingTransition(0, 0);
             }
         } catch (Throwable ignored) {
         }
     }
     void finishNow() {
-        handler.removeCallbacksAndMessages(null);
+        host.handler.removeCallbacksAndMessages(null);
         disableAnimations();
-        finish();
+        host.activity.finish();
     }
     boolean hasPendingWork() {
-        return wantPull || wantTile || pendingPushText != null || pendingPushImageName != null;
+        return host.wantPull || host.wantTile || host.pendingPushText != null || host.pendingPushImageName != null;
     }
     // --- delivery ------------------------------------------------------------
 

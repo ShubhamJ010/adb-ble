@@ -32,26 +32,26 @@ final class PhoneNotificationBannersTests: XCTestCase {
     @MainActor
     func testHandlePhoneCallStateMergesAndDropsPlaceholder() {
         let model = AppModel()
-        model.isNotifForwardEnabled = true
+        model.settings.isNotifForwardEnabled = true
 
         // First partial update with placeholder name should store empty name, not "Incoming Call".
-        model.handlePhoneCallState(["state": "active", "name": "Incoming Call"])
+        model.notifications.handlePhoneCallState(["state": "active", "name": "Incoming Call"])
         XCTAssertEqual(model.notifications.activeCall?.name, "")
         XCTAssertEqual(model.notifications.activeCall?.state, "active")
 
         // Notification arrives with real caller + photo hash.
-        model.handlePhoneCallState(["state": "active", "name": "Mummy", "number": "+919876543210", "ch": "abc123", "nk": "k1"])
+        model.notifications.handlePhoneCallState(["state": "active", "name": "Mummy", "number": "+919876543210", "ch": "abc123", "nk": "k1"])
         XCTAssertEqual(model.notifications.activeCall?.name, "Mummy")
         XCTAssertEqual(model.notifications.activeCall?.number, "+919876543210")
         XCTAssertEqual(model.notifications.activeCall?.contactHash, "abc123")
 
         // Subsequent partial telephony update must not wipe name, number, or photo hash.
-        model.handlePhoneCallState(["state": "active"])
+        model.notifications.handlePhoneCallState(["state": "active"])
         XCTAssertEqual(model.notifications.activeCall?.name, "Mummy")
         XCTAssertEqual(model.notifications.activeCall?.number, "+919876543210")
         XCTAssertEqual(model.notifications.activeCall?.contactHash, "abc123")
 
-        model.handlePhoneCallState(["state": "ended", "nk": "k1"])
+        model.notifications.handlePhoneCallState(["state": "ended", "nk": "k1"])
         XCTAssertNil(model.notifications.activeCall)
     }
 }

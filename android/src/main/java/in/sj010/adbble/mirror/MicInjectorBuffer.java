@@ -12,7 +12,8 @@ import android.util.Log;
 import java.io.IOException;
 import java.util.List;
 
-abstract class MicInjectorBuffer {
+final class MicInjectorBuffer {
+    private MicInjectorBuffer() {}
     static final String TAG = "AdbBleMic";
     static final String SHELL_PACKAGE = "com.android.shell";
     static final int SAMPLE_RATE = 48000;

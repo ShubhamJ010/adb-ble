@@ -17,34 +17,52 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 
-abstract class ClipboardSyncActivityImagePush extends ClipboardSyncActivityShare {
+final class ClipboardSyncActivityImagePush {
+    private final ClipboardSyncActivityHost host;
+    private final ClipboardSyncActivityDelivery delivery;
+    private final ClipboardSyncActivityIntents intents;
+    private final ClipboardSyncActivityTimeout timeout;
+    private final ClipboardSyncActivityShare share;
+
+    ClipboardSyncActivityImagePush(ClipboardSyncActivityHost host,
+                                   ClipboardSyncActivityDelivery delivery,
+                                   ClipboardSyncActivityIntents intents,
+                                   ClipboardSyncActivityTimeout timeout,
+                                   ClipboardSyncActivityShare share) {
+        this.host = host;
+        this.delivery = delivery;
+        this.intents = intents;
+        this.timeout = timeout;
+        this.share = share;
+    }
+
     void applyPushImage(String filename, String rawMime) {
         if (filename == null || filename.isEmpty() || filename.contains("/") || filename.contains("..")) {
             return;
         }
-        File file = new File(new File(getCacheDir(), "clip_images"), filename);
+        File file = new File(new File(host.activity.getCacheDir(), "clip_images"), filename);
         if (!file.exists()) {
-            Log.w(TAG, "Mac image missing for focus write: " + filename);
+            Log.w(ClipboardSyncActivityHost.TAG, "Mac image missing for focus write: " + filename);
             return;
         }
         String mime = (rawMime != null && rawMime.startsWith("image/")) ? rawMime : "image/png";
         try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipboardManager cm = (ClipboardManager) host.activity.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm == null) {
-                Log.w(TAG, "Clipboard service missing; Mac image clip not applied");
+                Log.w(ClipboardSyncActivityHost.TAG, "Clipboard service missing; Mac image clip not applied");
                 return;
             }
             Uri contentUri = Uri.parse("content://" + ClipFileProvider.AUTHORITY + "/" + filename);
             ClipDescription desc = new ClipDescription("Mac Image", new String[]{mime});
             cm.setPrimaryClip(new ClipData(desc, new ClipData.Item(contentUri)));
-            Log.i(TAG, "Applied Mac image clip via focus reader (" + filename + ")");
+            Log.i(ClipboardSyncActivityHost.TAG, "Applied Mac image clip via focus reader (" + filename + ")");
         } catch (Throwable t) {
-            Log.w(TAG, "Failed applying Mac image clip", t);
+            Log.w(ClipboardSyncActivityHost.TAG, "Failed applying Mac image clip", t);
         }
     }
     InputStream openSharedImageStream(Uri uri) {
-        if (!isSafeContentUri(uri)) return null;
-        try (InputStream is = getContentResolver().openInputStream(uri)) {
+        if (!delivery.isSafeContentUri(uri)) return null;
+        try (InputStream is = host.activity.getContentResolver().openInputStream(uri)) {
             if (is == null) return null;
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
@@ -53,7 +71,7 @@ abstract class ClipboardSyncActivityImagePush extends ClipboardSyncActivityShare
             while ((n = is.read(buf)) != -1) {
                 total += n;
                 if (total > ClipImageServer.MAX_IMAGE_BYTES) {
-                    Log.w(TAG, "Shared image exceeds max size: " + uri);
+                    Log.w(ClipboardSyncActivityHost.TAG, "Shared image exceeds max size: " + uri);
                     return null;
                 }
                 baos.write(buf, 0, n);
@@ -63,63 +81,56 @@ abstract class ClipboardSyncActivityImagePush extends ClipboardSyncActivityShare
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
             if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-                Log.w(TAG, "Shared URI is not a valid image: " + uri);
+                Log.w(ClipboardSyncActivityHost.TAG, "Shared URI is not a valid image: " + uri);
                 return null;
             }
             return new ByteArrayInputStream(bytes);
         } catch (Throwable t) {
-            Log.w(TAG, "Could not pre-open image URI: " + uri, t);
+            Log.w(ClipboardSyncActivityHost.TAG, "Could not pre-open image URI: " + uri, t);
             return null;
         }
     }
     void deliverManualImage(Uri uri, String mimeType, String emptyToast, boolean isShare) {
-        if (!isSafeContentUri(uri)) {
-            toast(emptyToast);
+        if (!delivery.isSafeContentUri(uri)) {
+            delivery.toast(emptyToast);
             return;
         }
         // Open the input stream before this activity finishes so temporary URI
         // read grants from the share sheet or clipboard stay valid on ioExecutor.
-        AdbBleService.pushManualImage(this, openSharedImageStream(uri), uri, mimeType, isShare);
+        AdbBleService.pushManualImage(host.activity, openSharedImageStream(uri), uri, mimeType, isShare);
     }
     void runPendingWork() {
-        if (!hasPendingWork()) return;
-        handler.removeCallbacks(focusTimeout);
+        if (!intents.hasPendingWork()) return;
+        host.handler.removeCallbacks(timeout.focusTimeout);
 
-        boolean doPull = wantPull;
-        long pullId = pendingPullId;
-        boolean doTile = wantTile;
-        String push = pendingPushText;
-        String pushImageName = pendingPushImageName;
-        String pushImageMime = pendingPushImageMime;
-        clearPendingWork();
+        boolean doPull = host.wantPull;
+        long pullId = host.pendingPullId;
+        boolean doTile = host.wantTile;
+        String push = host.pendingPushText;
+        String pushImageName = host.pendingPushImageName;
+        String pushImageMime = host.pendingPushImageMime;
+        delivery.clearPendingWork();
 
         // Read before writing so a pending pull/tile never reads our own Mac push.
         if (doPull || doTile) {
-            ClipReadResult clip = readPrimaryClip();
+            ClipboardSyncActivityShare.ClipReadResult clip = share.readPrimaryClip();
             if (doPull) {
-                completePull(pullId, clip.text);
+                intents.completePull(pullId, clip.text);
             }
             if (doTile) {
                 if (clip.imageUri != null) {
                     deliverManualImage(clip.imageUri, clip.imageMime, "Clipboard empty", false);
                 } else {
-                    deliverManual(clip.text, "Clipboard empty", false);
+                    delivery.deliverManual(clip.text, "Clipboard empty", false);
                 }
             }
         }
         if (push != null) {
-            applyPush(push);
+            share.applyPush(push);
         }
         if (pushImageName != null) {
             applyPushImage(pushImageName, pushImageMime);
         }
-        finishNow();
-    }
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            runPendingWork();
-        }
+        intents.finishNow();
     }
 }

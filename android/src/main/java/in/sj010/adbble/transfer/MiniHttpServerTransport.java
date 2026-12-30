@@ -17,15 +17,15 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
-abstract class MiniHttpServerTransport {
+final class MiniHttpServerTransport {
     static final int MAX_HEADER_LINE_BYTES = 8 * 1024;
     /** Cap consecutive accept errors so a broken socket never spins CPU/logcat. */
     static final int MAX_ACCEPT_ERRORS = 5;
     /** Idle/slow client guard: without it two stalled sockets pin every worker. */
     static final int CLIENT_READ_TIMEOUT_MS = 10_000;
-    TransferRoutes routes;
-    String tag;
-    int threadCount;
+    final TransferRoutes routes;
+    final String tag;
+    final int threadCount;
     final List<ServerSocket> sockets = new ArrayList<>();
     final List<Thread> acceptThreads = new ArrayList<>();
     volatile ExecutorService pool;
@@ -35,6 +35,12 @@ abstract class MiniHttpServerTransport {
     final AtomicInteger generation = new AtomicInteger();
     /** When set, every request must carry {@link #authToken} in its header. */
     volatile String authToken;
+
+    MiniHttpServerTransport(String tag, int threadCount, TransferRoutes routes) {
+        this.tag = tag;
+        this.threadCount = Math.max(1, threadCount);
+        this.routes = routes;
+    }
     /** Requires a matching `X-Phone-Token` header on every request. */
     public synchronized void requireToken(String token) {
         this.authToken = token;

@@ -3,6 +3,7 @@ package in.sj010.adbble.clipboard;
 import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.transfer.ClipImageServer;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,10 +23,29 @@ import java.util.List;
  * The same focus window writes the other direction: a Mac clip that Shizuku
  * could not apply lands here and is written by the focused window instead.
  */
-public class ClipboardSyncActivity extends ClipboardSyncActivityImagePush {
+public class ClipboardSyncActivity extends Activity {
+    public static final String EXTRA_SOURCE = ClipboardSyncActivityHost.EXTRA_SOURCE;
+    public static final String EXTRA_PULL_ID = ClipboardSyncActivityHost.EXTRA_PULL_ID;
+    public static final String EXTRA_RELAUNCHED = ClipboardSyncActivityHost.EXTRA_RELAUNCHED;
+    public static final String EXTRA_PUSH_TEXT = ClipboardSyncActivityHost.EXTRA_PUSH_TEXT;
+    public static final String EXTRA_PUSH_IMAGE_NAME = ClipboardSyncActivityHost.EXTRA_PUSH_IMAGE_NAME;
+    public static final String EXTRA_PUSH_IMAGE_MIME = ClipboardSyncActivityHost.EXTRA_PUSH_IMAGE_MIME;
+    public static final int SOURCE_MAC_PULL = ClipboardSyncActivityHost.SOURCE_MAC_PULL;
+    public static final int SOURCE_TILE = ClipboardSyncActivityHost.SOURCE_TILE;
+    public static final int SOURCE_PUSH = ClipboardSyncActivityHost.SOURCE_PUSH;
+    public static final int SOURCE_PUSH_IMAGE = ClipboardSyncActivityHost.SOURCE_PUSH_IMAGE;
+
+    private final ClipboardSyncActivityHost host = new ClipboardSyncActivityHost(this);
+    private final ClipboardSyncActivityDelivery delivery = new ClipboardSyncActivityDelivery(host);
+    private final ClipboardSyncActivityIntents intents = new ClipboardSyncActivityIntents(host, delivery);
+    private final ClipboardSyncActivityTimeout timeout = new ClipboardSyncActivityTimeout(host, delivery, intents);
+    private final ClipboardSyncActivityShare share = new ClipboardSyncActivityShare(host, delivery, intents);
+    private final ClipboardSyncActivityImagePush imagePush =
+            new ClipboardSyncActivityImagePush(host, delivery, intents, timeout, share);
+
     void handleIntent(Intent intent) {
         if (intent == null) {
-            if (!hasPendingWork()) finishNow();
+            if (!intents.hasPendingWork()) intents.finishNow();
             return;
         }
         String action = intent.getAction();
@@ -41,34 +61,34 @@ public class ClipboardSyncActivity extends ClipboardSyncActivityImagePush {
         handleLocalIntent(intent);
     }
     private void handleSendMultiple(Intent intent) {
-        List<Uri> uris = extractSharedUris(intent);
+        List<Uri> uris = intents.extractSharedUris(intent);
         if (uris.isEmpty()) {
-            toast("Nothing to send");
+            delivery.toast("Nothing to send");
         } else {
             // A batch is never the clipboard path: it goes to the ghost flow.
-            deliverShare(uris, intent.getType());
+            share.deliverShare(uris, intent.getType());
         }
-        if (!hasPendingWork()) finishNow();
+        if (!intents.hasPendingWork()) intents.finishNow();
     }
     private void handleSend(Intent intent) {
-        Uri shared = extractSharedUri(intent);
+        Uri shared = intents.extractSharedUri(intent);
         if (shared != null) {
             deliverSharedUri(shared, intent.getType());
         } else {
             CharSequence extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
-            deliverManual(extra != null ? extra.toString() : null, "Nothing to send", true);
+            delivery.deliverManual(extra != null ? extra.toString() : null, "Nothing to send", true);
         }
-        if (!hasPendingWork()) finishNow();
+        if (!intents.hasPendingWork()) intents.finishNow();
     }
     private void deliverSharedUri(Uri shared, String type) {
-        String mime = resolveMime(shared, type);
-        long size = shareSize(shared);
+        String mime = share.resolveMime(shared, type);
+        long size = share.shareSize(shared);
         // ADR-008: single image <= 12 MB uses clipboard only when opted in.
-        if (isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES
+        if (ClipboardSyncActivityShare.isImageMime(mime) && size > 0 && size <= ClipImageServer.MAX_IMAGE_BYTES
                 && AdbBleService.isAutoCopySharedImageEnabled(this)) {
-            deliverManualImage(shared, mime, "Nothing to send", true);
+            imagePush.deliverManualImage(shared, mime, "Nothing to send", true);
         } else {
-            deliverShare(Collections.singletonList(shared), type);
+            share.deliverShare(Collections.singletonList(shared), type);
         }
     }
     private void handleLocalIntent(Intent intent) {
@@ -78,54 +98,66 @@ public class ClipboardSyncActivity extends ClipboardSyncActivityImagePush {
             return;
         }
         storePendingIntent(intent, src);
-        if (!hasPendingWork()) {
-            finishNow();
+        if (!intents.hasPendingWork()) {
+            intents.finishNow();
             return;
         }
-        handler.removeCallbacks(focusTimeout);
-        handler.postDelayed(focusTimeout, FOCUS_TIMEOUT_MS);
+        host.handler.removeCallbacks(timeout.focusTimeout);
+        host.handler.postDelayed(timeout.focusTimeout, ClipboardSyncActivityHost.FOCUS_TIMEOUT_MS);
         if (hasWindowFocus()) {
-            runPendingWork();
+            imagePush.runPendingWork();
         }
     }
     private void finishForRelaunch(Intent intent, int src) {
         if (!intent.getBooleanExtra(EXTRA_RELAUNCHED, false)) {
             AdbBleService.relaunchClipSyncActivity(this, intent);
         } else if (src == SOURCE_MAC_PULL) {
-            completePull(intent.getLongExtra(EXTRA_PULL_ID, 0L), null);
+            intents.completePull(intent.getLongExtra(EXTRA_PULL_ID, 0L), null);
         }
     }
     private void storePendingIntent(Intent intent, int src) {
         if (src == SOURCE_PUSH) {
             String text = intent.getStringExtra(EXTRA_PUSH_TEXT);
             if (text != null && !text.trim().isEmpty()) {
-                pendingPushText = text;
-                pendingPushImageName = null;
-                pendingPushImageMime = null;
+                host.pendingPushText = text;
+                host.pendingPushImageName = null;
+                host.pendingPushImageMime = null;
             }
         } else if (src == SOURCE_PUSH_IMAGE) {
             String name = intent.getStringExtra(EXTRA_PUSH_IMAGE_NAME);
             if (name != null && !name.isEmpty()) {
-                pendingPushImageName = name;
-                pendingPushImageMime = intent.getStringExtra(EXTRA_PUSH_IMAGE_MIME);
-                pendingPushText = null;
+                host.pendingPushImageName = name;
+                host.pendingPushImageMime = intent.getStringExtra(EXTRA_PUSH_IMAGE_MIME);
+                host.pendingPushText = null;
             }
         } else if (src == SOURCE_MAC_PULL) {
-            wantPull = true;
-            pendingPullId = intent.getLongExtra(EXTRA_PULL_ID, 0L);
+            host.wantPull = true;
+            host.pendingPullId = intent.getLongExtra(EXTRA_PULL_ID, 0L);
         } else {
-            wantTile = true;
+            host.wantTile = true;
         }
     }
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        disableAnimations();
+        intents.disableAnimations();
         handleIntent(getIntent());
     }
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleIntent(intent);
+    }
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            imagePush.runPendingWork();
+        }
+    }
+    @Override
+    protected void onDestroy() {
+        share.onDestroy();
+        super.onDestroy();
     }
 }

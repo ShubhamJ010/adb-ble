@@ -10,18 +10,46 @@ import java.nio.charset.StandardCharsets;
  * the BLE L2CAP fallback resolve the same paths here, so the wire contract is
  * defined once.
  */
-public final class AssetStore extends AssetStoreIconBundle {
+public final class AssetStore {
+    private final AssetStoreCache cache;
+    private final AssetStoreIconBundle iconBundle;
+
+    public AssetStore(Context context) {
+        this.cache = new AssetStoreCache(context.getApplicationContext());
+        this.iconBundle = new AssetStoreIconBundle(this.cache);
+    }
+
+    public void invalidateAppList() {
+        cache.invalidateAppList();
+    }
+
+    public byte[] buildIconSpriteBundle(String[] pkgs) {
+        return iconBundle.buildIconSpriteBundle(pkgs);
+    }
+
+    public AssetStoreCache.Asset resolve(String path) {
+        return iconBundle.resolve(path);
+    }
+
+    public static String safeKey(String raw) {
+        return AssetStoreCache.safeKey(raw);
+    }
+
+    public static byte[] readFileBytes(java.io.File f) throws Exception {
+        return AssetStoreCache.readFileBytes(f);
+    }
+
     void serveAppList(String path, TransferRoutes.Response response) throws Exception {
         String version;
         byte[] json;
-        synchronized (this) {
-            if (cachedAppListJson == null || cachedAppListVersion == null) {
-                buildAppListCache();
+        synchronized (cache) {
+            if (cache.cachedAppListJson == null || cache.cachedAppListVersion == null) {
+                iconBundle.buildAppListCache();
             }
-            version = cachedAppListVersion;
-            json = cachedAppListJson;
+            version = cache.cachedAppListVersion;
+            json = cache.cachedAppListJson;
         }
-        String clientVersion = queryParam(path, "v");
+        String clientVersion = AssetStoreCache.queryParam(path, "v");
         if (clientVersion != null && !clientVersion.isEmpty() && clientVersion.equals(version)) {
             response.send(304, "Not Modified", "text/plain", new byte[0]);
             return;
@@ -35,7 +63,7 @@ public final class AssetStore extends AssetStoreIconBundle {
             serveAppList(path, response);
             return;
         }
-        Asset asset = resolve(path);
+        AssetStoreCache.Asset asset = iconBundle.resolve(path);
         if (asset == null) {
             response.send(404, "Not Found", "text/plain",
                     "Not found\n".getBytes(StandardCharsets.UTF_8));
@@ -46,8 +74,5 @@ public final class AssetStore extends AssetStoreIconBundle {
     /** Registers the `/app/*` routes on the shared transport table. */
     public void registerRoutes(TransferRoutes routes) {
         routes.route("GET", "/app/", (req, res) -> serve(req.path, res));
-    }
-    public AssetStore(Context context) {
-        this.context = context.getApplicationContext();
     }
 }

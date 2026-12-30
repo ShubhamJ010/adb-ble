@@ -26,7 +26,7 @@ private struct MirrorAppPickerPalette {
 struct MirrorAppPickerButton: View {
     let pinnedPackage: String?
     let pinnedLabel: String?
-    let mirroredApps: [AppModel.MirroredAppEntry]
+    let mirroredApps: [AppListStore.MirroredAppEntry]
     var showTopApps: Bool = true
     let iconEpoch: Int
     let isEnabled: Bool
@@ -176,7 +176,7 @@ struct MirrorPocketAppsButton: View {
             onHoverChanged(hovering)
         }
         .onChange(of: isPresented) { _, presented in
-            if presented { model.refreshTopApps() }
+            if presented { model.appList.refreshTopApps() }
             onPopoverChanged(presented)
         }
         .help("Choose an app to open from pocket")
@@ -195,16 +195,16 @@ struct MirrorPocketAppsButton: View {
             arrowEdge: side == .right ? .trailing : .leading
         ) {
             MirrorAppPickerList(
-                pinnedPackage: model.mirrorTargetPackage,
-                pinnedLabel: model.mirrorTargetLabel,
-                mirroredApps: model.isMirrorTopAppsEnabled ? model.topMirroredApps() : [],
+                pinnedPackage: model.appList.mirrorTargetPackage,
+                pinnedLabel: model.appList.mirrorTargetLabel,
+                mirroredApps: model.settings.isMirrorTopAppsEnabled ? model.appList.topMirroredApps() : [],
                 iconEpoch: model.appList.iconCacheEpoch,
                 onPick: { package in
                     isPresented = false
                     onPick(package)
                 },
                 onTogglePin: { pkg in
-                    model.togglePinMirrorApp(pkg)
+                    model.appList.togglePinMirrorApp(pkg)
                 }
             )
         }
@@ -214,12 +214,12 @@ struct MirrorPocketAppsButton: View {
 struct MirrorAppPickerList: View {
     let pinnedPackage: String?
     let pinnedLabel: String?
-    let mirroredApps: [AppModel.MirroredAppEntry]
+    let mirroredApps: [AppListStore.MirroredAppEntry]
     let iconEpoch: Int
     let onPick: (String) -> Void
     var onTogglePin: ((String) -> Void)? = nil
 
-    private var topMirroredRows: [AppModel.MirroredAppEntry] {
+    private var topMirroredRows: [AppListStore.MirroredAppEntry] {
         mirroredApps.filter { $0.package != pinnedPackage || $0.isPinned }
     }
 

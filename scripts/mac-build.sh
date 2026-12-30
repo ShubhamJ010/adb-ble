@@ -161,30 +161,19 @@ build_apk_appex() {
   rm -rf "$appex"
   mkdir -p "$appex/Contents/MacOS"
   cp "$APK_QL_SRC/$plist" "$appex/Contents/Info.plist"
+  local apk_sources=()
+  local f
+  for f in "$APK_CORE"/*.swift; do
+    [[ "$(basename "$f")" == "ApkFinderIcons.swift" ]] && continue
+    apk_sources+=("$f")
+  done
   xcrun swiftc -O -parse-as-library -application-extension \
     -target "$(uname -m)-apple-macos14.0" \
     -Xlinker -e -Xlinker _NSExtensionMain \
     -framework AppKit "$@" \
     -o "$appex/Contents/MacOS/$name" \
     "$APK_QL_SRC/$main" \
-    "$APK_CORE/AndroidManifest.swift" \
-    "$APK_CORE/ApkError.swift" \
-    "$APK_CORE/ApkIcon.swift" \
-    "$APK_CORE/ApkIconRenderer.swift" \
-    "$APK_CORE/ApkMetadata+StringPoolParsing.swift" \
-    "$APK_CORE/ApkMetadata.swift" \
-    "$APK_CORE/ApkVectorIcon+VectorRendering.swift" \
-    "$APK_CORE/ApkVectorIcon.swift" \
-    "$APK_CORE/AttrValue.swift" \
-    "$APK_CORE/Bytes.swift" \
-    "$APK_CORE/ChunkType.swift" \
-    "$APK_CORE/FileHandle+APKRead.swift" \
-    "$APK_CORE/FrameworkColors.swift" \
-    "$APK_CORE/ResType.swift" \
-    "$APK_CORE/Resolved.swift" \
-    "$APK_CORE/ResourceTable.swift" \
-    "$APK_CORE/VectorPath.swift" \
-    "$APK_CORE/ZipArchive.swift"
+    "${apk_sources[@]}"
   chmod +x "$appex/Contents/MacOS/$name"
 }
 if [[ -f "$APK_QL_SRC/APKPreview.swift" || -f "$APK_QL_SRC/APKThumbnail.swift" ]]; then

@@ -17,13 +17,39 @@ import java.util.LinkedHashMap;
  * nothing is mounted. Root is the whole of `/sdcard`; a MAC must hold the HTTP
  * token, which it learns over CB04.
  */
-public final class FsServer extends FsServerUploads {
+public final class FsServer {
+    public interface Listener {
+        /** Fired after the idle timeout stopped the listener. */
+        void onIdle();
+    }
+
+    public interface TransferListener {
+        void onUploadStart(String label, long total, boolean appShare);
+
+        void onUploadProgress(long received, long total);
+
+        void onUploadEnd(boolean stored, String path);
+    }
+
+    private final FsServerLifecycle lifecycle;
+    private final FsServerReads reads;
+    private final FsServerUploads uploads;
+
+    public void setListener(Listener listener) { lifecycle.setListener(listener); }
+    public void setTransferListener(TransferListener listener) { lifecycle.setTransferListener(listener); }
+    public void cancelIncoming() { lifecycle.cancelIncoming(); }
+    public boolean isRunning() { return lifecycle.isRunning(); }
+    public void stop() { lifecycle.stop(); }
+    public int start() { return reads.start(); }
+    public String getIp() { return uploads.getIp(); }
+    public int getPort() { return uploads.getPort(); }
+
     void serveFile(TransferRoutes.Request req, TransferRoutes.Response res) throws Exception {
-        if (!beginTransfer(res)) return;
+        if (!lifecycle.beginTransfer(res)) return;
         try {
-            File file = resolve(req.query("path"));
+            File file = lifecycle.resolve(req.query("path"));
             if (file == null) {
-                deny(res);
+                lifecycle.deny(res);
                 return;
             }
             if (!file.isFile()) {
@@ -59,7 +85,7 @@ public final class FsServer extends FsServerUploads {
             long length = end - start + 1;
 
             Map<String, String> headers = new LinkedHashMap<>();
-            headers.put("Content-Type", mimeOf(file.getName()));
+            headers.put("Content-Type", FsServerUploads.mimeOf(file.getName()));
             headers.put("Accept-Ranges", "bytes");
             if (status == 206) {
                 headers.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
@@ -67,39 +93,42 @@ public final class FsServer extends FsServerUploads {
             try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
                 // FileChannel.transferTo lets the kernel move pages without a user copy.
                 raf.seek(start);
-                try (InputStream body = new ChannelStream(raf, length)) {
+                try (InputStream body = new FsServerUploads.ChannelStream(raf, length)) {
                     res.sendStream(status, headers, length, body);
                 }
             }
         } finally {
-            endTransfer();
+            lifecycle.endTransfer();
         }
     }
     void registerRoutes(TransferRoutes routes) {
-        routes.route("GET", "/fs/list", this::serveList);
-        routes.route("GET", "/fs/stat", this::serveStat);
+        routes.route("GET", "/fs/list", lifecycle::serveList);
+        routes.route("GET", "/fs/stat", lifecycle::serveStat);
         routes.route("GET", "/fs/raw", this::serveFile);
-        routes.route("PUT", "/fs/raw", this::receiveFile);
-        routes.route("DELETE", "/fs/raw", this::deletePath);
-        routes.route("POST", "/fs/mkdir", this::makeDirectory);
-        routes.route("POST", "/fs/move", this::movePath);
-        routes.route("GET", "/dev/info", (req, res) -> serveInfo(res));
+        routes.route("PUT", "/fs/raw", uploads::receiveFile);
+        routes.route("DELETE", "/fs/raw", reads::deletePath);
+        routes.route("POST", "/fs/mkdir", reads::makeDirectory);
+        routes.route("POST", "/fs/move", reads::movePath);
+        routes.route("GET", "/dev/info", (req, res) -> reads.serveInfo(res));
     }
     /** Share routes live in another file but share this idle window. */
     void beginShareTransfer() {
-        activeTransfers.incrementAndGet();
-        scheduleIdleStop();
+        lifecycle.activeTransfers.incrementAndGet();
+        lifecycle.scheduleIdleStop();
     }
     void endShareTransfer() {
-        endTransfer();
+        lifecycle.endTransfer();
     }
     public FsServer(Context context, TransferRoutes routes) {
         this(context, routes, null);
     }
     public FsServer(Context context, TransferRoutes routes, ShareStore shareStore) {
-        this.context = context.getApplicationContext();
-        this.server = new MiniHttpServer(TAG, 4, routes);
-        this.server.requireToken(HttpAuth.token(this.context));
+        Context app = context.getApplicationContext();
+        MiniHttpServer server = new MiniHttpServer(FsServerLifecycle.TAG, 4, routes);
+        server.requireToken(HttpAuth.token(app));
+        this.lifecycle = new FsServerLifecycle(app, server);
+        this.reads = new FsServerReads(this.lifecycle);
+        this.uploads = new FsServerUploads(this.lifecycle, this.reads);
         registerRoutes(routes);
         if (shareStore != null) {
             // Same listener and token as `/fs/*`: app-to-app shares skip WebDAV

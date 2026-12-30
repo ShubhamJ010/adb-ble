@@ -34,11 +34,11 @@ struct ActivityWidget: Identifiable {
             id: "call",
             autoOpen: true,
             isActive: { model in
-                !model.usesLiveActivities && model.notifications.activeCall.map { $0.state != "ended" } == true
+                !model.settings.usesLiveActivities && model.notifications.activeCall.map { $0.state != "ended" } == true
             },
             tint: { _ in .green },
             makeView: { model in
-                guard !model.usesLiveActivities,
+                guard !model.settings.usesLiveActivities,
                       let call = model.notifications.activeCall, call.state != "ended" else { return nil }
                 return AnyView(CallWidgetCard(call: call, model: model))
             }
@@ -46,7 +46,7 @@ struct ActivityWidget: Identifiable {
         ActivityWidget(
             id: "transfer",
             autoOpen: true,
-            isActive: { model in !model.usesLiveActivities && model.transferStore.transfer != nil },
+            isActive: { model in !model.settings.usesLiveActivities && model.transferStore.transfer != nil },
             tint: { model in
                 switch model.transferStore.transfer?.phase {
                 case .succeeded: return .green
@@ -55,7 +55,7 @@ struct ActivityWidget: Identifiable {
                 }
             },
             makeView: { model in
-                guard !model.usesLiveActivities, let transfer = model.transferStore.transfer else { return nil }
+                guard !model.settings.usesLiveActivities, let transfer = model.transferStore.transfer else { return nil }
                 return AnyView(TransferWidgetCard(transfer: transfer, model: model))
             }
         ),
@@ -81,9 +81,9 @@ struct ActivityWidget: Identifiable {
                             batch: batch,
                             onAction: {
                                 if batch.isRunning {
-                                    model.cancelFolderSyncBatch()
+                                    model.folderSyncSession.cancelFolderSyncBatch()
                                 } else {
-                                    model.dismissFolderSyncBatch()
+                                    model.folderSyncSession.dismissFolderSyncBatch()
                                 }
                             }
                         )
@@ -103,7 +103,7 @@ struct ActivityWidget: Identifiable {
                         isDone: model.storage.storageSyncDone,
                         url: model.storage.storageServer?.loopbackURL,
                         isBusy: model.storage.isStorageBusy,
-                        onStop: { model.unmountStorage() }
+                        onStop: { model.storage.unmountStorage() }
                     )
                     .widgetCardSurface(cornerRadius: 16)
                 )
@@ -184,7 +184,7 @@ struct ActivityWidget: Identifiable {
                             detail: message,
                             symbol: "exclamationmark.circle.fill",
                             tint: .orange,
-                            action: ("Retry", { Task { await model.updatePhoneApp() } }),
+                            action: ("Retry", { Task { await model.onDemand.updatePhoneApp() } }),
                             autoDismissAfter: 8,
                             onDismiss: { model.onDemand.phoneUpdateState = .idle }
                         )
@@ -194,10 +194,10 @@ struct ActivityWidget: Identifiable {
         ),
         ActivityWidget(
             id: "noticeError",
-            isActive: { model in model.errorPresentation != nil },
+            isActive: { model in model.device.errorPresentation != nil },
             tint: { _ in .orange },
             makeView: { model in
-                guard let presentation = model.errorPresentation else { return nil }
+                guard let presentation = model.device.errorPresentation else { return nil }
                 return AnyView(
                     NoticeCard(
                         title: presentation.title,

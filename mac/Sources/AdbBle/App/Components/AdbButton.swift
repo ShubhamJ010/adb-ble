@@ -21,7 +21,7 @@ struct AdbButton: View {
 
     private var iconColor: Color {
         if model.device.isAdbConnected { return .green }
-        if model.endpoint?.hasAdb == true || model.usableCachedAdbEndpoint != nil { return .accentColor }
+        if model.settings.endpoint?.hasAdb == true || model.device.usableCachedAdbEndpoint != nil { return .accentColor }
         return .secondary.opacity(0.65)
     }
 
@@ -31,14 +31,14 @@ struct AdbButton: View {
         if model.device.isAdbConnecting { return "Connecting…" }
         if model.device.isAdbRefreshing { return "Refreshing…" }
         if model.device.isAdbHeldForScreenOn { return "Waiting for screen" }
-        if model.endpoint?.hasAdb == true { return "Port ready" }
-        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
+        if model.settings.endpoint?.hasAdb == true { return "Port ready" }
+        if model.device.usableCachedAdbEndpoint != nil { return "Cached port ready" }
         if !model.link.isGattConnected { return "No Bluetooth link" }
         return model.device.adbState.statusSummary
     }
 
     private var helpText: String {
-        if model.device.isAdbConnected, let ep = model.endpoint, ep.hasAdb {
+        if model.device.isAdbConnected, let ep = model.settings.endpoint, ep.hasAdb {
             return "ADB connected · \(ep.address)"
         }
         return "ADB · \(statusSummary)"
@@ -57,7 +57,7 @@ struct AdbButton: View {
                         .transition(.opacity)
                 } else {
                     Circle()
-                        .fill(iconColor.opacity(model.device.isAdbConnected || model.endpoint?.hasAdb == true ? 0.92 : 0.45))
+                        .fill(iconColor.opacity(model.device.isAdbConnected || model.settings.endpoint?.hasAdb == true ? 0.92 : 0.45))
                         .overlay(
                             Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
                         )
@@ -88,7 +88,7 @@ struct AdbButton: View {
         .onChange(of: isPopoverPresented) { _, isShown in
             guard isShown, !model.device.isAdbConnected else { return }
             Task { @MainActor in
-                _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
+                _ = await model.device.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
         }
     }
@@ -115,16 +115,16 @@ struct AdbDevicePopover: View {
     }
 
     private var endpointText: String? {
-        if let ep = model.endpoint, ep.hasAdb { return ep.address }
-        if let cached = model.usableCachedAdbEndpoint { return "\(cached.address) (cached)" }
-        if let ip = model.endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" { return ip }
+        if let ep = model.settings.endpoint, ep.hasAdb { return ep.address }
+        if let cached = model.device.usableCachedAdbEndpoint { return "\(cached.address) (cached)" }
+        if let ip = model.settings.endpoint?.ip, !ip.isEmpty, ip != "0.0.0.0" { return ip }
         return nil
     }
 
     private var statusColor: Color {
         if model.device.isAdbConnected { return .green }
         if shizukuPortHelp != nil { return .orange }
-        if model.endpoint?.hasAdb == true || model.usableCachedAdbEndpoint != nil { return .accentColor }
+        if model.settings.endpoint?.hasAdb == true || model.device.usableCachedAdbEndpoint != nil { return .accentColor }
         return .secondary
     }
 
@@ -134,8 +134,8 @@ struct AdbDevicePopover: View {
         if model.device.isAdbConnecting { return "Connecting…" }
         if model.device.isAdbRefreshing { return "Refreshing…" }
         if model.device.isAdbHeldForScreenOn { return "Unlock phone to continue" }
-        if model.endpoint?.hasAdb == true { return "Port ready" }
-        if model.usableCachedAdbEndpoint != nil { return "Cached port ready" }
+        if model.settings.endpoint?.hasAdb == true { return "Port ready" }
+        if model.device.usableCachedAdbEndpoint != nil { return "Cached port ready" }
         if !model.link.isGattConnected { return "Connect Bluetooth first" }
         return model.device.adbState.statusSummary
     }
@@ -153,8 +153,8 @@ struct AdbDevicePopover: View {
         }
     }
 
-    private var action: AppModel.AdbNextAction {
-        model.adbNextAction
+    private var action: DeviceStore.AdbNextAction {
+        model.device.adbNextAction
     }
 
     private var actionTint: Color {
@@ -195,7 +195,7 @@ struct AdbDevicePopover: View {
 
             Button {
                 let wasConnected = model.device.isAdbConnected
-                model.performAdbNextAction()
+                model.device.performAdbNextAction()
                 if wasConnected {
                     onDismiss()
                 }

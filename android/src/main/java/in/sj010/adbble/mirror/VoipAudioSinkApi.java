@@ -13,7 +13,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
 
-abstract class VoipAudioSinkApi {
+final class VoipAudioSinkApi {
+    private VoipAudioSinkApi() {}
     static final String TAG = "AdbBleVoip";
     static final int SAMPLE_RATE = 48000;
     static final int BYTES_PER_FRAME = 4;
@@ -45,7 +46,7 @@ abstract class VoipAudioSinkApi {
             } catch (Throwable ignored) {
                 // process is exiting
             }
-            MicInjector.unregisterPolicy(audioManager, audioPolicy);
+            MicInjectorAudioInjection.unregisterPolicy(audioManager, audioPolicy);
         }
     }
     /** Selftest only: 1 kHz tone on a VOICE_COMMUNICATION track for ~2 s. */
@@ -159,7 +160,7 @@ abstract class VoipAudioSinkApi {
                 if (record != null) {
                     record.release();
                 }
-                MicInjector.unregisterPolicy(audioManager, audioPolicy);
+                MicInjectorAudioInjection.unregisterPolicy(audioManager, audioPolicy);
                 return null;
             }
             return new AudioSink(record, audioManager, audioPolicy);

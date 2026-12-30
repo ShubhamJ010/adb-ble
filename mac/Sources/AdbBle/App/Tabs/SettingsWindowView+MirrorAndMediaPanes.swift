@@ -13,12 +13,12 @@ extension SettingsWindowView {
             SettingCard {
                 SettingRow(
                     title: "Save to",
-                    subtitle: model.mirrorScreenshotFolder == .custom
+                    subtitle: model.device.mirrorScreenshotFolder == .custom
                         ? nil
-                        : model.mirrorScreenshotDirectory.path
+                        : model.device.mirrorScreenshotDirectory.path
                 ) {
-                    Picker("", selection: $model.mirrorScreenshotFolderRaw) {
-                        ForEach(AppModel.MirrorScreenshotFolder.allCases) { folder in
+                    Picker("", selection: Binding(get: { model.settings.mirrorScreenshotFolderRaw }, set: { model.settings.mirrorScreenshotFolderRaw = $0 })) {
+                        ForEach(MirrorScreenshotFolder.allCases) { folder in
                             Text(folder.title).tag(folder.rawValue)
                         }
                     }
@@ -27,11 +27,11 @@ extension SettingsWindowView {
                     .frame(width: 150)
                     .accessibilityLabel("Screenshot save location")
                 }
-                if model.mirrorScreenshotFolder == .custom {
+                if model.device.mirrorScreenshotFolder == .custom {
                     SettingDivider()
                     SettingRow(
                         title: "Folder",
-                        subtitle: model.mirrorScreenshotCustomPath ?? "Not picked yet"
+                        subtitle: model.settings.mirrorScreenshotCustomPath ?? "Not picked yet"
                     ) {
                         Button("Pick") { pickMirrorScreenshotFolder() }
                             .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
@@ -42,7 +42,7 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Reveal in Finder",
                     subtitle: "Show the file after saving",
-                    isOn: $model.isMirrorScreenshotRevealEnabled
+                    isOn: Binding(get: { model.settings.isMirrorScreenshotRevealEnabled }, set: { model.settings.isMirrorScreenshotRevealEnabled = $0 })
                 )
             }
         }
@@ -55,8 +55,8 @@ extension SettingsWindowView {
         panel.allowsMultipleSelection = false
         panel.prompt = "Save here"
         if panel.runModal() == .OK, let url = panel.url {
-            model.mirrorScreenshotCustomPath = url.path
-            model.mirrorScreenshotFolderRaw = AppModel.MirrorScreenshotFolder.custom.rawValue
+            model.settings.mirrorScreenshotCustomPath = url.path
+            model.settings.mirrorScreenshotFolderRaw = MirrorScreenshotFolder.custom.rawValue
         }
     }
 
@@ -70,52 +70,52 @@ extension SettingsWindowView {
                     title: "Notification Forwarding",
                     subtitle: "Send notifications from selected apps",
                     isOn: Binding(
-                        get: { model.isNotifForwardEnabled },
-                        set: { model.setNotifForwardEnabled($0) }
+                        get: { model.settings.isNotifForwardEnabled },
+                        set: { model.notifications.setNotifForwardEnabled($0) }
                     )
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Skip when screen on",
                     isOn: Binding(
-                        get: { model.isScreenGateEnabled },
-                        set: { model.setScreenGateEnabled($0) }
+                        get: { model.settings.isScreenGateEnabled },
+                        set: { model.notifications.setScreenGateEnabled($0) }
                     )
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Respect phone DND",
                     isOn: Binding(
-                        get: { model.isDndSyncEnabled },
-                        set: { model.setDndSyncEnabled($0) }
+                        get: { model.settings.isDndSyncEnabled },
+                        set: { model.notifications.setDndSyncEnabled($0) }
                     )
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Show DND & Silent indicator",
                     subtitle: "Show badge in notification row and menu bar icon (DND takes precedence)",
-                    isOn: $model.showSoundProfileBadge
+                    isOn: Binding(get: { model.settings.showSoundProfileBadge }, set: { model.settings.showSoundProfileBadge = $0 })
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Quiet hours",
                     subtitle: "Hold non-urgent alerts at night",
                     isOn: Binding(
-                        get: { model.isQuietHoursEnabled },
-                        set: { model.setQuietHoursEnabled($0) }
+                        get: { model.settings.isQuietHoursEnabled },
+                        set: { model.notifications.setQuietHoursEnabled($0) }
                     )
                 )
-                if model.isQuietHoursEnabled {
+                if model.settings.isQuietHoursEnabled {
                     SettingDivider()
                     HStack(spacing: 12) {
-                        Stepper(value: $model.quietStartHour, in: 0...23) {
-                            Text("From \(model.quietStartHour):00")
+                        Stepper(value: Binding(get: { model.settings.quietStartHour }, set: { model.settings.quietStartHour = $0 }), in: 0...23) {
+                            Text("From \(model.settings.quietStartHour):00")
                                 .font(.system(size: 12))
                                 .monospacedDigit()
                         }
                         .controlSize(.small)
-                        Stepper(value: $model.quietEndHour, in: 0...23) {
-                            Text("To \(model.quietEndHour):00")
+                        Stepper(value: Binding(get: { model.settings.quietEndHour }, set: { model.settings.quietEndHour = $0 }), in: 0...23) {
+                            Text("To \(model.settings.quietEndHour):00")
                                 .font(.system(size: 12))
                                 .monospacedDigit()
                         }
@@ -148,14 +148,14 @@ extension SettingsWindowView {
                     title: "Mirror Android Media",
                     subtitle: model.media.mediaState.map { "Playing: \($0.track)" }
                         ?? "Show phone playback and controls on your Mac",
-                    isOn: $model.isPhoneMediaMirrorEnabled
+                    isOn: Binding(get: { model.settings.isPhoneMediaMirrorEnabled }, set: { model.settings.isPhoneMediaMirrorEnabled = $0 })
                 )
-                if model.isPhoneMediaMirrorEnabled {
+                if model.settings.isPhoneMediaMirrorEnabled {
                     SettingDivider()
                     SettingToggle(
                         title: "Sync to Mac Now Playing",
                         subtitle: "Control phone playback from Control Center and media keys",
-                        isOn: $model.isPhoneNowPlayingBridgeEnabled
+                        isOn: Binding(get: { model.settings.isPhoneNowPlayingBridgeEnabled }, set: { model.settings.isPhoneNowPlayingBridgeEnabled = $0 })
                     )
                 }
                 SettingDivider()
@@ -163,7 +163,7 @@ extension SettingsWindowView {
                     title: "Mirror Mac Media",
                     subtitle: model.media.macMediaState.map { "Playing: \($0.track)" }
                         ?? "Show current track and controls on your phone",
-                    isOn: $model.isMacMediaMirrorEnabled
+                    isOn: Binding(get: { model.settings.isMacMediaMirrorEnabled }, set: { model.settings.isMacMediaMirrorEnabled = $0 })
                 )
             }
         }
@@ -187,7 +187,7 @@ extension SettingsWindowView {
                     subtitle: "Automatically forward your most-used apps. Turn off to forward only pinned apps.",
                     isOn: Binding(
                         get: { model.appList.isTopAppsNotifEnabled },
-                        set: { model.setTopAppsNotifEnabled($0) }
+                        set: { model.appList.setTopAppsNotifEnabled($0) }
                     )
                 )
 
@@ -201,7 +201,7 @@ extension SettingsWindowView {
                         Stepper(
                             value: Binding(
                                 get: { model.appList.topAppLimit },
-                                set: { model.setTopAppLimit($0) }
+                                set: { model.appList.setTopAppLimit($0) }
                             ),
                             in: 1...12
                         ) {
@@ -225,7 +225,7 @@ extension SettingsWindowView {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Refresh") { model.refreshTopApps() }
+                        Button("Refresh") { model.appList.refreshTopApps() }
                             .font(.system(size: 12))
                             .buttonStyle(.plain)
                             .foregroundStyle(.blue)
@@ -257,7 +257,7 @@ extension SettingsWindowView {
                     title: "Smart Auto Sync",
                     subtitle: "Two-way sync with sleep and wake handover",
                     isOn: Binding(
-                        get: { model.isSmartAutoSync },
+                        get: { model.settings.isSmartAutoSync },
                         set: { model.link.setSmartAutoSync($0) }
                     )
                 )
@@ -268,8 +268,8 @@ extension SettingsWindowView {
                     title: "Copy Only When Screen On",
                     subtitle: "Hold Mac clips while the phone screen is off",
                     isOn: Binding(
-                        get: { model.isClipScreenGateEnabled },
-                        set: { model.setClipScreenGate($0) }
+                        get: { model.settings.isClipScreenGateEnabled },
+                        set: { model.clipboard.setClipScreenGate($0) }
                     )
                 )
 
@@ -279,20 +279,20 @@ extension SettingsWindowView {
                     title: "Sync Clipboard Images",
                     subtitle: "Send images copied on either side",
                     isOn: Binding(
-                        get: { model.isSyncClipboardImagesEnabled },
-                        set: { model.setSyncClipboardImages($0) }
+                        get: { model.settings.isSyncClipboardImagesEnabled },
+                        set: { model.clipboard.setSyncClipboardImages($0) }
                     )
                 )
 
-                if model.isSyncClipboardImagesEnabled {
+                if model.settings.isSyncClipboardImagesEnabled {
                     SettingDivider()
 
                     SettingToggle(
                         title: "Auto-Sync Screenshots",
                         subtitle: "Import new phone screenshots automatically",
                         isOn: Binding(
-                            get: { model.isAutoSyncScreenshotsEnabled },
-                            set: { model.setAutoSyncScreenshots($0) }
+                            get: { model.settings.isAutoSyncScreenshotsEnabled },
+                            set: { model.clipboard.setAutoSyncScreenshots($0) }
                         )
                     )
                 }
@@ -307,16 +307,16 @@ extension SettingsWindowView {
                 SettingToggle(
                     title: "Notify on Changes",
                     isOn: Binding(
-                        get: { model.isClipboardNotifyEnabled },
-                        set: { model.setClipboardNotify($0) }
+                        get: { model.settings.isClipboardNotifyEnabled },
+                        set: { model.clipboard.setClipboardNotify($0) }
                     )
                 )
                 SettingDivider()
                 SettingToggle(
                     title: "Notify on Links",
                     isOn: Binding(
-                        get: { model.isLinkNotifyEnabled },
-                        set: { model.setLinkNotify($0) }
+                        get: { model.settings.isLinkNotifyEnabled },
+                        set: { model.link.setLinkNotify($0) }
                     )
                 )
                 SettingDivider()
@@ -324,8 +324,8 @@ extension SettingsWindowView {
                     title: "Link Previews",
                     subtitle: "Titles and images",
                     isOn: Binding(
-                        get: { model.isLinkPreviewsEnabled },
-                        set: { model.setLinkPreviews($0) }
+                        get: { model.settings.isLinkPreviewsEnabled },
+                        set: { model.link.setLinkPreviews($0) }
                     )
                 )
             }

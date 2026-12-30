@@ -24,9 +24,9 @@ import android.media.AudioTrack;
  * 1 kHz tone is played through a VOICE_COMMUNICATION AudioTrack for ~2 s and
  * the sink logs/reports what it captured. The tone may be audible on the phone.
  */
-public final class VoipAudioSink extends VoipAudioSinkWorkers {
+public final class VoipAudioSink {
     public static void main(String[] args) {
-        System.exit(run(args));
+        System.exit(VoipAudioSinkWorkers.run(args));
     }
-    VoipAudioSink() {}
+    private VoipAudioSink() {}
 }

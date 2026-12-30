@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-abstract class UsageTrackerModel {
+final class UsageTrackerModel {
     static final String TAG = "UsageTracker";
     static final String PREFS_NAME = "adbble_notif_prefs";
     static final String KEY_STATS_VERSION = "stats_version";
@@ -44,66 +44,34 @@ abstract class UsageTrackerModel {
     static final long POST_OPEN_MIN_MS = 1_500L;
     static final long POST_OPEN_MAX_MS = 45_000L;
     static final int MAX_TRACKED_PKGS = 120;
-    public static final int DEFAULT_MAX_TOP_APPS = 5;
+    static final int DEFAULT_MAX_TOP_APPS = 5;
     static final int MIN_TOP_APPS = 0;
     static final int MAX_TOP_APPS_CAP = 12;
-    Context context;
-    SharedPreferences prefs;
+    final Context context;
+    final SharedPreferences prefs;
     final Handler handler = new Handler(Looper.getMainLooper());
     final Runnable flushRunnable = this::flushStatsIfDirty;
     static final long STATS_FLUSH_DEBOUNCE_MS = 5_000L;
     boolean statsDirty = false;
-    final List<AppEntry> currentApps = new ArrayList<>();
+    final List<UsageTracker.AppEntry> currentApps = new ArrayList<>();
     final Map<Integer, String> hashToPkg = new HashMap<>();
     final Map<String, PkgStat> statsMap = new HashMap<>();
     Set<String> launchableCache = new HashSet<>();
     volatile int maxTopApps;
+
+    UsageTrackerModel(Context context) {
+        this.context = context;
+        this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.maxTopApps = clampMaxApps(this.prefs.getInt(KEY_MAX_TOP_APPS, DEFAULT_MAX_TOP_APPS));
+    }
+
     static int clampMaxApps(int n) {
         return Math.max(MIN_TOP_APPS, Math.min(MAX_TOP_APPS_CAP, n));
     }
-    public synchronized int getMaxTopApps() {
+    synchronized int getMaxTopApps() {
         return maxTopApps;
     }
-    public static final class AppEntry {
-        public final int hash;
-        public final String pkg;
-        public final String label;
-        public final long versionCode;
-        public final long foregroundMinutes;
-        public final int interactions;
-        public final int score;
-        public final boolean enabled;
-        public final boolean pinned;
-
-        public AppEntry(int hash, String pkg, String label, long versionCode,
-                        long foregroundMinutes, int interactions, int score,
-                        boolean enabled, boolean pinned) {
-            this.hash = hash;
-            this.pkg = pkg;
-            this.label = label;
-            this.versionCode = versionCode;
-            this.foregroundMinutes = foregroundMinutes;
-            this.interactions = interactions;
-            this.score = score;
-            this.enabled = enabled;
-            this.pinned = pinned;
-        }
-
-        public Map<String, Object> toCborMap() {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("h", hash);
-            m.put("pkg", pkg);
-            m.put("label", label);
-            m.put("iv", versionCode);
-            m.put("min", foregroundMinutes);
-            m.put("ix", interactions);
-            m.put("sc", score);
-            m.put("on", enabled);
-            m.put("pin", pinned);
-            return m;
-        }
-    }
-    public synchronized List<AppEntry> getTopApps() {
+    synchronized List<UsageTracker.AppEntry> getTopApps() {
         return new ArrayList<>(currentApps);
     }
     static final class PkgStat {
@@ -192,7 +160,7 @@ abstract class UsageTrackerModel {
             int ix = st != null ? st.interactions : 0;
             int sc = st != null ? st.effectiveScore() : 0;
             boolean isPinned = pinned.contains(pkg);
-            currentApps.add(new AppEntry(hash, pkg, label, ver, mins, ix, sc, true, isPinned));
+            currentApps.add(new UsageTracker.AppEntry(hash, pkg, label, ver, mins, ix, sc, true, isPinned));
             hashToPkg.put(hash, pkg);
         }
     }
@@ -234,7 +202,7 @@ abstract class UsageTrackerModel {
         }
         return launchableCache.isEmpty() || launchableCache.contains(pkg);
     }
-    void persistStats() {
+    synchronized void persistStats() {
         statsDirty = false;
         handler.removeCallbacks(flushRunnable);
         try {
@@ -250,7 +218,10 @@ abstract class UsageTrackerModel {
             Log.w(TAG, "Failed persisting interaction stats", t);
         }
     }
-    public synchronized void flushStatsIfDirty() {
+    synchronized void markStatsDirty() {
+        statsDirty = true;
+    }
+    synchronized void flushStatsIfDirty() {
         handler.removeCallbacks(flushRunnable);
         if (!statsDirty) return;
         statsDirty = false;

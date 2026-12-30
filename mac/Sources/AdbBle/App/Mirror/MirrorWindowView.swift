@@ -65,7 +65,7 @@ struct MirrorWindowView: View {
             VStack(spacing: 0) {
                 if let activePackage, !isPocketed {
                     SingleAppStatusBar(
-                        title: model.appLabel(forPackage: activePackage),
+                        title: model.appList.appLabel(forPackage: activePackage),
                         topEdgeColor: session.topEdgeColor,
                         onExitSingleApp: onExitSingleApp
                     )
@@ -98,7 +98,7 @@ struct MirrorWindowView: View {
                     state: overlay,
                     tint: frameTint,
                     typedCount: session.lockedTypedCount,
-                    hoverToWake: model.isMirrorHoverFocusEnabled,
+                    hoverToWake: model.settings.isMirrorHoverFocusEnabled,
                     iconEpoch: model.appList.iconCacheEpoch
                 )
                 .clipShape(videoShape)
@@ -223,7 +223,7 @@ struct MirrorWindowView: View {
             } else if isPocketed, let activePackage {
                 NotifAppIcon(
                     hash: CborCodec.appHash16(activePackage),
-                    label: model.appLabel(forPackage: activePackage),
+                    label: model.appList.appLabel(forPackage: activePackage),
                     epoch: model.appList.iconCacheEpoch,
                     size: 22
                 )
@@ -270,7 +270,7 @@ struct MirrorWindowView: View {
         if model.device.isMirrorPocketed { return nil }
         if session.phase != .live || session.latestFrame == nil {
             let pkg = session.singleAppPackage ?? session.requestedSingleAppPackage
-            let title = pkg.map { model.appLabel(forPackage: $0) } ?? "Mirror"
+            let title = pkg.map { model.appList.appLabel(forPackage: $0) } ?? "Mirror"
             let subtitle: String
             switch session.phase {
             case .checking: subtitle = "Checking connection…"

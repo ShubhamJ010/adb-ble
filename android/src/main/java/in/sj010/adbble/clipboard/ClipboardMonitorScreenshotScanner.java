@@ -12,9 +12,24 @@ import android.util.Log;
 import java.util.ArrayList;
 import java.util.List;
 
-abstract class ClipboardMonitorScreenshotScanner extends ClipboardMonitorScreenshotCursor {
-    static ScreenshotColumns screenshotColumns(Cursor cursor) {
-        ScreenshotColumns cols = new ScreenshotColumns();
+final class ClipboardMonitorScreenshotScanner {
+    private final ClipboardMonitorState state;
+    private final ClipboardMonitorContentReader contentReader;
+    private final ClipboardMonitorScreenshotCursor screenshotCursor;
+
+    final Runnable screenshotCheckRunnable;
+
+    ClipboardMonitorScreenshotScanner(ClipboardMonitorState state,
+                                      ClipboardMonitorContentReader contentReader,
+                                      ClipboardMonitorScreenshotCursor screenshotCursor) {
+        this.state = state;
+        this.contentReader = contentReader;
+        this.screenshotCursor = screenshotCursor;
+        this.screenshotCheckRunnable = () -> state.ioExecutor.execute(this::checkRecentScreenshots);
+    }
+
+    static ClipboardMonitorState.ScreenshotColumns screenshotColumns(Cursor cursor) {
+        ClipboardMonitorState.ScreenshotColumns cols = new ClipboardMonitorState.ScreenshotColumns();
         cols.id = cursor.getColumnIndex(MediaStore.Images.Media._ID);
         cols.name = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
         cols.mime = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE);
@@ -30,48 +45,49 @@ abstract class ClipboardMonitorScreenshotScanner extends ClipboardMonitorScreens
         }
         return cols;
     }
-    List<ScreenshotCandidate> readRecentScreenshotCandidates(long sinceSec) {
-        List<ScreenshotCandidate> candidates = new ArrayList<>();
-        try (Cursor cursor = queryRecentScreenshotsCursor(screenshotProjection(), sinceSec)) {
+    List<ClipboardMonitorState.ScreenshotCandidate> readRecentScreenshotCandidates(long sinceSec) {
+        List<ClipboardMonitorState.ScreenshotCandidate> candidates = new ArrayList<>();
+        try (Cursor cursor = contentReader.queryRecentScreenshotsCursor(
+                ClipboardMonitorScreenshotCursor.screenshotProjection(), sinceSec)) {
             if (cursor == null) return candidates;
-            ScreenshotColumns cols = screenshotColumns(cursor);
+            ClipboardMonitorState.ScreenshotColumns cols = screenshotColumns(cursor);
             int checked = 0;
             while (cursor.moveToNext() && checked < 5) {
                 checked++;
-                ScreenshotCandidate cand = readScreenshotRow(cursor, cols);
+                ClipboardMonitorState.ScreenshotCandidate cand = screenshotCursor.readScreenshotRow(cursor, cols);
                 if (cand != null) candidates.add(cand);
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Failed querying MediaStore screenshots", t);
+            Log.w(ClipboardMonitorState.TAG, "Failed querying MediaStore screenshots", t);
         }
         return candidates;
     }
-    void deliverScreenshot(ScreenshotCandidate cand) {
+    void deliverScreenshot(ClipboardMonitorState.ScreenshotCandidate cand) {
         Uri uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cand.id);
-        StagedImage staged = streamUriToClipFile(uri, cand.mimeType);
+        ClipboardMonitor.StagedImage staged = contentReader.streamUriToClipFile(uri, cand.mimeType);
         if (staged == null) return;
-        recordSeenScreenshotId(cand.id);
-        if (ClipboardEchoGuard.get().isRecentSha(staged.sha256) || staged.sha256.equalsIgnoreCase(lastScreenshotSha256)) {
+        state.recordSeenScreenshotId(cand.id);
+        if (ClipboardEchoGuard.get().isRecentSha(staged.sha256)
+                || staged.sha256.equalsIgnoreCase(state.lastScreenshotSha256)) {
             //noinspection ResultOfMethodCallIgnored
             FileOps.delete(staged.file);
             return;
         }
-        lastScreenshotSha256 = staged.sha256;
-        Log.i(TAG, "New OEM screenshot captured (" + cand.displayName + ", " + staged.sizeBytes
+        state.lastScreenshotSha256 = staged.sha256;
+        Log.i(ClipboardMonitorState.TAG, "New OEM screenshot captured (" + cand.displayName + ", " + staged.sizeBytes
                 + " bytes, sha=" + staged.sha256.substring(0, Math.min(8, staged.sha256.length())) + ")");
-        if (imageListener != null) {
-            imageListener.onImageChanged(staged.file, staged.sizeBytes, cand.mimeType,
+        if (state.imageListener != null) {
+            state.imageListener.onImageChanged(staged.file, staged.sizeBytes, cand.mimeType,
                     staged.sha256, ClipItem.ORIGIN_SCREENSHOT, cand.displayName);
         }
     }
     void checkRecentScreenshots() {
-        if (!macConnected || !autoSyncScreenshotsEnabled) return;
-        long sinceSec = Math.max(0L, monitorStartTimeSec - 2L);
-        List<ScreenshotCandidate> candidates = readRecentScreenshotCandidates(sinceSec);
+        if (!state.macConnected || !state.autoSyncScreenshotsEnabled) return;
+        long sinceSec = Math.max(0L, state.monitorStartTimeSec - 2L);
+        List<ClipboardMonitorState.ScreenshotCandidate> candidates = readRecentScreenshotCandidates(sinceSec);
         // Process oldest unseen -> newest unseen so rapid bursts arrive in order (Y -> Z).
         for (int i = candidates.size() - 1; i >= 0; i--) {
             deliverScreenshot(candidates.get(i));
         }
     }
-    final Runnable screenshotCheckRunnable = () -> ioExecutor.execute(this::checkRecentScreenshots);
 }

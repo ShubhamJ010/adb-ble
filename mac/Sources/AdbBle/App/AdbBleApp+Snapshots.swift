@@ -156,11 +156,11 @@ extension AppDelegate {
         let suiteName = "AdbBleSettingsSnapshot"
         guard let defaults = UserDefaults(suiteName: suiteName) else { return }
         defaults.removePersistentDomain(forName: suiteName)
-        defaults.set(true, forKey: AppModel.Keys.macShareEnabled)
-        defaults.set(true, forKey: AppModel.Keys.quietHoursEnabled)
-        defaults.set(true, forKey: AppModel.Keys.mirrorScreenshotReveal)
-        defaults.set(AppModel.MirrorScreenshotFolder.custom.rawValue, forKey: AppModel.Keys.mirrorScreenshotFolder)
-        defaults.set(NSHomeDirectory() + "/Desktop", forKey: AppModel.Keys.mirrorScreenshotCustomPath)
+        defaults.set(true, forKey: Keys.macShareEnabled)
+        defaults.set(true, forKey: Keys.quietHoursEnabled)
+        defaults.set(true, forKey: Keys.mirrorScreenshotReveal)
+        defaults.set(MirrorScreenshotFolder.custom.rawValue, forKey: Keys.mirrorScreenshotFolder)
+        defaults.set(NSHomeDirectory() + "/Desktop", forKey: Keys.mirrorScreenshotCustomPath)
         let model = AppModel(
             defaults: defaults,
             startsControlServer: false,

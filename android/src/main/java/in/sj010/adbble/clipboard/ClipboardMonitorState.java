@@ -4,6 +4,7 @@ import in.sj010.adbble.IdlePool;
 
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.ContentObserver;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,16 +16,16 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
-abstract class ClipboardMonitorState {
+final class ClipboardMonitorState {
     static final String TAG = "ClipboardMonitor";
     static final long DEBOUNCE_MS = 300;
     static final String PREFS_NAME = "adbble_prefs";
     static final String KEY_AUTO_SYNC_SCREENSHOTS = "auto_sync_screenshots";
     static final String KEY_SYNC_CLIPBOARD_IMAGES = "sync_clipboard_images";
     static final int MAX_SEEN_IDS = 100;
-    Context context;
-    ClipboardHistory history;
-    ClipboardManager clipboardManager;
+    final Context context;
+    final ClipboardHistory history;
+    final ClipboardManager clipboardManager;
     final Handler handler = new Handler(Looper.getMainLooper());
     final ExecutorService ioExecutor = IdlePool.fixed(1);
     private final Set<Long> seenScreenshotIds = Collections.synchronizedSet(new LinkedHashSet<>());
@@ -34,8 +35,8 @@ abstract class ClipboardMonitorState {
     volatile boolean macConnected = false;
     volatile boolean autoSyncScreenshotsEnabled;
     volatile boolean syncClipboardImagesEnabled;
-    OnClipboardChangeListener listener;
-    OnImageChangeListener imageListener;
+    ClipboardMonitor.OnClipboardChangeListener listener;
+    ClipboardMonitor.OnImageChangeListener imageListener;
     volatile long lastClipTime = 0;
     volatile boolean isStarted = false;
     volatile Object shizukuClipboardService;
@@ -45,23 +46,17 @@ abstract class ClipboardMonitorState {
     final java.util.concurrent.atomic.AtomicBoolean hooking = new java.util.concurrent.atomic.AtomicBoolean(false);
     final java.util.concurrent.atomic.AtomicBoolean rehookRequested = new java.util.concurrent.atomic.AtomicBoolean(false);
     final AtomicInteger hookGeneration = new AtomicInteger(0);
-    public interface OnClipboardChangeListener {
-        void onClipboardChanged(ClipItem item);
+
+    ClipboardMonitorState(Context context, ClipboardHistory history) {
+        this.context = context;
+        this.history = history;
+        this.clipboardManager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.syncClipboardImagesEnabled = prefs.getBoolean(KEY_SYNC_CLIPBOARD_IMAGES, true);
+        this.autoSyncScreenshotsEnabled = this.syncClipboardImagesEnabled
+                && prefs.getBoolean(KEY_AUTO_SYNC_SCREENSHOTS, false);
     }
-    public interface OnImageChangeListener {
-        void onImageChanged(File imageFile, long sizeBytes, String mimeType, String sha256,
-                            int origin, String displayName);
-    }
-    public static final class StagedImage {
-        public final File file;
-        public final long sizeBytes;
-        public final String sha256;
-        public StagedImage(File file, long sizeBytes, String sha256) {
-            this.file = file;
-            this.sizeBytes = sizeBytes;
-            this.sha256 = sha256;
-        }
-    }
+
     static final class ScreenshotCandidate {
         final long id;
         final String mimeType;

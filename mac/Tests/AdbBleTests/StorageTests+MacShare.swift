@@ -134,14 +134,14 @@ extension StorageTests {
     /// the endpoint; an unchanged IP must do neither (no notification spam
     /// on every BLE reconnect).
     func testMacSharePushAndRebindOnlyWhenLANIPChanges() {
-        XCTAssertTrue(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: nil))
-        XCTAssertTrue(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.21"))
-        XCTAssertFalse(AppModel.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.48"))
-        XCTAssertFalse(AppModel.macShareNeedsPush(host: nil, lastPushedHost: nil))
+        XCTAssertTrue(MacShareStore.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: nil))
+        XCTAssertTrue(MacShareStore.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.21"))
+        XCTAssertFalse(MacShareStore.macShareNeedsPush(host: "192.168.1.48", lastPushedHost: "192.168.1.48"))
+        XCTAssertFalse(MacShareStore.macShareNeedsPush(host: nil, lastPushedHost: nil))
 
-        XCTAssertTrue(AppModel.macShareNeedsRebind(boundIP: "192.168.1.21", currentIP: "192.168.1.48"))
-        XCTAssertFalse(AppModel.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: "192.168.1.48"))
-        XCTAssertFalse(AppModel.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: nil))
+        XCTAssertTrue(MacShareStore.macShareNeedsRebind(boundIP: "192.168.1.21", currentIP: "192.168.1.48"))
+        XCTAssertFalse(MacShareStore.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: "192.168.1.48"))
+        XCTAssertFalse(MacShareStore.macShareNeedsRebind(boundIP: "192.168.1.48", currentIP: nil))
     }
 
 

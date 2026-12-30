@@ -1,5 +1,7 @@
 package in.sj010.adbble.service;
 
+import in.sj010.adbble.ble.LinkPairing;
+
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;

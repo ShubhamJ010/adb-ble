@@ -8,7 +8,7 @@ extension SettingsWindowView {
         panel.allowsMultipleSelection = false
         panel.prompt = "Share"
         if panel.runModal() == .OK, let url = panel.url {
-            model.macShareCustomPath = url.path
+            model.settings.macShareCustomPath = url.path
         }
     }
 }

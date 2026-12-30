@@ -12,12 +12,9 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-abstract class LinkPreviewHtmlParser {
-    public String title;
-    public String description;
-    public String siteName;
-    /** Raw image bytes, or null. The caller downscales for the notification. */
-    public byte[] image;
+final class LinkPreviewHtmlParser {
+    private LinkPreviewHtmlParser() {}
+
     static final int MAX_REDIRECTS = 5;
     static final int MAX_HTML_BYTES = 256 * 1024;
     static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -29,9 +26,6 @@ abstract class LinkPreviewHtmlParser {
     static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(x[0-9a-fA-F]+|[0-9]+);");
     static boolean notBlank(String value) {
         return value != null && !value.trim().isEmpty();
-    }
-    public boolean useful() {
-        return notBlank(title) || notBlank(description) || (image != null && image.length > 0);
     }
     static boolean headClosed(ByteArrayOutputStream buf) {
         byte[] data = buf.toByteArray();

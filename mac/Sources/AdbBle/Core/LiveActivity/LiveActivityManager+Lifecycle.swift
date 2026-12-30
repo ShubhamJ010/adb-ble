@@ -61,7 +61,7 @@ extension LiveActivityManager {
         withObservationTracking {
             _ = model.notifications.activeCall
             _ = model.transferStore.transfer
-            _ = model.useLiveActivitiesForPills
+            _ = model.settings.useLiveActivitiesForPills
             _ = model.appList.iconCacheEpoch
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -112,7 +112,7 @@ extension LiveActivityManager {
         // Dismissed by the user: stay hidden until the call ends (resetCall).
         if dismissedCall { return }
         if callStartRefused { return }
-        guard activitiesEnabled, model.useLiveActivitiesForPills else {
+        guard activitiesEnabled, model.settings.useLiveActivitiesForPills else {
             await endCall()
             return
         }
@@ -239,7 +239,7 @@ extension LiveActivityManager {
         let transferID = transfer.id.uuidString
         if dismissedTransferID == transferID { return }
         if transferStartRefusedID == transferID { return }
-        guard activitiesEnabled, model.useLiveActivitiesForPills else {
+        guard activitiesEnabled, model.settings.useLiveActivitiesForPills else {
             await endTransfer()
             return
         }

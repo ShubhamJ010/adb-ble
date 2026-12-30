@@ -33,31 +33,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         adb: model.adb,
         serial: { [weak model] in
             guard let model, model.device.isAdbConnected else { return nil }
-            return model.endpoint?.address
+            return model.settings.endpoint?.address
         },
         lowPower: { [weak model] in
-            model?.isMirrorLowPower ?? false
+            model?.device.isMirrorLowPower ?? false
         },
         screenOff: { [weak model] in
-            model?.isMirrorScreenOffEnabled ?? true
+            model?.settings.isMirrorScreenOffEnabled ?? true
         },
         micForwarding: { [weak model] in
-            model?.isMirrorMicForwardingEnabled ?? false
+            model?.settings.isMirrorMicForwardingEnabled ?? false
         },
         closeAppOnExit: { [weak model] in
-            model?.isMirrorCloseAppOnExitEnabled ?? true
+            model?.settings.isMirrorCloseAppOnExitEnabled ?? true
         },
         screenshotDirectory: { [weak model] in
-            model?.mirrorScreenshotDirectory ?? MirrorSession.macScreenshotDirectory()
+            model?.device.mirrorScreenshotDirectory ?? MirrorSession.macScreenshotDirectory()
         },
         screenshotReveal: { [weak model] in
-            model?.isMirrorScreenshotRevealEnabled ?? false
+            model?.settings.isMirrorScreenshotRevealEnabled ?? false
         },
         isLocked: { [weak model] in
             model?.notifications.isPhoneLocked ?? false
         },
         phoneClipboard: { [weak model] text in
-            model?.applyMirrorPhoneClipboard(text)
+            model?.clipboard.applyMirrorPhoneClipboard(text)
         }
     )
 

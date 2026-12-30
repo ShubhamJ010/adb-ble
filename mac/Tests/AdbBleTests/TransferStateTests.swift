@@ -42,12 +42,12 @@ final class TransferStateTests: XCTestCase {
     }
 
     func testInstallableRemotePathMatchesAndroidPathCheck() {
-        XCTAssertTrue(AppModel.isInstallableRemotePath("Download/app.apk"))
-        XCTAssertTrue(AppModel.isInstallableRemotePath("Download/sub-dir/my_app-1.2.apk"))
-        XCTAssertFalse(AppModel.isInstallableRemotePath("Download/My App.apk"))
-        XCTAssertFalse(AppModel.isInstallableRemotePath("Download/../evil.apk"))
-        XCTAssertFalse(AppModel.isInstallableRemotePath("Music/app.apk"))
-        XCTAssertFalse(AppModel.isInstallableRemotePath("Download/app.zip"))
+        XCTAssertTrue(TransferStore.isInstallableRemotePath("Download/app.apk"))
+        XCTAssertTrue(TransferStore.isInstallableRemotePath("Download/sub-dir/my_app-1.2.apk"))
+        XCTAssertFalse(TransferStore.isInstallableRemotePath("Download/My App.apk"))
+        XCTAssertFalse(TransferStore.isInstallableRemotePath("Download/../evil.apk"))
+        XCTAssertFalse(TransferStore.isInstallableRemotePath("Music/app.apk"))
+        XCTAssertFalse(TransferStore.isInstallableRemotePath("Download/app.zip"))
     }
 
     func testOnlyProgressIsActive() {

@@ -10,11 +10,11 @@ struct ForwardedAppsList: View {
                 ForEach(model.appList.topApps) { app in
                     ForwardedAppRow(
                         app: app,
-                        sound: model.sound(forPkg: app.pkg),
+                        sound: model.notifications.sound(forPkg: app.pkg),
                         epoch: model.appList.iconCacheEpoch,
-                        onSoundChange: { model.setSound($0, forPkg: app.pkg) },
-                        onTogglePin: { model.pinAppNotifications(pkg: app.pkg, allow: !app.pinned) },
-                        onReset: { model.resetTopAppStats(app) }
+                        onSoundChange: { model.notifications.setSound($0, forPkg: app.pkg) },
+                        onTogglePin: { model.appList.pinAppNotifications(pkg: app.pkg, allow: !app.pinned) },
+                        onReset: { model.appList.resetTopAppStats(app) }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }

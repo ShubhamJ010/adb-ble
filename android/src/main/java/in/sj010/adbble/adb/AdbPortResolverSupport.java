@@ -2,7 +2,8 @@ package in.sj010.adbble.adb;
 
 import java.util.Set;
 
-abstract class AdbPortResolverSupport {
+final class AdbPortResolverSupport {
+    private AdbPortResolverSupport() {}
     static final int UID_ROOT = 0;
     static final int UID_SHELL = 2000;
     static final int MIN_EPHEMERAL_PORT = 1025;

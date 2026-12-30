@@ -114,10 +114,10 @@ extension MirrorGateTests {
     func testMirrorMicForwardingDefaultsOffAndPersists() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
-        XCTAssertFalse(model.isMirrorMicForwardingEnabled)
-        model.isMirrorMicForwardingEnabled = true
+        XCTAssertFalse(model.settings.isMirrorMicForwardingEnabled)
+        model.settings.isMirrorMicForwardingEnabled = true
         let relaunched = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
-        XCTAssertTrue(relaunched.isMirrorMicForwardingEnabled)
+        XCTAssertTrue(relaunched.settings.isMirrorMicForwardingEnabled)
     }
 
     // MARK: - Single-app mirror mode

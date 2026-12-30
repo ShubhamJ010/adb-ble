@@ -58,16 +58,16 @@ extension SpotlightClipboardController {
             if let url = text.singleLinkURL {
                 NSWorkspace.shared.open(url)
             } else {
-                model.copyHistoryItem(text)
+                model.clipboard.copyHistoryItem(text)
             }
         case .text(let text, _):
             if let url = text.singleLinkURL {
                 NSWorkspace.shared.open(url)
             } else {
-                model.copyHistoryItem(text)
+                model.clipboard.copyHistoryItem(text)
             }
         case .image(let image):
-            model.saveImageToDownloads(image)
+            model.clipboard.saveImageToDownloads(image)
         }
         hide()
     }
@@ -75,9 +75,9 @@ extension SpotlightClipboardController {
     func copy(_ item: ClipFeedItem, closeAfter: Bool) {
         switch item {
         case .text(let text, _), .link(let text, _):
-            model.copyHistoryItem(text)
+            model.clipboard.copyHistoryItem(text)
         case .image(let image):
-            model.copyImageToPasteboard(image)
+            model.clipboard.copyImageToPasteboard(image)
         }
         if closeAfter {
             hide()
@@ -86,7 +86,7 @@ extension SpotlightClipboardController {
 
     var anchorCardFrame: NSRect {
         let f = panel.frame
-        let count = SpotlightClipFilter.items(from: model.clipFeed, query: state.query).count
+        let count = SpotlightClipFilter.items(from: model.clipboard.clipFeed, query: state.query).count
         let visibleHeight = SpotlightClipLayout.headerHeight
             + SpotlightClipLayout.headerGap
             + SpotlightClipLayout.bodyHeight(itemCount: count)
@@ -102,12 +102,12 @@ extension SpotlightClipboardController {
     func showQuickLook(for item: ClipFeedItem) {
         if case .image(let image) = item, !FileManager.default.fileExists(atPath: image.fileURL.path) {
             Task { @MainActor [weak self] in
-                guard let self, let url = await self.model.ensureImageFile(for: image) else { return }
+                guard let self, let url = await self.model.clipboard.ensureImageFile(for: image) else { return }
                 self.presentQuickLook(url: url)
             }
             return
         }
-        guard let url = model.quickLookURL(for: item) else { return }
+        guard let url = model.clipboard.quickLookURL(for: item) else { return }
         presentQuickLook(url: url)
     }
 
@@ -137,7 +137,7 @@ extension SpotlightClipboardController {
               !flags.contains(.option),
               !flags.contains(.control) else { return false }
 
-        let items = SpotlightClipFilter.items(from: model.clipFeed, query: state.query)
+        let items = SpotlightClipFilter.items(from: model.clipboard.clipFeed, query: state.query)
         switch event.keyCode {
         case 53: // Esc
             if QuickLookPreview.isVisible {

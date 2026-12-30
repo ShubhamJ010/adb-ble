@@ -248,22 +248,22 @@ extension AdbSetupTests {
         ]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.device.adbPortBleTimeout = 0.2 // no radio in CI: fail the GATT waits fast, don't burn 8s each
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.link.isGattConnected = true
-        model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
         var usedSerial: String?
-        try? await model.runOnDemandAdb(label: "test update") { serial in
+        try? await model.onDemand.runOnDemandAdb(label: "test update") { serial in
             usedSerial = serial
         }
 
         XCTAssertEqual(usedSerial, "192.168.1.80:39959")
         XCTAssertEqual(adb.killServerCount, 0)
         XCTAssertTrue(model.device.isAdbConnected)
-        XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 39959))
-        XCTAssertEqual(model.adbNextAction, .disconnect)
+        XCTAssertEqual(model.settings.endpoint, Endpoint(ip: "192.168.1.80", port: 39959))
+        XCTAssertEqual(model.device.adbNextAction, .disconnect)
 
-        model.adbDisconnect()
+        model.device.adbDisconnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertFalse(model.device.isAdbConnected)
 
@@ -274,7 +274,7 @@ extension AdbSetupTests {
             AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
         ]
         do {
-            try await model.runOnDemandAdb(label: "test update") { _ in
+            try await model.onDemand.runOnDemandAdb(label: "test update") { _ in
                 XCTFail("Task should not run without a matching device")
             }
             XCTFail("Expected on-demand ADB to throw when phone link fails")

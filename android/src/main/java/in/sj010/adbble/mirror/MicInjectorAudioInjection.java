@@ -16,7 +16,9 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
+final class MicInjectorAudioInjection {
+    private MicInjectorAudioInjection() {}
+
     static int readSampleLe(byte[] pcm, int offset) {
         return (short) ((pcm[offset] & 0xFF) | ((pcm[offset + 1] & 0xFF) << 8));
     }
@@ -26,7 +28,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
                     "unregisterAudioPolicy", audioPolicy.getClass());
             unregister.invoke(audioManager, audioPolicy);
         } catch (Exception e) {
-            Log.w(TAG, "unregisterAudioPolicy failed: " + e.getMessage());
+            Log.w(MicInjectorBuffer.TAG, "unregisterAudioPolicy failed: " + e.getMessage());
         }
     }
     static final class AudioInjection {
@@ -60,19 +62,19 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
         pcm[offset + 1] = (byte) ((clamped >> 8) & 0xFF);
     }
     static void applyFadeIn(byte[] pcm, int length) {
-        int frames = Math.min(FADE_FRAMES, length / BYTES_PER_FRAME);
+        int frames = Math.min(MicInjectorBuffer.FADE_FRAMES, length / MicInjectorBuffer.BYTES_PER_FRAME);
         for (int i = 0; i < frames; i++) {
             float gain = (float) (i + 1) / (float) frames;
-            int offset = i * BYTES_PER_FRAME;
+            int offset = i * MicInjectorBuffer.BYTES_PER_FRAME;
             writeSampleLe(pcm, offset, Math.round(readSampleLe(pcm, offset) * gain));
             writeSampleLe(pcm, offset + 2, Math.round(readSampleLe(pcm, offset + 2) * gain));
         }
     }
     static void fillFadeOut(byte[] silence, int startLeft, int startRight) {
-        int frames = Math.min(FADE_FRAMES, silence.length / BYTES_PER_FRAME);
+        int frames = Math.min(MicInjectorBuffer.FADE_FRAMES, silence.length / MicInjectorBuffer.BYTES_PER_FRAME);
         for (int i = 0; i < frames; i++) {
             float gain = (float) (frames - i) / (float) frames;
-            int offset = i * BYTES_PER_FRAME;
+            int offset = i * MicInjectorBuffer.BYTES_PER_FRAME;
             writeSampleLe(silence, offset, Math.round(startLeft * gain));
             writeSampleLe(silence, offset + 2, Math.round(startRight * gain));
         }
@@ -85,7 +87,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             Object bindData = ctor.newInstance();
             android.content.pm.ApplicationInfo appInfo =
                     new android.content.pm.ApplicationInfo();
-            appInfo.packageName = SHELL_PACKAGE;
+            appInfo.packageName = MicInjectorBuffer.SHELL_PACKAGE;
             Field appInfoField = bindDataClass.getDeclaredField("appInfo");
             appInfoField.setAccessible(true);
             appInfoField.set(bindData, appInfo);
@@ -93,7 +95,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             boundField.setAccessible(true);
             boundField.set(thread, bindData);
         } catch (Throwable t) {
-            Log.d(TAG, "app info workaround skipped: " + t.getMessage());
+            Log.d(MicInjectorBuffer.TAG, "app info workaround skipped: " + t.getMessage());
         }
     }
     /** Shell-attributed context wrapper for the Android runtime workaround. */
@@ -104,12 +106,12 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
 
         @Override
         public String getPackageName() {
-            return SHELL_PACKAGE;
+            return MicInjectorBuffer.SHELL_PACKAGE;
         }
 
         @Override
         public String getOpPackageName() {
-            return SHELL_PACKAGE;
+            return MicInjectorBuffer.SHELL_PACKAGE;
         }
 
         @Override
@@ -125,7 +127,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
         @Override
         public AttributionSource getAttributionSource() {
             AttributionSource.Builder builder = new AttributionSource.Builder(Process.SHELL_UID);
-            builder.setPackageName(SHELL_PACKAGE);
+            builder.setPackageName(MicInjectorBuffer.SHELL_PACKAGE);
             return builder.build();
         }
     }
@@ -137,7 +139,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             field.setAccessible(true);
             field.set(thread, app);
         } catch (Throwable t) {
-            Log.d(TAG, "app context workaround skipped: " + t.getMessage());
+            Log.d(MicInjectorBuffer.TAG, "app context workaround skipped: " + t.getMessage());
         }
     }
     static void fillConfigurationController(Class<?> activityThreadClass, Object thread) {
@@ -151,7 +153,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             field.setAccessible(true);
             field.set(thread, controller);
         } catch (Throwable t) {
-            Log.d(TAG, "configuration controller workaround skipped: " + t.getMessage());
+            Log.d(MicInjectorBuffer.TAG, "configuration controller workaround skipped: " + t.getMessage());
         }
     }
     /**
@@ -185,7 +187,7 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             fillAppContext(activityThreadClass, activityThread, base);
             return base;
         } catch (Throwable t) {
-            Log.w(TAG, "system context setup failed", t);
+            Log.w(MicInjectorBuffer.TAG, "system context setup failed", t);
             return null;
         }
     }
@@ -200,14 +202,14 @@ abstract class MicInjectorAudioInjection extends MicInjectorBuffer {
             throws Exception {
         addMixRule.invoke(
                 builder,
-                RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET,
+                MicInjectorBuffer.RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET,
                 captureAttributes(preset));
     }
     static void addCapturePresetOptional(Object builder, Method addMixRule, int preset) {
         try {
             addCapturePreset(builder, addMixRule, preset);
         } catch (Exception e) {
-            Log.w(TAG, "capture preset " + preset + " unavailable: " + e.getMessage());
+            Log.w(MicInjectorBuffer.TAG, "capture preset " + preset + " unavailable: " + e.getMessage());
         }
     }
 }

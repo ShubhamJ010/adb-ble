@@ -49,13 +49,18 @@ extension MenuBarPanelController {
             centeredX = panel.frame.minX
         }
         let newFrame = NSRect(x: centeredX, y: top - targetHeight, width: width, height: targetHeight)
-        panel.setFrame(newFrame, display: true)
+        let sizeChanged = abs(panel.frame.width - newFrame.width) > 0.25
+            || abs(panel.frame.height - newFrame.height) > 0.25
+        let minXChanged = abs(panel.frame.minX - newFrame.minX) > 0.25
+        panel.setFrame(newFrame, display: false)
         syncClipSize(newFrame.size)
         layoutHostingView()
-        if let anchorButton {
-            applyArrowShape(for: newFrame, relativeTo: anchorButton)
-        } else {
-            applyClipMask(for: newFrame.size, arrowX: currentArrowX)
+        if sizeChanged || minXChanged {
+            if let anchorButton {
+                applyArrowShape(for: newFrame, relativeTo: anchorButton)
+            } else {
+                applyClipMask(for: newFrame.size, arrowX: currentArrowX)
+            }
         }
 
         if isAnimatingOpen, pendingOpen != nil {

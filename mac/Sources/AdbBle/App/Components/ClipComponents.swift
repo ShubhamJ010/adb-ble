@@ -12,7 +12,7 @@ struct ClipStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isHolding: Bool {
-        model.isClipScreenGateEnabled && model.link.isGattConnected && !model.notifications.isPhoneScreenOn
+        model.settings.isClipScreenGateEnabled && model.link.isGattConnected && !model.notifications.isPhoneScreenOn
     }
 
     private var showManualPullInAutoSync: Bool {
@@ -41,7 +41,7 @@ struct ClipStatusCard: View {
     private var tint: Color {
         if showManualPullInAutoSync { return .red }
         if isHolding { return .orange }
-        guard model.isSmartAutoSync else { return .secondary }
+        guard model.settings.isSmartAutoSync else { return .secondary }
         switch model.link.smartLinkPhase {
         case .connected:    return .green
         case .reconnecting: return .orange
@@ -51,7 +51,7 @@ struct ClipStatusCard: View {
 
     var body: some View {
         let content = Group {
-            if model.isSmartAutoSync {
+            if model.settings.isSmartAutoSync {
                 autoSyncNotch
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .center)))
             } else {
@@ -60,8 +60,8 @@ struct ClipStatusCard: View {
             }
         }
         .frame(height: DeviceClipboardCard.notchHeight)
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.isSmartAutoSync)
-        .onChange(of: model.clipFeed.first?.id) { _, _ in
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86), value: model.settings.isSmartAutoSync)
+        .onChange(of: model.clipboard.clipFeed.first?.id) { _, _ in
             guard !reduceMotion else { return }
             withAnimation(.easeOut(duration: 0.18)) { flash = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
@@ -97,7 +97,7 @@ struct ClipStatusCard: View {
 
             if showManualPullInAutoSync {
                 Button {
-                    model.pullClipboard()
+                    model.clipboard.pullClipboard()
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "arrow.down.to.line")
@@ -135,7 +135,7 @@ struct ClipStatusCard: View {
                 systemImage: "arrow.down.to.line",
                 help: "Pull the newest phone clipboard to this Mac"
             ) {
-                model.pullClipboard()
+                model.clipboard.pullClipboard()
             }
 
             notchActionButton(
@@ -143,7 +143,7 @@ struct ClipStatusCard: View {
                 systemImage: "arrow.up.to.line",
                 help: "Push this Mac's clipboard to the phone"
             ) {
-                model.pushClipboard()
+                model.clipboard.pushClipboard()
             }
         }
         .padding(.horizontal, 4)

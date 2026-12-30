@@ -11,111 +11,130 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 
-abstract class BleClipboardServerReads extends BleClipboardServerWrites {
-    void dispatchSubscriptionChange(BluetoothDevice device, SubscriptionChange change) {
-        if (change.notifyNotifSub && notifSubscriptionListener != null) {
+final class BleClipboardServerReads {
+    private final BleClipboardServerGattState state;
+    private final BleClipboardServerDispatch dispatch;
+    private final BleClipboardServerRequests requests;
+    private final BleClipboardServerWrites writes;
+
+    BleClipboardServerReads(BleClipboardServerGattState state,
+                            BleClipboardServerDispatch dispatch,
+                            BleClipboardServerRequests requests,
+                            BleClipboardServerWrites writes) {
+        this.state = state;
+        this.dispatch = dispatch;
+        this.requests = requests;
+        this.writes = writes;
+    }
+
+    void dispatchSubscriptionChange(BluetoothDevice device, BleClipboardServerGattState.SubscriptionChange change) {
+        if (change.notifyNotifSub && state.notifSubscriptionListener != null) {
             final boolean finalSubs = change.hasNotifSubsNow;
-            handler.post(() -> notifSubscriptionListener.onNotifSubscriptionChanged(finalSubs));
+            state.handler.post(() -> state.notifSubscriptionListener.onNotifSubscriptionChanged(finalSubs));
         }
-        if (change.notifyImageSub && imageSubscriptionListener != null) {
-            handler.post(() -> imageSubscriptionListener.onImageSubscribed(device));
+        if (change.notifyImageSub && state.imageSubscriptionListener != null) {
+            state.handler.post(() -> state.imageSubscriptionListener.onImageSubscribed(device));
         }
-        if (change.notifyClipSub && clipSubscriptionListener != null) {
-            handler.post(() -> clipSubscriptionListener.onClipSubscribed(device));
+        if (change.notifyClipSub && state.clipSubscriptionListener != null) {
+            state.handler.post(() -> state.clipSubscriptionListener.onClipSubscribed(device));
         }
-        if (change.notifyTelemetrySub && telemetrySubscriptionListener != null) {
-            handler.post(() -> telemetrySubscriptionListener.onTelemetrySubscribed(device));
+        if (change.notifyTelemetrySub && state.telemetrySubscriptionListener != null) {
+            state.handler.post(() -> state.telemetrySubscriptionListener.onTelemetrySubscribed(device));
         }
     }
-    synchronized void handleMtuChanged(BluetoothDevice device, int mtu) {
-        Log.i(TAG, "MTU changed for " + (device != null ? device.getAddress() : "null") + " -> " + mtu);
-        if (device != null) deviceMtus.put(device, mtu);
+    void handleMtuChanged(BluetoothDevice device, int mtu) {
+        synchronized (state) {
+            Log.i(BleClipboardServerGattState.TAG, "MTU changed for " + (device != null ? device.getAddress() : "null") + " -> " + mtu);
+            if (device != null) state.deviceMtus.put(device, mtu);
+        }
     }
     void handleCharacteristicRead(BluetoothDevice device, int requestId, int offset,
-                                          BluetoothGattCharacteristic characteristic) {
-        noteMacContact(device);
-        if (!isAuthorized()) {
-            gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
+                                  BluetoothGattCharacteristic characteristic) {
+        dispatch.noteMacContact(device);
+        if (!state.isAuthorized()) {
+            state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
             return;
         }
         UUID uuid = characteristic.getUuid();
-        if (CHAR_LATEST_UUID.equals(uuid)) {
-            handleClipRead(device, requestId, offset);
+        if (BleClipboardServerGattState.CHAR_LATEST_UUID.equals(uuid)) {
+            dispatch.handleClipRead(device, requestId, offset);
             return;
         }
-        byte[] fullData = readCharacteristicPayload(uuid);
+        byte[] fullData = requests.readCharacteristicPayload(uuid);
         if (offset > fullData.length) {
-            gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
+            state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
             return;
         }
         byte[] slice = Arrays.copyOfRange(fullData, offset, fullData.length);
-        gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice);
+        state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice);
     }
     void handleDescriptorWrite(BluetoothDevice device, int requestId,
-                                       BluetoothGattDescriptor descriptor, boolean responseNeeded,
-                                       int offset, byte[] value) {
-        noteMacContact(device);
-        if (!isAuthorized()) {
+                               BluetoothGattDescriptor descriptor, boolean responseNeeded,
+                               int offset, byte[] value) {
+        dispatch.noteMacContact(device);
+        if (!state.isAuthorized()) {
             if (responseNeeded) {
-                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
+                state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null);
             }
             return;
         }
-        if (!CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
+        if (!BleClipboardServerGattState.CLIENT_CONFIG_DESC_UUID.equals(descriptor.getUuid())) {
             if (responseNeeded) {
-                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
+                state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
             }
             return;
         }
-        Set<BluetoothDevice> targetSet = subscriptionSetFor(descriptor);
+        Set<BluetoothDevice> targetSet = writes.subscriptionSetFor(descriptor);
         boolean enable = Arrays.equals(value, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
         UUID parentUuid = descriptor.getCharacteristic() != null
                 ? descriptor.getCharacteristic().getUuid() : null;
-        SubscriptionChange change = applySubscriptionChange(device, targetSet, enable, parentUuid);
+        BleClipboardServerGattState.SubscriptionChange change =
+                writes.applySubscriptionChange(device, targetSet, enable, parentUuid);
         dispatchSubscriptionChange(device, change);
         if (responseNeeded) {
-            gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
+            state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value);
         }
     }
     void handleExecuteWrite(BluetoothDevice device, int requestId, boolean execute) {
-        Log.i(TAG, "onExecuteWrite called: execute=" + execute
+        Log.i(BleClipboardServerGattState.TAG, "onExecuteWrite called: execute=" + execute
                 + " device=" + (device != null ? device.getAddress() : "null"));
-        if (!isAuthorized()) {
-            takePrepared(device, false, new UUID[1]);
-            gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, 0, null);
+        if (!state.isAuthorized()) {
+            state.takePrepared(device, false, new UUID[1]);
+            state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, 0, null);
             return;
         }
         UUID[] outUuid = new UUID[1];
-        byte[] data = takePrepared(device, execute, outUuid);
+        byte[] data = state.takePrepared(device, execute, outUuid);
         if (data != null) {
-            if (CHAR_NOTIF_UUID.equals(outUuid[0])) {
-                dispatchNotifCommand(device, data);
+            if (BleClipboardServerGattState.CHAR_NOTIF_UUID.equals(outUuid[0])) {
+                dispatch.dispatchNotifCommand(device, data);
             } else {
-                dispatchClipboardPayload(data);
+                dispatch.dispatchClipboardPayload(data);
             }
         }
-        gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
+        state.gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
     }
     void handleConnectionStateChange(BluetoothDevice device, int status, int newState) {
-        Log.i(TAG, "onConnectionStateChange: device=" + (device != null ? device.getAddress() : "null")
+        Log.i(BleClipboardServerGattState.TAG, "onConnectionStateChange: device=" + (device != null ? device.getAddress() : "null")
                 + " status=" + status + " newState=" + newState);
         if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-            handleDeviceDisconnected(device);
+            requests.handleDeviceDisconnected(device);
         } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-            handleDeviceConnected(device);
+            dispatch.handleDeviceConnected(device);
         }
     }
-    public void setConnectionStateListener(OnConnectionStateListener listener) {
-        this.connectionStateListener = listener;
-    }
-    public synchronized void stop() {
-        startRetryCount = 0;
-        handler.removeCallbacksAndMessages(null);
-        if (closeServer()) {
-            Log.i(TAG, "BLE Clipboard GATT server stopped");
+    void stop() {
+        synchronized (state) {
+            state.startRetryCount = 0;
+            state.handler.removeCallbacksAndMessages(null);
+            if (requests.closeServer()) {
+                Log.i(BleClipboardServerGattState.TAG, "BLE Clipboard GATT server stopped");
+            }
         }
     }
-    public synchronized boolean hasNotifSubscribers() {
-        return !subscribedNotifDevices.isEmpty();
+    boolean hasNotifSubscribers() {
+        synchronized (state) {
+            return !state.subscribedNotifDevices.isEmpty();
+        }
     }
 }

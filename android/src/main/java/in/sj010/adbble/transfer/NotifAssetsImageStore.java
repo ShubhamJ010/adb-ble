@@ -17,13 +17,19 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Arrays;
 
-abstract class NotifAssetsImageStore extends NotifAssetsContactPhoto {
+final class NotifAssetsImageStore {
+    private final NotifAssetsCache cache;
+
+    NotifAssetsImageStore(NotifAssetsCache cache) {
+        this.cache = cache;
+    }
+
     // MARK: - Bitmap & presence inspection helpers
 
     StatusBarNotification findActiveNotification(String notifKey) {
-        if (notifKey == null || activeNotifications == null) return null;
+        if (notifKey == null || cache.activeNotifications == null) return null;
         try {
-            StatusBarNotification[] notifs = activeNotifications.get();
+            StatusBarNotification[] notifs = cache.activeNotifications.get();
             if (notifs == null) return null;
             for (StatusBarNotification sbn : notifs) {
                 if (sbn != null && notifKey.equals(sbn.getKey())) {
@@ -35,7 +41,7 @@ abstract class NotifAssetsImageStore extends NotifAssetsContactPhoto {
         return null;
     }
     /** Keeps the newest `maxFiles` entries in a cache directory. */
-    public static void pruneDir(File dir, int maxFiles) {
+    static void pruneDir(File dir, int maxFiles) {
         if (dir == null) return;
         File[] files = dir.listFiles();
         if (files == null || files.length <= maxFiles) return;
@@ -50,7 +56,7 @@ abstract class NotifAssetsImageStore extends NotifAssetsContactPhoto {
             throws Exception {
         File dir = out.getParentFile();
         if (dir != null && !dir.exists()) FileOps.mkdirs(dir);
-        Bitmap scaled = scaleBitmapMax(src, maxDim);
+        Bitmap scaled = NotifAssetsContactPhoto.scaleBitmapMax(src, maxDim);
         try (FileOutputStream fos = new FileOutputStream(out)) {
             scaled.compress(format, quality, fos);
         } finally {
@@ -77,7 +83,8 @@ abstract class NotifAssetsImageStore extends NotifAssetsContactPhoto {
                               Bitmap.CompressFormat format, int keepCount) {
         if (res == null || res.bitmap == null) return;
         try {
-            writeScaledImage(out, res.bitmap, res.owned, maxDim, format, IMAGE_QUALITY, keepCount);
+            writeScaledImage(out, res.bitmap, res.owned, maxDim, format,
+                    NotifAssetsCache.IMAGE_QUALITY, keepCount);
         } catch (Throwable t) {
             if (res.owned) res.bitmap.recycle();
         }
@@ -101,23 +108,24 @@ abstract class NotifAssetsImageStore extends NotifAssetsContactPhoto {
         Object pic = extras.get(Notification.EXTRA_PICTURE);
         if (pic instanceof Bitmap) return new BitmapResult((Bitmap) pic, false);
         Object iconObj = extras.get(Notification.EXTRA_LARGE_ICON_BIG);
-        if (iconObj instanceof Icon) return iconToBitmapResult(context, (Icon) iconObj);
+        if (iconObj instanceof Icon) return iconToBitmapResult(cache.context, (Icon) iconObj);
         if (iconObj instanceof Bitmap) return new BitmapResult((Bitmap) iconObj, false);
         return null;
     }
     // MARK: - On-demand materialization (called by AssetStore on Mac fetch)
 
-    public void materializeNotifImage(String key) {
-        File out = notifImageFile(key);
+    void materializeNotifImage(String key) {
+        File out = cache.notifImageFile(key);
         if (out.exists()) return;
         String notifKey;
-        synchronized (notifImagesLock()) {
-            notifKey = pendingNotifImages.get(key);
+        synchronized (cache.notifImagesLock()) {
+            notifKey = cache.pendingNotifImages.get(key);
         }
         StatusBarNotification sbn = findActiveNotification(notifKey);
         if (sbn == null || sbn.getNotification() == null || sbn.getNotification().extras == null) return;
-        store(out, extractNotifImageBitmap(sbn.getNotification().extras), NOTIF_IMAGE_MAX_PX,
-                Bitmap.CompressFormat.JPEG, NOTIF_IMAGE_KEEP);
+        store(out, extractNotifImageBitmap(sbn.getNotification().extras),
+                NotifAssetsCache.NOTIF_IMAGE_MAX_PX,
+                Bitmap.CompressFormat.JPEG, NotifAssetsCache.NOTIF_IMAGE_KEEP);
     }
     // MARK: - Shared encode / prune helpers
 

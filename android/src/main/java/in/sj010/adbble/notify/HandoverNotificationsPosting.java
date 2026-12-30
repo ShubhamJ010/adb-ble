@@ -9,7 +9,22 @@ import android.util.Log;
 import java.util.List;
 import java.util.Locale;
 
-abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBanner {
+final class HandoverNotificationsPosting {
+    private final HandoverNotificationsSupport support;
+    private final HandoverNotificationsPreview previewHelper;
+    private final HandoverNotificationsLinkBanner linkHelper;
+    private final InstalledNotifier installed;
+
+    HandoverNotificationsPosting(HandoverNotificationsSupport support,
+                                 HandoverNotificationsPreview previewHelper,
+                                 HandoverNotificationsLinkBanner linkHelper,
+                                 InstalledNotifier installed) {
+        this.support = support;
+        this.previewHelper = previewHelper;
+        this.linkHelper = linkHelper;
+        this.installed = installed;
+    }
+
     /**
      * Stream offer for a Mac-local video (LAN HTTP Range, mime=video/*) or a
      * copied browser video link hint (mime=text/html: cancels STREAM_ID and
@@ -17,37 +32,43 @@ abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBan
      * shortcut: title match needs fetchable OG/page title; login-walled pages
      * fall back to the plain link banner without a timestamp.
      */
-    public void postStream(String url, String title, String mime, long posSec, String macName) {
+    void postStream(String url, String title, String mime, long posSec, String macName) {
         if (url == null || url.isEmpty()) return;
-        ensurePermission();
-        if (HTML.equals(mime)) {
-            pendingHintUrl = url;
-            pendingHintAtMs = System.currentTimeMillis();
-            if (manager != null) manager.cancel(STREAM_ID);
-            int epoch = linkEpoch.incrementAndGet();
-            String initialUrl = posSec > 5 ? withYouTubeTimeParam(url, posSec) : url;
-            post(linkBanner(initialUrl, macName, null, posSec), LINK_ID, "link");
-            fetchPreview(linkEpoch, epoch, url, preview -> {
+        previewHelper.ensurePermission();
+        if (HandoverNotificationsSupport.HTML.equals(mime)) {
+            support.pendingHintUrl = url;
+            support.pendingHintAtMs = System.currentTimeMillis();
+            if (support.manager != null) support.manager.cancel(HandoverNotificationsSupport.STREAM_ID);
+            int epoch = support.linkEpoch.incrementAndGet();
+            String initialUrl = posSec > 5 ? HandoverNotificationsLinkBanner.withYouTubeTimeParam(url, posSec) : url;
+            previewHelper.post(linkHelper.linkBanner(initialUrl, macName, null, posSec),
+                    HandoverNotificationsSupport.LINK_ID, "link");
+            support.fetchPreview(support.linkEpoch, epoch, url, preview -> {
                 String ogTitle = preview.title;
-                String host = displayHost(url);
+                String host = HandoverNotificationsPreview.displayHost(url);
                 // SPAs often return the bare site name as og:title on every route; treat it as uninformative.
-                boolean genericTitle = blank(ogTitle)
+                boolean genericTitle = HandoverNotificationsSupport.blank(ogTitle)
                         || (preview.siteName != null && ogTitle.trim().equalsIgnoreCase(preview.siteName.trim()))
                         || (host != null && ogTitle.trim().equalsIgnoreCase(host));
-                boolean matched = blank(title) || genericTitle || titlesMatch(ogTitle, title);
+                boolean matched = HandoverNotificationsSupport.blank(title)
+                        || genericTitle
+                        || HandoverNotificationsSupport.titlesMatch(ogTitle, title);
                 long verifiedPos = matched ? posSec : 0;
-                Log.i(TAG, "hint preview matched=" + matched + " generic=" + genericTitle + " pos=" + verifiedPos
+                Log.i(HandoverNotificationsSupport.TAG, "hint preview matched=" + matched + " generic=" + genericTitle + " pos=" + verifiedPos
                         + " mr=\"" + title + "\" og=\"" + ogTitle + "\"");
-                String openUrl = verifiedPos > 5 ? withYouTubeTimeParam(url, verifiedPos) : url;
-                post(linkBanner(openUrl, macName, preview, verifiedPos), LINK_ID, "link-preview");
+                String openUrl = verifiedPos > 5 ? HandoverNotificationsLinkBanner.withYouTubeTimeParam(url, verifiedPos) : url;
+                previewHelper.post(linkHelper.linkBanner(openUrl, macName, preview, verifiedPos),
+                        HandoverNotificationsSupport.LINK_ID, "link-preview");
             });
             return;
         }
-        streamEpoch.incrementAndGet();
-        post(streamBanner(url, title, mime, posSec, macName, null), STREAM_ID, "stream");
+        support.streamEpoch.incrementAndGet();
+        previewHelper.post(previewHelper.streamBanner(url, title, mime, posSec, macName, null),
+                HandoverNotificationsSupport.STREAM_ID, "stream");
     }
     static String clipped(String text) {
-        return text.length() > CLIP_PREVIEW_CHARS ? text.substring(0, CLIP_PREVIEW_CHARS) + "…" : text;
+        return text.length() > HandoverNotificationsSupport.CLIP_PREVIEW_CHARS
+                ? text.substring(0, HandoverNotificationsSupport.CLIP_PREVIEW_CHARS) + "…" : text;
     }
     static String urlKeyIgnoringTime(String raw) {
         if (raw == null) return "";
@@ -78,31 +99,34 @@ abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBan
      * description, and image. No network, a host, or a failed fetch
      * leaves the plain banner in place.
      */
-    public void postText(String body, String macName) {
+    void postText(String body, String macName) {
         if (body == null || body.trim().isEmpty()) return;
         String text = body.trim();
-        ensurePermission();
+        previewHelper.ensurePermission();
 
-        if (!isLink(text)) {
-            linkEpoch.incrementAndGet();
-            if (manager != null) manager.cancel(LINK_ID);
-            post(new Banner(macName != null ? macName : "From Mac", clipped(text), text)
-                    .open(activityPending(0, shareChooser(text))), HANDOVER_ID, "text");
+        if (!HandoverNotificationsSupport.isLink(text)) {
+            support.linkEpoch.incrementAndGet();
+            if (support.manager != null) support.manager.cancel(HandoverNotificationsSupport.LINK_ID);
+            previewHelper.post(new HandoverNotificationsPreview.Banner(macName != null ? macName : "From Mac", clipped(text), text)
+                    .open(previewHelper.activityPending(0, linkHelper.shareChooser(text))),
+                    HandoverNotificationsSupport.HANDOVER_ID, "text");
             return;
         }
 
-        if (manager != null) manager.cancel(HANDOVER_ID);
-        String hintUrl = pendingHintUrl;
+        if (support.manager != null) support.manager.cancel(HandoverNotificationsSupport.HANDOVER_ID);
+        String hintUrl = support.pendingHintUrl;
         if (hintUrl != null
-                && (System.currentTimeMillis() - pendingHintAtMs) < HINT_DEDUPE_MS
+                && (System.currentTimeMillis() - support.pendingHintAtMs) < HandoverNotificationsSupport.HINT_DEDUPE_MS
                 && urlsMatchIgnoringTime(text, hintUrl)) {
-            Log.i(TAG, "postText deduped against pending hint");
+            Log.i(HandoverNotificationsSupport.TAG, "postText deduped against pending hint");
             return;
         }
-        int epoch = linkEpoch.incrementAndGet();
-        post(linkBanner(text, macName, null, 0), LINK_ID, "link");
-        fetchPreview(linkEpoch, epoch, text,
-                preview -> post(linkBanner(text, macName, preview, 0), LINK_ID, "link-preview"));
+        int epoch = support.linkEpoch.incrementAndGet();
+        previewHelper.post(linkHelper.linkBanner(text, macName, null, 0),
+                HandoverNotificationsSupport.LINK_ID, "link");
+        support.fetchPreview(support.linkEpoch, epoch, text,
+                preview -> previewHelper.post(linkHelper.linkBanner(text, macName, preview, 0),
+                        HandoverNotificationsSupport.LINK_ID, "link-preview"));
     }
     /** DocumentsUI document URI for a folder under `/sdcard`; no FileProvider needed. */
     Intent openFolderIntent(String folder) {
@@ -115,7 +139,7 @@ abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBan
         // Installers and file managers also claim the folder type; go straight to
         // the system Files UI instead of a chooser.
         try {
-            List<ResolveInfo> handlers = context.getPackageManager()
+            List<ResolveInfo> handlers = support.context.getPackageManager()
                     .queryIntentActivities(open, PackageManager.MATCH_DEFAULT_ONLY);
             for (ResolveInfo ri : handlers) {
                 if (ri.activityInfo == null) continue;
@@ -126,7 +150,7 @@ abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBan
             }
         } catch (RuntimeException e) {
             // Fall back to whatever the system resolves.
-            Log.w(TAG, "Folder handler query failed", e);
+            Log.w(HandoverNotificationsSupport.TAG, "Folder handler query failed", e);
         }
         return open;
     }
@@ -135,7 +159,7 @@ abstract class HandoverNotificationsPosting extends HandoverNotificationsLinkBan
      * silently from the desk; Android itself confirms). Tapping opens the
      * newly installed app when it has a launcher entry.
      */
-    public void postInstalled(String label, boolean replacing, String pkg, String macName) {
+    void postInstalled(String label, boolean replacing, String pkg, String macName) {
         installed.postInstalled(label, replacing, pkg, macName);
     }
 }

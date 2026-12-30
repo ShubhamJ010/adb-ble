@@ -95,11 +95,11 @@ extension AdbSetupTests {
         XCTAssertEqual(telemetry?.isScreenOn, true)
         XCTAssertEqual(telemetry?.theme, PhoneTheme(primary: 0x6750A4, primaryDark: 0xD0BCFF, secondary: 0x625B71))
 
-        XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 49, phoneBuild: "abcd1234", bundledVersionCode: 50, bundledBuild: "abcd1234"))
-        XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: nil, bundledVersionCode: 50, bundledBuild: "32c6586a"))
-        XCTAssertTrue(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: "32c6586a"))
-        XCTAssertFalse(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "32c6586a", bundledVersionCode: 50, bundledBuild: "32c6586a"))
-        XCTAssertFalse(AppModel.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: nil))
+        XCTAssertTrue(OnDemandStore.isPhoneUpdateNeeded(phoneVersionCode: 49, phoneBuild: "abcd1234", bundledVersionCode: 50, bundledBuild: "abcd1234"))
+        XCTAssertTrue(OnDemandStore.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: nil, bundledVersionCode: 50, bundledBuild: "32c6586a"))
+        XCTAssertTrue(OnDemandStore.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: "32c6586a"))
+        XCTAssertFalse(OnDemandStore.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "32c6586a", bundledVersionCode: 50, bundledBuild: "32c6586a"))
+        XCTAssertFalse(OnDemandStore.isPhoneUpdateNeeded(phoneVersionCode: 50, phoneBuild: "deadbeef", bundledVersionCode: 50, bundledBuild: nil))
     }
 
     @MainActor
@@ -111,7 +111,7 @@ extension AdbSetupTests {
         XCTAssertNil(first.device.phoneTheme)
 
         let expected = PhoneTheme(primary: 0x6750A4, primaryDark: 0xD0BCFF, secondary: 0x625B71)
-        first.applyTelemetry(DeviceTelemetry(
+        first.device.applyTelemetry(DeviceTelemetry(
             batteryPct: 80,
             isCharging: false,
             ringerMode: .normal,
@@ -129,22 +129,22 @@ extension AdbSetupTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertFalse(model.isPhoneDndOn)
+        XCTAssertFalse(model.notifications.isPhoneDndOn)
 
         // PRIORITY (2), NONE (3), and ALARMS (4) are DND on; ALL (1) is off.
         for filter in [2, 3, 4] {
-            model.applyTelemetry(DeviceTelemetry(
+            model.device.applyTelemetry(DeviceTelemetry(
                 batteryPct: 80, isCharging: false, ringerMode: .normal,
                 dndFilter: filter, notificationCount: 0
             ))
             XCTAssertEqual(model.notifications.phoneDndFilter, filter)
-            XCTAssertTrue(model.isPhoneDndOn)
+            XCTAssertTrue(model.notifications.isPhoneDndOn)
         }
-        model.applyTelemetry(DeviceTelemetry(
+        model.device.applyTelemetry(DeviceTelemetry(
             batteryPct: 80, isCharging: false, ringerMode: .normal,
             dndFilter: 1, notificationCount: 0
         ))
-        XCTAssertFalse(model.isPhoneDndOn)
+        XCTAssertFalse(model.notifications.isPhoneDndOn)
     }
 
     @MainActor
@@ -153,11 +153,11 @@ extension AdbSetupTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let model = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertTrue(model.isMirrorHoverFocusEnabled)
+        XCTAssertTrue(model.settings.isMirrorHoverFocusEnabled)
 
-        model.isMirrorHoverFocusEnabled = false
+        model.settings.isMirrorHoverFocusEnabled = false
         let relaunched = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertFalse(relaunched.isMirrorHoverFocusEnabled)
+        XCTAssertFalse(relaunched.settings.isMirrorHoverFocusEnabled)
     }
 
     @MainActor
@@ -202,19 +202,19 @@ extension AdbSetupTests {
         let adb = MockAdbRunner()
         adb.connectError = AdbRunner.AdbError.failed("Wireless ADB refused the connection")
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
-        model.autoConnect = false
+        model.settings.autoConnect = false
         model.link.isGattConnected = true
-        model.endpoint = Endpoint(ip: "192.168.1.80", port: 41929)
+        model.settings.endpoint = Endpoint(ip: "192.168.1.80", port: 41929)
 
-        model.adbConnect()
+        model.device.adbConnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         XCTAssertFalse(model.device.isAdbConnected)
         XCTAssertFalse(model.link.isProbing)
-        XCTAssertEqual(model.endpoint?.port, 0)
+        XCTAssertEqual(model.settings.endpoint?.port, 0)
         XCTAssertEqual(model.device.errorText, "Wireless ADB refused the connection")
 
-        model.adbDisconnect()
+        model.device.adbDisconnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertGreaterThanOrEqual(adb.killServerCount, 1)
         XCTAssertNil(model.device.errorText)

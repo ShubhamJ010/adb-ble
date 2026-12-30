@@ -20,11 +20,11 @@ final class TopMirroredAppsTests: XCTestCase {
         }
 
         // Open app1 three times, app2 twice, and app3..app11 once each.
-        for _ in 0..<3 { model.recordMirrorLaunch("com.example.app1") }
-        for _ in 0..<2 { model.recordMirrorLaunch("com.example.app2") }
-        for i in 3..<12 { model.recordMirrorLaunch("com.example.app\(i)") }
+        for _ in 0..<3 { model.appList.recordMirrorLaunch("com.example.app1") }
+        for _ in 0..<2 { model.appList.recordMirrorLaunch("com.example.app2") }
+        for i in 3..<12 { model.appList.recordMirrorLaunch("com.example.app\(i)") }
 
-        let unpinned = model.topMirroredApps(limit: 10)
+        let unpinned = model.appList.topMirroredApps(limit: 10)
         XCTAssertEqual(unpinned.count, 10)
         XCTAssertEqual(unpinned[0].package, "com.example.app1")
         XCTAssertEqual(unpinned[0].count, 3)
@@ -32,8 +32,8 @@ final class TopMirroredAppsTests: XCTestCase {
         XCTAssertEqual(unpinned[1].count, 2)
 
         // Pin an unlaunched app: it goes first and still counts inside the 10-slot cap.
-        model.togglePinMirrorApp("com.example.app0")
-        let withPin = model.topMirroredApps(limit: 10)
+        model.appList.togglePinMirrorApp("com.example.app0")
+        let withPin = model.appList.topMirroredApps(limit: 10)
         XCTAssertEqual(withPin.count, 10)
         XCTAssertEqual(withPin[0].package, "com.example.app0")
         XCTAssertTrue(withPin[0].isPinned)
@@ -41,15 +41,15 @@ final class TopMirroredAppsTests: XCTestCase {
         XCTAssertEqual(withPin[1].package, "com.example.app1")
 
         // Unpin removes it from the top slot.
-        model.togglePinMirrorApp("com.example.app0")
-        let afterUnpin = model.topMirroredApps(limit: 10)
+        model.appList.togglePinMirrorApp("com.example.app0")
+        let afterUnpin = model.appList.topMirroredApps(limit: 10)
         XCTAssertEqual(afterUnpin[0].package, "com.example.app1")
         XCTAssertFalse(afterUnpin.contains { $0.package == "com.example.app0" })
 
         // Dynamic limit + reset stats.
-        model.setMirrorTopAppLimit(3)
-        XCTAssertEqual(model.topMirroredApps().count, 3)
-        model.resetMirrorAppStats("com.example.app1")
-        XCTAssertEqual(model.topMirroredApps()[0].package, "com.example.app2")
+        model.appList.setMirrorTopAppLimit(3)
+        XCTAssertEqual(model.appList.topMirroredApps().count, 3)
+        model.appList.resetMirrorAppStats("com.example.app1")
+        XCTAssertEqual(model.appList.topMirroredApps()[0].package, "com.example.app2")
     }
 }

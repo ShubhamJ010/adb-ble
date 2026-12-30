@@ -10,7 +10,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
-abstract class ClipboardMonitorScreenshotCursor extends ClipboardMonitorContentReader {
+final class ClipboardMonitorScreenshotCursor {
+    private final ClipboardMonitorState state;
+
+    ClipboardMonitorScreenshotCursor(ClipboardMonitorState state) {
+        this.state = state;
+    }
+
     static boolean isOemScreenshot(String relativePath, String dataPath, String bucketName, String displayName) {
         String rel = relativePath != null ? relativePath.replace('\\', '/').toLowerCase(Locale.US) : "";
         String data = dataPath != null ? dataPath.replace('\\', '/').toLowerCase(Locale.US) : "";
@@ -28,7 +34,7 @@ abstract class ClipboardMonitorScreenshotCursor extends ClipboardMonitorContentR
             return true;
         }
 
-        for (String folder : oemScreenshotFolders()) {
+        for (String folder : ClipboardMonitorContentReader.oemScreenshotFolders()) {
             if (rel.contains(folder) || data.contains("/" + folder)) {
                 return true;
             }
@@ -44,10 +50,11 @@ abstract class ClipboardMonitorScreenshotCursor extends ClipboardMonitorContentR
     static String cursorString(Cursor cursor, int col, String fallback) {
         return col >= 0 ? cursor.getString(col) : fallback;
     }
-    ScreenshotCandidate readScreenshotRow(Cursor cursor, ScreenshotColumns cols) {
+    ClipboardMonitorState.ScreenshotCandidate readScreenshotRow(
+            Cursor cursor, ClipboardMonitorState.ScreenshotColumns cols) {
         long id = cursorLong(cursor, cols.id, -1L);
-        if (id < 0 || isScreenshotSeen(id)) return null;
-        int isPending = cursorInt(cursor, cols.pending, 0);
+        if (id < 0 || state.isScreenshotSeen(id)) return null;
+        int isPending = ClipboardMonitorContentReader.cursorInt(cursor, cols.pending, 0);
         String displayName = cursorString(cursor, cols.name, "");
         if (isPending == 1 || (displayName != null && displayName.startsWith(".pending-"))) {
             return null;
@@ -58,7 +65,7 @@ abstract class ClipboardMonitorScreenshotCursor extends ClipboardMonitorContentR
         if (!isOemScreenshot(relPath, dataPath, bucket, displayName)) return null;
         String mime = cursorString(cursor, cols.mime, "image/png");
         if (mime == null || !mime.startsWith("image/")) mime = "image/png";
-        return new ScreenshotCandidate(id, mime, displayName);
+        return new ClipboardMonitorState.ScreenshotCandidate(id, mime, displayName);
     }
     static String[] screenshotProjection() {
         List<String> proj = new ArrayList<>(Arrays.asList(

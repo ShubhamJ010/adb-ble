@@ -15,12 +15,12 @@ extension ControlServerTests {
             model.caffeinate.stop()
             model.control.controlServer?.stop()
         }
-        model.aiAgentControlEnabled = true
+        model.settings.aiAgentControlEnabled = true
         model.control.screenLockedProvider = { false }
         model.caffeinate.assertionProvider = { 4242 }
 
         // 1. BLE disconnected -> fail fast with exitCode 3
-        let bleDown = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
+        let bleDown = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
         XCTAssertFalse(bleDown.ok)
         XCTAssertEqual(bleDown.error?.code, "ble_disconnected")
         XCTAssertEqual(bleDown.error?.exitCode, 3)
@@ -28,7 +28,7 @@ extension ControlServerTests {
         // 2. Screen locked -> fail fast with screen_locked
         model.link.isGattConnected = true
         model.control.screenLockedProvider = { true }
-        let locked = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
+        let locked = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
         XCTAssertFalse(locked.ok)
         XCTAssertEqual(locked.error?.code, "screen_locked")
         XCTAssertEqual(locked.error?.exitCode, 1)
@@ -36,7 +36,7 @@ extension ControlServerTests {
         // 3. Acquire with TTL > 1800 -> clamped to 1800
         model.control.screenLockedProvider = { false }
         model.caffeinate.assertionProvider = { 4242 }
-        let acquired = await model.handleControlRequest(
+        let acquired = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(9999)]),
             caller: "test"
         )
@@ -46,28 +46,28 @@ extension ControlServerTests {
         XCTAssertEqual(acquired.result?["clamped"]?.boolValue, true)
         XCTAssertTrue(model.caffeinate.isActive)
 
-        let status = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        let status = await model.control.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertEqual(status.result?["caffeinateActive"]?.boolValue, true)
 
         // 4. BLE disconnect drops caffeinate automatically
-        model.handleGattStatus(false)
+        model.link.handleGattStatus(false)
         XCTAssertFalse(model.caffeinate.isActive)
         XCTAssertEqual(model.caffeinate.assertionID, 0)
 
         // 5. Re-acquire then disable AI agent control -> drops caffeinate
         model.link.isGattConnected = true
-        let reacquired = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
+        let reacquired = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
         XCTAssertTrue(reacquired.ok)
         XCTAssertEqual(reacquired.result?["ttlSeconds"]?.intValue, 600)
         XCTAssertEqual(reacquired.result?["clamped"]?.boolValue, false)
 
-        model.aiAgentControlEnabled = false
+        model.settings.aiAgentControlEnabled = false
         XCTAssertFalse(model.caffeinate.isActive)
         XCTAssertEqual(model.caffeinate.assertionID, 0)
 
         // 6. Explicit caffeinate.off is idempotent
-        model.aiAgentControlEnabled = true
-        let offResp = await model.handleControlRequest(ControlRequest(method: "caffeinate.off"), caller: "test")
+        model.settings.aiAgentControlEnabled = true
+        let offResp = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.off"), caller: "test")
         XCTAssertTrue(offResp.ok)
         XCTAssertEqual(offResp.result?["active"]?.boolValue, false)
     }
@@ -80,7 +80,7 @@ extension ControlServerTests {
 
         let model = AppModel(defaults: defaults)
         defer { model.control.controlServer?.stop() }
-        model.aiAgentControlEnabled = true
+        model.settings.aiAgentControlEnabled = true
 
         await assertControlErrorsAndSchema(model)
 
@@ -89,15 +89,15 @@ extension ControlServerTests {
         model.link.isGattConnected = true
         model.control.screenLockedProvider = { false }
         model.caffeinate.assertionProvider = { 4242 }
-        let first = await model.handleControlRequest(
+        let first = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(first.ok)
         model.caffeinate.stop(reason: "test")
-        let replay = await model.handleControlRequest(
+        let replay = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(replay.ok)
         XCTAssertFalse(model.caffeinate.isActive)
-        let conflict = await model.handleControlRequest(
+        let conflict = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(300)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertFalse(conflict.ok)
         XCTAssertEqual(conflict.error?.code, "idempotency_conflict")
@@ -106,13 +106,13 @@ extension ControlServerTests {
 
         // Dry-run never replays a real execution under the same key: it
         // validates and reports dryRun instead of the stored response.
-        let dryAfterReal = await model.handleControlRequest(
+        let dryAfterReal = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], dryRun: true, idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(dryAfterReal.ok)
         XCTAssertEqual(dryAfterReal.result?["dryRun"]?.boolValue, true)
 
         // `wait` is part of the fingerprint: same key + flipped wait conflicts.
-        let waitConflict = await model.handleControlRequest(
+        let waitConflict = await model.control.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], wait: true, idempotencyKey: "bind-k"), caller: "test")
         XCTAssertFalse(waitConflict.ok)
         XCTAssertEqual(waitConflict.error?.code, "idempotency_conflict")
@@ -123,14 +123,14 @@ extension ControlServerTests {
             direction: .outgoing, displayName: "probe.txt", isFolder: false,
             itemCount: 1, totalBytes: 100, completedBytes: 40, phase: .progress
         )
-        let statusWithTransfer = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        let statusWithTransfer = await model.control.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         let snapshot = statusWithTransfer.result?["transfer"]?.objectValue
         XCTAssertEqual(snapshot?["phase"]?.stringValue, "progress")
         XCTAssertEqual(snapshot?["completedBytes"]?.intValue, 40)
         let probeURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("adbble-busy-probe.txt")
         try? "x".write(to: probeURL, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: probeURL) }
-        let busyResp = await model.handleControlRequest(
+        let busyResp = await model.control.handleControlRequest(
             ControlRequest(method: "files.upload", params: ["paths": .array([.string(probeURL.path)])]), caller: "test")
         XCTAssertFalse(busyResp.ok)
         XCTAssertEqual(busyResp.error?.code, "transfer_busy")
@@ -139,7 +139,7 @@ extension ControlServerTests {
     @MainActor
     private func assertControlErrorsAndSchema(_ model: AppModel) async {
         // Errors carry a recovery hint derived from the code.
-        let bleDown = await model.handleControlRequest(ControlRequest(method: "adb.connect"), caller: "test")
+        let bleDown = await model.control.handleControlRequest(ControlRequest(method: "adb.connect"), caller: "test")
         XCTAssertFalse(bleDown.ok)
         XCTAssertEqual(bleDown.error?.code, "ble_disconnected")
         XCTAssertTrue(bleDown.error?.hint?.contains("adbble status") == true)
@@ -149,7 +149,7 @@ extension ControlServerTests {
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.name, "paths")
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.download")?.params.first?.required, true)
         XCTAssertNotNil(ControlCommandSchema.descriptor(for: "files.download")?.params.first { $0.name == "waiting" })
-        let downloadResp = await model.handleControlRequest(
+        let downloadResp = await model.control.handleControlRequest(
             ControlRequest(method: "files.download", params: ["paths": .array([.string("/Download/x.jpg")])]), caller: "test")
         XCTAssertFalse(downloadResp.ok)
         XCTAssertEqual(downloadResp.error?.code, "ble_disconnected")
@@ -165,29 +165,29 @@ extension ControlServerTests {
         // doctor: read-tier probe returning the status payload (CLI owns
         // readiness from its socket-file checks + this answer).
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "doctor")?.mutating, false)
-        let doctorResp = await model.handleControlRequest(ControlRequest(method: "doctor"), caller: "test")
+        let doctorResp = await model.control.handleControlRequest(ControlRequest(method: "doctor"), caller: "test")
         XCTAssertTrue(doctorResp.ok)
         XCTAssertEqual(doctorResp.result?["bleConnected"]?.boolValue, false) // BLE is down in this test
 
         // logs: wrong-typed tail is an error, never a silent default.
-        let badTail = await model.handleControlRequest(
+        let badTail = await model.control.handleControlRequest(
             ControlRequest(method: "logs", params: ["tail": .string("x")]), caller: "test")
         XCTAssertFalse(badTail.ok)
         XCTAssertEqual(badTail.error?.code, "invalid_params")
 
         // logs: above-max clamps (schema opt-in) and signals it.
-        let clampedTail = await model.handleControlRequest(
+        let clampedTail = await model.control.handleControlRequest(
             ControlRequest(method: "logs", params: ["tail": .int(9999)]), caller: "test")
         XCTAssertTrue(clampedTail.ok)
         XCTAssertEqual(clampedTail.result?["clamped"]?.boolValue, true)
 
         // Generic boundary: unknown params and read-command idempotency
         // keys reject instead of being silently ignored.
-        let unknownParam = await model.handleControlRequest(
+        let unknownParam = await model.control.handleControlRequest(
             ControlRequest(method: "status", params: ["bogus": .int(1)]), caller: "test")
         XCTAssertFalse(unknownParam.ok)
         XCTAssertEqual(unknownParam.error?.code, "invalid_params")
-        let readKey = await model.handleControlRequest(
+        let readKey = await model.control.handleControlRequest(
             ControlRequest(method: "status", idempotencyKey: "read-k"), caller: "test")
         XCTAssertFalse(readKey.ok)
         XCTAssertEqual(readKey.error?.code, "invalid_params")
@@ -198,7 +198,7 @@ extension ControlServerTests {
         }
 
         // Status omits the transfer snapshot until a transfer exists.
-        let statusResp = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
+        let statusResp = await model.control.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertTrue(statusResp.ok)
         XCTAssertNil(statusResp.result?["transfer"])
         XCTAssertNotNil(statusResp.meta.latencyMs)
@@ -305,23 +305,23 @@ extension ControlServerTests {
 
         let model = AppModel(defaults: defaults)
         defer {
-            model.cancelControlEnsureTimer()
+            model.control.cancelControlEnsureTimer()
             model.control.controlServer?.stop()
         }
-        model.aiAgentControlEnabled = true
+        model.settings.aiAgentControlEnabled = true
 
         let sockPath = ControlSocketConfig.socketURL.path
         XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
         XCTAssertEqual(unlink(sockPath), 0)
 
         // Wake/activation path: ensure heals without toggling the setting.
-        model.ensureControlServer()
-        XCTAssertTrue(model.aiAgentControlEnabled)
+        model.control.ensureControlServer()
+        XCTAssertTrue(model.settings.aiAgentControlEnabled)
         XCTAssertTrue(FileManager.default.fileExists(atPath: sockPath))
 
-        model.aiAgentControlEnabled = false
+        model.settings.aiAgentControlEnabled = false
         XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
-        model.ensureControlServer()
+        model.control.ensureControlServer()
         XCTAssertFalse(FileManager.default.fileExists(atPath: sockPath))
     }
 
