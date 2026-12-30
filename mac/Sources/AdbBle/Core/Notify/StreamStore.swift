@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit.pwr_mgt
 import Observation
 
 /// Mac -> Android video stream handover.
@@ -12,6 +13,7 @@ final class StreamStore {
         let streamCancelOnResume: () -> Bool
         let streamOfferTTLMinutes: () -> Int
         let streamIdleMinutes: () -> Int
+        let streamHoldSleep: () -> Bool
         let lastMediaInfo: () -> MediaRemoteSource.Info?
         let fetchMediaInfoOnce: (@escaping (MediaRemoteSource.Info?) -> Void) -> Void
         let refreshMediaRemote: () -> Void
@@ -32,13 +34,72 @@ final class StreamStore {
     @ObservationIgnored var offerInFlight = false
     @ObservationIgnored var pendingAutoOfferCheck = false
     @ObservationIgnored var lastMediaWasPlaying = false
+    /// Hard wall-clock cap so a stuck/polling client can never prevent sleep forever.
+    static let maxSleepHoldSeconds: TimeInterval = 4 * 3600
+    @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored var sleepCapWork: DispatchWorkItem?
+    @ObservationIgnored var sleepAssertionProvider: () -> IOPMAssertionID? = StreamStore.defaultSleepAssertion
+    @ObservationIgnored var sleepAssertionReleaser: (IOPMAssertionID) -> Void = { IOPMAssertionRelease($0) }
     @ObservationIgnored private let dependencies: Dependencies
 
     init(dependencies: Dependencies) {
         self.dependencies = dependencies
     }
 
+    deinit {
+        releaseSleepAssertion(reason: nil)
+    }
+
+    private static func defaultSleepAssertion() -> IOPMAssertionID? {
+        var id: IOPMAssertionID = 0
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "AdbBle active video stream" as CFString,
+            &id
+        )
+        return status == kIOReturnSuccess ? id : nil
+    }
+
+    func syncSleepAssertion() {
+        if dependencies.streamHoldSleep(), isLocalStreamActive {
+            acquireSleepAssertionIfNeeded()
+        } else {
+            releaseSleepAssertion(reason: "stream inactive or toggle off")
+        }
+    }
+
+    private func acquireSleepAssertionIfNeeded() {
+        guard sleepAssertionID == 0 else { return }
+        guard let id = sleepAssertionProvider() else {
+            dependencies.log("stream · sleep assertion failed")
+            return
+        }
+        sleepAssertionID = id
+        sleepCapWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseSleepAssertion(reason: "4h hard cap")
+        }
+        sleepCapWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxSleepHoldSeconds, execute: work)
+        dependencies.log("stream · holding system sleep (4h max)")
+    }
+
+    func releaseSleepAssertion(reason: String?) {
+        let wasHeld = sleepAssertionID != 0 || sleepCapWork != nil
+        sleepCapWork?.cancel()
+        sleepCapWork = nil
+        if sleepAssertionID != 0 {
+            sleepAssertionReleaser(sleepAssertionID)
+            sleepAssertionID = 0
+        }
+        if wasHeld, let reason {
+            dependencies.log("stream · sleep hold released (\(reason))")
+        }
+    }
+
     func applyMediaWatcherState() {
+        syncSleepAssertion()
         if dependencies.isAutoVideoHandoverEnabled() {
             mediaWatcher.start()
             dependencies.updateMediaRemoteHelper()
@@ -284,6 +345,7 @@ final class StreamStore {
             "url": url, "title": title, "pos": max(0, effectivePos), "mime": mime
         ])
         finishOffer(name: fileName, auto: auto, isLocal: true)
+        syncSleepAssertion()
         dependencies.log("stream · offered \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
         return true
     }
@@ -291,6 +353,7 @@ final class StreamStore {
     func stopStream(sendCancel: Bool = true) {
         streamIdleWork?.cancel()
         streamIdleWork = nil
+        releaseSleepAssertion(reason: "stream stopped")
         guard activeStreamName != nil || streamServer != nil else { return }
         streamServer?.stop()
         if sendCancel, dependencies.isGattConnected() {

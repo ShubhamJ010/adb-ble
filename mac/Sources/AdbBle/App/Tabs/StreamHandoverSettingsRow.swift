@@ -24,6 +24,13 @@ struct StreamHandoverSettingsRow: View {
                 isOn: Binding(get: { model.settings.streamCancelOnResume }, set: { model.settings.streamCancelOnResume = $0 })
             )
             SettingDivider()
+            SettingToggle(
+                title: "Prevent sleep while streaming",
+                subtitle: "Keep Mac awake during an active stream (4 h max)",
+                tooltip: "Holds system sleep (display can still dim) only while a local stream runs. Releases on stop, idle timeout, toggle off, or after 4 hours hard cap.",
+                isOn: Binding(get: { model.settings.streamHoldSleep }, set: { model.settings.streamHoldSleep = $0 })
+            )
+            SettingDivider()
             SettingRow(
                 title: "Close untapped offer",
                 subtitle: "Dismiss the offer notification if unopened"

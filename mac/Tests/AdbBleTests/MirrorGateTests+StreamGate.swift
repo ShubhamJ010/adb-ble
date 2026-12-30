@@ -372,6 +372,66 @@ extension MirrorGateTests {
         XCTAssertEqual(fractional.currentPosSec(at: 1000.3), 11)
     }
 
+    func testStreamHoldSleepAssertionLifecycle() {
+        var holdEnabled = false
+        var created = 0
+        var released: [UInt32] = []
+        let store = StreamStore(dependencies: .init(
+            isGattConnected: { true },
+            isAutoVideoHandoverEnabled: { false },
+            streamSendResumePos: { false },
+            streamCancelOnResume: { false },
+            streamOfferTTLMinutes: { 2 },
+            streamIdleMinutes: { 5 },
+            streamHoldSleep: { holdEnabled },
+            lastMediaInfo: { nil },
+            fetchMediaInfoOnce: { $0(nil) },
+            refreshMediaRemote: {},
+            updateMediaRemoteHelper: {},
+            writeCommand: { _, _ in },
+            log: { _ in }
+        ))
+        store.sleepAssertionProvider = {
+            created += 1
+            return UInt32(42 + created)
+        }
+        store.sleepAssertionReleaser = { released.append($0) }
+
+        // Default off: never acquires.
+        store.activeStreamName = "movie.mp4"
+        store.activeStreamIsLocal = true
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 0)
+        XCTAssertEqual(store.sleepAssertionID, 0)
+
+        // Web-link offer never acquires even when toggle is on.
+        holdEnabled = true
+        store.activeStreamIsLocal = false
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 0)
+
+        // Active local stream acquires once (idempotent).
+        store.activeStreamIsLocal = true
+        store.syncSleepAssertion()
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 1)
+        XCTAssertEqual(store.sleepAssertionID, 43)
+
+        // Toggle off releases immediately.
+        holdEnabled = false
+        store.syncSleepAssertion()
+        XCTAssertEqual(released, [43])
+        XCTAssertEqual(store.sleepAssertionID, 0)
+
+        // stopStream releases held assertion.
+        holdEnabled = true
+        store.syncSleepAssertion()
+        XCTAssertEqual(store.sleepAssertionID, 44)
+        store.stopStream(sendCancel: false)
+        XCTAssertEqual(released, [43, 44])
+        XCTAssertEqual(store.sleepAssertionID, 0)
+    }
+
     /// Rotation resize: the long side stays 540 in both orientations
     /// (same footprint, rotated), shrunk to fit a small screen.
 }

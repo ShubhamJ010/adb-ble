@@ -91,6 +91,7 @@ final class AppModel {
             streamCancelOnResume: { [weak self] in self?.settings.streamCancelOnResume ?? false },
             streamOfferTTLMinutes: { [weak self] in self?.settings.streamOfferTTLMinutes ?? 2 },
             streamIdleMinutes: { [weak self] in self?.settings.streamIdleMinutes ?? 5 },
+            streamHoldSleep: { [weak self] in self?.settings.streamHoldSleep ?? false },
             lastMediaInfo: { [weak self] in self?.media.lastMediaInfo },
             fetchMediaInfoOnce: { [weak self] completion in self?.media.mediaRemoteSource.fetchOnce(completion: completion) },
             refreshMediaRemote: { [weak self] in self?.media.mediaRemoteSource.refresh() },

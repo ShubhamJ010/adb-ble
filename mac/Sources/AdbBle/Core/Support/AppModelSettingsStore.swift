@@ -63,6 +63,9 @@ final class AppModelSettingsStore {
     var streamSendResumePos: Bool = true {
         didSet { streamSendResumePosDidChange() }
     }
+    var streamHoldSleep: Bool = false {
+        didSet { streamHoldSleepDidChange() }
+    }
     var isAutoVideoHandoverEnabled: Bool {
         didSet { isAutoVideoHandoverEnabledDidChange() }
     }
@@ -261,6 +264,7 @@ final class AppModelSettingsStore {
         streamIdleMinutes = AppModel.streamIdleOptions.contains(savedIdle) ? savedIdle : 5
         streamCancelOnResume = defaults.bool(forKey: Keys.streamCancelOnResume)
         streamSendResumePos = defaults.bool(forKey: Keys.streamSendResumePos)
+        streamHoldSleep = defaults.bool(forKey: Keys.streamHoldSleep)
         isMacMediaMirrorEnabled = defaults.bool(forKey: Keys.macMediaMirror)
         isPhoneMediaMirrorEnabled = defaults.bool(forKey: Keys.phoneMediaMirror)
         isPhoneNowPlayingBridgeEnabled = defaults.bool(forKey: Keys.phoneNowPlayingBridge)

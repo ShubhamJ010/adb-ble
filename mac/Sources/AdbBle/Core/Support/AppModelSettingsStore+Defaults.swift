@@ -24,6 +24,7 @@ extension AppModelSettingsStore {
             Keys.streamIdleMinutes: 5,
             Keys.streamCancelOnResume: true,
             Keys.streamSendResumePos: true,
+            Keys.streamHoldSleep: false,
             Keys.macMediaMirror: false,
             Keys.phoneMediaMirror: true,
             Keys.phoneNowPlayingBridge: true,
