@@ -11,14 +11,20 @@ extension MenuBarPanelController {
         if let anchorButton {
             applyArrowShape(for: panel.frame, relativeTo: anchorButton)
         }
-        let hadFlight = flightIsActive
         flightIsActive = false
         onRevealProgress(1)
-        if hadFlight, flightWindow.isVisible {
-            fadeOutFlightWindow()
-        } else {
-            flightWindow.alphaValue = 1
-            flightWindow.orderOut(nil)
+        // Hide via CoreAnimation layer opacity (same commit as SwiftUI/AppKit draw)
+        // before ordering out the window, eliminating the 1-frame double-exposure flash.
+        flightFadeGeneration &+= 1
+        let gen = flightFadeGeneration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flightGlyphs.containerLayer.opacity = 0
+        CATransaction.commit()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.flightFadeGeneration == gen else { return }
+            self.flightWindow.alphaValue = 1
+            self.flightWindow.orderOut(nil)
         }
     }
 
@@ -103,8 +109,10 @@ extension MenuBarPanelController {
             ) {
                 flightIsActive = true
                 flightState.isFlightHidden = true
-                updateFlightOverlay(progress: 1)
-                flightWindow.orderFrontRegardless()
+                updateFlightOverlay(progress: 1, panelScale: 1)
+                // Wait until the first displayLink tick so SwiftUI commits isFlightHidden = true
+                // before the overlay window appears (prevents a 1-frame double-% flash on close).
+                flightNeedsOrderFront = true
                 flightStarted = true
             }
         }
@@ -127,9 +135,10 @@ extension MenuBarPanelController {
         panelMotion.animate(to: 0)
         glyphMotion.close(fromRest: fromRest)
         if flightStarted {
-            updateFlightOverlay(progress: CGFloat(glyphMotion.value))
+            let p = CGFloat(min(1, max(0, panelMotion.value)))
+            let s = Self.closedPanelScale + (1 - Self.closedPanelScale) * p
+            updateFlightOverlay(progress: CGFloat(glyphMotion.value), panelScale: s)
         }
-        renderFrame()
         startDisplayLink()
     }
 
@@ -144,6 +153,7 @@ extension MenuBarPanelController {
         flightWindow.alphaValue = 1
         flightWindow.orderOut(nil)
         flightIsActive = false
+        flightNeedsOrderFront = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
         finishClose()
@@ -156,13 +166,23 @@ extension MenuBarPanelController {
         panel.alphaValue = 0
         panel.orderOut(nil)
         resetClipLayer()
-        // Order out immediately on close so the real menu bar `80%` never shows beside a fading duplicate.
+        // Hide via CoreAnimation layer opacity on the same commit as restoring the
+        // menu bar title, then order out next turn so WindowServer never stacks both.
         flightFadeGeneration &+= 1
-        flightWindow.alphaValue = 1
-        flightWindow.orderOut(nil)
+        let gen = flightFadeGeneration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        flightGlyphs.containerLayer.opacity = 0
+        CATransaction.commit()
         flightIsActive = false
+        flightNeedsOrderFront = false
         flightState.isFlightHidden = false
         onStatusTitleHidden(false)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.flightFadeGeneration == gen else { return }
+            self.flightWindow.alphaValue = 1
+            self.flightWindow.orderOut(nil)
+        }
         onRevealProgress(1)
         isShownState = false
         isClosing = false
@@ -232,7 +252,11 @@ extension MenuBarPanelController {
     }
 
     func displayStep(_ link: CADisplayLink) {
-        let previous = lastFrameTime ?? link.timestamp
+        guard let previous = lastFrameTime else {
+            lastFrameTime = link.targetTimestamp
+            renderFrame()
+            return
+        }
         let now = max(previous, link.targetTimestamp)
         let dt = min(0.05, max(0, now - previous))
         lastFrameTime = now
@@ -252,8 +276,8 @@ extension MenuBarPanelController {
     /// its arrow tip while the same glyph rect interpolates between endpoints.
     func renderFrame() {
         let progress = CGFloat(min(1, max(0, panelMotion.value)))
+        let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
         if let layer = clipView.layer {
-            let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.transform = CATransform3DMakeScale(scale, scale, 1)
@@ -261,7 +285,14 @@ extension MenuBarPanelController {
             CATransaction.commit()
         }
         if flightIsActive {
-            updateFlightOverlay(progress: CGFloat(min(1, max(0, glyphMotion.value))))
+            updateFlightOverlay(
+                progress: CGFloat(min(1, max(0, glyphMotion.value))),
+                panelScale: scale
+            )
+            if flightNeedsOrderFront {
+                flightNeedsOrderFront = false
+                flightWindow.orderFrontRegardless()
+            }
         }
         onRevealProgress(progress)
     }
@@ -302,11 +333,14 @@ extension MenuBarPanelController {
         return true
     }
 
-    func updateFlightOverlay(progress: CGFloat) {
+    func updateFlightOverlay(progress: CGFloat, panelScale: CGFloat) {
         guard flightIsActive, flightLabelSize.width > 0, flightLabelSize.height > 0 else { return }
-        let rect = MenuBarPanelGeometry.interpolate(
-            from: flightStartScreenRect,
-            to: flightEndScreenRect,
+        let anchor = CGPoint(x: panel.frame.minX + currentArrowX, y: panelTopY)
+        let rect = MenuBarPanelGeometry.cardLockedFlightRect(
+            start: flightStartScreenRect,
+            end: flightEndScreenRect,
+            anchor: anchor,
+            panelScale: panelScale,
             progress: progress
         )
         flightGlyphs.update(rect: rect, overlayOrigin: flightWindow.frame.origin, progress: progress)

@@ -161,6 +161,7 @@ extension MenuBarPanelController {
         flightWindow.alphaValue = 1
         flightWindow.orderOut(nil)
         flightIsActive = false
+        flightNeedsOrderFront = false
         flightState.isFlightHidden = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
@@ -173,28 +174,13 @@ extension MenuBarPanelController {
         clipView.isHidden = false
         clipView.layer?.removeAllAnimations()
 
-        // Capture original `32%` rect and switch the menu bar item to the locked
-        // `[battery] ^` pill NOW while the panel is still invisible (alpha = 0).
-        // That way AppKit settles the pill's final screen frame BEFORE we compute
-        // the panel origin, arrow tip, and reveal anchor — zero post-open snap.
+        // Capture original `32%` rect while the menu bar title is still visible.
+        // Do NOT hide the title or flash the overlay during the 45ms invisible
+        // layout wait; swap atomically right when frame 0 of the reveal starts.
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let preFlightButtonRect = buttonScreenFrame(button)
-        if allowFlight && !reduceMotion, let pctText {
+        if allowFlight && !reduceMotion, let pctText, !pctText.isEmpty {
             savedTitleScreenRect = statusTitleScreenRect(for: button, fallback: preFlightButtonRect)
-            // Put the flight glyph on screen before swapping the status title so
-            // the menu bar never shows a frame without the percentage.
-            if prepareFlightOverlay(
-                pctText: pctText,
-                tint: tint,
-                from: savedTitleScreenRect,
-                to: savedTitleScreenRect
-            ) {
-                flightIsActive = true
-                updateFlightOverlay(progress: 0)
-                flightWindow.orderFrontRegardless()
-            }
-            onStatusTitleHidden(true)
-            onRevealProgress(0)
         } else {
             savedTitleScreenRect = .zero
             onStatusTitleHidden(false)
@@ -299,8 +285,12 @@ extension MenuBarPanelController {
             let endRect = targetScreenRect(in: finalFrame)
             if prepareFlightOverlay(pctText: pctText, tint: tint, from: startRect, to: endRect) {
                 flightIsActive = true
-                updateFlightOverlay(progress: 0)
+                updateFlightOverlay(progress: 0, panelScale: Self.closedPanelScale)
                 flightWindow.orderFrontRegardless()
+                // Hide the real menu bar title only after the overlay is on screen
+                // so there is never a blank or dimmed frame before motion starts.
+                onStatusTitleHidden(true)
+                onRevealProgress(0)
                 flightReady = true
             }
         }

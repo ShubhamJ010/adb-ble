@@ -28,7 +28,7 @@ struct MenuBarRevealMotion: Equatable {
 
     mutating func tick(_ dt: Double) {
         guard !isSettled else { return }
-        let rate = target == 0 ? 21.0 : 22.0
+        let rate = target == 0 ? 24.0 : 22.0
         let distance = value - target
         let slope = velocity + rate * distance
         let decay = exp(-rate * dt)
@@ -41,60 +41,30 @@ struct MenuBarRevealMotion: Equatable {
     }
 }
 
-/// Progress of the flying percentage readout. Opening shares the panel spring;
-/// a fresh dismissal uses Portal's third-order return curve for a gentle
-/// departure, faster middle, and long approach at the menu bar.
+/// Progress of the flying percentage readout. Shares the panel's critically
+/// damped spring so the glyph and card stay locked together on both open and close.
 struct MenuBarGlyphMotion {
     private var spring = MenuBarRevealMotion()
-    private var returnElapsed: Double?
 
-    var value: Double {
-        guard let returnElapsed else { return spring.value }
-        let x = 26 * returnElapsed
-        return (1 + x + x * x / 2) * exp(-x)
-    }
-
-    var isSettled: Bool {
-        returnElapsed == nil && spring.isSettled
-    }
+    var value: Double { spring.value }
+    var isSettled: Bool { spring.isSettled }
 
     mutating func reset(to newValue: Double = 0) {
         spring.reset(to: newValue)
-        returnElapsed = nil
     }
 
     mutating func open() {
-        if returnElapsed != nil {
-            spring.reset(to: value)
-            returnElapsed = nil
-        }
         spring.animate(to: 1)
     }
 
     mutating func close(fromRest: Bool) {
         if fromRest {
             spring.reset(to: 1)
-            returnElapsed = 0
-        } else {
-            returnElapsed = nil
-            spring.animate(to: 0)
         }
+        spring.animate(to: 0)
     }
 
     mutating func tick(_ dt: Double) {
-        if let elapsed = returnElapsed {
-            let nextElapsed = elapsed + dt
-            let x = 26 * nextElapsed
-            let nextValue = (1 + x + x * x / 2) * exp(-x)
-            // Stop once within ~0.4% so the glyph never sits frozen waiting on a sub-pixel tail.
-            if nextValue < 0.004 {
-                spring.reset(to: 0)
-                returnElapsed = nil
-            } else {
-                returnElapsed = nextElapsed
-            }
-            return
-        }
         spring.tick(dt)
     }
 }
@@ -114,7 +84,7 @@ struct BatteryReadoutLabel: View {
                 .foregroundStyle(tint)
             Text("%")
                 .font(.system(size: 23, weight: .semibold, design: .rounded))
-                .foregroundStyle(tint == .primary ? Color.secondary : tint.opacity(0.82))
+                .foregroundStyle(tint == .primary ? Color.primary.opacity(0.82) : tint.opacity(0.82))
         }
         .fixedSize()
     }
@@ -129,24 +99,6 @@ enum BatteryReadoutRaster {
         let contentSize: CGSize
         let textureSize: CGSize
         let scale: CGFloat
-    }
-
-    static func renderMenuBar(
-        text: String,
-        tint: Color,
-        scale: CGFloat,
-        appearance: NSAppearance?
-    ) -> Snapshot? {
-        let pixelScale = max(4, scale * 4)
-        let base = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        let font = base.fontDescriptor.withDesign(.rounded)
-            .flatMap { NSFont(descriptor: $0, size: 11) } ?? base
-        let color = resolveColor(tint, appearance: appearance)
-        let attr = NSAttributedString(
-            string: text,
-            attributes: [.font: font, .foregroundColor: color, .baselineOffset: 0.5]
-        )
-        return rasterize(attr: attr, pixelScale: pixelScale, pad: 2)
     }
 
     static func renderCardPart(
@@ -164,26 +116,29 @@ enum BatteryReadoutRaster {
             : NSFont.systemFont(ofSize: fontSize, weight: weight)
         let font = base.fontDescriptor.withDesign(.rounded)
             .flatMap { NSFont(descriptor: $0, size: fontSize) } ?? base
-        let color = resolveColor(tint, appearance: appearance).withAlphaComponent(alpha)
+        let resolved = resolveColor(tint, appearance: appearance)
+        let color = resolved.withAlphaComponent(resolved.alphaComponent * alpha)
         let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
         return rasterize(attr: attr, pixelScale: pixelScale, pad: 4)
     }
 
     private static func resolveColor(_ tint: Color, appearance: NSAppearance?) -> NSColor {
-        var color = NSColor.white
-        let work = {
+        let isDark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let resolve = { () -> NSColor in
             if tint == .primary {
-                // Full-opacity white/black matches macOS menu bar vibrancy without labelColor's 0.85 dimness.
-                let isDark = appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                color = isDark ? .white : .black
-            } else {
-                color = NSColor(tint).usingColorSpace(.sRGB) ?? .white
+                // Dark-mode SwiftUI `.primary` over `.popover` vibrancy composites brighter
+                // (~0.90 white) than raw `NSColor.labelColor` (0.847) on a clear overlay window.
+                if isDark {
+                    return NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.90)
+                }
+                return NSColor.labelColor.usingColorSpace(.sRGB) ?? .labelColor
             }
+            return NSColor(tint).usingColorSpace(.sRGB) ?? .white
         }
-        if let appearance {
-            appearance.performAsCurrentDrawingAppearance(work)
-        } else {
-            work()
+        guard let appearance else { return resolve() }
+        var color = NSColor.white
+        appearance.performAsCurrentDrawingAppearance {
+            color = resolve()
         }
         return color
     }
@@ -223,22 +178,25 @@ enum BatteryReadoutRaster {
     }
 }
 
-/// Variant A split-glyph morph: digits and `%` each crossfade between their menu bar
-/// (`11pt Semibold Rounded`) and card (`58pt Semibold Rounded`) textures, while the `%`
-/// container independently scales/moves from full height to lower baseline.
+/// Single-texture split-glyph morph: one crisp high-DPI `58pt Semibold Rounded`
+/// bitmap for the digits (zero double-vision ghosting from optical-size mismatch)
+/// and one matching `%` bitmap whose container scales/moves between inline full
+/// height (menu bar) and lower `0.42×` baseline (card).
 final class MenuBarFlightGlyphLayers {
     let containerLayer = CALayer()
-    private let menuDigitsLayer = CALayer()
-    private let cardDigitsLayer = CALayer()
+    private let digitsLayer = CALayer()
     private let pctContainerLayer = CALayer()
-    private let menuPctLayer = CALayer()
-    private let cardPctLayer = CALayer()
+    private let pctLayer = CALayer()
     private(set) var labelSize: CGSize = .zero
 
     private var menuPctPos: CGPoint = .zero
     private var cardPctPos: CGPoint = .zero
+    private var menuCenterX: CGFloat = 0
+    private var menuContentWidth: CGFloat = 0
+    private var cardCenterX: CGFloat = 0
+    private var containerSize: CGSize = .zero
     private var menuPctScale: CGFloat = 1
-    private var cardPctScale: CGFloat = 0.42
+    private var cardPctScale: CGFloat = 23.0 / 58.0
 
     init() {
         containerLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
@@ -248,7 +206,7 @@ final class MenuBarFlightGlyphLayers {
         pctContainerLayer.masksToBounds = false
         pctContainerLayer.shadowOpacity = 0
 
-        for child in [menuDigitsLayer, cardDigitsLayer, menuPctLayer, cardPctLayer] {
+        for child in [digitsLayer, pctLayer] {
             child.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             child.contentsGravity = .resize
             child.minificationFilter = .trilinear
@@ -256,10 +214,8 @@ final class MenuBarFlightGlyphLayers {
             child.masksToBounds = false
             child.shadowOpacity = 0
         }
-        containerLayer.addSublayer(menuDigitsLayer)
-        containerLayer.addSublayer(cardDigitsLayer)
-        pctContainerLayer.addSublayer(menuPctLayer)
-        pctContainerLayer.addSublayer(cardPctLayer)
+        containerLayer.addSublayer(digitsLayer)
+        pctContainerLayer.addSublayer(pctLayer)
         containerLayer.addSublayer(pctContainerLayer)
     }
 
@@ -274,78 +230,66 @@ final class MenuBarFlightGlyphLayers {
         guard let cardDigits = BatteryReadoutRaster.renderCardPart(
             text: pctText, fontSize: 58, weight: .semibold, tint: tint, scale: scale, appearance: appearance
         ), let cardPct = BatteryReadoutRaster.renderCardPart(
-            text: "%", fontSize: 58, weight: .semibold, tint: tint, alpha: 0.82, scale: scale, appearance: appearance
-        ), let menuDigits = BatteryReadoutRaster.renderMenuBar(
-            text: pctText, tint: tint, scale: scale, appearance: appearance
-        ), let menuPct = BatteryReadoutRaster.renderMenuBar(
-            text: "%", tint: tint, scale: scale, appearance: appearance
+            text: "%", fontSize: 58, weight: .semibold, tint: tint, scale: scale, appearance: appearance
         ) else { return nil }
 
+        let pctRatio: CGFloat = 23.0 / 58.0
         let totalContent = CGSize(
-            width: cardDigits.contentSize.width + 1 + cardPct.contentSize.width * 0.42,
+            width: cardDigits.contentSize.width + 1 + cardPct.contentSize.width * pctRatio,
             height: cardDigits.contentSize.height
         )
         let pad: CGFloat = 4
         let containerSize = CGSize(width: totalContent.width + pad * 2, height: totalContent.height + pad * 2)
+        self.containerSize = containerSize
         labelSize = totalContent
 
         let midY = containerSize.height / 2
         let digitsCenterX = pad + cardDigits.contentSize.width / 2
-        let menuFit = cardDigits.contentSize.height / menuDigits.contentSize.height
-        let menuDigitsBounds = CGRect(
-            x: 0, y: 0,
-            width: menuDigits.textureSize.width * menuFit,
-            height: menuDigits.textureSize.height * menuFit
-        )
-        let menuPctBounds = CGRect(
-            x: 0, y: 0,
-            width: menuPct.textureSize.width * menuFit,
-            height: menuPct.textureSize.height * menuFit
-        )
 
-        // Menu bar `%`: full height inline right beside digits.
-        let menuFullPctWidth = menuPct.contentSize.width * menuFit
-        let menuFullPctHeight = menuPct.contentSize.height * menuFit
-        menuPctScale = menuFullPctHeight / cardPct.contentSize.height
+        // Menu bar `%`: full height and full opacity inline beside digits (matches 11pt menu bar title).
+        menuPctScale = 1.0
+        let menuFullPctWidth = cardPct.contentSize.width * menuPctScale
         menuPctPos = CGPoint(
-            x: digitsCenterX + (menuDigits.contentSize.width * menuFit) / 2 + 0.5 + menuFullPctWidth / 2,
+            x: digitsCenterX + cardDigits.contentSize.width / 2 + menuFullPctWidth / 2,
             y: midY
         )
+        menuContentWidth = cardDigits.contentSize.width + menuFullPctWidth
+        menuCenterX = pad + menuContentWidth / 2
 
-        // Card `%`: ~42% size, sitting cleanly along the lower baseline beside the big rounded digits.
-        cardPctScale = 0.42
-        let cardSmallPctH = cardPct.contentSize.height * cardPctScale
+        // Card `%`: exact 23/58 ratio aligned to the shared font baseline (matches SwiftUI firstTextBaseline).
+        cardPctScale = pctRatio
+        let baseFont58 = NSFont.monospacedDigitSystemFont(ofSize: 58, weight: .semibold)
+        let font58 = baseFont58.fontDescriptor.withDesign(.rounded)
+            .flatMap { NSFont(descriptor: $0, size: 58) } ?? baseFont58
+        let baselineOffsetFromBottom = pad + abs(font58.descender)
         let cardSmallPctW = cardPct.contentSize.width * cardPctScale
+        let cardPctBaselineFromCenter = (cardPct.textureSize.height / 2) - baselineOffsetFromBottom
         cardPctPos = CGPoint(
             x: pad + cardDigits.contentSize.width + 1 + cardSmallPctW / 2,
-            y: pad + cardSmallPctH / 2 + cardDigits.contentSize.height * 0.16
+            y: baselineOffsetFromBottom + cardPctBaselineFromCenter * cardPctScale
         )
+        cardCenterX = pad + totalContent.width / 2
 
         let pctCenter = CGPoint(x: cardPct.textureSize.width / 2, y: cardPct.textureSize.height / 2)
-        // Compensate for pctContainerLayer's menuPctScale so menuPctLayer draws at exact natural size at p=0.
-        let menuPctInnerBounds = CGRect(
-            x: 0, y: 0,
-            width: menuPctBounds.width / menuPctScale,
-            height: menuPctBounds.height / menuPctScale
-        )
-
         let startScale = startRect.height / totalContent.height
+        let startOffsetX = (containerSize.width / 2 - menuCenterX) * startScale
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         containerLayer.removeAllAnimations()
         containerLayer.bounds = CGRect(origin: .zero, size: containerSize)
         containerLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        containerLayer.position = CGPoint(x: startRect.midX - overlayOrigin.x, y: startRect.midY - overlayOrigin.y)
+        containerLayer.position = CGPoint(
+            x: startRect.midX - overlayOrigin.x + startOffsetX,
+            y: startRect.midY - overlayOrigin.y
+        )
         containerLayer.transform = CATransform3DMakeScale(startScale, startScale, 1)
         containerLayer.opacity = 1
-        applySnapshot(cardDigitsLayer, snap: cardDigits, bounds: CGRect(origin: .zero, size: cardDigits.textureSize), scale: cardDigits.scale, position: CGPoint(x: digitsCenterX, y: midY), opacity: 0)
-        applySnapshot(menuDigitsLayer, snap: menuDigits, bounds: menuDigitsBounds, scale: menuDigits.scale / menuFit, position: CGPoint(x: digitsCenterX, y: midY), opacity: 1)
+        applySnapshot(digitsLayer, snap: cardDigits, bounds: CGRect(origin: .zero, size: cardDigits.textureSize), scale: cardDigits.scale, position: CGPoint(x: digitsCenterX, y: midY), opacity: 1)
         pctContainerLayer.bounds = CGRect(origin: .zero, size: cardPct.textureSize)
         pctContainerLayer.position = menuPctPos
         pctContainerLayer.transform = CATransform3DMakeScale(menuPctScale, menuPctScale, 1)
         pctContainerLayer.opacity = 1
-        applySnapshot(cardPctLayer, snap: cardPct, bounds: CGRect(origin: .zero, size: cardPct.textureSize), scale: cardPct.scale, position: pctCenter, opacity: 0)
-        applySnapshot(menuPctLayer, snap: menuPct, bounds: menuPctInnerBounds, scale: menuPct.scale * menuPctScale / menuFit, position: pctCenter, opacity: 1)
+        applySnapshot(pctLayer, snap: cardPct, bounds: CGRect(origin: .zero, size: cardPct.textureSize), scale: cardPct.scale, position: pctCenter, opacity: 1)
         CATransaction.commit()
         return (totalContent, containerSize)
     }
@@ -369,27 +313,27 @@ final class MenuBarFlightGlyphLayers {
         guard labelSize.width > 0, labelSize.height > 0 else { return }
         let p = min(1, max(0, progress))
         let e = p * p * (3 - 2 * p)
-        let scale = rect.height / labelSize.height
-        let menuAlpha = Float(1 - e)
-        let cardAlpha = Float(e)
+        // At the menu bar end (e = 0) match the exact horizontal width of the 11pt
+        // title so 58pt→11pt optical-aspect mismatch never causes a 2px settle snap.
+        let heightScale = rect.height / labelSize.height
+        let menuWidthScale = menuContentWidth > 0 ? (rect.width / menuContentWidth) : heightScale
+        let scale = menuWidthScale + (heightScale - menuWidthScale) * e
 
         let pctX = menuPctPos.x + (cardPctPos.x - menuPctPos.x) * e
         let pctY = menuPctPos.y + (cardPctPos.y - menuPctPos.y) * e
         let pctScale = menuPctScale + (cardPctScale - menuPctScale) * e
+        let contentCenterX = menuCenterX + (cardCenterX - menuCenterX) * e
+        let offsetX = (containerSize.width / 2 - contentCenterX) * scale
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        containerLayer.position = CGPoint(x: rect.midX - overlayOrigin.x, y: rect.midY - overlayOrigin.y)
+        containerLayer.position = CGPoint(x: rect.midX - overlayOrigin.x + offsetX, y: rect.midY - overlayOrigin.y)
         containerLayer.transform = CATransform3DMakeScale(scale, scale, 1)
         containerLayer.opacity = 1
 
-        menuDigitsLayer.opacity = menuAlpha
-        cardDigitsLayer.opacity = cardAlpha
-        menuPctLayer.opacity = menuAlpha
-        cardPctLayer.opacity = cardAlpha
-
         pctContainerLayer.position = CGPoint(x: pctX, y: pctY)
         pctContainerLayer.transform = CATransform3DMakeScale(pctScale, pctScale, 1)
+        pctContainerLayer.opacity = Float(1.0 - 0.18 * e)
         CATransaction.commit()
     }
 }
@@ -404,6 +348,27 @@ enum MenuBarPanelGeometry {
             width: start.width + (end.width - start.width) * t,
             height: start.height + (end.height - start.height) * t
         )
+    }
+
+    /// Maps the flying readout onto the panel's scaled coordinate space so it rides
+    /// locked inside the card for `progress >= 0.45` and glides cleanly between the
+    /// menu bar slot and the emerging arrow tip for `progress < 0.45`.
+    static func cardLockedFlightRect(
+        start: CGRect,
+        end: CGRect,
+        anchor: CGPoint,
+        panelScale: CGFloat,
+        progress: CGFloat
+    ) -> CGRect {
+        let scaledEnd = CGRect(
+            x: anchor.x + (end.minX - anchor.x) * panelScale,
+            y: anchor.y + (end.minY - anchor.y) * panelScale,
+            width: end.width * panelScale,
+            height: end.height * panelScale
+        )
+        let u = min(1, max(0, progress / 0.45))
+        let w = u * u * (3 - 2 * u)
+        return interpolate(from: start, to: scaledEnd, progress: w)
     }
 
     /// Unified rounded-rectangle + curved top popover arrow path in flipped coordinates

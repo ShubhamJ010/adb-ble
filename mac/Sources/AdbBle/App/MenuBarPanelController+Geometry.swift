@@ -35,18 +35,18 @@ extension MenuBarPanelController {
         guard let win = button.window, let cell = button.cell else { return fallback }
         let titleRect = cell.titleRect(forBounds: button.bounds)
         guard !titleRect.isEmpty else { return fallback }
-        let renderedWidth = button.attributedTitle.size().width
-        let clampedRect: NSRect
-        if renderedWidth > 1, renderedWidth < titleRect.width {
-            clampedRect = NSRect(
-                x: titleRect.minX,
-                y: titleRect.minY,
-                width: renderedWidth,
-                height: titleRect.height
-            )
-        } else {
-            clampedRect = titleRect
-        }
+        let rendered = button.attributedTitle.size()
+        let width = (rendered.width > 1 && rendered.width < titleRect.width) ? rendered.width : titleRect.width
+        let height = (rendered.height > 1 && rendered.height < titleRect.height) ? rendered.height : titleRect.height
+        let baselineOffset: CGFloat = button.attributedTitle.length > 0
+            ? (button.attributedTitle.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? CGFloat ?? 0)
+            : 0
+        let clampedRect = NSRect(
+            x: titleRect.minX,
+            y: titleRect.minY + (titleRect.height - height) / 2 - baselineOffset,
+            width: width,
+            height: height
+        )
         let inWindow = button.convert(clampedRect, to: nil)
         return win.convertToScreen(inWindow)
     }

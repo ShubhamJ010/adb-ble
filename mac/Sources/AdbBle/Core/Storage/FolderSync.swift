@@ -41,7 +41,50 @@ struct FolderSyncBatch: Equatable, Sendable {
     }
 }
 
+/// Thread-safe trailing byte buffer so large rclone output never grows unbounded in memory.
+final class RollingOutputBuffer: @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var data = Data()
+
+    init(maxBytes: Int) {
+        self.maxBytes = max(1, maxBytes)
+    }
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        data.append(chunk)
+        if data.count > maxBytes {
+            data.removeFirst(data.count - maxBytes)
+        }
+        lock.unlock()
+    }
+
+    func string() -> String {
+        lock.lock()
+        let copy = data
+        lock.unlock()
+        return String(decoding: copy, as: UTF8.self)
+    }
+}
+
 struct FolderSyncOutcome: Sendable {
+    enum FailureKind: Equatable, Sendable {
+        case cancelled
+        case missingBaseline
+        case tooManyDeletes
+        case locked
+        case unreachable
+        case other
+    }
+
+    struct Failure: Equatable, Sendable {
+        let kind: FailureKind
+        let message: String
+        let retryable: Bool
+    }
+
     let ok: Bool
     let status: FolderSyncRule.Status
     let detail: String
@@ -52,6 +95,71 @@ struct FolderSyncOutcome: Sendable {
     /// rclone exit code 5 is the documented temporary error that retries may fix.
     static func isRetryableRcloneExit(_ exitCode: Int32) -> Bool {
         exitCode == 5
+    }
+
+    static func classify(
+        exitCode: Int32,
+        output: String,
+        rule: FolderSyncRule,
+        dryRun: Bool,
+        resync: Bool,
+        cancelled: Bool = false
+    ) -> Failure {
+        if cancelled {
+            return Failure(kind: .cancelled, message: "Stopped", retryable: false)
+        }
+        let lower = output.lowercased()
+        if output.contains("cannot find prior Path") {
+            let msg = dryRun && rule.mode == .bisync && !resync
+                ? "No bisync baseline yet; re-run with --resync"
+                : strippedLastLine(output, exitCode: exitCode)
+            return Failure(kind: .missingBaseline, message: msg, retryable: false)
+        }
+        if lower.contains("too many deletes") {
+            return Failure(
+                kind: .tooManyDeletes,
+                message: "Too many deletes; verify folder then run: adbble sync run \(rule.id) --resync",
+                retryable: false
+            )
+        }
+        if lower.contains("prior lock file found") || (lower.contains("bisync") && lower.contains("lock file")) {
+            return Failure(
+                kind: .locked,
+                message: "Bisync locked by a prior run; wait or remove stale lock then retry",
+                retryable: false
+            )
+        }
+        let unreachableTokens = [
+            "connection refused", "dial tcp", "i/o timeout",
+            "no route to host", "network is unreachable",
+            "context deadline exceeded"
+        ]
+        if unreachableTokens.contains(where: { lower.contains($0) }) ||
+            (lower.contains("propfind") && lower.contains("timed out")) {
+            return Failure(
+                kind: .unreachable,
+                message: "Phone file server unreachable — keep phone on this Wi-Fi",
+                retryable: true
+            )
+        }
+        return Failure(
+            kind: .other,
+            message: strippedLastLine(output, exitCode: exitCode),
+            retryable: isRetryableRcloneExit(exitCode)
+        )
+    }
+
+    private static func strippedLastLine(_ output: String, exitCode: Int32) -> String {
+        let rawError = output
+            .split(separator: "\n")
+            .map(String.init)
+            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+            ?? "rclone exited with code \(exitCode)"
+        return rawError.replacingOccurrences(
+            of: #"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} [A-Z]+\s*:\s*"#,
+            with: "",
+            options: .regularExpression
+        )
     }
 }
 
@@ -192,6 +300,47 @@ struct FolderSyncRule: Codable, Equatable, Identifiable, Sendable {
 
     static func normalizedPhonePath(_ raw: String) -> String {
         raw.hasPrefix("/") ? raw : "/\(raw)"
+    }
+
+    /// Pure rclone argument builder shared by execution and tests.
+    /// Bounds HTTP retries/timeouts so `AppModel` owns the single retry decision
+    /// instead of rclone looping for minutes against an unreachable phone server.
+    func rcloneArguments(url: String, dryRun: Bool, resync: Bool) -> [String]? {
+        let remoteSpec = ":webdav:\(Self.normalizedPhonePath(phonePath))"
+        var args: [String] = []
+        switch mode {
+        case .bisync where !readOnly:
+            args.append(contentsOf: ["bisync", macPath, remoteSpec])
+            if resync { args.append("--resync") }
+            // rclone default: tolerates normal app/browser chunk rotation while blocking >50% wipes.
+            args.append(contentsOf: ["--max-delete", "50"])
+        case .pull:
+            if readOnly { return nil }
+            args.append(contentsOf: ["copy", remoteSpec, macPath])
+        case .copy, .bisync:
+            args.append(contentsOf: ["copy", macPath, remoteSpec])
+        }
+        args.append(contentsOf: [
+            "--config", "/dev/null",
+            "--webdav-url", url,
+            "--webdav-vendor", "other",
+            "--transfers", "4",
+            "--checkers", "4",
+            "--retries", "1",
+            "--low-level-retries", "2",
+            "--contimeout", "10s",
+            "--timeout", "30s",
+            "--size-only",
+            "--exclude", ".DS_Store",
+            "--exclude", "._*",
+            "--exclude", "Icon\r",
+            "--exclude", "Icon\u{240D}",
+            "--exclude", ".git/**",
+            "--stats", "0",
+            "--log-level", "NOTICE"
+        ])
+        if dryRun { args.append("--dry-run") }
+        return args
     }
 }
 

@@ -51,6 +51,7 @@ final class MenuBarPanelController: NSObject {
     var panelMotion = MenuBarRevealMotion()
     var glyphMotion = MenuBarGlyphMotion()
     var flightIsActive = false
+    var flightNeedsOrderFront = false
     var flightStartScreenRect: CGRect = .zero
     var flightEndScreenRect: CGRect = .zero
     var flightLabelSize: CGSize = .zero
