@@ -59,7 +59,7 @@ extension LiveActivityManager {
                   self.transferActivity?.attributes.transferID == transferID else { return }
             // Latch dismissed (and stay pill-suppressed) so a later sync
             // does not restart the ended result card or resurrect the pill
-            // for this same transfer. AppModel clears model.transfer on
+            // for this same transfer. AppModel clears model.transferStore.transfer on
             // the same schedule, which resets the latch.
             self.dismissedTransferID = transferID
             await self.endTransfer()
@@ -225,7 +225,7 @@ extension LiveActivityManager {
         artTask = nil
         artTask = Task { @MainActor [weak self] in
             for _ in 0..<8 {
-                guard let self, !Task.isCancelled, self.model.activeCall?.contactHash == hash else { return }
+                guard let self, !Task.isCancelled, self.model.notifications.activeCall?.contactHash == hash else { return }
                 // Decode/resize/write off-main (AGENTS.md: never block main).
                 if LiveActivityArt.artExists(hash: hash),
                    await Task.detached(priority: .utility, operation: {

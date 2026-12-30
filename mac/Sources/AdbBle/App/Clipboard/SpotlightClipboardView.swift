@@ -56,7 +56,7 @@ struct SpotlightClipboardView: View {
     }
 
     var header: some View {
-        let promptTitle = model.deviceName.flatMap { name in
+        let promptTitle = model.device.deviceName.flatMap { name in
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : "\(trimmed) Clipboard"
         } ?? "Phone Clipboard"

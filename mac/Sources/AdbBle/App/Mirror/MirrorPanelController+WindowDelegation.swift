@@ -14,7 +14,7 @@ extension MirrorPanelController: NSWindowDelegate {
         }
         // Usage sheet taking key or pocket mode must not power the phone screen off.
         guard !usagePanel.isVisible, !isPocketed else { return }
-        if session.phase == .live && model.isGattConnected && model.isMirrorScreenOffEnabled {
+        if session.phase == .live && model.link.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false)
         }
     }

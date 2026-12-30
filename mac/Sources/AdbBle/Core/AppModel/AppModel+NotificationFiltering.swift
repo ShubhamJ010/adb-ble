@@ -14,16 +14,16 @@ extension AppModel {
     }
 
     var filteredNotifHistory: [NotifEntry] {
-        if notifShowAll {
-            var seen = Set(notifHistory.map(\.notifKey))
-            var merged = notifHistory
-            for entry in otherActiveNotifs where seen.insert(entry.notifKey).inserted {
+        if notifications.notifShowAll {
+            var seen = Set(notifications.notifHistory.map(\.notifKey))
+            var merged = notifications.notifHistory
+            for entry in notifications.otherActiveNotifs where seen.insert(entry.notifKey).inserted {
                 merged.append(entry)
             }
             return merged.sorted { $0.timestamp > $1.timestamp }
         }
-        return notifHistory.filter { entry in
-            if let filterHash = notifFilterAppHash, entry.appHash != filterHash {
+        return notifications.notifHistory.filter { entry in
+            if let filterHash = notifications.notifFilterAppHash, entry.appHash != filterHash {
                 return false
             }
             return true
@@ -31,44 +31,44 @@ extension AppModel {
     }
 
     func isOtherActiveNotif(_ notifKey: String) -> Bool {
-        !notifHistory.contains { $0.notifKey == notifKey }
-            && otherActiveNotifs.contains { $0.notifKey == notifKey }
+        !notifications.notifHistory.contains { $0.notifKey == notifKey }
+            && notifications.otherActiveNotifs.contains { $0.notifKey == notifKey }
     }
 
     func setNotifShowAll(_ enabled: Bool) {
         if enabled {
-            notifFilterAppHash = nil
-            notifShowAll = true
+            notifications.notifFilterAppHash = nil
+            notifications.notifShowAll = true
             fetchOtherActiveNotifs()
         } else {
-            notifShowAll = false
+            notifications.notifShowAll = false
             clearOtherActiveNotifs()
         }
     }
 
     func clearOtherActiveNotifs() {
-        otherNotifsTask?.cancel()
-        otherNotifsTask = nil
-        isLoadingOtherNotifs = false
-        otherActiveNotifs = []
+        notifications.otherNotifsTask?.cancel()
+        notifications.otherNotifsTask = nil
+        notifications.isLoadingOtherNotifs = false
+        notifications.otherActiveNotifs = []
     }
 
     /// One-shot lazy fetch of currently active non-top notifications (muted, view-only, in-memory only).
     func fetchOtherActiveNotifs() {
-        guard isGattConnected else {
+        guard link.isGattConnected else {
             clearOtherActiveNotifs()
             return
         }
-        otherNotifsTask?.cancel()
-        isLoadingOtherNotifs = true
+        notifications.otherNotifsTask?.cancel()
+        notifications.isLoadingOtherNotifs = true
         let ep = endpoint
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()
-        otherNotifsTask = Task { @MainActor [weak self] in
+        notifications.otherNotifsTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if !Task.isCancelled {
-                    self.isLoadingOtherNotifs = false
+                    self.notifications.isLoadingOtherNotifs = false
                 }
             }
             var activePort = port
@@ -99,9 +99,9 @@ extension AppModel {
             if data == nil, let fetcher {
                 data = await fetcher(path)
             }
-            guard !Task.isCancelled, self.notifShowAll else { return }
+            guard !Task.isCancelled, self.notifications.notifShowAll else { return }
             guard let data, let rows = (try? CborCodec.decode(data)) as? [[String: Any]] else { return }
-            self.otherActiveNotifs = rows.compactMap { dict in
+            self.notifications.otherActiveNotifs = rows.compactMap { dict in
                 guard let nk = dict["nk"] as? String else { return nil }
                 let pkg = (dict["pkg"] as? String) ?? ""
                 let appHash = UInt16(truncatingIfNeeded: (dict["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
@@ -143,8 +143,8 @@ extension AppModel {
             // forwarding itself even if the unsubscribe lands first.
             syncPhoneNotifSettings()
             ble.setNotifForwarding(false)
-            activeCall = nil
-            mediaState = nil
+            notifications.activeCall = nil
+            media.mediaState = nil
             MacNowPlayingBridge.shared.clear()
         }
         appendLog("notification forwarding: \(enabled ? "on" : "off")")
@@ -167,15 +167,15 @@ extension AppModel {
 
     func setTopAppLimit(_ limit: Int) {
         let clamped = min(12, max(1, limit))
-        guard clamped != topAppLimit else { return }
-        topAppLimit = clamped
+        guard clamped != appList.topAppLimit else { return }
+        appList.topAppLimit = clamped
         defaults.set(clamped, forKey: Keys.topAppLimit)
         syncPhoneNotifSettings()
     }
 
     func setTopAppsNotifEnabled(_ enabled: Bool) {
-        guard enabled != isTopAppsNotifEnabled else { return }
-        isTopAppsNotifEnabled = enabled
+        guard enabled != appList.isTopAppsNotifEnabled else { return }
+        appList.isTopAppsNotifEnabled = enabled
         defaults.set(enabled, forKey: Keys.topAppsNotifEnabled)
         syncPhoneNotifSettings()
     }
@@ -191,15 +191,15 @@ extension AppModel {
     }
 
     func syncInstalledApps(force: Bool = false) {
-        guard isGattConnected, !isSyncingInstalledApps else { return }
-        isSyncingInstalledApps = true
-        let lastVersion = force ? nil : installedAppsVersion
+        guard link.isGattConnected, !appList.isSyncingInstalledApps else { return }
+        appList.isSyncingInstalledApps = true
+        let lastVersion = force ? nil : appList.installedAppsVersion
         let ep = endpoint
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isSyncingInstalledApps = false }
+            defer { self.appList.isSyncingInstalledApps = false }
             var activePort = port
             if activePort <= 0, let info = await self.requestImagePort(), info.port > 0 {
                 activePort = info.port
@@ -211,21 +211,21 @@ extension AppModel {
                 httpPort: activePort,
                 l2capFetcher: fetcher
             )
-            guard self.isGattConnected else { return }
+            guard self.link.isGattConnected else { return }
             switch result {
             case .updated(let version, let apps):
-                self.installedAppsVersion = version
-                self.phoneInstalledApps = apps
+                self.appList.installedAppsVersion = version
+                self.appList.phoneInstalledApps = apps
                 let installedHashes = Set(apps.map { CborCodec.appHash16($0.pkg) })
                 IconCache.shared.pruneStale(activeHashes: installedHashes)
                 self.appendLog("spotlight · fetched \(apps.count) phone apps (v=\(version))")
                 if self.isSpotlightAppsEnabled {
-                    SpotlightAppIndexer.shared.sync(apps: apps, deviceName: self.deviceName ?? "Android")
+                    SpotlightAppIndexer.shared.sync(apps: apps, deviceName: self.device.deviceName ?? "Android")
                 }
             case .unchanged:
                 self.appendLog("spotlight · phone app list unchanged")
-                if self.isSpotlightAppsEnabled && !self.phoneInstalledApps.isEmpty {
-                    SpotlightAppIndexer.shared.sync(apps: self.phoneInstalledApps, deviceName: self.deviceName ?? "Android")
+                if self.isSpotlightAppsEnabled && !self.appList.phoneInstalledApps.isEmpty {
+                    SpotlightAppIndexer.shared.sync(apps: self.appList.phoneInstalledApps, deviceName: self.device.deviceName ?? "Android")
                 }
             case .failed:
                 self.appendLog("spotlight · failed to fetch /app/list (port=\(port))")
@@ -234,15 +234,15 @@ extension AppModel {
     }
 
     func sound(forPkg pkg: String) -> NotifSound {
-        guard let raw = appSounds[pkg], let val = NotifSound(rawValue: raw) else {
+        guard let raw = notifications.appSounds[pkg], let val = NotifSound(rawValue: raw) else {
             return .default
         }
         return val
     }
 
     func setSound(_ sound: NotifSound, forPkg pkg: String) {
-        appSounds[pkg] = sound.rawValue
-        defaults.set(appSounds, forKey: Keys.appSounds)
+        notifications.appSounds[pkg] = sound.rawValue
+        defaults.set(notifications.appSounds, forKey: Keys.appSounds)
     }
 
     func refreshTopApps() {
@@ -251,10 +251,10 @@ extension AppModel {
     }
 
     func resetTopAppStats(_ app: TopAppInfo) {
-        guard isGattConnected else { return }
-        topApps.removeAll { $0.hash == app.hash }
-        if notifFilterAppHash == app.hash {
-            notifFilterAppHash = nil
+        guard link.isGattConnected else { return }
+        appList.topApps.removeAll { $0.hash == app.hash }
+        if notifications.notifFilterAppHash == app.hash {
+            notifications.notifFilterAppHash = nil
         }
         ble.writeNotifCommand(opcode: 0x04, body: ["h": Int(app.hash)])
     }
@@ -266,17 +266,17 @@ extension AppModel {
 
     func replyToNotif(notifKey: String, text: String) {
         ble.writeNotifCommand(opcode: 0x10, body: ["nk": notifKey, "text": text])
-        if let idx = notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
-            notifHistory[idx].replied = true
+        if let idx = notifications.notifHistory.firstIndex(where: { $0.notifKey == notifKey }) {
+            notifications.notifHistory[idx].replied = true
             persistNotifHistory()
         }
         appendLog("replied to notification on phone")
     }
 
     func removeNotifLocally(notifKey: String) {
-        let before = notifHistory.count
-        notifHistory.removeAll { $0.notifKey == notifKey }
-        if notifHistory.count != before {
+        let before = notifications.notifHistory.count
+        notifications.notifHistory.removeAll { $0.notifKey == notifKey }
+        if notifications.notifHistory.count != before {
             persistNotifHistory()
         }
         decrementMenuBarNotification()
@@ -310,22 +310,22 @@ extension AppModel {
     /// tap dismisses the shade notification itself.
     func openNotifApp(notifKey: String, pkg: String?) {
         ble.writeNotifCommand(opcode: BleProtocol.notifOpTap, body: ["nk": notifKey])
-        let target = pkg ?? notifHistory.first { $0.notifKey == notifKey }?.pkg
+        let target = pkg ?? notifications.notifHistory.first { $0.notifKey == notifKey }?.pkg
         guard let target, MirrorTarget.isValidPackageName(target) else { return }
         appendLog("notification tap · open \(target) in single-app mirror")
-        mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: target))
+        device.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: target))
     }
 
     func clearNotifHistory() {
-        notifHistory.removeAll()
+        notifications.notifHistory.removeAll()
         persistNotifHistory()
         clearMenuBarNotifications()
     }
 
     func clearMenuBarNotifications() {
-        menuBarNotificationTask?.cancel()
-        menuBarNotificationTask = nil
-        menuBarNotificationCount = 0
+        notifications.menuBarNotificationTask?.cancel()
+        notifications.menuBarNotificationTask = nil
+        notifications.menuBarNotificationCount = 0
     }
 
 }

@@ -3,18 +3,18 @@ import SwiftUI
 
 extension MenuBarView {
     func linkProgressText(at now: Date) -> String {
-        if model.isProbing { return "Searching for nearby devices…" }
+        if model.link.isProbing { return "Searching for nearby devices…" }
         guard isRetrying else { return "" }
-        guard let next = model.nextReconnectAt else { return "Trying to reconnect…" }
+        guard let next = model.link.nextReconnectAt else { return "Trying to reconnect…" }
         let seconds = Int(next.timeIntervalSince(now).rounded())
         return seconds > 0 ? "Next attempt in \(seconds)s" : "Trying to reconnect…"
     }
 
     func runLinkAction() {
-        if model.isProbing {
+        if model.link.isProbing {
             model.cancelProbe()
-        } else if isRetrying || model.smartLinkPhase == .sleeping {
-            model.forceReconnectSmartLink()
+        } else if isRetrying || model.link.smartLinkPhase == .sleeping {
+            model.link.forceReconnectSmartLink()
         } else {
             model.startProbe()
         }
@@ -37,8 +37,8 @@ extension MenuBarView {
 
 
     var batteryTextTint: Color {
-        guard let pct = model.batteryPct else { return .secondary }
-        if model.isCharging { return .green }
+        guard let pct = model.device.batteryPct else { return .secondary }
+        if model.device.isCharging { return .green }
         if pct <= 10 { return .red }
         if pct <= 20 { return .orange }
         return .primary
@@ -46,8 +46,8 @@ extension MenuBarView {
 
 
     var batteryStatusTint: Color {
-        if model.isCharging { return .green }
-        guard let pct = model.batteryPct else { return .secondary }
+        if model.device.isCharging { return .green }
+        guard let pct = model.device.batteryPct else { return .secondary }
         if pct <= 10 { return .red }
         if pct <= 20 { return .orange }
         return .secondary
@@ -55,8 +55,8 @@ extension MenuBarView {
 
 
     var batteryIcon: String {
-        if model.isCharging { return "bolt.fill" }
-        guard let pct = model.batteryPct else { return "battery.100percent" }
+        if model.device.isCharging { return "bolt.fill" }
+        guard let pct = model.device.batteryPct else { return "battery.100percent" }
         // Matches the menu bar glyph thresholds so both read the same level.
         switch pct {
         case ...12: return "battery.0percent"
@@ -70,23 +70,23 @@ extension MenuBarView {
     /// Charge state plus live screen, lock, or foreground-app state for the
     /// line under the big percent. All inputs already arrive over CB07.
     var batteryStatusLine: PhoneStatusLine {
-        let minutesToFull = model.batteryPct.map {
-            model.batteryTrend.minutesToFull(pct: $0)
+        let minutesToFull = model.device.batteryPct.map {
+            model.device.batteryTrend.minutesToFull(pct: $0)
         } ?? nil
         let targetPackage = model.mirrorTargetPackage
         let knownLabel = model.mirrorTargetLabel
         return PhoneStatusLine.resolve(PhoneStatusLine.ResolveInput(
-            isCharging: model.isCharging,
-            chargeText: model.isCharging
+            isCharging: model.device.isCharging,
+            chargeText: model.device.isCharging
                 ? BatteryStatusText.chargeText(
-                    pct: model.batteryPct,
+                    pct: model.device.batteryPct,
                     minutesToFull: minutesToFull
                 )
                 : nil,
-            screenStateKnown: model.phoneScreenStateKnown,
-            isScreenOn: model.isPhoneScreenOn,
-            lockStateKnown: model.phoneLockStateKnown,
-            isLocked: model.isPhoneLocked,
+            screenStateKnown: model.notifications.phoneScreenStateKnown,
+            isScreenOn: model.notifications.isPhoneScreenOn,
+            lockStateKnown: model.notifications.phoneLockStateKnown,
+            isLocked: model.notifications.isPhoneLocked,
             foregroundApp: targetPackage,
             appDisplayName: knownLabel
         ))
@@ -96,16 +96,16 @@ extension MenuBarView {
     /// rate on battery once the trend window trusts it.
     var batteryHelpText: String {
         var parts: [String] = []
-        if let name = model.deviceName, !name.isEmpty {
+        if let name = model.device.deviceName, !name.isEmpty {
             parts.append(name)
         }
         parts.append(batteryStatusLine.text)
         if let label = model.mirrorTargetLabel {
             parts.append("Use the app picker to open \(label) only — the phone stays usable")
         }
-        if !model.isCharging,
+        if !model.device.isCharging,
            let drain = BatteryStatusText.drainText(
-               pctPerHour: model.batteryTrend.drainPctPerHour
+               pctPerHour: model.device.batteryTrend.drainPctPerHour
            ) {
             parts.append("\(drain) on battery")
         }
@@ -116,15 +116,15 @@ extension MenuBarView {
     var notificationRow: some View {
         HStack(spacing: 8) {
             notificationCountBox
-            if model.showSoundProfileBadge && (model.isPhoneDndOn || model.ringerMode == .silent) {
-                SoundProfileBadge(ringerMode: model.ringerMode, isDnd: model.isPhoneDndOn)
+            if model.showSoundProfileBadge && (model.isPhoneDndOn || model.device.ringerMode == .silent) {
+                SoundProfileBadge(ringerMode: model.device.ringerMode, isDnd: model.isPhoneDndOn)
                     .liquidGlassMatchedTransition()
             }
-            if model.isLocalStreamActive || model.isLocalMediaPlaying {
+            if model.stream.isLocalStreamActive || model.stream.isLocalMediaPlaying {
                 streamButton
                     .liquidGlassMatchedTransition()
             }
-            if model.notificationCount > 0 {
+            if model.device.notificationCount > 0 {
                 clearNotificationsButton
                     .liquidGlassMatchedTransition()
             }
@@ -139,13 +139,13 @@ extension MenuBarView {
     /// it morphs the pill into the notifications panel.
     var notificationCountBox: some View {
         let content = HStack(spacing: 7) {
-            Text(model.isGattConnected ? "\(model.notificationCount)" : "—")
+            Text(model.link.isGattConnected ? "\(model.device.notificationCount)" : "—")
                 .font(.system(size: 16, weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
-                    value: model.notificationCount
+                    value: model.device.notificationCount
                 )
                 .foregroundStyle(.primary)
 
@@ -166,7 +166,7 @@ extension MenuBarView {
                         NotifAppIcon(
                             hash: app.hash,
                             label: app.label,
-                            epoch: model.iconCacheEpoch,
+                            epoch: model.appList.iconCacheEpoch,
                             size: notifIconSize
                         )
                         .zIndex(Double(notifApps.count - index))
@@ -224,7 +224,7 @@ extension MenuBarView {
     var notifApps: [(hash: UInt16, label: String)] {
         var seen = Set<UInt16>()
         var result: [(hash: UInt16, label: String)] = []
-        for entry in model.notifHistory.sorted(by: { $0.timestamp > $1.timestamp }) {
+        for entry in model.notifications.notifHistory.sorted(by: { $0.timestamp > $1.timestamp }) {
             guard seen.insert(entry.appHash).inserted else { continue }
             result.append((entry.appHash, entry.appLabel))
         }
@@ -245,7 +245,7 @@ extension MenuBarView {
         Button { model.clearNotifications() } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .bold))
-                .symbolEffect(.bounce, value: reduceMotion ? false : model.isClearingNotifications)
+                .symbolEffect(.bounce, value: reduceMotion ? false : model.notifications.isClearingNotifications)
                 .foregroundStyle(Color.red)
                 .frame(width: 38, height: 38)
                 .contentShape(notificationPillShape)
@@ -258,8 +258,8 @@ extension MenuBarView {
                 .liquidGlassID("notifClear", in: notifRowGlass)
         }
         .buttonStyle(.plain)
-        .disabled(!model.isGattConnected || model.isClearingNotifications)
-        .opacity(model.isGattConnected ? 1 : 0.45)
+        .disabled(!model.link.isGattConnected || model.notifications.isClearingNotifications)
+        .opacity(model.link.isGattConnected ? 1 : 0.45)
         .help("Clear all notifications on the phone")
         .accessibilityLabel("Clear all notifications on the phone")
     }
@@ -273,8 +273,8 @@ extension MenuBarView {
     /// tap sends the current tab link, and a web offer never turns the
     /// button into Stop because no Mac server is running.
     var streamButton: some View {
-        let stoppable = model.isLocalStreamActive
-        let enabled = stoppable || model.isGattConnected
+        let stoppable = model.stream.isLocalStreamActive
+        let enabled = stoppable || model.link.isGattConnected
         // Tap-driven morph target: every tap flips play ↔ send, even in web
         // mode where no state toggles. An active local stream always wins.
         let symbol = stoppable ? "stop.fill"
@@ -282,9 +282,9 @@ extension MenuBarView {
         return Button {
             streamTapCount += 1
             if stoppable {
-                model.stopStream()
+                model.stream.stopStream()
             } else {
-                model.streamCurrentVideo()
+                model.stream.streamCurrentVideo()
             }
         } label: {
             Image(systemName: symbol)
@@ -309,7 +309,7 @@ extension MenuBarView {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
         .help(stoppable
-            ? "Stop streaming \(model.activeStreamName ?? "") to the phone"
+            ? "Stop streaming \(model.stream.activeStreamName ?? "") to the phone"
             : "Send the Mac's current video to the phone. Browser videos go as a link.")
         .accessibilityLabel(stoppable
             ? "Stop stream to phone"

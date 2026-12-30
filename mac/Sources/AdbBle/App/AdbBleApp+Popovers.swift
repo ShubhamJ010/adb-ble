@@ -20,7 +20,7 @@ extension AppDelegate {
         } else if model.isNotificationsPresented {
             model.clearMenuBarNotifications()
         }
-        if !model.isAdbConnected && !model.isAdbAutoConnectBlocked {
+        if !model.device.isAdbConnected && !model.isAdbAutoConnectBlocked {
             Task { @MainActor [model] in
                 _ = await model.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
@@ -77,7 +77,7 @@ extension AppDelegate {
         )
         menuBarPanel = controller
         controller.show(
-            pctText: model.batteryPct.map(String.init),
+            pctText: model.device.batteryPct.map(String.init),
             tint: flightBatteryTint,
             allowFlight: canFlyBatteryPct
         )
@@ -94,7 +94,7 @@ extension AppDelegate {
         lastCloseTime = Date()
         if let menuBarPanel {
             menuBarPanel.close(
-                pctText: model.batteryPct.map(String.init),
+                pctText: model.device.batteryPct.map(String.init),
                 tint: flightBatteryTint,
                 allowFlight: canFlyBatteryPct
             )
@@ -287,10 +287,10 @@ extension AppDelegate {
     /// ⌃⌘S stays the mirror's phone-screenshot shortcut.
     func toggleStreamHotkey() {
         if mirrorPanel?.isPanelKeyWindow == true { return }
-        if model.isLocalStreamActive {
-            model.stopStream()
+        if model.stream.isLocalStreamActive {
+            model.stream.stopStream()
         } else {
-            model.streamCurrentVideo()
+            model.stream.streamCurrentVideo()
         }
     }
 

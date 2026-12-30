@@ -4,8 +4,8 @@ extension AppModel {
             "forwarding": isNotifForwardEnabled,
             "screenGate": isScreenGateEnabled,
             "dndSync": isDndSyncEnabled,
-            "maxApps": isTopAppsNotifEnabled ? topAppLimit : 0,
-            "clipRetentionHours": clipRetentionHours,
+            "maxApps": appList.isTopAppsNotifEnabled ? appList.topAppLimit : 0,
+            "clipRetentionHours": clipboard.clipRetentionHours,
             "autoCopySharedImage": isAutoCopySharedImageEnabled,
             "bleHighTxPower": isBleHighTxPowerEnabled,
         ])
@@ -16,7 +16,7 @@ extension AppModel {
     func syncConfigWhenForwardingDisabled() {
         ble.writeNotifCommand(opcode: 0x06, body: [
             "forwarding": false,
-            "clipRetentionHours": clipRetentionHours,
+            "clipRetentionHours": clipboard.clipRetentionHours,
             "autoCopySharedImage": isAutoCopySharedImageEnabled,
             "bleHighTxPower": isBleHighTxPowerEnabled,
         ])

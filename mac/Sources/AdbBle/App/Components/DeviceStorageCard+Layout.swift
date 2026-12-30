@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 extension DeviceStorageCard {
-    var mounted: Bool { model.isStorageMounted }
-    var info: PhoneFs.DeviceInfo? { model.storageInfo }
+    var mounted: Bool { model.storage.isStorageMounted }
+    var info: PhoneFs.DeviceInfo? { model.storage.storageInfo }
     var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The mount section borrows Finder's Folder colour: buttons read darker,
     /// text reads lighter, so the accent stays legible on the dark card.
@@ -55,13 +55,13 @@ extension DeviceStorageCard {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: mounted)
-        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.isStorageBusy)
+        .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.84), value: model.storage.isStorageBusy)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             finderFolderTint = Self.readFinderFolderTint()
         }
         .task(id: mounted) {
             // Mounting already read the facts; this covers a failed first read.
-            guard mounted, model.storageInfoAt == nil else { return }
+            guard mounted, model.storage.storageInfoAt == nil else { return }
             await model.refreshStorageInfo()
         }
     }
@@ -175,14 +175,14 @@ extension DeviceStorageCard {
                          help: "Memory in use")
                     .layoutPriority(expandedPill == .ram ? 1 : 0)
             }
-            if let items = model.storageRootItems {
+            if let items = model.storage.storageRootItems {
                 factPill(.items, "folder",
                          value: items == 1 ? "1 item" : "\(items) items",
                          help: "Items in /sdcard")
                     .layoutPriority(expandedPill == .items ? 1 : 0)
             }
             Spacer(minLength: 0)
-            if let at = model.storageInfoAt {
+            if let at = model.storage.storageInfoAt {
                 Text(at, format: .dateTime.hour().minute())
                     .font(.system(size: 9.5, weight: .medium))
                     .monospacedDigit()
@@ -220,7 +220,7 @@ extension DeviceStorageCard {
     /// One pill, two directions: the best WebDAV throughput seen on this link,
     /// so it stays put between refreshes instead of sampling idle traffic.
     var speedPill: some View {
-        Text("↓\(Self.rate(model.storagePeakDown))  ↑\(Self.rate(model.storagePeakUp))")
+        Text("↓\(Self.rate(model.storage.storagePeakDown))  ↑\(Self.rate(model.storage.storagePeakUp))")
             .font(.system(size: 9.5, weight: .medium))
             .foregroundStyle(accentLight.opacity(0.9))
             .monospacedDigit()
@@ -229,7 +229,7 @@ extension DeviceStorageCard {
             .padding(.horizontal, 7)
             .frame(height: 20)
             .liquidGlass(tint: nil, in: Capsule())
-            .help("Best WebDAV speed on this Wi-Fi · \(Self.rateLong(model.storagePeakDown)) down · \(Self.rateLong(model.storagePeakUp)) up")
+            .help("Best WebDAV speed on this Wi-Fi · \(Self.rateLong(model.storage.storagePeakDown)) down · \(Self.rateLong(model.storage.storagePeakUp)) up")
             .onHover { hover(in: .speed, $0) }
     }
 
@@ -252,9 +252,9 @@ extension DeviceStorageCard {
                 tint: finderFolderTint,
                 size: 36,
                 symbolSize: 16,
-                tintOpacity: model.isStorageBusy ? 0.36 : 0.24,
-                isPulsing: model.isStorageBusy,
-                trigger: model.isStorageBusy
+                tintOpacity: model.storage.isStorageBusy ? 0.36 : 0.24,
+                isPulsing: model.storage.isStorageBusy,
+                trigger: model.storage.isStorageBusy
             )
 
             VStack(alignment: .leading, spacing: 1) {
@@ -271,7 +271,7 @@ extension DeviceStorageCard {
                 model.toggleStorageMount()
             } label: {
                 HStack(spacing: 5) {
-                    if model.isStorageBusy {
+                    if model.storage.isStorageBusy {
                         ProgressView()
                             .controlSize(.mini)
                             .tint(accentLight)
@@ -290,22 +290,22 @@ extension DeviceStorageCard {
                 .contentShape(Capsule())
                 .liquidGlass(
                     tint: accentDeep,
-                    tintOpacity: model.isStorageBusy ? 0.85 : 0.60,
+                    tintOpacity: model.storage.isStorageBusy ? 0.85 : 0.60,
                     interactive: true,
                     in: Capsule()
                 )
                 .liquidGlassID("storageMount", in: glass)
                 .shadow(
-                    color: accentDeep.opacity(model.isStorageBusy ? 0.5 : 0.28),
-                    radius: model.isStorageBusy ? 8 : 4,
+                    color: accentDeep.opacity(model.storage.isStorageBusy ? 0.5 : 0.28),
+                    radius: model.storage.isStorageBusy ? 8 : 4,
                     y: 2
                 )
             }
             .buttonStyle(.plain)
-            .disabled(!model.isGattConnected || model.isStorageBusy)
-            .opacity(model.isGattConnected ? 1 : 0.4)
-            .help(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
-            .accessibilityLabel(model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
+            .disabled(!model.link.isGattConnected || model.storage.isStorageBusy)
+            .opacity(model.link.isGattConnected ? 1 : 0.4)
+            .help(model.device.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
+            .accessibilityLabel(model.device.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder")
         }
         .padding(.horizontal, 10)
     }

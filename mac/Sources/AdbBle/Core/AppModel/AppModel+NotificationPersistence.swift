@@ -24,7 +24,7 @@ extension AppModel {
             durSec: dur,
             artHash: artHash
         )
-        mediaState = nextState
+        media.mediaState = nextState
         if isPhoneNowPlayingBridgeEnabled {
             MacNowPlayingBridge.shared.update(media: nextState)
         }
@@ -38,7 +38,7 @@ extension AppModel {
         let ep = endpoint
         let port = phoneHttpPort
         let fetcher = makeL2capFetcher()
-        let label = topApps.first(where: { $0.hash == appHash })?.label ?? pkg
+        let label = appList.topApps.first(where: { $0.hash == appHash })?.label ?? pkg
         Task { @MainActor [weak self] in
             async let artURL: URL? = needsArt && artHash != nil
                 ? IconCache.shared.ensureAlbumArt(hash: artHash!, endpoint: ep, httpPort: port, l2capFetcher: fetcher)
@@ -49,10 +49,10 @@ extension AppModel {
             let (fetchedArt, fetchedIcon) = await (artURL, iconURL)
             guard let self else { return }
             if fetchedArt != nil || fetchedIcon != nil {
-                self.iconCacheEpoch += 1
+                self.appList.iconCacheEpoch += 1
             }
-            if fetchedArt != nil, self.mediaState?.artHash == nextState.artHash, self.isPhoneNowPlayingBridgeEnabled {
-                MacNowPlayingBridge.shared.update(media: self.mediaState)
+            if fetchedArt != nil, self.media.mediaState?.artHash == nextState.artHash, self.isPhoneNowPlayingBridgeEnabled {
+                MacNowPlayingBridge.shared.update(media: self.media.mediaState)
             }
         }
     }
@@ -60,14 +60,14 @@ extension AppModel {
     func persistNotifHistory() {
         // Encoding 100 entries on the main actor stalls the UI during notif bursts;
         // coalesce rapid updates and encode off the main thread.
-        persistNotifWork?.cancel()
-        let snapshot = notifHistory
+        notifications.persistNotifWork?.cancel()
+        let snapshot = notifications.notifHistory
         let defaults = self.defaults
         let work = DispatchWorkItem {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
             defaults.set(data, forKey: Keys.notifHistory)
         }
-        persistNotifWork = work
+        notifications.persistNotifWork = work
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.75, execute: work)
     }
 
@@ -78,7 +78,7 @@ extension AppModel {
         if enabled {
             MacNotificationHub.shared.requestAuthorization()
         }
-        applySmartSyncState()
+        link.applySmartSyncState()
         appendLog("link notifications: \(enabled ? "on" : "off")")
     }
 
@@ -120,7 +120,7 @@ extension AppModel {
             guard trimmed != currentMacClip else { return }
 
             self.copyToMacPasteboard(trimmed)
-            self.lastSync = Date()
+            self.device.lastSync = Date()
             self.notifyClipNotification(trimmed, source: "Phone")
             let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
             self.appendLog("synced from phone on wake: \"\(preview)\"")
@@ -131,32 +131,32 @@ extension AppModel {
         // Socket heal is not BLE-gated: it must run even when no live link
         // is wanted, or a vanished `control.sock` stays missing.
         ensureControlServer()
-        guard wantsLiveLink else { return }
+        guard link.wantsLiveLink else { return }
         // Sleep stopped the Mac share; wake restarts it when still wanted
         // (the isGattConnected early return below would otherwise skip it).
         syncMacShare()
-        if isGattConnected {
-            cancelReconnect()
-            backoffStep = 0
-            smartLinkPhase = .connected
+        if link.isGattConnected {
+            link.cancelReconnect()
+            link.backoffStep = 0
+            link.smartLinkPhase = .connected
             triggerDueFolderSyncs(reason: "wake")
             return
         }
         // An in-flight probe owns the retry. Cancelling it here would invalidate
         // its generation and leave the session with no scheduled probe.
         guard !ble.isProbing else { return }
-        cancelReconnect()
-        backoffStep = 0
-        smartLinkPhase = .reconnecting
+        link.cancelReconnect()
+        link.backoffStep = 0
+        link.smartLinkPhase = .reconnecting
         appendLog("smart link: \(reason) · quick probe")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.wantsLiveLink else { return }
-            if self.isGattConnected {
-                self.smartLinkPhase = .connected
-                self.nextReconnectAt = nil
+            guard let self, self.link.wantsLiveLink else { return }
+            if self.link.isGattConnected {
+                self.link.smartLinkPhase = .connected
+                self.link.nextReconnectAt = nil
                 return
             }
-            self.beginLinkSession(reason: reason)
+            self.link.beginLinkSession(reason: reason)
         }
     }
 
@@ -165,16 +165,16 @@ extension AppModel {
         // A mount across sleep would answer Finder with a dead Wi-Fi route.
         center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.stopCaffeinate(reason: "Mac sleep")
+                self?.caffeinate.stop(reason: "Mac sleep")
                 self?.unmountStorage(notifyPhone: false)
                 self?.stopMacShare()
             }
         }
         center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.stopCaffeinate(reason: "display sleep") }
+            Task { @MainActor in self?.caffeinate.stop(reason: "display sleep") }
         }
         center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.stopCaffeinate(reason: "session inactive") }
+            Task { @MainActor in self?.caffeinate.stop(reason: "session inactive") }
         }
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"),
@@ -182,7 +182,7 @@ extension AppModel {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.stopCaffeinate(reason: "screen locked")
+                self?.caffeinate.stop(reason: "screen locked")
                 self?.setMacShareScreenLocked(true)
             }
         }

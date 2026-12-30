@@ -125,7 +125,7 @@ extension MirrorGateTests {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
         var calls: [(Bool, TimeInterval)] = []
-        model.onMirrorDisplayPower = { on, delay in
+        model.device.onMirrorDisplayPower = { on, delay in
             calls.append((on, delay))
         }
 
@@ -135,7 +135,7 @@ extension MirrorGateTests {
 
         // Reset off, mark live + connected -> false->true schedules display off.
         model.updatePhoneScreenState(false)
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.setMirrorLive(true)
         model.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
@@ -148,7 +148,7 @@ extension MirrorGateTests {
 
         // While pocketed (soft-released), waking the phone must not turn display back off.
         model.updatePhoneScreenState(false)
-        model.isMirrorPocketed = true
+        model.device.isMirrorPocketed = true
         model.updatePhoneScreenState(true)
         XCTAssertEqual(calls.count, 1)
     }
@@ -301,7 +301,7 @@ extension MirrorGateTests {
         XCTAssertFalse(model.isMirrorPocketAlwaysEnabled)
         XCTAssertTrue(model.isMirrorPocketAutoHideEnabled)
         XCTAssertEqual(model.mirrorPocketAutoHideDelay, 5)
-        XCTAssertFalse(model.isMirrorPocketed)
+        XCTAssertFalse(model.device.isMirrorPocketed)
         XCTAssertEqual(model.mirrorWindowHeight, 540)
         XCTAssertFalse(model.isMirrorLowPower)
         XCTAssertFalse(model.isMirrorMicForwardingEnabled)

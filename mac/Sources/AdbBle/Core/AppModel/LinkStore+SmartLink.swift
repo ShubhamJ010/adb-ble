@@ -1,8 +1,7 @@
 import CoreBluetooth
 import Foundation
-import SwiftUI
 
-extension AppModel {
+extension LinkStore {
     // MARK: - Smart Clipboard Settings
 
     func setSmartAutoSync(_ enabled: Bool) {
@@ -167,7 +166,7 @@ extension AppModel {
         clearReconnectTimer()
     }
 
-    private func clearReconnectTimer() {
+    func clearReconnectTimer() {
         reconnectWork?.cancel()
         reconnectWork = nil
         nextReconnectAt = nil
@@ -175,7 +174,7 @@ extension AppModel {
 
     func forceReconnectSmartLink() {
         cancelReconnect()
-        errorText = nil
+        setErrorText(nil)
         stopProbing()
         ble.stop()
         smartLinkPhase = .reconnecting
@@ -201,120 +200,24 @@ extension AppModel {
         beginLinkSession(reason: wasOn ? "Bluetooth ready" : "Bluetooth on")
     }
 
-    func handleGattStatus(_ connected: Bool) {
-        let wasConnected = isGattConnected
-        isGattConnected = connected
-        // MediaRemote helper follows the link: start on connect, stop on drop.
-        updateMediaRemoteHelper()
-        if !connected {
-            prepareForDisconnect(wasConnected: wasConnected)
-        }
-        // Log the transition only once, not on every repeated status callback.
-        if connected, !wasConnected, isRefreshing {
-            appendLog("link up · reading history…")
-        }
-        if connected, !wasConnected {
-            triggerOnConnectFolderSyncs()
-        }
-        if connected, isSmartAutoSync {
-            pullLatestPhoneClipOnReconnect()
-        }
+    func advanceSmartLinkPhase(connected: Bool, wasConnected: Bool) {
         if connected {
-            refreshClipHistory()
-        }
-        // Phone→Mac WebDAV share exists only while this BLE link is live.
-        syncMacShare()
-        if connected {
-            handleLinkConnectedTransition()
-        } else {
-            handleLinkDisconnectedTransition(wasConnected: wasConnected)
-        }
-        guard wantsLiveLink else {
-            smartLinkPhase = .off
-            return
-        }
-        advanceSmartLinkPhase(connected: connected, wasConnected: wasConnected)
-    }
-    private func prepareForDisconnect(wasConnected: Bool) {
-        stopStream(sendCancel: false)
-        stopCaffeinate(reason: "BLE disconnected")
-        adbRefreshTimeoutWork?.cancel()
-        adbRefreshTimeoutWork = nil
-        isAdbRefreshing = false
-        if wasConnected {
-            // One replay per drop, so a parked op cannot loop forever.
-            reconnectRetryBudget = 1
-        }
-
-    }
-
-    private func handleLinkConnectedTransition() {
-        if isMacMediaMirrorEnabled { mediaRemoteSource.refresh() }
-        ble.writeClipboardImageSyncEnabled(isSyncClipboardImagesEnabled)
-        ble.writeScreenshotSyncEnabled(isAutoSyncScreenshotsEnabled)
-        if isAdbConnected {
-            ble.reportAdbConnectionState(true)
-        }
-        if isMirrorLive {
-            ble.reportMirrorState(true)
-            if isMirrorScreenOffEnabled && !isMirrorPocketed {
-                onMirrorDisplayPower?(false, 0)
+            clearReconnectTimer()
+            backoffStep = 0
+            smartLinkPhase = .connected
+            if !wasConnected {
+                runPendingReconnectRetry()
+            }
+        } else if wasConnected, smartLinkPhase == .connected {
+            // The link dropped: start the back-off chain here, because a failed
+            // reconnect does not always produce a link-lost callback.
+            smartLinkPhase = .reconnecting
+            appendLog("smart link: link dropped")
+            if reconnectWork == nil {
+                scheduleSmartReconnect()
             }
         }
-        if isNotifForwardEnabled {
-            syncPhoneNotifSettings()
-        } else {
-            syncConfigWhenForwardingDisabled()
-        }
-        syncInstalledApps()
-
     }
-
-    private func handleLinkDisconnectedTransition(wasConnected: Bool) {
-        cancelFolderSyncWakeup()
-        if wasConnected && isMirrorLive && isMirrorScreenOffEnabled {
-            onMirrorDisplayPower?(true, 0)
-        }
-        SpotlightAppIndexer.shared.clear()
-        installedAppsVersion = nil
-        phoneHttpPort = 0
-        clearOtherActiveNotifs()
-        isPhoneScreenOn = false
-        isPhoneLocked = false
-        phoneLockStateKnown = false
-        setMacSharePhoneScreen(false)
-        activeCall = nil
-        mediaState = nil
-        macMediaState = nil
-        macMediaKey = nil
-        MacNowPlayingBridge.shared.clear()
-        resetTelemetry()
-        adbState = .unknown
-
-    }
-
-    private func advanceSmartLinkPhase(connected: Bool, wasConnected: Bool) {
-    if connected {
-        clearReconnectTimer()
-        backoffStep = 0
-        smartLinkPhase = .connected
-        if !wasConnected {
-            runPendingReconnectRetry()
-            if isAutoMountStorageEnabled, !isStorageMounted, !isStorageBusy {
-                mountStorage()
-            }
-        }
-    } else if wasConnected, smartLinkPhase == .connected {
-        // The link dropped: start the back-off chain here, because a failed
-        // reconnect does not always produce a link-lost callback.
-        smartLinkPhase = .reconnecting
-        appendLog("smart link: link dropped")
-        if reconnectWork == nil {
-            scheduleSmartReconnect()
-        }
-    }
-    }
-
 
     func handleLinkLost() {
         guard !isGattConnected else { return }
@@ -345,15 +248,7 @@ extension AppModel {
                 return isGattConnected ? "arrow.triangle.2.circlepath.circle.fill" : "antenna.radiowaves.left.and.right.slash"
             }
         }
-        return endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
-    }
-
-    var statusText: String {
-        if isProbing { return "Searching…" }
-        if isAdbConnected, let endpoint, endpoint.hasAdb { return endpoint.address }
-        if isGattConnected { return "Connected" }
-        if let endpoint { return endpoint.hasAdb ? endpoint.address : endpoint.ip }
-        return "No Android yet"
+        return settings.endpoint == nil ? "dot.radiowaves.left.and.right" : "checkmark.circle"
     }
 
     var bluetoothText: String {

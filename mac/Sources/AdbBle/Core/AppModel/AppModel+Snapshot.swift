@@ -6,28 +6,28 @@ import Foundation
 /// rendered for screenshots without a phone (`takeSnapshot`).
 extension AppModel {
     func configureMockState(name: String = "Pixel 8 Pro", ip: String = "192.168.1.80", hasAdb: Bool = false) {
-        self.bluetoothState = .poweredOn
-        self.deviceName = name
+        self.link.bluetoothState = .poweredOn
+        self.device.deviceName = name
         let ep = Endpoint(ip: ip, port: hasAdb ? 41929 : 0)
         self.endpoint = ep
-        self.isGattConnected = true
-        self.isAdbConnected = hasAdb
-        self.adbState = hasAdb ? .active(ep) : .ready(ip: ip)
-        self.batteryPct = 85
-        self.isCharging = true
-        self.ringerMode = .normal
-        self.notificationCount = 3
-        self.lastSync = Date()
-        self.phoneAppVersionCode = SetupConfig.bundledAppVersionCode
-        self.phoneAppVersionName = SetupConfig.bundledAppVersionName
-        self.phoneAppBuild = "b578a7d"
-        self.phonePermissions = ["bt": true, "notif": true, "usage": true, "shizuku": true]
-        self.topApps = [
+        self.link.isGattConnected = true
+        self.device.isAdbConnected = hasAdb
+        self.device.adbState = hasAdb ? .active(ep) : .ready(ip: ip)
+        self.device.batteryPct = 85
+        self.device.isCharging = true
+        self.device.ringerMode = .normal
+        self.device.notificationCount = 3
+        self.device.lastSync = Date()
+        self.device.phoneAppVersionCode = SetupConfig.bundledAppVersionCode
+        self.device.phoneAppVersionName = SetupConfig.bundledAppVersionName
+        self.device.phoneAppBuild = "b578a7d"
+        self.device.phonePermissions = ["bt": true, "notif": true, "usage": true, "shizuku": true]
+        self.appList.topApps = [
             TopAppInfo(hash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", label: "WhatsApp", versionCode: 1, foregroundMinutes: 142, interactions: 24, score: 120, enabled: true, pinned: true),
             TopAppInfo(hash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", label: "Telegram", versionCode: 1, foregroundMinutes: 88, interactions: 14, score: 70, enabled: true, pinned: false),
             TopAppInfo(hash: CborCodec.appHash16("com.instagram.android"), pkg: "com.instagram.android", label: "Instagram", versionCode: 1, foregroundMinutes: 64, interactions: 8, score: 40, enabled: true, pinned: false),
         ]
-        self.notifHistory = [
+        self.notifications.notifHistory = [
             NotifEntry(id: UUID(), notifKey: "mock1", appHash: CborCodec.appHash16("com.whatsapp"), pkg: "com.whatsapp", appLabel: "WhatsApp", title: "John", body: "Are we still on for lunch?", senderName: "John", category: "msg", priority: 2, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-120)),
             NotifEntry(id: UUID(), notifKey: "mock2", appHash: CborCodec.appHash16("org.telegram.messenger"), pkg: "org.telegram.messenger", appLabel: "Telegram", title: "Design Group", body: "Uploaded new assets", senderName: "Design Group", category: "msg", priority: 1, canReply: true, canMarkRead: true, imageKey: nil, contactHash: nil, timestamp: Date().addingTimeInterval(-600)),
         ]
@@ -74,7 +74,7 @@ extension AppModel {
             "Koibuchi Momona",
         ]
         let imageSpecs = mockImageSpecs(now: now)
-        clipFeedImages = imageSpecs.map { spec in
+        clipboard.clipFeedImages = imageSpecs.map { spec in
             mockFeedImage(
                 sha: spec.sha, fileName: spec.fileName, date: spec.date,
                 dimensions: spec.dimensions, byteCount: spec.byteCount, tint: spec.tint

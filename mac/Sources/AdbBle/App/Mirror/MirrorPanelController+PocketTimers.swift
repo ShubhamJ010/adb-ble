@@ -72,15 +72,15 @@ extension MirrorPanelController {
     func scheduleAutoPocketIfNeeded() {
         cancelAutoPocketWork()
         guard panel.isVisible, !isPocketed, model.isMirrorAutoPocketEnabled,
-              model.isGattConnected, model.phoneScreenStateKnown,
-              !model.isPhoneScreenOn else { return }
+              model.link.isGattConnected, model.notifications.phoneScreenStateKnown,
+              !model.notifications.isPhoneScreenOn else { return }
         let delay = TimeInterval(model.mirrorAutoPocketDelay)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.autoPocketWork = nil
             guard self.panel.isVisible, !self.isPocketed,
-                  self.model.isMirrorAutoPocketEnabled, self.model.isGattConnected,
-                  self.model.phoneScreenStateKnown, !self.model.isPhoneScreenOn else { return }
+                  self.model.isMirrorAutoPocketEnabled, self.model.link.isGattConnected,
+                  self.model.notifications.phoneScreenStateKnown, !self.model.notifications.isPhoneScreenOn else { return }
             self.setPocketed(true)
             PersistentLogStore.shared.log(
                 "mirror · auto pocket after \(Int(delay))s asleep")

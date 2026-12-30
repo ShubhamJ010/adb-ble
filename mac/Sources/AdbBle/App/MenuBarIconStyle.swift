@@ -29,7 +29,7 @@ enum MenuBarIconStyle {
     static func activeProfileBadge(for model: AppModel) -> ProfileBadge? {
         guard model.showSoundProfileBadge else { return nil }
         if model.isPhoneDndOn { return .dnd }
-        if model.ringerMode == .silent { return .silent }
+        if model.device.ringerMode == .silent { return .silent }
         return nil
     }
 
@@ -64,66 +64,66 @@ enum MenuBarIconStyle {
     /// pulse; backoff waits stay static (30fps swaps cost ~36% CPU via
     /// NSStatusItem replicant redraws — measured).
     static func motion(for model: AppModel) -> Motion? {
-        guard model.bluetoothOK else { return nil }
-        if model.isProbing { return .pulse }
+        guard model.link.bluetoothOK else { return nil }
+        if model.link.isProbing { return .pulse }
         return nil
     }
 
     static func resolve(for model: AppModel) -> Style {
-        guard model.bluetoothOK else {
+        guard model.link.bluetoothOK else {
             return Style(symbol: "bluetooth.slash", title: "BT Off", tintColor: .systemRed)
         }
 
-        if model.isProbing {
+        if model.link.isProbing {
             return Style(symbol: "dot.radiowaves.left.and.right", title: nil)
         }
 
         if model.isSmartAutoSync {
-            switch model.smartLinkPhase {
+            switch model.link.smartLinkPhase {
             case .reconnecting:
-                if !model.isGattConnected {
+                if !model.link.isGattConnected {
                     return Style(
                         symbol: "dot.radiowaves.left.and.right",
-                        title: model.isAdbConnected ? "ADB" : nil,
+                        title: model.device.isAdbConnected ? "ADB" : nil,
                         dimmed: true
                     )
                 }
             case .sleeping, .off:
-                if !model.isGattConnected {
+                if !model.link.isGattConnected {
                     return Style(
                         symbol: "antenna.radiowaves.left.and.right.slash",
-                        title: model.isAdbConnected ? "ADB" : nil,
+                        title: model.device.isAdbConnected ? "ADB" : nil,
                         dimmed: true
                     )
                 }
             case .connected:
                 break
             }
-        } else if !model.isGattConnected {
+        } else if !model.link.isGattConnected {
             // Still useful over Wi-Fi only, so say so instead of going blank.
             return Style(
                 symbol: "antenna.radiowaves.left.and.right.slash",
-                title: model.isAdbConnected ? "ADB" : nil,
+                title: model.device.isAdbConnected ? "ADB" : nil,
                 dimmed: true
             )
         }
 
-        let unread = model.isNotifForwardEnabled ? model.menuBarNotificationCount : 0
+        let unread = model.isNotifForwardEnabled ? model.notifications.menuBarNotificationCount : 0
 
-        guard model.isGattConnected else {
+        guard model.link.isGattConnected else {
             return unread > 0
                 ? Style(symbol: "bell.badge.fill", title: "\(unread)")
-                : Style(symbol: model.menuIcon, title: nil)
+                : Style(symbol: model.link.menuIcon, title: nil)
         }
 
-        let pct = model.batteryPct
+        let pct = model.device.batteryPct
 
         if let pct {
-            let tint: NSColor? = model.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
+            let tint: NSColor? = model.device.isCharging ? .systemGreen : (pct <= 10 ? .systemRed : (pct <= 20 ? .systemOrange : nil))
             let title = unread > 0 ? "\(pct)% · \(unread)" : "\(pct)%"
-            let isBatterySymbol = !(unread > 0 && !model.isCharging)
+            let isBatterySymbol = !(unread > 0 && !model.device.isCharging)
             let symbol = isBatterySymbol
-                ? batterySymbol(for: pct, charging: model.isCharging)
+                ? batterySymbol(for: pct, charging: model.device.isCharging)
                 : "bell.badge.fill"
             return Style(
                 symbol: symbol, title: title, tintColor: tint,
@@ -131,7 +131,7 @@ enum MenuBarIconStyle {
             )
         }
 
-        if model.isCharging {
+        if model.device.isCharging {
             return Style(
                 symbol: "battery.100percent.bolt",
                 title: unread > 0 ? "\(unread)" : nil,
@@ -142,7 +142,7 @@ enum MenuBarIconStyle {
 
         return unread > 0
             ? Style(symbol: "bell.badge.fill", title: "\(unread)")
-            : Style(symbol: model.menuIcon, title: nil)
+            : Style(symbol: model.link.menuIcon, title: nil)
     }
 
     /// Closest valid SF Symbol for a battery percentage.

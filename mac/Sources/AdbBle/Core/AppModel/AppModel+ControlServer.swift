@@ -4,8 +4,8 @@ import Foundation
 extension AppModel {
     func applyControlServerState() {
         if aiAgentControlEnabled {
-            if controlServer == nil {
-                controlServer = ControlServer { [weak self] request, caller in
+            if control.controlServer == nil {
+                control.controlServer = ControlServer { [weak self] request, caller in
                     guard let self else {
                         return .failure(
                             id: request.id,
@@ -18,13 +18,13 @@ extension AppModel {
                     return await self.handleControlRequest(request, caller: caller)
                 }
             }
-            controlServer?.start()
+            control.controlServer?.start()
             scheduleControlEnsureTimer()
         } else {
             cancelControlEnsureTimer()
-            stopCaffeinate(reason: "agent control disabled")
-            controlServer?.stop()
-            controlServer = nil
+            caffeinate.stop(reason: "agent control disabled")
+            control.controlServer?.stop()
+            control.controlServer = nil
         }
     }
 
@@ -48,7 +48,7 @@ extension AppModel {
         let work = DispatchWorkItem { [weak self] in
             self?.ensureControlServer()
         }
-        controlEnsureTimerWork = work
+        control.controlEnsureTimerWork = work
         DispatchQueue.main.asyncAfter(
             deadline: .now() + .seconds(Int(Self.controlEnsureInterval)),
             execute: work
@@ -56,8 +56,8 @@ extension AppModel {
     }
 
     func cancelControlEnsureTimer() {
-        controlEnsureTimerWork?.cancel()
-        controlEnsureTimerWork = nil
+        control.controlEnsureTimerWork?.cancel()
+        control.controlEnsureTimerWork = nil
     }
 
     @MainActor
@@ -109,9 +109,9 @@ extension AppModel {
         // never reaches here, so it can neither replay nor poison a slot.
         let cacheKey = request.idempotencyKey.map { "\(request.method)\u{1F}\($0)" }
         let fingerprint = Self.controlParamsFingerprint(request)
-        if let cacheKey, let cached = controlIdempotencyCache[cacheKey] {
+        if let cacheKey, let cached = control.controlIdempotencyCache[cacheKey] {
             if Date().timeIntervalSince(cached.storedAt) > Self.controlIdempotencyTTL {
-                controlIdempotencyCache.removeValue(forKey: cacheKey)
+                control.controlIdempotencyCache.removeValue(forKey: cacheKey)
             } else if cached.paramsFingerprint == fingerprint {
                 let stored = cached.response
                 return ControlResponse(id: request.id, ok: stored.ok, result: stored.result, error: stored.error, next: stored.next, meta: stored.meta)
@@ -145,14 +145,14 @@ extension AppModel {
             // Cache terminal answers only; retryable failures must re-execute.
             if response.ok || !(response.error?.retryable ?? false) {
                 let now = Date()
-                controlIdempotencyCache = controlIdempotencyCache.filter {
+                control.controlIdempotencyCache = control.controlIdempotencyCache.filter {
                     now.timeIntervalSince($0.value.storedAt) <= Self.controlIdempotencyTTL
                 }
-                if controlIdempotencyCache.count >= Self.controlIdempotencyCapacity,
-                   let oldest = controlIdempotencyCache.min(by: { $0.value.storedAt < $1.value.storedAt }) {
-                    controlIdempotencyCache.removeValue(forKey: oldest.key)
+                if control.controlIdempotencyCache.count >= Self.controlIdempotencyCapacity,
+                   let oldest = control.controlIdempotencyCache.min(by: { $0.value.storedAt < $1.value.storedAt }) {
+                    control.controlIdempotencyCache.removeValue(forKey: oldest.key)
                 }
-                controlIdempotencyCache[cacheKey] = ControlIdempotencyEntry(
+                control.controlIdempotencyCache[cacheKey] = ControlIdempotencyEntry(
                     response: response, paramsFingerprint: fingerprint, storedAt: now
                 )
             }
@@ -202,13 +202,13 @@ extension AppModel {
             preview["requiresConfirmation"] = .bool(intent == "reinstall")
         case "mount":
             preview["headless"] = .bool(request.params["headless"]?.boolValue ?? false)
-            preview["alreadyServing"] = .bool(storageServer?.loopbackURL != nil)
-            preview["mounted"] = .bool(isStorageMounted)
-            if let url = storageServer?.loopbackURL {
+            preview["alreadyServing"] = .bool(storage.storageServer?.loopbackURL != nil)
+            preview["mounted"] = .bool(storage.isStorageMounted)
+            if let url = storage.storageServer?.loopbackURL {
                 preview["url"] = .string(url)
-                preview["port"] = .int(Int(storageServer?.port ?? 0))
+                preview["port"] = .int(Int(storage.storageServer?.port ?? 0))
             }
-            if let mountPath = storageMountPath {
+            if let mountPath = storage.storageMountPath {
                 preview["path"] = .string(mountPath)
             }
         default:
@@ -228,7 +228,7 @@ extension AppModel {
             checkPaths = []
         }
         guard !checkPaths.isEmpty else { return nil }
-        guard let fs = phoneFs else {
+        guard let fs = storage.phoneFs else {
             return ["phoneCheckError": .string("phone file server not serving — dry-run does not wake it")]
         }
         enum CheckOutcome { case done(missing: [String]); case failed(String) }

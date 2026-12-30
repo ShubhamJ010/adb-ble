@@ -139,11 +139,11 @@ struct HeaderStatusControls: View {
     }
 
     private var collapsedAccessibilityValue: String {
-        let adb = model.isAdbConnected ? "ADB connected" : "ADB disconnected"
+        let adb = model.device.isAdbConnected ? "ADB connected" : "ADB disconnected"
         let bt: String
-        if !model.bluetoothOK {
+        if !model.link.bluetoothOK {
             bt = "Bluetooth off"
-        } else if model.isGattConnected {
+        } else if model.link.isGattConnected {
             bt = "Bluetooth connected"
         } else {
             bt = "Bluetooth disconnected"
@@ -192,14 +192,14 @@ struct HeaderStatusControls: View {
     }
 
     private var gattIcon: String {
-        if model.isGattConnected { return "checkmark.circle.fill" }
-        if !model.bluetoothOK { return "bluetooth.slash" }
+        if model.link.isGattConnected { return "checkmark.circle.fill" }
+        if !model.link.bluetoothOK { return "bluetooth.slash" }
         if model.isSmartAutoSync { return "antenna.radiowaves.left.and.right.slash" }
         return "antenna.radiowaves.left.and.right"
     }
 
     private var gattIconOpacity: Double {
-        (!model.isGattConnected && model.bluetoothOK && !model.isSmartAutoSync) ? 0.55 : 1.0
+        (!model.link.isGattConnected && model.link.bluetoothOK && !model.isSmartAutoSync) ? 0.55 : 1.0
     }
 
     private func gattControl(size: CGFloat) -> some View {
@@ -222,7 +222,7 @@ struct HeaderStatusControls: View {
                 } else {
                     dotChrome(
                         tint: gattIconColor,
-                        active: model.isGattConnected || !model.bluetoothOK
+                        active: model.link.isGattConnected || !model.link.bluetoothOK
                     )
                     .transition(.opacity)
                 }
@@ -231,7 +231,7 @@ struct HeaderStatusControls: View {
             .contentShape(shape)
             .liquidGlass(
                 tint: gattIconColor,
-                tintOpacity: isExpanded ? (!model.bluetoothOK ? 0.28 : 0.20) : 0.0,
+                tintOpacity: isExpanded ? (!model.link.bluetoothOK ? 0.28 : 0.20) : 0.0,
                 interactive: isExpanded,
                 in: shape
             )
@@ -249,13 +249,13 @@ struct HeaderStatusControls: View {
 
     /// Blue marks the GATT control whenever the radio is usable; red blocks it.
     private var gattIconColor: Color {
-        if !model.bluetoothOK { return .red }
+        if !model.link.bluetoothOK { return .red }
         return .blue
     }
 
     private var gattHelpText: String {
-        if !model.bluetoothOK { return "Mac Bluetooth is off" }
-        if model.isGattConnected { return "Phone Bluetooth connected" }
+        if !model.link.bluetoothOK { return "Mac Bluetooth is off" }
+        if model.link.isGattConnected { return "Phone Bluetooth connected" }
         if model.isSmartAutoSync { return "Phone Bluetooth disconnected" }
         return "Phone Bluetooth"
     }

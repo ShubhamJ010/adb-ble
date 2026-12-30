@@ -6,11 +6,11 @@ extension AppModel {
         updateMediaRemoteHelper()
         if !isMacMediaMirrorEnabled {
             sendMacMediaClear()
-            macMediaState = nil
-            macMediaKey = nil
+            media.macMediaState = nil
+            media.macMediaKey = nil
         } else {
             // Send current playback now, not at the next track change.
-            mediaRemoteSource.refresh()
+            media.mediaRemoteSource.refresh()
         }
     }
 
@@ -19,10 +19,10 @@ extension AppModel {
     /// its Python process) stays stopped. A manual stream tap starts it for
     /// one fetch and stops it again. Reconnect restarts via handleGattStatus.
     func updateMediaRemoteHelper() {
-        if isGattConnected && (isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled) {
-            mediaRemoteSource.start()
+        if link.isGattConnected && (isMacMediaMirrorEnabled || isAutoVideoHandoverEnabled) {
+            media.mediaRemoteSource.start()
         } else {
-            mediaRemoteSource.stop()
+            media.mediaRemoteSource.stop()
         }
     }
 
@@ -37,27 +37,27 @@ extension AppModel {
     /// phone when enabled, and drive auto handover on play/pause edges
     /// (exact, unlike the CoreAudio proxy which other audio can mask).
     func handleMediaRemoteInfo(_ info: MediaRemoteSource.Info?) {
-        let wasPlaying = lastMediaWasPlaying
+        let wasPlaying = stream.lastMediaWasPlaying
         // Gate bridge echo before stash/handover: phone media must neither
         // drive auto offers nor supply a resume position for them.
         let gated: MediaRemoteSource.Info? = info.flatMap {
-            Self.isPhoneMediaEcho($0, phone: mediaState) ? nil : $0
+            Self.isPhoneMediaEcho($0, phone: media.mediaState) ? nil : $0
         }
-        lastMediaInfo = gated
-        if let gated { lastMediaWasPlaying = gated.playing }
+        media.lastMediaInfo = gated
+        if let gated { stream.lastMediaWasPlaying = gated.playing }
         if isMacMediaMirrorEnabled {
             handleMacMediaInfo(gated)
         }
         guard isAutoVideoHandoverEnabled else { return }
         if gated?.playing == true {
-            pendingAutoOfferCheck = false
-            cancelAutoStreamOffer(matching: gated)
+            stream.pendingAutoOfferCheck = false
+            stream.cancelAutoStreamOffer(matching: gated)
         } else if gated?.playing == false {
-            if pendingAutoOfferCheck {
-                pendingAutoOfferCheck = false
-                offerPausedMedia()
+            if stream.pendingAutoOfferCheck {
+                stream.pendingAutoOfferCheck = false
+                stream.offerPausedMedia()
             } else if wasPlaying {
-                offerPausedMedia()
+                stream.offerPausedMedia()
             }
         }
     }
@@ -71,14 +71,14 @@ extension AppModel {
         guard isMacMediaMirrorEnabled else { return }
         guard let info, !Self.isCallTitle(info.title) else {
             sendMacMediaClear()
-            macMediaState = nil
-            macMediaKey = nil
+            media.macMediaState = nil
+            media.macMediaKey = nil
             return
         }
         // Loop guard (entry gate is handleMediaRemoteInfo; kept as defense):
         // bridge echo must never be re-mirrored to the phone as Mac media.
-        if Self.isPhoneMediaEcho(info, phone: mediaState) {
-            macMediaState = nil
+        if Self.isPhoneMediaEcho(info, phone: media.mediaState) {
+            media.macMediaState = nil
             return
         }
         let key = "\(info.title)|\(info.artist)|\(info.playing)|\(info.posSec)|\(info.durSec)"
@@ -86,10 +86,10 @@ extension AppModel {
         // key. Helper emits on change events only, so no polling flood.
         // macMediaState is set only when a frame was actually sent, so the
         // Device tab subtitle never claims a mirror the phone did not get.
-        guard key != macMediaKey else { return }
-        guard isGattConnected else { return }
-        macMediaKey = key
-        macMediaState = PhoneMediaState(
+        guard key != media.macMediaKey else { return }
+        guard link.isGattConnected else { return }
+        media.macMediaKey = key
+        media.macMediaState = PhoneMediaState(
             appHash: 0, pkg: "mac", track: info.title, artist: info.artist,
             playing: info.playing, posSec: info.posSec, durSec: info.durSec)
         ble.writeNotifCommand(opcode: BleProtocol.macMediaOpState, body: [
@@ -101,11 +101,11 @@ extension AppModel {
     func macMediaCommand(_ cmd: String) {
         guard isMacMediaMirrorEnabled else { return }
         // Toggle arrives as play/pause from the phone (it knows current state).
-        mediaRemoteSource.send(cmd)
+        media.mediaRemoteSource.send(cmd)
     }
 
     private func sendMacMediaClear() {
-        guard macMediaState != nil, isGattConnected else { return }
+        guard media.macMediaState != nil, link.isGattConnected else { return }
         ble.writeNotifCommand(opcode: BleProtocol.macMediaOpState, body: ["clear": true])
     }
 }

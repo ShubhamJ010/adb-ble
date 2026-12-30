@@ -30,7 +30,7 @@ extension AppModel {
         switch request.method {
         case "caffeinate.on":
             let requestedTTL = request.params["ttl"]?.intValue
-            switch startCaffeinate(requestedTTL: requestedTTL) {
+            switch caffeinate.start(requestedTTL: requestedTTL) {
             case .success(let grant):
                 let iso = ISO8601DateFormatter().string(from: grant.expiresAt)
                 return .success(id: request.id, method: request.method, result: [
@@ -48,7 +48,7 @@ extension AppModel {
             if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://"),
                let url = URL(string: rawPath) {
                 let pos = max(0, request.params["posSec"]?.intValue ?? 0)
-                guard startWebLink(url: url, title: rawPath, posSec: pos, auto: false) else {
+                guard stream.startWebLink(url: url, title: rawPath, posSec: pos, auto: false) else {
                     return .failure(id: request.id, method: request.method, code: "fs_unreachable",
                                     message: "Stream did not start (see AdbBle logs)", exitCode: 1, retryable: true)
                 }
@@ -68,8 +68,8 @@ extension AppModel {
                                 message: "Path does not exist: \(expanded)", exitCode: 1)
             }
             let pos = max(0, request.params["posSec"]?.intValue ?? 0)
-            guard startStream(fileURL: URL(fileURLWithPath: expanded), posSec: pos, auto: false),
-                  let url = streamServer?.urlString, let name = activeStreamName else {
+            guard stream.startStream(fileURL: URL(fileURLWithPath: expanded), posSec: pos, auto: false),
+                  let url = stream.streamServer?.urlString, let name = stream.activeStreamName else {
                 return .failure(id: request.id, method: request.method, code: "fs_unreachable",
                                 message: "Stream did not start (see AdbBle logs)", exitCode: 1, retryable: true)
             }
@@ -78,11 +78,11 @@ extension AppModel {
             ], next: ["Tap the notification on the phone to play"])
 
         case "stream.stop":
-            stopStream(sendCancel: true)
+            stream.stopStream(sendCancel: true)
             return .success(id: request.id, method: request.method, result: ["streaming": .bool(false)])
 
         case "caffeinate.off":
-            stopCaffeinate(reason: "cli")
+            caffeinate.stop(reason: "cli")
             return .success(id: request.id, method: request.method, result: [
                 "active": .bool(false)
             ])
@@ -97,7 +97,7 @@ extension AppModel {
     /// connect and the window appears once the transport lands.
     @MainActor
     func executeControlMirror(_ request: ControlRequest) -> ControlResponse {
-        guard let handler = mirrorWindowRequest else {
+        guard let handler = device.mirrorWindowRequest else {
             return .failure(
                 id: request.id, method: request.method, code: "window_unavailable",
                 message: "Mirror window is not available in this build", exitCode: 1, retryable: false)
@@ -115,7 +115,7 @@ extension AppModel {
         handler(MirrorWindowRequest(open: open, targetPackage: targetPackage))
         var result: [String: JSONValue] = [
             "open": .bool(open),
-            "adbConnected": .bool(isAdbConnected)
+            "adbConnected": .bool(device.isAdbConnected)
         ]
         if let targetPackage { result["targetPackage"] = .string(targetPackage) }
         return .success(
@@ -239,7 +239,7 @@ extension AppModel {
         let deadline = Date().addingTimeInterval(1800)
         let waitStarted = Date()
         while Date() < deadline {
-            if let current = transfer, current.id != baselineId {
+            if let current = transferStore.transfer, current.id != baselineId {
                 switch current.phase {
                 case .succeeded:
                     var result = startedResult
@@ -264,7 +264,7 @@ extension AppModel {
                     result["completed"] = .bool(true)
                     return .success(id: id, method: method, result: result)
                 }
-                if transfer?.id == baselineId || transfer == nil {
+                if transferStore.transfer?.id == baselineId || transferStore.transfer == nil {
                     return .failure(
                         id: id, method: method, code: "transfer_failed",
                         message: "Transfer never started (see the pill / 'adbble logs')",

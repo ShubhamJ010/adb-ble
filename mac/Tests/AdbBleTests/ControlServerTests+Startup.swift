@@ -16,7 +16,7 @@ extension ControlServerTests {
         let model = AppModel(defaults: defaults)
         defer {
             model.cancelControlEnsureTimer()
-            model.controlServer?.stop()
+            model.control.controlServer?.stop()
         }
         XCTAssertTrue(model.aiAgentControlEnabled)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ControlSocketConfig.socketURL.path))

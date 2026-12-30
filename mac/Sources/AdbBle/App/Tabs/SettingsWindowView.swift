@@ -25,7 +25,7 @@ struct SettingsWindowView: View {
                     Button("Simulate") { model.simulateCall(state: "ringing") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
                         .frame(width: 84)
-                        .disabled(model.isStubCall)
+                        .disabled(model.notifications.isStubCall)
                 }
 
                 SettingDivider()
@@ -37,15 +37,15 @@ struct SettingsWindowView: View {
                     Button("Simulate") { model.simulateCall(state: "active") }
                         .buttonStyle(FlowActionButtonStyle(tint: .accentColor))
                         .frame(width: 84)
-                        .disabled(model.isStubCall)
+                        .disabled(model.notifications.isStubCall)
                 }
 
-                if model.isStubCall {
+                if model.notifications.isStubCall {
                     SettingDivider()
 
                     SettingRow(
                         title: "Previewing a call",
-                        subtitle: model.activeCall?.state == "ringing" ? "Ringing now" : "Ongoing now"
+                        subtitle: model.notifications.activeCall?.state == "ringing" ? "Ringing now" : "Ongoing now"
                     ) {
                         Button("End preview") { model.endStubCall() }
                             .buttonStyle(FlowActionButtonStyle(tint: .red))

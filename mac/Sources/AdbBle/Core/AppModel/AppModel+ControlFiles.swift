@@ -149,7 +149,7 @@ extension AppModel {
             return .failure(id: id, method: method, code: "fs_error",
                             message: "Android storage request failed (HTTP \(code))", exitCode: 1, retryable: code >= 500)
         default:
-            if !isGattConnected {
+            if !link.isGattConnected {
                 return bleFailure(id: id, method: method)
             }
             return .failure(id: id, method: method, code: "fs_error",
@@ -158,7 +158,7 @@ extension AppModel {
     }
 
     private func filesGuard(id: String, method: String) -> ControlResponse? {
-        guard isGattConnected else {
+        guard link.isGattConnected else {
             return bleFailure(id: id, method: method)
         }
         return nil
@@ -330,12 +330,12 @@ extension AppModel {
             return .failure(id: request.id, method: request.method, code: "invalid_params",
                             message: "Param 'waiting' takes no 'paths'", exitCode: 1, retryable: false)
         }
-        let baselineId = transfer?.id
+        let baselineId = transferStore.transfer?.id
         downloadAllShares()
         var startedResult: [String: JSONValue] = [
-            "waiting": .bool(true), "started": .bool(true), "pendingShares": .int(phoneShareCount)
+            "waiting": .bool(true), "started": .bool(true), "pendingShares": .int(transferStore.phoneShareCount)
         ]
-        if let current = transfer, current.id != baselineId {
+        if let current = transferStore.transfer, current.id != baselineId {
             startedResult["transferId"] = .string(current.id.uuidString)
             startedResult["transfer"] = .object(transferSnapshot(current))
         }
@@ -501,7 +501,7 @@ extension AppModel {
         }
         // Honest start: shareToPhone silently no-ops while a transfer is
         // active, so refuse here instead of returning a lying `started`.
-        if transfer?.isActive == true || transfer?.phase == .awaitingAcceptance {
+        if transferStore.transfer?.isActive == true || transferStore.transfer?.phase == .awaitingAcceptance {
             return .failure(id: request.id, method: request.method, code: "transfer_busy",
                             message: "Another transfer is still in progress", exitCode: 1, retryable: true)
         }
@@ -520,14 +520,14 @@ extension AppModel {
                 return filesFailure(id: request.id, method: request.method, error: error)
             }
         }
-        let baselineId = transfer?.id
+        let baselineId = transferStore.transfer?.id
         shareToPhone(urls, destFolder: dest)
         var startedResult: [String: JSONValue] = [
             "started": .bool(true),
             "count": .int(urls.count),
             "dest": .string(dest)
         ]
-        if let current = transfer {
+        if let current = transferStore.transfer {
             startedResult["transferId"] = .string(current.id.uuidString)
             startedResult["transfer"] = .object(transferSnapshot(current))
         }

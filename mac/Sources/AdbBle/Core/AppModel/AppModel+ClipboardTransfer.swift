@@ -4,30 +4,30 @@ import SwiftUI
 
 extension AppModel {
     var activeClipDeviceID: String {
-        if let switching = switchingDeviceRecord?.identity { return switching }
-        if let active = activeBlePairedDevice?.identity { return active }
+        if let switching = deviceSwitch.switchingRecord?.identity { return switching }
+        if let active = deviceSwitch.activeBlePairedDevice?.identity { return active }
         return "phone"
     }
 
     // MARK: - Clipboard Commands
 
     func withClipWatchdog(actionName: String, execute: @escaping (@escaping () -> Void) -> Void) {
-        guard !isClipOperating else { return }
-        isClipOperating = true
-        errorText = nil
+        guard !clipboard.isClipOperating else { return }
+        clipboard.isClipOperating = true
+        device.errorText = nil
 
         let watchdog = DispatchWorkItem { [weak self] in
-            guard let self, self.isClipOperating else { return }
-            self.isClipOperating = false
-            self.isRefreshing = false
-            self.errorText = "\(actionName) timed out"
+            guard let self, self.clipboard.isClipOperating else { return }
+            self.clipboard.isClipOperating = false
+            self.clipboard.isRefreshing = false
+            self.device.errorText = "\(actionName) timed out"
             self.appendLog("clip error: \(actionName.lowercased()) timed out")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: watchdog)
 
         execute { [weak self] in
             watchdog.cancel()
-            self?.isClipOperating = false
+            self?.clipboard.isClipOperating = false
         }
     }
 
@@ -47,11 +47,11 @@ extension AppModel {
                     finish()
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
-                        self.retryAfterReconnect { [weak self] in
+                        self.link.retryAfterReconnect { [weak self] in
                             self?.pullClipboard(isRetry: true)
                         }
                     } else {
-                        self.errorText = err.localizedDescription
+                        self.device.errorText = err.localizedDescription
                         self.appendLog("clip error: \(err.localizedDescription)")
                     }
                 }
@@ -62,7 +62,7 @@ extension AppModel {
     func applyPulledEnvelope(_ envelope: ClipTextEnvelope, isRetry: Bool) {
         let trimmed = envelope.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            phoneClipboard = ""
+            clipboard.phoneClipboard = ""
             appendLog("phone clipboard is empty")
             return
         }
@@ -87,9 +87,9 @@ extension AppModel {
             appendLog("phone clip already on Mac clipboard (skipped)")
             return
         }
-        phoneClipboard = trimmed
+        clipboard.phoneClipboard = trimmed
         copyToMacPasteboard(trimmed)
-        lastSync = Date()
+        device.lastSync = Date()
         let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
         appendLog("copied from phone: \"\(preview)\"")
     }
@@ -103,7 +103,7 @@ extension AppModel {
         guard let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty
         else {
-            errorText = "Mac clipboard is empty"
+            device.errorText = "Mac clipboard is empty"
             return
         }
 
@@ -123,17 +123,17 @@ extension AppModel {
                 switch result {
                 case .success:
                     finish()
-                    self.lastSync = Date()
+                    self.device.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
                     finish()
                     if !isRetry {
                         self.appendLog("re-connecting to phone…")
-                        self.retryAfterReconnect { [weak self] in
+                        self.link.retryAfterReconnect { [weak self] in
                             self?.pushClipboardText(text, isRetry: true)
                         }
                     } else {
-                        self.errorText = err.localizedDescription
+                        self.device.errorText = err.localizedDescription
                         self.appendLog("push clip error: \(err.localizedDescription)")
                     }
                 }
@@ -145,13 +145,13 @@ extension AppModel {
     /// notify path, minus the notification — the mirror is on screen. Echoes of
     /// our own Mac -> phone sets are dropped by the session before here.
     func applyMirrorPhoneClipboard(_ text: String) {
-        guard isMirrorLive else { return }
+        guard device.isMirrorLive else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         recordLocalMacText(trimmed)
-        phoneClipboard = trimmed
+        clipboard.phoneClipboard = trimmed
         copyToMacPasteboard(trimmed)
-        lastSync = Date()
+        device.lastSync = Date()
         let preview = trimmed.count > 25 ? String(trimmed.prefix(25)) + "…" : trimmed
         appendLog("mirror clipboard from phone: \"\(preview)\"")
     }
@@ -170,47 +170,47 @@ extension AppModel {
     /// Remembers the newest clip instead of sending it while the phone screen is
     /// off, so nothing crosses the link until the phone can actually paste it.
     func holdPhoneClip(_ text: String) {
-        heldPhoneClip = .text(text)
+        clipboard.heldPhoneClip = .text(text)
         appendLog("clip held · phone screen off")
     }
 
     func holdPhoneImage(_ data: Data, mimeType: String) {
-        heldPhoneClip = .image(data, mimeType: mimeType)
+        clipboard.heldPhoneClip = .image(data, mimeType: mimeType)
         appendLog("image held · phone screen off")
     }
 
     /// Screen state arrives from CB07 telemetry (always) and CB06 (forwarding).
     func updatePhoneScreenState(_ on: Bool) {
-        let wasOn = isPhoneScreenOn
-        isPhoneScreenOn = on
-        phoneScreenStateKnown = true
+        let wasOn = notifications.isPhoneScreenOn
+        notifications.isPhoneScreenOn = on
+        notifications.phoneScreenStateKnown = true
         setMacSharePhoneScreen(on)
         if on && !wasOn {
             flushHeldPhoneClip()
             flushHeldAdbConnect()
-            if isMirrorLive && !isMirrorPocketed && isGattConnected && isMirrorScreenOffEnabled {
-                onMirrorDisplayPower?(false, 0.25)
+            if device.isMirrorLive && !device.isMirrorPocketed && link.isGattConnected && isMirrorScreenOffEnabled {
+                device.onMirrorDisplayPower?(false, 0.25)
             }
         }
     }
 
     /// Sends the one held clip when the screen wakes, or when the gate is off.
     func flushHeldPhoneClip() {
-        guard let held = heldPhoneClip else { return }
+        guard let held = clipboard.heldPhoneClip else { return }
         // A push already running owns the one-op watchdog; try again just after.
-        guard !isClipOperating else {
+        guard !clipboard.isClipOperating else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.flushHeldPhoneClip()
             }
             return
         }
-        heldPhoneClip = nil
+        clipboard.heldPhoneClip = nil
         switch held {
         case .text(let text):
             appendLog("sending held clip")
             // Mirror live owns text sync natively (ADR-0014).
-            if isMirrorLive {
-                onMirrorMacClip?(text)
+            if device.isMirrorLive {
+                device.onMirrorMacClip?(text)
             } else {
                 pushClipboardText(text)
             }
@@ -227,18 +227,18 @@ extension AppModel {
             return
         }
         guard !isRetry else {
-            errorText = error.localizedDescription
+            device.errorText = error.localizedDescription
             appendLog("auto push clip error: \(error.localizedDescription)")
             return
         }
         appendLog("re-connecting to phone…")
-        retryAfterReconnect { [weak self] in
+        link.retryAfterReconnect { [weak self] in
             guard let self else { return }
             self.ble.writeClip(text) { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.lastSync = Date()
+                    self.device.lastSync = Date()
                     self.appendLog("pushed to phone clipboard ✅")
                 case .failure(let err):
                     self.handleAutoWriteFailed(text: text, error: err, isRetry: true)
@@ -257,7 +257,7 @@ extension AppModel {
         if enabled {
             MacNotificationHub.shared.requestAuthorization()
         }
-        applySmartSyncState()
+        link.applySmartSyncState()
         appendLog("clipboard notifications: \(enabled ? "on" : "off")")
     }
 
@@ -289,22 +289,22 @@ extension AppModel {
 
     /// Pull-to-refresh of the clipboard list (triggered by a two-finger swipe up).
     func refreshClipboard(isRetry: Bool = false) {
-        guard bluetoothOK else {
-            errorText = "Bluetooth is \(bluetoothText)"
+        guard link.bluetoothOK else {
+            device.errorText = "Bluetooth is \(link.bluetoothText)"
             return
         }
-        guard !isClipOperating else { return }
+        guard !clipboard.isClipOperating else { return }
 
-        isRefreshing = true
+        clipboard.isRefreshing = true
         if !isRetry {
-            appendLog(isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
+            appendLog(link.isGattConnected ? "refreshing clipboard list…" : "connecting to phone…")
         }
         withClipWatchdog(actionName: "Clipboard refresh") { [weak self] finish in
             guard let self else { finish(); return }
             self.performDeltaRefresh(isRetry: isRetry, replayAfterReset: true) { [weak self] outcome in
                 finish()
                 guard let self else { return }
-                self.isRefreshing = false
+                self.clipboard.isRefreshing = false
                 switch outcome {
                 case .success(let count):
                     self.appendLog(count == 0 ? "phone history is up to date" : "synced \(count) history items")
@@ -313,7 +313,7 @@ extension AppModel {
                         self.appendLog("re-connecting to phone…")
                         self.refreshClipboard(isRetry: true)
                     } else {
-                        self.errorText = err.localizedDescription
+                        self.device.errorText = err.localizedDescription
                         self.appendLog("refresh error: \(err.localizedDescription)")
                     }
                 }

@@ -7,10 +7,10 @@ extension AppModel {
             self?.handleReply(endpoint, rssi: rssi, name: name)
         }
         ble.onTimeout = { [weak self] in
-            self?.handleTimeout()
+            self?.link.handleTimeout()
         }
         ble.onStateChange = { [weak self] state in
-            self?.handleBluetoothStateChange(state)
+            self?.link.handleBluetoothStateChange(state)
         }
         ble.onPhoneClipReceived = { [weak self] envelope in
             self?.handlePhoneClipNotify(envelope)
@@ -44,8 +44,8 @@ extension AppModel {
         ble.onMacClipCopied = { [weak self] text in
             guard let self else { return }
             self.recordLocalMacText(text)
-            guard text != self.lastNotifiedClip else { return }
-            self.lastNotifiedClip = text
+            guard text != self.clipboard.lastNotifiedClip else { return }
+            self.clipboard.lastNotifiedClip = text
             self.notifyClipNotification(text, source: "Mac")
         }
         configureMirrorClipCallbacks()
@@ -55,7 +55,7 @@ extension AppModel {
     }
     private func configureMirrorClipCallbacks() {
         ble.onMacClipWhileMirrorLive = { [weak self] text in
-            self?.onMirrorMacClip?(text)
+            self?.device.onMirrorMacClip?(text)
         }
         ble.onClipPushed = { [weak self] text in
             self?.recordLocalMacText(text)
@@ -65,9 +65,9 @@ extension AppModel {
         }
         ble.prepareOutgoingClip = { [weak self] text, done in
             guard let self else { done(text); return }
-            self.stampCopiedLinkIfPlaying(text) { [weak self] outgoing, linkHint in
+            self.stream.stampCopiedLinkIfPlaying(text) { [weak self] outgoing, linkHint in
                 done(outgoing)
-                if let self, let hint = linkHint, self.isGattConnected {
+                if let self, let hint = linkHint, self.link.isGattConnected {
                     self.ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
                         "url": hint.url.absoluteString,
                         "title": String(hint.title.prefix(60)),
@@ -83,13 +83,13 @@ extension AppModel {
         ble.onGattStatusChange = { [weak self] connected in
             guard let self else { return }
             if connected, let btName = self.ble.activePeripheralName {
-                self.deviceName = btName
+                self.device.deviceName = btName
                 self.setup.updateFriendlyName(btName, forIP: self.endpoint?.ip)
             }
             self.handleGattStatus(connected)
         }
         ble.onLinkLost = { [weak self] in
-            self?.handleLinkLost()
+            self?.link.handleLinkLost()
         }
         ble.onNotifConfigReceived = { [weak self] dict in
             self?.handleNotifConfig(dict)
@@ -118,9 +118,9 @@ extension AppModel {
         ble.onStreamOpened = { [weak self] dismissed in
             guard let self else { return }
             if dismissed {
-                self.stopStream(sendCancel: false)
+                self.stream.stopStream(sendCancel: false)
             } else {
-                self.markStreamOpened()
+                self.stream.markStreamOpened()
             }
         }
         ble.onPhoneScreenState = { [weak self] on in
@@ -158,16 +158,16 @@ extension AppModel {
             self?.sendMediaCommand(cmd)
         }
 
-        mediaWatcher.onPause = { [weak self] in self?.offerPausedMedia() }
-        mediaWatcher.onResume = { [weak self] in
+        stream.mediaWatcher.onPause = { [weak self] in self?.stream.offerPausedMedia() }
+        stream.mediaWatcher.onResume = { [weak self] in
             guard let self else { return }
-            self.cancelAutoStreamOffer(matching: self.lastMediaInfo)
+            self.stream.cancelAutoStreamOffer(matching: self.media.lastMediaInfo)
         }
         if isAutoVideoHandoverEnabled {
-            mediaWatcher.start()
-            pendingAutoOfferCheck = true
+            stream.mediaWatcher.start()
+            stream.pendingAutoOfferCheck = true
         }
-        mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
+        media.mediaRemoteSource.onInfo = { [weak self] info in self?.handleMediaRemoteInfo(info) }
         updateMediaRemoteHelper()
     }
 

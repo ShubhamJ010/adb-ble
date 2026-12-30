@@ -12,12 +12,12 @@ extension ControlServerTests {
 
         let model = AppModel(defaults: defaults)
         defer {
-            model.stopCaffeinate()
-            model.controlServer?.stop()
+            model.caffeinate.stop()
+            model.control.controlServer?.stop()
         }
         model.aiAgentControlEnabled = true
-        model.screenLockedProvider = { false }
-        model.caffeinateAssertionProvider = { 4242 }
+        model.control.screenLockedProvider = { false }
+        model.caffeinate.assertionProvider = { 4242 }
 
         // 1. BLE disconnected -> fail fast with exitCode 3
         let bleDown = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
@@ -26,16 +26,16 @@ extension ControlServerTests {
         XCTAssertEqual(bleDown.error?.exitCode, 3)
 
         // 2. Screen locked -> fail fast with screen_locked
-        model.isGattConnected = true
-        model.screenLockedProvider = { true }
+        model.link.isGattConnected = true
+        model.control.screenLockedProvider = { true }
         let locked = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
         XCTAssertFalse(locked.ok)
         XCTAssertEqual(locked.error?.code, "screen_locked")
         XCTAssertEqual(locked.error?.exitCode, 1)
 
         // 3. Acquire with TTL > 1800 -> clamped to 1800
-        model.screenLockedProvider = { false }
-        model.caffeinateAssertionProvider = { 4242 }
+        model.control.screenLockedProvider = { false }
+        model.caffeinate.assertionProvider = { 4242 }
         let acquired = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(9999)]),
             caller: "test"
@@ -44,26 +44,26 @@ extension ControlServerTests {
         XCTAssertEqual(acquired.result?["active"]?.boolValue, true)
         XCTAssertEqual(acquired.result?["ttlSeconds"]?.intValue, 1800)
         XCTAssertEqual(acquired.result?["clamped"]?.boolValue, true)
-        XCTAssertTrue(model.isCaffeinateActive)
+        XCTAssertTrue(model.caffeinate.isActive)
 
         let status = await model.handleControlRequest(ControlRequest(method: "status"), caller: "test")
         XCTAssertEqual(status.result?["caffeinateActive"]?.boolValue, true)
 
         // 4. BLE disconnect drops caffeinate automatically
         model.handleGattStatus(false)
-        XCTAssertFalse(model.isCaffeinateActive)
-        XCTAssertEqual(model.caffeinateAssertionID, 0)
+        XCTAssertFalse(model.caffeinate.isActive)
+        XCTAssertEqual(model.caffeinate.assertionID, 0)
 
         // 5. Re-acquire then disable AI agent control -> drops caffeinate
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         let reacquired = await model.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
         XCTAssertTrue(reacquired.ok)
         XCTAssertEqual(reacquired.result?["ttlSeconds"]?.intValue, 600)
         XCTAssertEqual(reacquired.result?["clamped"]?.boolValue, false)
 
         model.aiAgentControlEnabled = false
-        XCTAssertFalse(model.isCaffeinateActive)
-        XCTAssertEqual(model.caffeinateAssertionID, 0)
+        XCTAssertFalse(model.caffeinate.isActive)
+        XCTAssertEqual(model.caffeinate.assertionID, 0)
 
         // 6. Explicit caffeinate.off is idempotent
         model.aiAgentControlEnabled = true
@@ -79,30 +79,30 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let model = AppModel(defaults: defaults)
-        defer { model.controlServer?.stop() }
+        defer { model.control.controlServer?.stop() }
         model.aiAgentControlEnabled = true
 
         await assertControlErrorsAndSchema(model)
 
         // Idempotency: same key + same params replays; same key + changed
         // params conflicts instead of silently replaying.
-        model.isGattConnected = true
-        model.screenLockedProvider = { false }
-        model.caffeinateAssertionProvider = { 4242 }
+        model.link.isGattConnected = true
+        model.control.screenLockedProvider = { false }
+        model.caffeinate.assertionProvider = { 4242 }
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(first.ok)
-        model.stopCaffeinate(reason: "test")
+        model.caffeinate.stop(reason: "test")
         let replay = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(replay.ok)
-        XCTAssertFalse(model.isCaffeinateActive)
+        XCTAssertFalse(model.caffeinate.isActive)
         let conflict = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", params: ["ttl": .int(300)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertFalse(conflict.ok)
         XCTAssertEqual(conflict.error?.code, "idempotency_conflict")
         XCTAssertEqual(conflict.error?.retryable, false)
-        XCTAssertFalse(model.isCaffeinateActive)
+        XCTAssertFalse(model.caffeinate.isActive)
 
         // Dry-run never replays a real execution under the same key: it
         // validates and reports dryRun instead of the stored response.
@@ -119,7 +119,7 @@ extension ControlServerTests {
 
         // Status snapshot reflects a live transfer; files.upload refuses
         // honestly while one is active instead of claiming `started`.
-        model.transfer = TransferState(
+        model.transferStore.transfer = TransferState(
             direction: .outgoing, displayName: "probe.txt", isFolder: false,
             itemCount: 1, totalBytes: 100, completedBytes: 40, phase: .progress
         )
@@ -306,7 +306,7 @@ extension ControlServerTests {
         let model = AppModel(defaults: defaults)
         defer {
             model.cancelControlEnsureTimer()
-            model.controlServer?.stop()
+            model.control.controlServer?.stop()
         }
         model.aiAgentControlEnabled = true
 

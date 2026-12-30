@@ -5,38 +5,38 @@ import SwiftUI
 extension AppModel {
     func bumpMenuBarNotification() {
         guard !isNotificationsPresented, !isInQuietHours else { return }
-        menuBarNotificationCount += 1
-        menuBarNotificationTask?.cancel()
-        menuBarNotificationTask = Task { @MainActor [weak self] in
+        notifications.menuBarNotificationCount += 1
+        notifications.menuBarNotificationTask?.cancel()
+        notifications.menuBarNotificationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 20_000_000_000)
             guard !Task.isCancelled else { return }
-            self?.menuBarNotificationCount = 0
+            self?.notifications.menuBarNotificationCount = 0
         }
     }
 
     func decrementMenuBarNotification() {
-        if menuBarNotificationCount > 1 {
-            menuBarNotificationCount -= 1
+        if notifications.menuBarNotificationCount > 1 {
+            notifications.menuBarNotificationCount -= 1
         } else {
             clearMenuBarNotifications()
         }
     }
 
     func respondToCall(_ action: String) {
-        guard activeCall != nil else { return }
+        guard notifications.activeCall != nil else { return }
         #if DEBUG
-        if !isStubCall { ble.writeNotifCommand(opcode: 0x12, body: ["action": action]) }
+        if !notifications.isStubCall { ble.writeNotifCommand(opcode: 0x12, body: ["action": action]) }
         #else
         ble.writeNotifCommand(opcode: 0x12, body: ["action": action])
         #endif
         switch action {
         case "accept":
             // Switch the pill immediately; the phone confirms with "active".
-            activeCall?.state = "active"
+            notifications.activeCall?.state = "active"
         case "reject":
-            activeCall = nil
+            notifications.activeCall = nil
             #if DEBUG
-            isStubCall = false
+            notifications.isStubCall = false
             #endif
         default:
             break
@@ -44,7 +44,7 @@ extension AppModel {
     }
 
     func sendMediaCommand(_ cmd: String) {
-        if cmd == "play" || cmd == "pause", let current = mediaState {
+        if cmd == "play" || cmd == "pause", let current = media.mediaState {
             let newPlaying = (cmd == "play")
             let updated = PhoneMediaState(
                 appHash: current.appHash,
@@ -56,7 +56,7 @@ extension AppModel {
                 durSec: current.durSec,
                 artHash: current.artHash
             )
-            mediaState = updated
+            media.mediaState = updated
             if isPhoneNowPlayingBridgeEnabled {
                 MacNowPlayingBridge.shared.update(media: updated)
             }
@@ -78,13 +78,13 @@ extension AppModel {
         if let token = dict["httpToken"] as? String, token.count == PhoneHttp.tokenLength {
             PhoneHttp.setToken(token)
         }
-        if let uPerm = dict["usagePerm"] as? Bool { phoneUsagePermGranted = uPerm }
-        if let nPerm = dict["notifPerm"] as? Bool { phoneNotifPermGranted = nPerm }
-        if let dnd = (dict["dnd"] as? Int64).map(Int.init) { phoneDndFilter = dnd }
+        if let uPerm = dict["usagePerm"] as? Bool { notifications.phoneUsagePermGranted = uPerm }
+        if let nPerm = dict["notifPerm"] as? Bool { notifications.phoneNotifPermGranted = nPerm }
+        if let dnd = (dict["dnd"] as? Int64).map(Int.init) { notifications.phoneDndFilter = dnd }
         if let rawRetention = (dict["clipRetentionHours"] as? Int64).map(Int.init) {
             let hours = MacClipStore.clampRetention(rawRetention)
-            if hours != clipRetentionHours {
-                clipRetentionHours = hours
+            if hours != clipboard.clipRetentionHours {
+                clipboard.clipRetentionHours = hours
                 defaults.set(hours, forKey: Keys.clipRetentionHours)
                 clipStore.setRetentionHours(hours)
                 publishClipboardState()
@@ -104,22 +104,22 @@ extension AppModel {
                 let pin = (m["pin"] as? Bool) ?? false
                 return TopAppInfo(hash: h, pkg: pkg, label: label, versionCode: iv, foregroundMinutes: mins, interactions: ix, score: sc, enabled: on, pinned: pin)
             }
-            topApps = parsed.sorted { $0.pinned && !$1.pinned }
+            appList.topApps = parsed.sorted { $0.pinned && !$1.pinned }
 
-            let activeHashes = phoneInstalledApps.isEmpty
-                ? Set(topApps.map(\.hash))
-                : Set(phoneInstalledApps.map { CborCodec.appHash16($0.pkg) })
+            let activeHashes = appList.phoneInstalledApps.isEmpty
+                ? Set(appList.topApps.map(\.hash))
+                : Set(appList.phoneInstalledApps.map { CborCodec.appHash16($0.pkg) })
             IconCache.shared.pruneStale(activeHashes: activeHashes)
 
             // Prefetch missing/outdated icons in a single /app/icons sprite bundle when on Wi-Fi (or L2CAP fallback)
-            let batchInput = topApps.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
+            let batchInput = appList.topApps.map { ($0.pkg, $0.hash, $0.label, $0.versionCode) }
             IconCache.shared.prefetchBatch(
                 apps: batchInput,
                 endpoint: endpoint,
                 httpPort: phoneHttpPort,
                 l2capFetcher: makeL2capFetcher()
             ) { [weak self] in
-                self?.iconCacheEpoch += 1
+                self?.appList.iconCacheEpoch += 1
             }
         }
     }
@@ -129,7 +129,7 @@ extension AppModel {
         guard let nk = dict["nk"] as? String else { return }
         let pkg = (dict["pkg"] as? String) ?? ""
         let appHash = UInt16(truncatingIfNeeded: (dict["h"] as? Int64) ?? Int64(CborCodec.appHash16(pkg)))
-        let appLabel = (dict["app"] as? String) ?? topApps.first(where: { $0.hash == appHash })?.label ?? pkg
+        let appLabel = (dict["app"] as? String) ?? appList.topApps.first(where: { $0.hash == appHash })?.label ?? pkg
         let title = (dict["t"] as? String) ?? ""
         let body = (dict["b"] as? String) ?? ""
         let tsSec = (dict["ts"] as? Int64) ?? Int64(Date().timeIntervalSince1970)
@@ -160,10 +160,10 @@ extension AppModel {
             timestamp: Date(timeIntervalSince1970: TimeInterval(tsSec))
         )
 
-        notifHistory.removeAll { $0.notifKey == nk }
-        notifHistory.insert(entry, at: 0)
-        if notifHistory.count > 100 {
-            notifHistory = Array(notifHistory.prefix(100))
+        notifications.notifHistory.removeAll { $0.notifKey == nk }
+        notifications.notifHistory.insert(entry, at: 0)
+        if notifications.notifHistory.count > 100 {
+            notifications.notifHistory = Array(notifications.notifHistory.prefix(100))
         }
         persistNotifHistory()
         bumpMenuBarNotification()
@@ -189,22 +189,22 @@ extension AppModel {
 
     func handlePhoneNotifDelta(_ dict: [String: Any]) {
         guard isNotifForwardEnabled, let nk = dict["nk"] as? String else { return }
-        guard let idx = notifHistory.firstIndex(where: { $0.notifKey == nk }) else { return }
-        if let t = dict["t"] as? String { notifHistory[idx].title = t }
-        if let b = dict["b"] as? String { notifHistory[idx].body = b }
+        guard let idx = notifications.notifHistory.firstIndex(where: { $0.notifKey == nk }) else { return }
+        if let t = dict["t"] as? String { notifications.notifHistory[idx].title = t }
+        if let b = dict["b"] as? String { notifications.notifHistory[idx].body = b }
         persistNotifHistory()
 
-        let updated = notifHistory[idx]
-        let ver = topApps.first(where: { $0.hash == updated.appHash })?.versionCode ?? 0
+        let updated = notifications.notifHistory[idx]
+        let ver = appList.topApps.first(where: { $0.hash == updated.appHash })?.versionCode ?? 0
         presentPhoneNotif(updated, sound: .none, versionCode: ver)
     }
 
     func handlePhoneNotifRemoved(_ nk: String) {
         // VoIP call notification gone = call over (no telephony "ended").
-        if activeCall?.notifKey == nk {
-            activeCall = nil
+        if notifications.activeCall?.notifKey == nk {
+            notifications.activeCall = nil
             #if DEBUG
-            isStubCall = false
+            notifications.isStubCall = false
             #endif
         }
         removeNotifLocally(notifKey: nk)
@@ -214,13 +214,13 @@ extension AppModel {
         guard isNotifForwardEnabled, let state = dict["state"] as? String else { return }
         #if DEBUG
         // A real call supersedes any preview stub.
-        isStubCall = false
+        notifications.isStubCall = false
         #endif
         guard state != "ended" else {
             // VoIP "ended" carries the call's notification key; ignore a
             // stale end for a call that is no longer the active one.
-            if let nk = dict["nk"] as? String, let activeKey = activeCall?.notifKey, activeKey != nk { return }
-            activeCall = nil
+            if let nk = dict["nk"] as? String, let activeKey = notifications.activeCall?.notifKey, activeKey != nk { return }
+            notifications.activeCall = nil
             return
         }
         let rawName = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -231,11 +231,11 @@ extension AppModel {
         let incomingHash = (rawHash?.isEmpty == false) ? rawHash : nil
         let incomingKey = dict["nk"] as? String
         // Merge partial updates so telephony OFFHOOK without extras never wipes a known caller or photo.
-        let sameCall = activeCall.map { existing in
+        let sameCall = notifications.activeCall.map { existing in
             if let incomingKey, let existingKey = existing.notifKey { return incomingKey == existingKey }
             return existing.state != "ended"
         } ?? false
-        let base = sameCall ? activeCall : nil
+        let base = sameCall ? notifications.activeCall : nil
         let mergedName = incomingName ?? base?.name ?? ""
         let call = PhoneCallState(
             state: state,
@@ -244,8 +244,8 @@ extension AppModel {
             contactHash: incomingHash ?? base?.contactHash,
             notifKey: incomingKey ?? base?.notifKey
         )
-        if activeCall != call {
-            activeCall = call
+        if notifications.activeCall != call {
+            notifications.activeCall = call
         }
     }
 
@@ -256,12 +256,12 @@ extension AppModel {
         let hash = CborCodec.appHash16(package)
         if let cached = IconCache.shared.cachedAppIconImage(for: hash) {
             if isSpotlightAppsEnabled,
-               let installed = phoneInstalledApps.first(where: { $0.pkg == package }) {
-                SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: deviceName ?? "Android")
+               let installed = appList.phoneInstalledApps.first(where: { $0.pkg == package }) {
+                SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: device.deviceName ?? "Android")
             }
             return cached
         }
-        let label = phoneInstalledApps.first(where: { $0.pkg == package })?.label
+        let label = appList.phoneInstalledApps.first(where: { $0.pkg == package })?.label
             ?? mirrorTargetLabel ?? package
         let ep = endpoint
         let port = phoneHttpPort
@@ -276,7 +276,7 @@ extension AppModel {
     /// Fetches icons for the usage-ranked mirror app picker in parallel and
     /// bumps `iconCacheEpoch` when any icon lands.
     func prefetchMirrorAppIcons() {
-        var apps = phoneTopUsedApps
+        var apps = appList.phoneTopUsedApps
         // The picker's Opened row is not necessarily in the top 10.
         if let pinned = mirrorTargetPackage, !apps.contains(where: { $0.package == pinned }) {
             apps.append(PhoneUsedApp(
@@ -300,7 +300,7 @@ extension AppModel {
                     endpoint: ep, httpPort: port, l2capFetcher: fetcher)
                 if url != nil { fetched = true }
             }
-            if fetched { self?.iconCacheEpoch += 1 }
+            if fetched { self?.appList.iconCacheEpoch += 1 }
         }
     }
 

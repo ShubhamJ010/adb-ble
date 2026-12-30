@@ -1,29 +1,29 @@
 import Foundation
 extension AppModel {
     func handleShareManifest(_ count: Int) {
-        phoneShareCount = count
+        transferStore.phoneShareCount = count
         if count == 0 {
-            phoneShares = []
-            if transfer?.phase == .awaitingAcceptance {
+            transferStore.phoneShares = []
+            if transferStore.transfer?.phase == .awaitingAcceptance {
                 // The phone dropped the batch before we answered the prompt.
                 clearReceiveSlot()
-                transfer = nil
-            } else if transfer?.direction == .incoming, case .failed? = transfer?.phase {
+                transferStore.transfer = nil
+            } else if transferStore.transfer?.direction == .incoming, case .failed? = transferStore.transfer?.phase {
                 // Nothing left on the phone, so the pill's Retry is dead weight.
                 Task { @MainActor [weak self] in
                     self?.finishCancelledTransfer(.incoming)
                 }
-            } else if transfer?.direction == .incoming, transfer?.phase == .progress {
+            } else if transferStore.transfer?.direction == .incoming, transferStore.transfer?.phase == .progress {
                 // The phone emptied the slot while we were still reading: a cancel
                 // on that side. The socket error that follows is not a failure.
-                shareSlotEmptied = true
+                transferStore.shareSlotEmptied = true
             }
             return
         }
-        shareSlotEmptied = false
-        guard transfer?.isActive != true,
-              transfer?.phase != .awaitingAcceptance else {
-            if transfer?.isActive == true { deferredShareManifest = true }
+        transferStore.shareSlotEmptied = false
+        guard transferStore.transfer?.isActive != true,
+              transferStore.transfer?.phase != .awaitingAcceptance else {
+            if transferStore.transfer?.isActive == true { transferStore.deferredShareManifest = true }
             return
         }
         Task { @MainActor in await self.syncPendingShares() }
@@ -34,34 +34,34 @@ extension AppModel {
     /// while the Mac was off waits for the pill's accept/reject buttons.
     @MainActor
     func syncPendingShares() async {
-        guard isGattConnected, !isShareRefreshing else { return }
-        isShareRefreshing = true
-        defer { isShareRefreshing = false }
+        guard link.isGattConnected, !transferStore.isShareRefreshing else { return }
+        transferStore.isShareRefreshing = true
+        defer { transferStore.isShareRefreshing = false }
         do {
             let fs = try await shareClient()
             let manifest = try await fs.shareManifest()
-            phoneShares = manifest.items
-            phoneShareCount = manifest.items.count
+            transferStore.phoneShares = manifest.items
+            transferStore.phoneShareCount = manifest.items.count
             guard !manifest.items.isEmpty else {
-                transfer = nil
+                transferStore.transfer = nil
                 return
             }
             appendLog("Android shares · \(manifest.items.count) waiting")
             if manifest.isLive && isAutoAcceptSharesEnabled {
                 prepareIncoming(manifest.items, batch: manifest.batch, phase: .progress)
-                startReceive(manifest.items, batch: pendingReceiveBatch)
+                startReceive(manifest.items, batch: transferStore.pendingReceiveBatch)
             } else {
                 prepareIncoming(manifest.items, batch: manifest.batch, phase: .awaitingAcceptance)
                 appendLog("share prompt · \(manifest.items.count) waiting from offline send")
             }
         } catch {
-            guard phoneShareCount > 0 else { return }
-            if transfer == nil {
-                transfer = TransferState(
+            guard transferStore.phoneShareCount > 0 else { return }
+            if transferStore.transfer == nil {
+                transferStore.transfer = TransferState(
                     direction: .incoming,
-                    displayName: phoneShareCount == 1 ? "Incoming share" : "\(phoneShareCount) incoming shares",
-                    isFolder: phoneShareCount > 1,
-                    itemCount: phoneShareCount,
+                    displayName: transferStore.phoneShareCount == 1 ? "Incoming share" : "\(transferStore.phoneShareCount) incoming shares",
+                    isFolder: transferStore.phoneShareCount > 1,
+                    itemCount: transferStore.phoneShareCount,
                     phase: .failed(error.localizedDescription)
                 )
             } else {
@@ -76,7 +76,7 @@ extension AppModel {
     func downloadAllShares() {
         Task { @MainActor in
             await syncPendingShares()
-            if transfer?.phase == .awaitingAcceptance {
+            if transferStore.transfer?.phase == .awaitingAcceptance {
                 acceptPendingShares()
             }
         }
@@ -85,18 +85,18 @@ extension AppModel {
     /// The pill's green accept: download what the prompt is holding.
     @MainActor
     func acceptPendingShares() {
-        guard transfer?.phase == .awaitingAcceptance, !pendingReceive.isEmpty else { return }
-        transfer?.phase = .progress
-        transfer?.completedBytes = 0
-        startReceive(pendingReceive, batch: pendingReceiveBatch)
+        guard transferStore.transfer?.phase == .awaitingAcceptance, !transferStore.pendingReceive.isEmpty else { return }
+        transferStore.transfer?.phase = .progress
+        transferStore.transfer?.completedBytes = 0
+        startReceive(transferStore.pendingReceive, batch: transferStore.pendingReceiveBatch)
     }
 
     /// The pill's red reject: drop the batch on the phone and hide it here.
     @MainActor
     func rejectPendingShares() {
-        let items = pendingReceive
+        let items = transferStore.pendingReceive
         clearReceiveSlot()
-        transfer = nil
+        transferStore.transfer = nil
         removeSharesOnPhone(items)
     }
 
@@ -110,8 +110,8 @@ extension AppModel {
             for item in items {
                 try? await fs.deleteShare(item.id)
             }
-            self.phoneShares.removeAll { cached in items.contains { $0.id == cached.id } }
-            self.phoneShareCount = self.phoneShares.count
+            self.transferStore.phoneShares.removeAll { cached in items.contains { $0.id == cached.id } }
+            self.transferStore.phoneShareCount = self.transferStore.phoneShares.count
             self.appendLog("dropped \(items.count) share(s) on the phone")
         }
     }
@@ -119,9 +119,9 @@ extension AppModel {
     /// Re-sync a manifest that arrived mid-transfer, once the slot is free.
     @MainActor
     func syncDeferredShareManifestIfNeeded() {
-        guard deferredShareManifest else { return }
-        deferredShareManifest = false
-        guard transfer == nil, phoneShareCount > 0 else { return }
+        guard transferStore.deferredShareManifest else { return }
+        transferStore.deferredShareManifest = false
+        guard transferStore.transfer == nil, transferStore.phoneShareCount > 0 else { return }
         Task { @MainActor [weak self] in await self?.syncPendingShares() }
     }
 
@@ -130,14 +130,14 @@ extension AppModel {
     @MainActor
     func prepareIncoming(_ items: [PhoneShare], batch: String?, phase: TransferState.Phase) {
         let isBatch = items.count > 1
-        pendingReceive = items
-        pendingReceiveBatch = isBatch ? (batch ?? Self.batchFolderName()) : nil
-        pendingReceiveFolder = nil
-        pendingReceiveURLs = []
-        shareSlotEmptied = false
-        transfer = TransferState(
+        transferStore.pendingReceive = items
+        transferStore.pendingReceiveBatch = isBatch ? (batch ?? Self.batchFolderName()) : nil
+        transferStore.pendingReceiveFolder = nil
+        transferStore.pendingReceiveURLs = []
+        transferStore.shareSlotEmptied = false
+        transferStore.transfer = TransferState(
             direction: .incoming,
-            displayName: pendingReceiveBatch.map(Self.pillTitle(forBatch:))
+            displayName: transferStore.pendingReceiveBatch.map(Self.pillTitle(forBatch:))
                 ?? Self.safeFileName(items[0].name),
             isFolder: isBatch,
             itemCount: items.count,
@@ -150,7 +150,7 @@ extension AppModel {
     /// human-readable folder instead of loose, hard-to-sort files.
     @MainActor
     func startReceive(_ items: [PhoneShare], batch: String?) {
-        guard shareTask == nil else { return }
+        guard transferStore.shareTask == nil else { return }
         startRun(
             direction: .incoming,
             cancelledLog: "share receive cancelled",
@@ -159,12 +159,12 @@ extension AppModel {
         ) { run in
             var folder: URL?
             if let batch {
-                if let existing = self.pendingReceiveFolder {
+                if let existing = self.transferStore.pendingReceiveFolder {
                     folder = existing
                 } else {
                     let created = try Self.makeDownloadFolder(batch)
                     folder = created
-                    self.pendingReceiveFolder = created
+                    self.transferStore.pendingReceiveFolder = created
                 }
             }
             let fs = try await self.shareClient()
@@ -184,7 +184,7 @@ extension AppModel {
                     // The phone already let this item go (cancel or an earlier
                     // attempt that did finish): skip instead of failing the batch.
                     try self.checkActive(run)
-                    self.pendingReceive.removeAll { $0.id == item.id }
+                    self.transferStore.pendingReceive.removeAll { $0.id == item.id }
                     continue
                 }
                 do {
@@ -195,15 +195,15 @@ extension AppModel {
                     throw error
                 }
                 done += bytes
-                self.pendingReceiveURLs.append(destination)
-                self.pendingReceive.removeAll { $0.id == item.id }
-                self.phoneShares.removeAll { $0.id == item.id }
-                self.phoneShareCount = self.phoneShares.count
+                self.transferStore.pendingReceiveURLs.append(destination)
+                self.transferStore.pendingReceive.removeAll { $0.id == item.id }
+                self.transferStore.phoneShares.removeAll { $0.id == item.id }
+                self.transferStore.phoneShareCount = self.transferStore.phoneShares.count
                 self.publishTransferProgress(done, run: run)
             }
             try self.checkActive(run)
             // The Finder button reveals the batch folder, or the single file.
-            let saved = self.pendingReceiveURLs
+            let saved = self.transferStore.pendingReceiveURLs
             let reveal = folder ?? saved.first
             self.clearReceiveSlot()
             self.completeTransfer(.succeeded, reveal: reveal)
@@ -216,11 +216,11 @@ extension AppModel {
     /// The idle-sleep path: same wake as the mount, retargeted on the same client.
     @MainActor
     func wakeShareFs() async -> Bool {
-        guard isGattConnected else { return false }
+        guard link.isGattConnected else { return false }
         do {
             let endpoint = try await ble.fsEndpoint()
             guard endpoint.port > 0 else { return false }
-            shareFs?.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            transferStore.shareFs?.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
             return true
         } catch {
             return false
@@ -235,24 +235,24 @@ extension AppModel {
     func shareToPhone(_ urls: [URL], reusingBatch: String? = nil, destFolder: String = "/Download") {
         let files = urls.filter { $0.isFileURL }
         guard !files.isEmpty else { appendLog("share ignored · no files"); return }
-        guard transfer?.isActive != true else {
-            appendLog("share ignored · transfer in progress (\(transfer?.displayName ?? "?"))")
+        guard transferStore.transfer?.isActive != true else {
+            appendLog("share ignored · transfer in progress (\(transferStore.transfer?.displayName ?? "?"))")
             return
         }
-        if reusingBatch == nil, let root = pendingSendRoot {
+        if reusingBatch == nil, let root = transferStore.pendingSendRoot {
             // A fresh share replaces an abandoned batch; drop its half folder.
             clearSendSlot()
-            if let fs = shareFs {
+            if let fs = transferStore.shareFs {
                 Task { try? await fs.delete(root) }
             }
         }
         if reusingBatch == nil {
-            pendingSendDest = destFolder
+            transferStore.pendingSendDest = destFolder
         }
-        pendingSendURLs = files
-        guard isGattConnected else {
+        transferStore.pendingSendURLs = files
+        guard link.isGattConnected else {
             let name = reusingBatch.map(Self.pillTitle(forBatch:)) ?? Self.pillName(for: files)
-            transfer = TransferState(
+            transferStore.transfer = TransferState(
                 direction: .outgoing,
                 displayName: name,
                 isFolder: Self.isFolderSend(files),
@@ -262,7 +262,7 @@ extension AppModel {
             appendLog("share blocked · Android not connected")
             return
         }
-        startSend(files, batch: reusingBatch, destFolder: pendingSendDest ?? destFolder)
+        startSend(files, batch: reusingBatch, destFolder: transferStore.pendingSendDest ?? destFolder)
     }
 
 }

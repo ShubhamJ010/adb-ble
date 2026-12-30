@@ -48,14 +48,14 @@ struct MirrorWindowView: View {
     }
 
     var body: some View {
-        let theme = model.phoneTheme
+        let theme = model.device.phoneTheme
         let frameTint = theme?.adaptivePrimary(for: colorScheme) ?? .teal
         let secondaryTint = theme?.secondaryColor ?? frameTint
         let rimHighlight = colorScheme == .dark
             ? (theme?.primaryContainerColor ?? frameTint)
             : frameTint
 
-        let isPocketed = model.isMirrorPocketed
+        let isPocketed = model.device.isMirrorPocketed
         let activePackage = session.singleAppPackage ?? session.requestedSingleAppPackage
             ?? (isPocketed ? pocketedPackage : nil)
         let isPocketFocused = isPocketed && appearsActive
@@ -99,7 +99,7 @@ struct MirrorWindowView: View {
                     tint: frameTint,
                     typedCount: session.lockedTypedCount,
                     hoverToWake: model.isMirrorHoverFocusEnabled,
-                    iconEpoch: model.iconCacheEpoch
+                    iconEpoch: model.appList.iconCacheEpoch
                 )
                 .clipShape(videoShape)
                 .allowsHitTesting(false)
@@ -206,7 +206,7 @@ struct MirrorWindowView: View {
             )
         )
         .overlay(alignment: pocketSide == .right ? .topLeading : .topTrailing) {
-            if isPocketed, model.isAudioOnlyActive {
+            if isPocketed, model.device.isAudioOnlyActive {
                 Image(systemName: "headphones")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(frameTint)
@@ -224,7 +224,7 @@ struct MirrorWindowView: View {
                 NotifAppIcon(
                     hash: CborCodec.appHash16(activePackage),
                     label: model.appLabel(forPackage: activePackage),
-                    epoch: model.iconCacheEpoch,
+                    epoch: model.appList.iconCacheEpoch,
                     size: 22
                 )
                 .rotationEffect(.degrees(
@@ -267,7 +267,7 @@ struct MirrorWindowView: View {
     }
 
     var activeOverlay: MirrorOverlayState? {
-        if model.isMirrorPocketed { return nil }
+        if model.device.isMirrorPocketed { return nil }
         if session.phase != .live || session.latestFrame == nil {
             let pkg = session.singleAppPackage ?? session.requestedSingleAppPackage
             let title = pkg.map { model.appLabel(forPackage: $0) } ?? "Mirror"
@@ -280,10 +280,10 @@ struct MirrorWindowView: View {
             }
             return .loading(title: title, subtitle: subtitle, package: pkg)
         }
-        if model.isGattConnected && model.phoneScreenStateKnown && !model.isPhoneScreenOn {
+        if model.link.isGattConnected && model.notifications.phoneScreenStateKnown && !model.notifications.isPhoneScreenOn {
             return .asleep
         }
-        if model.isGattConnected && model.isPhoneLocked && session.isBlackFrame {
+        if model.link.isGattConnected && model.notifications.isPhoneLocked && session.isBlackFrame {
             return .lockedPin
         }
         if session.isBlackFrame {

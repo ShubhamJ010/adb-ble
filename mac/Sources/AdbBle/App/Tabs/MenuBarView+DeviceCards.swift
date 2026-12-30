@@ -20,16 +20,16 @@ extension MenuBarView {
     /// then a notification count with stream and clear controls beside it.
     @ViewBuilder
     var telemetryCard: some View {
-        if model.isGattConnected {
+        if model.link.isGattConnected {
             GlassGroup(spacing: 10) {
                 VStack(spacing: 16) {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             BatteryReadoutLabel(
-                                pctText: model.batteryPct.map(String.init) ?? "—",
+                                pctText: model.device.batteryPct.map(String.init) ?? "—",
                                 tint: batteryTextTint
                             )
-                            .animation(.snappy(duration: 0.3), value: model.batteryPct)
+                            .animation(.snappy(duration: 0.3), value: model.device.batteryPct)
                             .opacity(batteryFlightState.isFlightHidden ? 0 : 1)
                             .background(
                                 GeometryReader { proxy in
@@ -93,9 +93,9 @@ extension MenuBarView {
                                 pinnedLabel: model.mirrorTargetLabel,
                                 mirroredApps: model.topMirroredApps(),
                                 showTopApps: model.isMirrorTopAppsEnabled,
-                                iconEpoch: model.iconCacheEpoch,
-                                isEnabled: model.isAdbConnected,
-                                theme: model.phoneTheme,
+                                iconEpoch: model.appList.iconCacheEpoch,
+                                isEnabled: model.device.isAdbConnected,
+                                theme: model.device.phoneTheme,
                                 onOpen: { model.refreshTopApps() },
                                 onPick: { package in
                                     onMirror?(package)
@@ -105,13 +105,13 @@ extension MenuBarView {
                                 }
                             )
                             ScrcpyLaunchTile(
-                                isEnabled: model.isAdbConnected,
-                                isLoading: model.isMirrorLaunching,
-                                isAudioOnlyActive: model.isAudioOnlyActive,
-                                theme: model.phoneTheme,
-                                errorText: model.mirrorErrorText,
+                                isEnabled: model.device.isAdbConnected,
+                                isLoading: model.device.isMirrorLaunching,
+                                isAudioOnlyActive: model.device.isAudioOnlyActive,
+                                theme: model.device.phoneTheme,
+                                errorText: model.device.mirrorErrorText,
                                 isPocketAlways: model.isMirrorPocketAlwaysEnabled,
-                                isPocketVisible: model.isMirrorPocketed || model.isMirrorLive || model.isMirrorLaunching,
+                                isPocketVisible: model.device.isMirrorPocketed || model.device.isMirrorLive || model.device.isMirrorLaunching,
                                 onAudioOnly: onAudioOnly
                             ) {
                                 onMirror?(nil)
@@ -132,7 +132,7 @@ extension MenuBarView {
             }
             .animation(
                 reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
-                value: model.notificationCount > 0
+                value: model.device.notificationCount > 0
             )
             .animation(
                 reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78),
@@ -177,14 +177,14 @@ extension MenuBarView {
                 Spacer(minLength: 0)
             }
 
-            if linkIsTrying || !model.bluetoothOK || linkActionTitle != nil {
+            if linkIsTrying || !model.link.bluetoothOK || linkActionTitle != nil {
                 GlassGroup(spacing: 8) {
                     HStack(spacing: 8) {
                         linkStatusIndicator
 
                         Spacer(minLength: 4)
 
-                        if !model.bluetoothOK {
+                        if !model.link.bluetoothOK {
                             Button {
                                 openBluetoothSettings()
                             } label: {
@@ -199,7 +199,7 @@ extension MenuBarView {
                             } label: {
                                 linkButtonLabel(title, systemImage: linkActionIcon)
                             }
-                            .buttonStyle(LinkActionButtonStyle(prominent: !model.isProbing))
+                            .buttonStyle(LinkActionButtonStyle(prominent: !model.link.isProbing))
                             .help(title)
                         }
                     }
@@ -230,7 +230,7 @@ extension MenuBarView {
                 }
                 .accessibilityElement(children: .combine)
             }
-        } else if model.isProbing {
+        } else if model.link.isProbing {
             HStack(spacing: 6) {
                 if !reduceMotion {
                     LoadingRing(tint: linkTint)
@@ -241,7 +241,7 @@ extension MenuBarView {
                     .lineLimit(1)
             }
             .accessibilityElement(children: .combine)
-        } else if model.smartLinkPhase == .sleeping {
+        } else if model.link.smartLinkPhase == .sleeping {
             Label("Retries every 60s", systemImage: "moon.zzz.fill")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -250,80 +250,80 @@ extension MenuBarView {
     }
 
     var linkTargetName: String? {
-        model.reconnectTargetName
+        model.deviceSwitch.reconnectTargetName
     }
 
     var linkIsTrying: Bool {
-        model.isProbing || isRetrying
+        model.link.isProbing || isRetrying
     }
 
     var isRetrying: Bool {
-        model.bluetoothOK
-            && !model.isGattConnected
-            && model.wantsLiveLink
-            && model.smartLinkPhase == .reconnecting
+        model.link.bluetoothOK
+            && !model.link.isGattConnected
+            && model.link.wantsLiveLink
+            && model.link.smartLinkPhase == .reconnecting
     }
 
     var linkTitle: String {
-        if !model.bluetoothOK { return "Bluetooth is off" }
-        if model.isProbing {
+        if !model.link.bluetoothOK { return "Bluetooth is off" }
+        if model.link.isProbing {
             return linkTargetName.map { "Looking for \($0)" } ?? "Scanning for phone"
         }
         if isRetrying {
             return linkTargetName.map { "Reconnecting to \($0)" } ?? "Reconnecting"
         }
-        if model.smartLinkPhase == .sleeping {
+        if model.link.smartLinkPhase == .sleeping {
             return linkTargetName.map { "\($0) unreachable" } ?? "Paused"
         }
         return linkTargetName.map { "\($0) disconnected" } ?? "No phone linked"
     }
 
     var linkDetail: String {
-        if !model.bluetoothOK {
+        if !model.link.bluetoothOK {
             return "Turn on Bluetooth in System Settings to reconnect."
         }
-        if model.isProbing {
+        if model.link.isProbing {
             return "Keep your phone nearby and unlocked."
         }
         if isRetrying {
             return "Trying to restore the Bluetooth link."
         }
-        if model.smartLinkPhase == .sleeping {
+        if model.link.smartLinkPhase == .sleeping {
             return "Retry when your phone is nearby."
         }
         return "Scan to connect over Bluetooth."
     }
 
     var linkIcon: String {
-        if !model.bluetoothOK { return "bluetooth.slash" }
-        if model.errorText != nil { return "exclamationmark.triangle.fill" }
-        if model.isProbing { return "dot.radiowaves.left.and.right" }
+        if !model.link.bluetoothOK { return "bluetooth.slash" }
+        if model.device.errorText != nil { return "exclamationmark.triangle.fill" }
+        if model.link.isProbing { return "dot.radiowaves.left.and.right" }
         if isRetrying { return "arrow.triangle.2.circlepath" }
-        if model.smartLinkPhase == .sleeping { return "moon.zzz.fill" }
-        if model.isAdbConnected { return "iphone.radiowaves.left.and.right" }
+        if model.link.smartLinkPhase == .sleeping { return "moon.zzz.fill" }
+        if model.device.isAdbConnected { return "iphone.radiowaves.left.and.right" }
         return "iphone"
     }
 
     var linkTint: Color {
-        if !model.bluetoothOK { return .red }
-        if model.errorText != nil { return .orange }
+        if !model.link.bluetoothOK { return .red }
+        if model.device.errorText != nil { return .orange }
         if linkIsTrying { return .orange }
-        if model.smartLinkPhase == .sleeping { return .secondary }
-        if model.isAdbConnected { return .blue }
+        if model.link.smartLinkPhase == .sleeping { return .secondary }
+        if model.device.isAdbConnected { return .blue }
         return .secondary
     }
 
     var linkActionTitle: String? {
-        if !model.bluetoothOK { return nil }
-        if model.isProbing { return "Cancel" }
-        if isRetrying || model.smartLinkPhase == .sleeping { return "Retry now" }
-        if model.errorText != nil { return "Try again" }
+        if !model.link.bluetoothOK { return nil }
+        if model.link.isProbing { return "Cancel" }
+        if isRetrying || model.link.smartLinkPhase == .sleeping { return "Retry now" }
+        if model.device.errorText != nil { return "Try again" }
         return "Scan"
     }
 
     var linkActionIcon: String {
-        if model.isProbing { return "xmark" }
-        if isRetrying || model.smartLinkPhase == .sleeping || model.errorText != nil {
+        if model.link.isProbing { return "xmark" }
+        if isRetrying || model.link.smartLinkPhase == .sleeping || model.device.errorText != nil {
             return "arrow.clockwise"
         }
         return "dot.radiowaves.left.and.right"

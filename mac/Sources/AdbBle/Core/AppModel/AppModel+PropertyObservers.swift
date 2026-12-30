@@ -27,7 +27,7 @@ extension AppModel {
     func isAutoVideoHandoverEnabledDidChange() {
 
             defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
-            applyMediaWatcherState()
+            stream.applyMediaWatcherState()
             appendLog("auto video handover \(isAutoVideoHandoverEnabled ? "on" : "off")")
     }
     func isMirrorHoverFocusEnabledDidChange() {
@@ -37,8 +37,8 @@ extension AppModel {
     func isMirrorScreenOffEnabledDidChange() {
 
             defaults.set(isMirrorScreenOffEnabled, forKey: Keys.mirrorScreenOff)
-            if isMirrorLive && !isMirrorPocketed && isGattConnected {
-                onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
+            if device.isMirrorLive && !device.isMirrorPocketed && link.isGattConnected {
+                device.onMirrorDisplayPower?(!isMirrorScreenOffEnabled, 0)
             }
     }
     func isMirrorAlwaysOnTopDidChange() {
@@ -115,7 +115,7 @@ extension AppModel {
 
             defaults.set(isPhoneMediaMirrorEnabled, forKey: Keys.phoneMediaMirror)
             if !isPhoneMediaMirrorEnabled {
-                mediaState = nil
+                media.mediaState = nil
                 MacNowPlayingBridge.shared.clear()
             }
             appendLog("phone media mirror \(isPhoneMediaMirrorEnabled ? "on" : "off")")
@@ -123,8 +123,8 @@ extension AppModel {
     func isPhoneNowPlayingBridgeEnabledDidChange() {
 
             defaults.set(isPhoneNowPlayingBridgeEnabled, forKey: Keys.phoneNowPlayingBridge)
-            if isPhoneNowPlayingBridgeEnabled, let mediaState, isPhoneMediaMirrorEnabled {
-                MacNowPlayingBridge.shared.update(media: mediaState)
+            if isPhoneNowPlayingBridgeEnabled, let mediaState = media.mediaState, isPhoneMediaMirrorEnabled {
+                MacNowPlayingBridge.shared.update(media: media.mediaState)
             } else if !isPhoneNowPlayingBridgeEnabled {
                 MacNowPlayingBridge.shared.clear()
             }
@@ -165,7 +165,7 @@ extension AppModel {
     func isSmartAutoSyncDidChange() {
 
             defaults.set(isSmartAutoSync, forKey: Keys.smartAutoSync)
-            applySmartSyncState()
+            link.applySmartSyncState()
     }
     func isClipboardNotifyEnabledDidChange() {
 
@@ -175,12 +175,12 @@ extension AppModel {
     func isLinkNotifyEnabledDidChange() {
 
             defaults.set(isLinkNotifyEnabled, forKey: Keys.linkNotify)
-            applySmartSyncState()
+            link.applySmartSyncState()
     }
     func isLinkPreviewsEnabledDidChange() {
 
             defaults.set(isLinkPreviewsEnabled, forKey: Keys.linkPreviews)
-            linkPreviewEpoch &+= 1
+            clipboard.linkPreviewEpoch &+= 1
     }
     func isSyncClipboardImagesEnabledDidChange() {
 
@@ -209,7 +209,7 @@ extension AppModel {
     func isNotifForwardEnabledDidChange() {
 
             defaults.set(isNotifForwardEnabled, forKey: Keys.notifForwardEnabled)
-            applySmartSyncState()
+            link.applySmartSyncState()
     }
     func isScreenGateEnabledDidChange() {
 
@@ -244,9 +244,9 @@ extension AppModel {
 
             defaults.set(isSpotlightAppsEnabled, forKey: Keys.spotlightAppsEnabled)
             if isSpotlightAppsEnabled {
-                if isGattConnected {
-                    SpotlightAppIndexer.shared.sync(apps: phoneInstalledApps, deviceName: deviceName ?? "Android")
-                    if phoneInstalledApps.isEmpty { syncInstalledApps() }
+                if link.isGattConnected {
+                    SpotlightAppIndexer.shared.sync(apps: appList.phoneInstalledApps, deviceName: device.deviceName ?? "Android")
+                    if appList.phoneInstalledApps.isEmpty { syncInstalledApps() }
                 }
             } else {
                 SpotlightAppIndexer.shared.clear()
@@ -268,7 +268,7 @@ extension AppModel {
     func macShareReadOnlyDidChange() {
 
             defaults.set(macShareReadOnly, forKey: Keys.macShareReadOnly)
-            macShareServer?.isReadOnly = macShareReadOnly
+            macShare.macShareServer?.isReadOnly = macShareReadOnly
     }
     func macShareRequireUnlockedDidChange() {
 
@@ -297,10 +297,10 @@ extension AppModel {
 
             defaults.set(autoGattConnect, forKey: Keys.autoGattConnect)
             ble.autoGattConnect = autoGattConnect
-            applySmartSyncState()
-            if autoGattConnect && !isGattConnected {
-                connectGatt()
-            } else if !wantsLiveLink && isGattConnected {
+            link.applySmartSyncState()
+            if autoGattConnect && !link.isGattConnected {
+                link.connectGatt()
+            } else if !link.wantsLiveLink && link.isGattConnected {
                 ble.disconnectGatt()
             }
             appendLog("auto gatt connect \(autoGattConnect ? "on" : "off")")
@@ -320,7 +320,7 @@ extension AppModel {
     }
 
     func phoneHttpPortDidChange(oldValue: Int) {
-        if phoneHttpPort > 0 && oldValue != phoneHttpPort && phoneInstalledApps.isEmpty {
+        if phoneHttpPort > 0 && oldValue != phoneHttpPort && appList.phoneInstalledApps.isEmpty {
             syncInstalledApps()
         }
     }

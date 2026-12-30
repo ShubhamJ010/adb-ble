@@ -18,48 +18,48 @@ extension AdbSetupTests {
         ]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.autoConnect = false
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
         try? await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertTrue(model.device.isAdbConnected)
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
         XCTAssertEqual(model.adbNextAction, .disconnect)
 
         let mismatchModel = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         mismatchModel.autoConnect = false
-        mismatchModel.isGattConnected = true
+        mismatchModel.link.isGattConnected = true
         mismatchModel.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
         adb.hardwareIds["192.168.1.80:42131"] = "different-phone"
         let rejected = await mismatchModel.syncExternalAdbConnection(startDaemonIfNeeded: false)
         XCTAssertFalse(rejected)
-        XCTAssertFalse(mismatchModel.isAdbConnected)
+        XCTAssertFalse(mismatchModel.device.isAdbConnected)
         adb.hardwareIds["192.168.1.80:42131"] = "426bf558"
 
         // Tracked endpoints without this phone's IP must drop isAdbConnected
         // instead of adopting a different device's IP.
         model.handleTrackedAdbDevices([Endpoint(ip: "192.168.1.99", port: 5555)])
-        XCTAssertFalse(model.isAdbConnected)
+        XCTAssertFalse(model.device.isAdbConnected)
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 0))
 
         // Refresh adopts matching device even when Shizuku is unpermitted.
         model.refreshAdb()
         try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertTrue(model.isAdbConnected)
-        XCTAssertFalse(model.isAdbRefreshing)
+        XCTAssertTrue(model.device.isAdbConnected)
+        XCTAssertFalse(model.device.isAdbRefreshing)
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 42131))
 
         // Different IP on Mac must never be adopted.
         let model2 = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model2.autoConnect = false
-        model2.isGattConnected = true
+        model2.link.isGattConnected = true
         adb.devicesToList = [
             AdbDevice(serial: "192.168.1.99:5555", model: "Other", state: "device"),
             AdbDevice(serial: "USB123", model: "Phone", state: "device"),
         ]
         model2.handleAdbState(.shizukuNoPermission, wifiIp: "192.168.1.80")
         try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertFalse(model2.isAdbConnected)
+        XCTAssertFalse(model2.device.isAdbConnected)
         XCTAssertEqual(adb.killServerCount, 0)
 
         let noPermPayload: [UInt8] = [0x05, 0x00, 0x00, 192, 168, 1, 80]
@@ -97,14 +97,14 @@ extension AdbSetupTests {
         adb.readySerials = ["192.168.1.80:41929"]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
         model.autoConnect = false
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
         XCTAssertEqual(model.adbNextAction, .connect)
         model.adbConnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertTrue(model.device.isAdbConnected)
         XCTAssertEqual(adb.connectedAddresses, ["192.168.1.80:41929"])
     }
 
@@ -120,7 +120,7 @@ extension AdbSetupTests {
         adb.connectError = AdbRunner.AdbError.failed("connection refused")
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
         model.autoConnect = false
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
         model.adbConnect()
@@ -131,9 +131,9 @@ extension AdbSetupTests {
         // rather than `isAdbConnecting`, which settles back to false on CI
         // runners that lack Bluetooth hardware.
         XCTAssertEqual(adb.connectedAddresses, ["192.168.1.80:41929"])
-        XCTAssertTrue(model.logs.contains { $0.text.contains("fetching IP & port from phone") })
-        XCTAssertTrue(model.logs.contains { $0.text.contains("requesting ADB from Android") })
-        XCTAssertFalse(model.isAdbFetching)
+        XCTAssertTrue(model.device.logs.contains { $0.text.contains("fetching IP & port from phone") })
+        XCTAssertTrue(model.device.logs.contains { $0.text.contains("requesting ADB from Android") })
+        XCTAssertFalse(model.device.isAdbFetching)
         XCTAssertEqual(model.endpoint?.port, 0)
     }
 
@@ -159,37 +159,37 @@ extension AdbSetupTests {
         let url = tempCacheURL()
         defer { try? FileManager.default.removeItem(at: url) }
         let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false, adbEndpointCacheURL: url)
-        model.isGattConnected = true
+        model.link.isGattConnected = true
 
-        let offered = model.startWebLink(
+        let offered = model.stream.startWebLink(
             url: URL(string: "https://www.youtube.com/watch?v=abc")!,
             title: "Video",
             posSec: 0,
             auto: false
         )
         XCTAssertTrue(offered)
-        XCTAssertNotNil(model.activeStreamName)
-        XCTAssertFalse(model.activeStreamIsLocal)
-        XCTAssertFalse(model.isLocalStreamActive)
+        XCTAssertNotNil(model.stream.activeStreamName)
+        XCTAssertFalse(model.stream.activeStreamIsLocal)
+        XCTAssertFalse(model.stream.isLocalStreamActive)
 
-        model.activeStreamIsLocal = true
-        XCTAssertTrue(model.isLocalStreamActive)
+        model.stream.activeStreamIsLocal = true
+        XCTAssertTrue(model.stream.isLocalStreamActive)
 
         // Explicit posSec must win over mirror position.
-        model.lastMediaInfo = MediaRemoteSource.Info(
+        model.media.lastMediaInfo = MediaRemoteSource.Info(
             title: "Video", artist: "", playing: true, posSec: 45, durSec: 200)
-        XCTAssertTrue(model.startWebLink(
+        XCTAssertTrue(model.stream.startWebLink(
             url: URL(string: "https://www.youtube.com/watch?v=abc")!,
             title: "Video", posSec: 120, auto: false))
-        XCTAssertTrue(model.logs.last?.text.contains("pos=120") ?? false)
+        XCTAssertTrue(model.device.logs.last?.text.contains("pos=120") ?? false)
 
         // Call titles are excluded from stream offers.
         XCTAssertTrue(LocalMediaWatcher.isCallTitle("Zoom Meeting"))
         XCTAssertFalse(LocalMediaWatcher.isCallTitle("The Gulf Wars"))
 
-        model.stopStream(sendCancel: false)
-        XCTAssertFalse(model.isLocalStreamActive)
-        XCTAssertNil(model.activeStreamName)
+        model.stream.stopStream(sendCancel: false)
+        XCTAssertFalse(model.stream.isLocalStreamActive)
+        XCTAssertNil(model.stream.activeStreamName)
     }
 
     @MainActor
@@ -197,26 +197,26 @@ extension AdbSetupTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false)
-        model.isGattConnected = true
-        XCTAssertTrue(model.startWebLink(
+        model.link.isGattConnected = true
+        XCTAssertTrue(model.stream.startWebLink(
             url: URL(string: "https://www.youtube.com/watch?v=abc")!,
             title: "The Gulf Wars [No AI]", posSec: 30, auto: true))
         // Other-source resume must not kill this offer.
-        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+        model.stream.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
             title: "Some Other Video", artist: "Other", playing: true, posSec: 0, durSec: 0))
-        XCTAssertNotNil(model.activeStreamName)
+        XCTAssertNotNil(model.stream.activeStreamName)
         // The offered media itself resuming withdraws it.
-        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+        model.stream.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
             title: "The Gulf Wars [No AI] - YouTube", artist: "Historically", playing: true, posSec: 0, durSec: 0))
-        XCTAssertNil(model.activeStreamName)
+        XCTAssertNil(model.stream.activeStreamName)
         // MR split title/artist (Cinejoy shape): episode title alone misses
         // the tab name, artist rescues the cancel.
-        XCTAssertTrue(model.startWebLink(
+        XCTAssertTrue(model.stream.startWebLink(
             url: URL(string: "https://cinejoy.pk/watch/tv/1/1/1")!,
             title: "Supernatural S1:E2 - Cinejoy", posSec: 80, auto: true))
-        model.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
+        model.stream.cancelAutoStreamOffer(matching: MediaRemoteSource.Info(
             title: "S1 E2 – Wendigo", artist: "Supernatural", playing: true, posSec: 81, durSec: 2595))
-        XCTAssertNil(model.activeStreamName)
+        XCTAssertNil(model.stream.activeStreamName)
     }
 
     @MainActor
@@ -224,15 +224,15 @@ extension AdbSetupTests {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(adb: MockAdbRunner(), defaults: defaults, startsControlServer: false)
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         let url = URL(string: "https://www.youtube.com/watch?v=abc")!
-        XCTAssertTrue(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
-        model.stopStream(sendCancel: false)
+        XCTAssertTrue(model.stream.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+        model.stream.stopStream(sendCancel: false)
         // Immediate re-offer of same URL within cooldown is suppressed...
-        XCTAssertFalse(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+        XCTAssertFalse(model.stream.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
         // ...but after the window it offers again.
-        model.lastWebOfferAt = Date().addingTimeInterval(-16)
-        XCTAssertTrue(model.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
+        model.stream.lastWebOfferAt = Date().addingTimeInterval(-16)
+        XCTAssertTrue(model.stream.startWebLink(url: url, title: "Video", posSec: 0, auto: true))
     }
 
     func testMatchesPreferredCinejoyArtistRescue() {

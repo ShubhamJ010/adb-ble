@@ -5,13 +5,13 @@ extension AppModel {
     func finishInitialization(startsControlServer: Bool) {
         ble.pairToken = PairToken.bytes
         setup.onAdbUsed = { [weak self] in
-            self?.hasStartedAdb = true
+            self?.device.hasStartedAdb = true
         }
         setup.onPairTokenWritten = { [weak self] in
             guard let self else { return }
             self.ble.writePairToken()
-            if !self.isGattConnected && self.wantsLiveLink {
-                self.forceReconnectSmartLink()
+            if !self.link.isGattConnected && self.link.wantsLiveLink {
+                self.link.forceReconnectSmartLink()
             }
         }
         ble.prepare()
@@ -19,7 +19,7 @@ extension AppModel {
         // Restore persistent log history from ~/Library/Logs/AdbBle/app.log
         let historicalLogs = PersistentLogStore.shared.loadRecentEntries(limit: Self.maxLogLines)
         if !historicalLogs.isEmpty {
-            self.logs = historicalLogs
+            self.device.logs = historicalLogs
         }
 
         refreshMacShareGate()
@@ -47,13 +47,13 @@ extension AppModel {
             queue: .main
         ) { [weak self] _ in
             // Drop the mount while the GATT link can still tell the Android to stop.
-            self?.stopCaffeinate(reason: "app quit")
+            self?.caffeinate.stop(reason: "app quit")
             self?.cancelControlEnsureTimer()
-            self?.controlServer?.stop()
-            self?.mediaRemoteSource.stop()
-            self?.stopStream(sendCancel: false)
+            self?.control.controlServer?.stop()
+            self?.media.mediaRemoteSource.stop()
+            self?.stream.stopStream(sendCancel: false)
             self?.stopMacShare()
-            self?.macSharePathMonitor.cancel()
+            self?.macShare.macSharePathMonitor.cancel()
             self?.unmountStorage(synchronous: true)
             self?.shutdownAdbForQuit()
         }
@@ -63,7 +63,7 @@ extension AppModel {
         self.clipStore.prune()
         publishClipboardState()
         ble.setPasteboardNotificationEnabled(isClipboardNotifyEnabled)
-        applySmartSyncState()
+        link.applySmartSyncState()
         // Throwaway snapshot models must not steal the live app's socket.
         if startsControlServer {
             applyControlServerState()

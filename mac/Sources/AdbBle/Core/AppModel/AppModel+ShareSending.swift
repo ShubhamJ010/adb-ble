@@ -5,15 +5,15 @@ extension AppModel {
     @MainActor
     func startSend(_ urls: [URL], batch existingBatch: String? = nil, destFolder: String = "/Download") {
         let batch = urls.count > 1 ? (existingBatch ?? Self.batchFolderName()) : nil
-        pendingSendBatch = batch
-        transfer = TransferState(
+        transferStore.pendingSendBatch = batch
+        transferStore.transfer = TransferState(
             direction: .outgoing,
             displayName: batch.map(Self.pillTitle(forBatch:)) ?? Self.pillName(for: urls),
             isFolder: Self.isFolderSend(urls),
             itemCount: urls.count,
             phase: .progress
         )
-        pendingSendRoot = nil
+        transferStore.pendingSendRoot = nil
         startRun(
             direction: .outgoing,
             cancelledLog: "share send cancelled",
@@ -21,7 +21,7 @@ extension AppModel {
         ) { run in
             let total = await Self.totalByteCount(urls)
             try self.checkActive(run)
-            self.transfer?.totalBytes = total
+            self.transferStore.transfer?.totalBytes = total
             let fs = try await self.shareClient()
             for level in Self.pathLevels(destFolder) {
                 try await fs.ensureCollection(level)
@@ -32,7 +32,7 @@ extension AppModel {
                 root = "\(destFolder)/\(Self.safeFileName(batch))"
                 try await fs.ensureCollection(root)
                 try self.checkActive(run)
-                self.pendingSendRoot = root
+                self.transferStore.pendingSendRoot = root
             } else {
                 root = destFolder
             }
@@ -51,16 +51,16 @@ extension AppModel {
             // for in Files later, so the pill offers the install directly.
             if self.isInstallSharedApksEnabled, urls.count == 1,
                urls[0].pathExtension.lowercased() == "apk" {
-                self.transfer?.installURL = urls[0]
+                self.transferStore.transfer?.installURL = urls[0]
                 // The send already landed it at root/<name>: Install can
                 // point CB04 0x0B straight at it, no second upload.
-                self.transfer?.installRemotePath =
+                self.transferStore.transfer?.installRemotePath =
                     "\(root.hasPrefix("/") ? String(root.dropFirst()) : root)/\(Self.safeShareName(urls[0]))"
             }
-            let seconds = max(0.001, Date().timeIntervalSince(self.shareStartedAt))
+            let seconds = max(0.001, Date().timeIntervalSince(self.transferStore.shareStartedAt))
             self.appendLog(String(
                 format: "%@ → Android · %.1f MB in %.1fs (%.1f MB/s)",
-                self.transfer?.displayName ?? "share",
+                self.transferStore.transfer?.displayName ?? "share",
                 Double(done) / 1_000_000,
                 seconds,
                 Double(done) / seconds / 1_000_000
@@ -141,12 +141,12 @@ extension AppModel {
 
     @MainActor
     func installSharedAPK() {
-        guard let url = transfer?.installURL else { return }
-        if let remotePath = transfer?.installRemotePath,
+        guard let url = transferStore.transfer?.installURL else { return }
+        if let remotePath = transferStore.transfer?.installRemotePath,
            Self.isInstallableRemotePath(remotePath) {
             installSentAPK(remotePath: remotePath, localURL: url)
         } else {
-            transfer?.installURL = nil
+            transferStore.transfer?.installURL = nil
             installAPK(url)
         }
     }
@@ -155,7 +155,7 @@ extension AppModel {
     /// upload, the pill goes straight to Installing….
     @MainActor
     func installSentAPK(remotePath: String, localURL: URL) {
-        guard transfer?.isActive != true else {
+        guard transferStore.transfer?.isActive != true else {
             appendLog("install blocked · transfer in progress")
             return
         }
@@ -164,7 +164,7 @@ extension AppModel {
         // Activity updates to Installing… in place instead of ending and
         // re-requesting, which left a gap (or a pill) on macOS 27.3.
         // installURL/installRemotePath stay on the state for Retry.
-        transfer?.phase = .installing
+        transferStore.transfer?.phase = .installing
         appendLog("installing \(name) on the Android…")
         startRun(
             direction: .outgoing,
@@ -175,8 +175,8 @@ extension AppModel {
             _ = try await self.ble.installApkAtPath(remotePath)
             try self.checkActive(run)
             self.appendLog("installed \(name) on the Android")
-            self.transfer?.installURL = nil
-            self.transfer?.installRemotePath = nil
+            self.transferStore.transfer?.installURL = nil
+            self.transferStore.transfer?.installRemotePath = nil
             self.completeTransfer(.succeeded, reveal: localURL)
         }
     }
@@ -190,7 +190,7 @@ extension AppModel {
     /// On success the app also opens in single-app mirror.
     @MainActor
     func installAPK(_ url: URL) {
-        guard transfer?.isActive != true else {
+        guard transferStore.transfer?.isActive != true else {
             appendLog("install blocked · transfer in progress")
             return
         }
@@ -202,7 +202,7 @@ extension AppModel {
         if let metadata,
            let required = metadata.requiredSplitTypes, !required.isEmpty,
            required.contains("__abi"), metadata.architectures.isEmpty {
-            transfer = TransferState(
+            transferStore.transfer = TransferState(
                 direction: .outgoing,
                 displayName: name,
                 isFolder: false,
@@ -214,7 +214,7 @@ extension AppModel {
             return
         }
         Task { @MainActor [weak self] in
-            guard let self, self.transfer?.isActive != true else {
+            guard let self, self.transferStore.transfer?.isActive != true else {
                 self?.appendLog("install blocked · transfer in progress")
                 return
             }
@@ -223,7 +223,7 @@ extension AppModel {
             // Same versionCode must also match the installed APK hash, so a
             // rebuilt APK with the same version still installs. ADB down or
             // unknown version/hash falls through to the full install.
-            if let metadata, let serial = self.endpoint?.address, self.isAdbConnected,
+            if let metadata, let serial = self.endpoint?.address, self.device.isAdbConnected,
                let pkg = Self.mirrorablePackage(metadata),
                let want = metadata.versionCode,
                let have = await self.adb.installedVersionCode(pkg, serial: serial),
@@ -234,7 +234,7 @@ extension AppModel {
                     skipInstall = local.caseInsensitiveCompare(installed) == .orderedSame
                 }
                 if skipInstall {
-                    self.transfer = TransferState(
+                    self.transferStore.transfer = TransferState(
                         direction: .outgoing,
                         displayName: name,
                         isFolder: false,
@@ -243,7 +243,7 @@ extension AppModel {
                     )
                     self.completeTransfer(.succeeded)
                     self.appendLog("\(name) · phone has \(pkg) v\(have) ≥ APK v\(want), skipping install")
-                    self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
+                    self.device.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
                     return
                 }
             }
@@ -272,7 +272,7 @@ extension AppModel {
         // engine (pill shows Sending %), then CB04 0x0B makes the Android
         // `pm install` it via Shizuku (pill shows Installing…). No adb
         // transport at any point, so a dozing phone still installs.
-        transfer = TransferState(
+        transferStore.transfer = TransferState(
             direction: .outgoing,
             displayName: name,
             isFolder: false,
@@ -291,7 +291,7 @@ extension AppModel {
         ) { run in
             let total = await Self.totalByteCount([url])
             try self.checkActive(run)
-            self.transfer?.totalBytes = total
+            self.transferStore.transfer?.totalBytes = total
             let fs = try await self.shareClient()
             for level in Self.pathLevels("/Download") {
                 try await fs.ensureCollection(level)
@@ -308,14 +308,14 @@ extension AppModel {
                 remoteName: tempName
             )
             try self.checkActive(run)
-            self.transfer?.phase = .installing
+            self.transferStore.transfer?.phase = .installing
             _ = try await self.ble.installApkAtPath("Download/\(tempName)")
             try self.checkActive(run)
             self.appendLog("installed \(name) on the Android")
-            self.transfer?.installURL = nil
+            self.transferStore.transfer?.installURL = nil
             self.completeTransfer(.succeeded, reveal: url)
             if let metadata, let pkg = Self.mirrorablePackage(metadata) {
-                self.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
+                self.device.mirrorWindowRequest?(MirrorWindowRequest(open: true, targetPackage: pkg))
             }
         }
     }
@@ -327,6 +327,6 @@ extension AppModel {
     @MainActor
     func checkActive(_ run: UUID) throws {
         try Task.checkCancellation()
-        if shareRun != run { throw CancellationError() }
+        if transferStore.shareRun != run { throw CancellationError() }
     }
 }

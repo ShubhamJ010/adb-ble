@@ -108,7 +108,7 @@ extension AdbSetupTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let first = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertNil(first.phoneTheme)
+        XCTAssertNil(first.device.phoneTheme)
 
         let expected = PhoneTheme(primary: 0x6750A4, primaryDark: 0xD0BCFF, secondary: 0x625B71)
         first.applyTelemetry(DeviceTelemetry(
@@ -118,10 +118,10 @@ extension AdbSetupTests {
             notificationCount: 0,
             theme: expected
         ))
-        XCTAssertEqual(first.phoneTheme, expected)
+        XCTAssertEqual(first.device.phoneTheme, expected)
 
         let relaunched = AppModel(defaults: defaults, startsControlServer: false)
-        XCTAssertEqual(relaunched.phoneTheme, expected)
+        XCTAssertEqual(relaunched.device.phoneTheme, expected)
     }
 
     @MainActor
@@ -137,7 +137,7 @@ extension AdbSetupTests {
                 batteryPct: 80, isCharging: false, ringerMode: .normal,
                 dndFilter: filter, notificationCount: 0
             ))
-            XCTAssertEqual(model.phoneDndFilter, filter)
+            XCTAssertEqual(model.notifications.phoneDndFilter, filter)
             XCTAssertTrue(model.isPhoneDndOn)
         }
         model.applyTelemetry(DeviceTelemetry(
@@ -203,21 +203,21 @@ extension AdbSetupTests {
         adb.connectError = AdbRunner.AdbError.failed("Wireless ADB refused the connection")
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
         model.autoConnect = false
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 41929)
 
         model.adbConnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertFalse(model.isAdbConnected)
-        XCTAssertFalse(model.isProbing)
+        XCTAssertFalse(model.device.isAdbConnected)
+        XCTAssertFalse(model.link.isProbing)
         XCTAssertEqual(model.endpoint?.port, 0)
-        XCTAssertEqual(model.errorText, "Wireless ADB refused the connection")
+        XCTAssertEqual(model.device.errorText, "Wireless ADB refused the connection")
 
         model.adbDisconnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertGreaterThanOrEqual(adb.killServerCount, 1)
-        XCTAssertNil(model.errorText)
+        XCTAssertNil(model.device.errorText)
     }
 
     @MainActor

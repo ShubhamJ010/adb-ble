@@ -12,15 +12,15 @@ struct ClipStatusCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isHolding: Bool {
-        model.isClipScreenGateEnabled && model.isGattConnected && !model.isPhoneScreenOn
+        model.isClipScreenGateEnabled && model.link.isGattConnected && !model.notifications.isPhoneScreenOn
     }
 
     private var showManualPullInAutoSync: Bool {
-        model.phonePermissions["shizuku"] == false
+        model.device.phonePermissions["shizuku"] == false
     }
 
     private var shizukuClipboardHelp: String {
-        if model.phonePermissions["overlay"] == true {
+        if model.device.phonePermissions["overlay"] == true {
             return "Without Shizuku, background clipboard watching is unavailable. Manual Pull and Push use the phone's focus fallback, so keep the phone unlocked. Quick Tile, Share, and screenshot sync can still work."
         }
         return "Without Shizuku, background clipboard watching is unavailable. Enable Display over other apps for manual Pull and Push fallback; otherwise Pull uses cached history and Push may not apply. Quick Tile, Share, and screenshot sync can still work."
@@ -31,7 +31,7 @@ struct ClipStatusCard: View {
         if isHolding {
             return "Turn on your phone screen to send clipboard items from Mac to phone, or turn off “Copy Only When Screen On” in Settings → Clipboard Sync."
         }
-        switch model.smartLinkPhase {
+        switch model.link.smartLinkPhase {
         case .connected: return "Clipboard synced live"
         case .reconnecting: return "Reconnecting clipboard sync"
         case .sleeping, .off: return "Clipboard sync paused"
@@ -42,7 +42,7 @@ struct ClipStatusCard: View {
         if showManualPullInAutoSync { return .red }
         if isHolding { return .orange }
         guard model.isSmartAutoSync else { return .secondary }
-        switch model.smartLinkPhase {
+        switch model.link.smartLinkPhase {
         case .connected:    return .green
         case .reconnecting: return .orange
         case .sleeping, .off: return .secondary
@@ -84,7 +84,7 @@ struct ClipStatusCard: View {
 
             SyncFlowLane(
                 tint: isHolding ? Color.orange : tint,
-                isLive: !isHolding && !showManualPullInAutoSync && model.isGattConnected,
+                isLive: !isHolding && !showManualPullInAutoSync && model.link.isGattConnected,
                 isFlashing: flash,
                 isHolding: isHolding
             )
@@ -112,8 +112,8 @@ struct ClipStatusCard: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(NotchPressButtonStyle())
-                .disabled(!model.bluetoothOK || model.isClipOperating)
-                .opacity(model.bluetoothOK && !model.isClipOperating ? 1 : 0.45)
+                .disabled(!model.link.bluetoothOK || model.clipboard.isClipOperating)
+                .opacity(model.link.bluetoothOK && !model.clipboard.isClipOperating ? 1 : 0.45)
                 .help("Pull the newest phone clipboard to this Mac")
                 .accessibilityLabel("Pull phone clipboard")
             }
@@ -149,9 +149,9 @@ struct ClipStatusCard: View {
         .padding(.horizontal, 4)
         .frame(height: DeviceClipboardCard.notchHeight)
         .liquidGlass(in: Capsule())
-        .disabled(!model.bluetoothOK || model.isClipOperating)
-        .opacity(model.bluetoothOK ? 1 : 0.5)
-        .animation(.easeInOut(duration: 0.2), value: model.bluetoothOK)
+        .disabled(!model.link.bluetoothOK || model.clipboard.isClipOperating)
+        .opacity(model.link.bluetoothOK ? 1 : 0.5)
+        .animation(.easeInOut(duration: 0.2), value: model.link.bluetoothOK)
     }
 
     private func notchActionButton(

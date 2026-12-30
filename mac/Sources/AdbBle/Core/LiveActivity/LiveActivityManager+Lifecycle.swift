@@ -59,10 +59,10 @@ extension LiveActivityManager {
 
     func observe() {
         withObservationTracking {
-            _ = model.activeCall
-            _ = model.transfer
+            _ = model.notifications.activeCall
+            _ = model.transferStore.transfer
             _ = model.useLiveActivitiesForPills
-            _ = model.iconCacheEpoch
+            _ = model.appList.iconCacheEpoch
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -96,7 +96,7 @@ extension LiveActivityManager {
     // MARK: - Call
 
     func syncCall() async {
-        guard let call = model.activeCall, call.state != "ended" else {
+        guard let call = model.notifications.activeCall, call.state != "ended" else {
             resetCall()
             await endCall()
             return
@@ -179,7 +179,7 @@ extension LiveActivityManager {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled,
                       let activity = self.callActivity,
-                      let call = self.model.activeCall, call.state != "ended",
+                      let call = self.model.notifications.activeCall, call.state != "ended",
                       var content = self.lastCallContent
                 else { return }
                 let phase = CallActivityPhase(rawValue: call.state) ?? .ringing
@@ -232,7 +232,7 @@ extension LiveActivityManager {
     // MARK: - Transfer
 
     func syncTransfer() async {
-        guard let transfer = model.transfer else {
+        guard let transfer = model.transferStore.transfer else {
             await resetTransfer()
             return
         }

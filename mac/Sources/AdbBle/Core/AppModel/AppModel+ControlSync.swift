@@ -18,10 +18,10 @@ extension AppModel {
 
     @MainActor
     private func executeControlSyncList(_ request: ControlRequest) -> ControlResponse {
-        let rules = folderSyncRules.map { ruleToJSON($0) }
+        let rules = folderSyncSession.folderSyncRules.map { ruleToJSON($0) }
         return .success(id: request.id, method: request.method, result: [
             "count": .int(rules.count),
-            "activeId": activeFolderSyncId.map { .string($0) } ?? .null,
+            "activeId": folderSyncSession.activeFolderSyncId.map { .string($0) } ?? .null,
             "registryPath": .string(FolderSyncStore.fileURL.path),
             "rules": .array(rules)
         ], next: rules.isEmpty ? ["adbble sync add <mac-path> <phone-path> --mode bisync --every 3h"] : nil)
@@ -76,7 +76,7 @@ extension AppModel {
         if let explicitName = request.params["name"]?.stringValue, !explicitName.isEmpty {
             id = FolderSyncRule.slug(from: explicitName)
         } else {
-            id = FolderSyncRule.uniqueSlug(from: macPath, existingIds: Set(folderSyncRules.map(\.id)))
+            id = FolderSyncRule.uniqueSlug(from: macPath, existingIds: Set(folderSyncSession.folderSyncRules.map(\.id)))
         }
         return .success(SyncAddParams(
             id: id, macPath: macPath, rawPhone: rawPhone, mode: mode,
@@ -96,7 +96,7 @@ extension AppModel {
 
         // Canonicalize phone path casing when BLE is live so WebDAV/rclone match verbatim.
         var phonePath = FolderSyncRule.normalizedPhonePath(params.rawPhone)
-        if isGattConnected, let fs = try? await fsClient() {
+        if link.isGattConnected, let fs = try? await fsClient() {
             phonePath = (await Self.canonicalPhonePath(fs: fs, path: phonePath)).path
         }
 
@@ -123,14 +123,14 @@ extension AppModel {
             ])
         }
 
-        let existing = folderSyncRules.first { $0.id == params.id }
+        let existing = folderSyncSession.folderSyncRules.first { $0.id == params.id }
         let rule = FolderSyncRule(
             id: params.id, macPath: macPath, phonePath: phonePath, mode: params.mode,
             intervalMinutes: params.intervalMinutes, paused: existing?.paused ?? false,
             readOnly: params.readOnly, applyVisuals: params.applyVisuals,
             lastRunAt: existing?.lastRunAt,
-            lastStatus: isGattConnected ? (existing?.lastStatus ?? .upToDate) : .waitingPhone,
-            lastDetail: existing?.lastDetail ?? (isGattConnected ? "Ready" : "Waiting for phone"),
+            lastStatus: link.isGattConnected ? (existing?.lastStatus ?? .upToDate) : .waitingPhone,
+            lastDetail: existing?.lastDetail ?? (link.isGattConnected ? "Ready" : "Waiting for phone"),
             lastFileCount: stats.count, lastBytes: stats.bytes
         )
         updateFolderSyncRule(rule)
@@ -211,7 +211,7 @@ extension AppModel {
             "paused": .bool(rule.paused),
             "readOnly": .bool(rule.readOnly),
             "applyVisuals": .bool(rule.applyVisuals),
-            "status": .string(activeFolderSyncId == rule.id ? FolderSyncRule.Status.syncing.rawValue : rule.lastStatus.rawValue)
+            "status": .string(folderSyncSession.activeFolderSyncId == rule.id ? FolderSyncRule.Status.syncing.rawValue : rule.lastStatus.rawValue)
         ]
         let iso = ISO8601DateFormatter()
         if let lastRunAt = rule.lastRunAt { obj["lastRunAt"] = .string(iso.string(from: lastRunAt)) }

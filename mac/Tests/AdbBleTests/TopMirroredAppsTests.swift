@@ -15,7 +15,7 @@ final class TopMirroredAppsTests: XCTestCase {
         let (model, suite) = makeModel()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
-        model.phoneInstalledApps = (0..<12).map { i in
+        model.appList.phoneInstalledApps = (0..<12).map { i in
             PhoneInstalledApp(pkg: "com.example.app\(i)", label: "App \(i)", versionCode: 1)
         }
 

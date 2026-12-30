@@ -37,25 +37,25 @@ extension AppModel {
     /// True for a few seconds after a close, while the phone's last snapshot
     /// may still name the port that is being turned off.
     var isAdbAutoConnectBlocked: Bool {
-        guard let until = adbAutoConnectBlockedUntil else { return false }
+        guard let until = device.adbAutoConnectBlockedUntil else { return false }
         return Date() < until
     }
 
     func blockAdbAutoConnect(for seconds: TimeInterval = 5) {
-        adbAutoConnectBlockedUntil = Date().addingTimeInterval(seconds)
+        device.adbAutoConnectBlockedUntil = Date().addingTimeInterval(seconds)
     }
 
     var adbNextAction: AdbNextAction {
-        if isAdbFetching { return .waiting("Fetching Port…") }
-        if isAdbConnecting { return .waiting("Connecting…") }
-        if isAdbConnected { return .disconnect }
-        if isProbing { return .cancelScan }
+        if device.isAdbFetching { return .waiting("Fetching Port…") }
+        if device.isAdbConnecting { return .waiting("Connecting…") }
+        if device.isAdbConnected { return .disconnect }
+        if link.isProbing { return .cancelScan }
         // Cached Wi-Fi endpoint connects without Bluetooth (ADB is
         // independent of BLE); only scan when there is nothing to try.
         if endpoint?.hasAdb == true || usableCachedAdbEndpoint != nil { return .connect }
-        guard isGattConnected else { return .scan }
-        if isAdbRefreshing { return .waiting("Refreshing…") }
-        if adbState.isSupported { return .fetchEndpoint }
+        guard link.isGattConnected else { return .scan }
+        if device.isAdbRefreshing { return .waiting("Refreshing…") }
+        if device.adbState.isSupported { return .fetchEndpoint }
         return .refresh
     }
 
@@ -76,21 +76,21 @@ extension AppModel {
     /// Starts the adb device monitor only once a connection is wanted. Keeping
     /// it off at launch keeps the adb daemon out of memory until ADB is used.
     func ensureAdbTracking() {
-        guard adbTrackTask == nil else { return }
+        guard device.adbTrackTask == nil else { return }
         startAdbTracking()
     }
 
     func stopAdbTracking() {
-        adbTrackTask?.cancel()
-        adbTrackTask = nil
+        device.adbTrackTask?.cancel()
+        device.adbTrackTask = nil
     }
 
     /// Runs on app quit. The monitor is a child process and the daemon outlives
     /// its parent, so stop both when this app started ADB.
     func shutdownAdbForQuit() {
-        guard adbTrackTask != nil || hasStartedAdb else { return }
+        guard device.adbTrackTask != nil || device.hasStartedAdb else { return }
         stopAdbTracking()
-        hasStartedAdb = false
+        device.hasStartedAdb = false
         adb.killServerSync()
     }
 
@@ -100,8 +100,8 @@ extension AppModel {
             let initial = await self.adb.getConnectedEndpoints()
             self.handleTrackedAdbDevices(initial)
         }
-        adbTrackTask?.cancel()
-        adbTrackTask = adb.trackDevices { [weak self] endpoints in
+        device.adbTrackTask?.cancel()
+        device.adbTrackTask = adb.trackDevices { [weak self] endpoints in
             Task { @MainActor [weak self] in
                 self?.handleTrackedAdbDevices(endpoints)
             }
@@ -115,20 +115,20 @@ extension AppModel {
 
     func handleTrackedAdbDevices(_ endpoints: [Endpoint]) {
         if let ip = phoneWifiIp, let active = endpoints.first(where: { $0.ip == ip }) {
-            guard !isAdbConnected || endpoint != active else { return }
+            guard !device.isAdbConnected || endpoint != active else { return }
             Task { @MainActor [weak self] in
                 _ = await self?.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
-        } else if isAdbConnected {
-            isAdbConnected = false
-            endpoint = adbState.endpoint ?? phoneWifiIp.map { Endpoint(ip: $0, port: 0) }
+        } else if device.isAdbConnected {
+            device.isAdbConnected = false
+            endpoint = device.adbState.endpoint ?? phoneWifiIp.map { Endpoint(ip: $0, port: 0) }
             ble.reportAdbConnectionState(false)
             appendLog("adb disconnected")
             // If this app started the adb daemon, stop it on transport drop so
             // no idle adb server holds memory.
             stopAdbTracking()
-            if hasStartedAdb {
-                hasStartedAdb = false
+            if device.hasStartedAdb {
+                device.hasStartedAdb = false
                 Task { await adb.killServer() }
             }
         }
@@ -138,16 +138,16 @@ extension AppModel {
     /// Bluetooth-reported Wi-Fi IP and monitors it with `track-devices`.
     @MainActor
     func adoptExternalAdbConnection(_ active: Endpoint) {
-        let changed = !isAdbConnected || endpoint != active
+        let changed = !device.isAdbConnected || endpoint != active
         endpoint = active
-        isAdbConnected = true
-        isAdbConnecting = false
-        isAdbHeldForScreenOn = false
-        isAdbFetching = false
-        errorText = nil
+        device.isAdbConnected = true
+        device.isAdbConnecting = false
+        device.isAdbHeldForScreenOn = false
+        device.isAdbFetching = false
+        device.errorText = nil
         ensureAdbTracking()
         if changed {
-            lastSync = Date()
+            device.lastSync = Date()
             ble.reportAdbConnectionState(true)
             appendLog("adb connected · \(active.address)")
         }
@@ -163,20 +163,20 @@ extension AppModel {
         }
         let attached = await adb.listDevices()
         let candidates = attached.filter { $0.isReady && Endpoint(address: $0.serial)?.ip == ip }
-        let targetRecord = activeBlePairedDevice
+        let targetRecord = deviceSwitch.activeBlePairedDevice
         for device in candidates {
             guard let identity = await adb.hardwareIdentifier(serial: device.serial) else {
-                errorText = "Could not verify the connected ADB device identity"
+                self.device.errorText = "Could not verify the connected ADB device identity"
                 continue
             }
             if let targetRecord {
                 guard identity == targetRecord.identity else {
-                    errorText = "Connected ADB device doesn't match \(targetRecord.name)"
+                    self.device.errorText = "Connected ADB device doesn't match \(targetRecord.name)"
                     continue
                 }
             } else {
                 guard setup.hasHardwareIdentity(identity) else {
-                    errorText = "Connected ADB device doesn't match a phone saved in setup"
+                    self.device.errorText = "Connected ADB device doesn't match a phone saved in setup"
                     continue
                 }
             }
@@ -188,50 +188,50 @@ extension AppModel {
            let nonReady = attached.first(where: { !$0.isReady && Endpoint(address: $0.serial)?.ip == ip }) {
             appendLog("adb: \(nonReady.serial) (\(nonReady.state))")
             if nonReady.needsApproval {
-                errorText = "Allow Wireless debugging on phone"
+                device.errorText = "Allow Wireless debugging on phone"
             }
         }
         // Only tear down a cold daemon that this check itself started; never
         // kill a user-owned adb server that was already running.
         if !serverWasRunning && startDaemonIfNeeded && attached.isEmpty
-            && !isAdbConnected && !hasStartedAdb {
+            && !device.isAdbConnected && !device.hasStartedAdb {
             await adb.killServer()
         }
         return false
     }
 
     func handleAdbState(_ state: AdbState, wifiIp: String? = nil) {
-        let wasRefreshing = isAdbRefreshing
-        adbRefreshTimeoutWork?.cancel()
-        adbRefreshTimeoutWork = nil
-        isAdbRefreshing = false
-        adbState = state
+        let wasRefreshing = device.isAdbRefreshing
+        device.adbRefreshTimeoutWork?.cancel()
+        device.adbRefreshTimeoutWork = nil
+        device.isAdbRefreshing = false
+        device.adbState = state
         if wasRefreshing {
             appendLog("adb: \(state.statusSummary.lowercased())")
         }
         switch state {
         case .active(let ep):
             endpoint = ep
-            if autoConnect && !isAdbConnected && !isAdbConnecting
-                && !isOnDemandAdbBusy && !isAdbAutoConnectBlocked {
+            if autoConnect && !device.isAdbConnected && !device.isAdbConnecting
+                && !onDemand.isOnDemandAdbBusy && !isAdbAutoConnectBlocked {
                 adbConnect()
                 return
             }
         case .ready(let ip):
-            if !isAdbConnected {
+            if !device.isAdbConnected {
                 endpoint = ip == "0.0.0.0" ? nil : Endpoint(ip: ip, port: 0)
             }
         case .noWifi:
-            if !isAdbConnected {
+            if !device.isAdbConnected {
                 endpoint = nil
             }
             return
         default:
-            if !isAdbConnected, let wifiIp, endpoint?.hasAdb != true {
+            if !device.isAdbConnected, let wifiIp, endpoint?.hasAdb != true {
                 endpoint = Endpoint(ip: wifiIp, port: 0)
             }
         }
-        if !isAdbConnected && !isAdbAutoConnectBlocked && phoneWifiIp != nil {
+        if !device.isAdbConnected && !isAdbAutoConnectBlocked && phoneWifiIp != nil {
             Task { @MainActor [weak self] in
                 _ = await self?.syncExternalAdbConnection(startDaemonIfNeeded: false)
             }
@@ -239,26 +239,26 @@ extension AppModel {
     }
 
     func startProbe() {
-        guard !isProbing else { return }
-        guard bluetoothOK else {
-            errorText = "Bluetooth is \(bluetoothText)"
-            appendLog("probe blocked · Bluetooth \(bluetoothText)")
+        guard !link.isProbing else { return }
+        guard link.bluetoothOK else {
+            device.errorText = "Bluetooth is \(link.bluetoothText)"
+            appendLog("probe blocked · Bluetooth \(link.bluetoothText)")
             return
         }
 
-        errorText = nil
+        device.errorText = nil
         endpoint = nil
-        rssi = nil
-        probeStarted = Date()
-        isProbing = true
+        device.rssi = nil
+        link.probeStarted = Date()
+        link.isProbing = true
         appendLog("probe start · \(Int(timeout))s")
         ble.start(timeout: timeout)
     }
 
     func cancelProbe() {
-        guard isProbing else { return }
+        guard link.isProbing else { return }
         ble.stop()
-        stopProbing()
+        link.stopProbing()
         appendLog("probe cancelled")
     }
 
@@ -271,7 +271,7 @@ extension AppModel {
     }
 
     func adbConnect(allowRecovery: Bool = true) {
-        guard !isOnDemandAdbBusy else { return }
+        guard !onDemand.isOnDemandAdbBusy else { return }
         var usedCachedEndpoint = false
         if endpoint?.hasAdb != true, let cached = usableCachedAdbEndpoint {
             endpoint = cached
@@ -279,27 +279,27 @@ extension AppModel {
             appendLog("adb connect cached \(cached.address)")
         }
         guard let endpoint, endpoint.hasAdb else {
-            errorText = "No endpoint yet — connect first"
+            device.errorText = "No endpoint yet — connect first"
             return
         }
-        isAdbConnecting = true
-        hasStartedAdb = true
-        errorText = nil
+        device.isAdbConnecting = true
+        device.hasStartedAdb = true
+        device.errorText = nil
         appendLog("adb connect \(endpoint.address)")
         Task { @MainActor in
             do {
                 let output = try await adb.connect(to: endpoint)
-                isAdbConnected = true
-                isAdbConnecting = false
-                lastSync = Date()
+                device.isAdbConnected = true
+                device.isAdbConnecting = false
+                device.lastSync = Date()
                 ensureAdbTracking()
                 ble.reportAdbConnectionState(true)
                 appendLog(output.isEmpty ? "adb connected" : output)
             } catch {
-                isAdbConnected = false
-                isAdbConnecting = false
+                device.isAdbConnected = false
+                device.isAdbConnecting = false
                 self.endpoint = Endpoint(ip: endpoint.ip, port: 0)
-                if usedCachedEndpoint, allowRecovery, isGattConnected, !autoConnect {
+                if usedCachedEndpoint, allowRecovery, link.isGattConnected, !autoConnect {
                     // Manual flow: the cached port is stale, so fetch a fresh
                     // one and connect in the same step, like Auto ADB.
                     appendLog("adb cached endpoint stale · fetching IP & port from phone…")
@@ -309,18 +309,18 @@ extension AppModel {
                 if allowRecovery {
                     // Auto ADB owns the retry. In the manual flow a stale port
                     // stops with the error and returns to Fetch Port.
-                    if isGattConnected && autoConnect {
+                    if link.isGattConnected && autoConnect {
                         appendLog("adb endpoint stale · refreshing IP & port from phone…")
                         enableAdb(allowAdbRecovery: false)
                         return
                     }
-                    if !isGattConnected && autoConnect && !isProbing {
+                    if !link.isGattConnected && autoConnect && !link.isProbing {
                         appendLog("adb endpoint stale · re-scanning phone…")
                         startProbe()
                         return
                     }
                 }
-                errorText = error.localizedDescription
+                device.errorText = error.localizedDescription
                 appendLog("adb error · \(error.localizedDescription)")
             }
         }
@@ -330,10 +330,10 @@ extension AppModel {
     /// Shizuku, drop the transport, and stop the Mac adb daemon so it holds no
     /// memory. Nothing reconnects until the user connects or Auto ADB is on.
     func adbDisconnect() {
-        isAdbHeldForScreenOn = false
-        isAdbHeldFetchOnly = false
-        isAdbFetching = false
-        errorText = nil
+        device.isAdbHeldForScreenOn = false
+        device.isAdbHeldFetchOnly = false
+        device.isAdbFetching = false
+        device.errorText = nil
         let target = endpoint
         appendLog("adb disconnect" + (target.map { $0.hasAdb ? " \($0.address)" : "" } ?? ""))
         Task { @MainActor in
@@ -362,10 +362,10 @@ extension AppModel {
         }
         if !hasOtherDevices {
             await adb.killServer()
-            hasStartedAdb = false
+            device.hasStartedAdb = false
         }
-        isAdbConnected = false
-        isAdbConnecting = false
+        device.isAdbConnected = false
+        device.isAdbConnecting = false
         if let target {
             endpoint = Endpoint(ip: target.ip, port: 0)
         }
@@ -389,25 +389,25 @@ extension AppModel {
     }
 
     func refreshAdb() {
-        guard !isAdbRefreshing else { return }
+        guard !device.isAdbRefreshing else { return }
         appendLog("refreshing adb state…")
-        isAdbRefreshing = true
+        device.isAdbRefreshing = true
         let timeout = DispatchWorkItem { [weak self] in
-            self?.isAdbRefreshing = false
-            self?.adbRefreshTimeoutWork = nil
+            self?.device.isAdbRefreshing = false
+            self?.device.adbRefreshTimeoutWork = nil
         }
-        adbRefreshTimeoutWork = timeout
+        device.adbRefreshTimeoutWork = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timeout)
-        if isGattConnected {
+        if link.isGattConnected {
             ble.refreshAdbState()
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let adopted = await self.syncExternalAdbConnection(startDaemonIfNeeded: true)
-            if adopted || !self.isGattConnected {
-                self.adbRefreshTimeoutWork?.cancel()
-                self.adbRefreshTimeoutWork = nil
-                self.isAdbRefreshing = false
+            if adopted || !self.link.isGattConnected {
+                self.device.adbRefreshTimeoutWork?.cancel()
+                self.device.adbRefreshTimeoutWork = nil
+                self.device.isAdbRefreshing = false
             }
         }
     }
@@ -415,11 +415,11 @@ extension AppModel {
     /// Retries a screen-off-held ADB request once the phone screen wakes.
     /// The held step is replayed, so a fetch does not jump ahead to connect.
     func flushHeldAdbConnect() {
-        guard isAdbHeldForScreenOn else { return }
-        isAdbHeldForScreenOn = false
-        guard isGattConnected, !isAdbConnected, !isAdbConnecting else { return }
-        let fetchOnly = isAdbHeldFetchOnly
-        isAdbHeldFetchOnly = false
+        guard device.isAdbHeldForScreenOn else { return }
+        device.isAdbHeldForScreenOn = false
+        guard link.isGattConnected, !device.isAdbConnected, !device.isAdbConnecting else { return }
+        let fetchOnly = device.isAdbHeldFetchOnly
+        device.isAdbHeldFetchOnly = false
         appendLog(fetchOnly ? "phone screen on · fetching ADB port" : "phone screen on · retrying ADB connect")
         if fetchOnly {
             fetchAdbEndpoint()
@@ -431,31 +431,31 @@ extension AppModel {
     // MARK: - GATT Telemetry
 
     func applyTelemetry(_ telemetry: DeviceTelemetry, at date: Date = Date()) {
-        batteryTrend.record(pct: telemetry.batteryPct, isCharging: telemetry.isCharging, at: date)
-        batteryPct = telemetry.batteryPct
-        isCharging = telemetry.isCharging
-        ringerMode = telemetry.ringerMode
+        device.batteryTrend.record(pct: telemetry.batteryPct, isCharging: telemetry.isCharging, at: date)
+        device.batteryPct = telemetry.batteryPct
+        device.isCharging = telemetry.isCharging
+        device.ringerMode = telemetry.ringerMode
         if let dndFilter = telemetry.dndFilter {
-            phoneDndFilter = dndFilter
+            notifications.phoneDndFilter = dndFilter
         }
-        notificationCount = telemetry.notificationCount
+        device.notificationCount = telemetry.notificationCount
         if let name = telemetry.deviceName, !name.isEmpty {
             let chosen = ble.activePeripheralName ?? name
-            deviceName = chosen
+            device.deviceName = chosen
             if chosen.caseInsensitiveCompare("Android") != .orderedSame {
                 setup.updateFriendlyName(chosen, forIP: endpoint?.ip)
             }
         }
         let versionChanged = telemetry.appVersionCode != nil
-            && telemetry.appVersionCode != phoneAppVersionCode
+            && telemetry.appVersionCode != device.phoneAppVersionCode
         let buildChanged = telemetry.appVersionCode != nil
-            && telemetry.appBuild != phoneAppBuild
-        phoneAppVersionCode = telemetry.appVersionCode
-        phoneAppVersionName = telemetry.appVersionName
-        phoneAppBuild = telemetry.appBuild
-        phonePermissions = telemetry.permissions
-        if let theme = telemetry.theme, theme != phoneTheme {
-            phoneTheme = theme
+            && telemetry.appBuild != device.phoneAppBuild
+        device.phoneAppVersionCode = telemetry.appVersionCode
+        device.phoneAppVersionName = telemetry.appVersionName
+        device.phoneAppBuild = telemetry.appBuild
+        device.phonePermissions = telemetry.permissions
+        if let theme = telemetry.theme, theme != device.phoneTheme {
+            device.phoneTheme = theme
             theme.saveCached(to: defaults, key: Keys.phoneTheme)
         }
         if versionChanged || buildChanged {
@@ -472,22 +472,22 @@ extension AppModel {
             updatePhoneScreenState(screenOn)
         }
         if let locked = telemetry.isLocked {
-            isPhoneLocked = locked
-            phoneLockStateKnown = true
+            notifications.isPhoneLocked = locked
+            notifications.phoneLockStateKnown = true
         }
         // Whole-map payload: absence means the phone reports unknown
         // (no Usage Access), so clear rather than keep a stale app.
-        phoneForegroundApp = telemetry.foregroundApp
-        phonePreviousApp = telemetry.previousApp
-        let usedChanged = phoneTopUsedApps != telemetry.topUsedApps
+        notifications.phoneForegroundApp = telemetry.foregroundApp
+        notifications.phonePreviousApp = telemetry.previousApp
+        let usedChanged = appList.phoneTopUsedApps != telemetry.topUsedApps
         if usedChanged {
-            phoneTopUsedApps = telemetry.topUsedApps
+            appList.phoneTopUsedApps = telemetry.topUsedApps
         }
         if usedChanged || mirrorTargetPackage != previousTarget {
             prefetchMirrorAppIcons()
         }
-        if isClearingNotifications && telemetry.notificationCount == 0 {
-            isClearingNotifications = false
+        if notifications.isClearingNotifications && telemetry.notificationCount == 0 {
+            notifications.isClearingNotifications = false
             appendLog("phone notifications cleared")
         }
     }
@@ -495,41 +495,41 @@ extension AppModel {
     /// Clears notifications through the phone's NotificationListenerService over GATT;
     /// updated count arrives automatically via CB07 telemetry.
     func clearNotifications() {
-        guard isGattConnected, !isClearingNotifications else { return }
-        guard phoneNotifPermGranted else {
-            errorText = "Enable Notification Access on the phone to clear notifications"
+        guard link.isGattConnected, !notifications.isClearingNotifications else { return }
+        guard notifications.phoneNotifPermGranted else {
+            device.errorText = "Enable Notification Access on the phone to clear notifications"
             appendLog("clear notifications unavailable · notification access is off")
             return
         }
 
-        isClearingNotifications = true
-        errorText = nil
+        notifications.isClearingNotifications = true
+        device.errorText = nil
         clearNotifHistory()
         appendLog("clearing phone notifications…")
         ble.writeNotifCommand(opcode: 0x15)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let self, self.isClearingNotifications else { return }
-            self.isClearingNotifications = false
-            if self.notificationCount == 0 {
+            guard let self, self.notifications.isClearingNotifications else { return }
+            self.notifications.isClearingNotifications = false
+            if self.device.notificationCount == 0 {
                 self.appendLog("phone notifications cleared")
             }
         }
     }
 
     func resetTelemetry() {
-        batteryTrend.reset()
-        batteryPct = nil
-        isCharging = false
-        ringerMode = nil
-        phoneDndFilter = 1
-        notificationCount = 0
-        phoneScreenStateKnown = false
-        phoneLockStateKnown = false
-        isPhoneLocked = false
-        phoneForegroundApp = nil
-        phonePreviousApp = nil
-        phoneTopUsedApps = []
+        device.batteryTrend.reset()
+        device.batteryPct = nil
+        device.isCharging = false
+        device.ringerMode = nil
+        notifications.phoneDndFilter = 1
+        device.notificationCount = 0
+        notifications.phoneScreenStateKnown = false
+        notifications.phoneLockStateKnown = false
+        notifications.isPhoneLocked = false
+        notifications.phoneForegroundApp = nil
+        notifications.phonePreviousApp = nil
+        appList.phoneTopUsedApps = []
     }
 
     /// Single point of dispatch for clipboard and rich link notifications.

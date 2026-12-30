@@ -4,35 +4,35 @@ import Foundation
 extension AppModel {
     func buildStatusPayload() -> [String: JSONValue] {
         var result: [String: JSONValue] = [
-            "bleConnected": .bool(isGattConnected),
-            "bluetoothReady": .bool(bluetoothOK),
-            "adbConnected": .bool(isAdbConnected),
-            "adbConnecting": .bool(isAdbConnecting),
-            "storageMounted": .bool(isStorageMounted),
-            "storageBusy": .bool(isStorageBusy),
-            "pendingShares": .int(phoneShareCount),
-            "caffeinateActive": .bool(isCaffeinateActive),
+            "bleConnected": .bool(link.isGattConnected),
+            "bluetoothReady": .bool(link.bluetoothOK),
+            "adbConnected": .bool(device.isAdbConnected),
+            "adbConnecting": .bool(device.isAdbConnecting),
+            "storageMounted": .bool(storage.isStorageMounted),
+            "storageBusy": .bool(storage.isStorageBusy),
+            "pendingShares": .int(transferStore.phoneShareCount),
+            "caffeinateActive": .bool(caffeinate.isActive),
             "socketPath": .string(ControlSocketConfig.socketURL.path)
         ]
-        if let caffeinateExpiresAt {
-            result["caffeinateExpiresAt"] = .string(ISO8601DateFormatter().string(from: caffeinateExpiresAt))
+        if let expiresAt = caffeinate.expiresAt {
+            result["caffeinateExpiresAt"] = .string(ISO8601DateFormatter().string(from: expiresAt))
         }
-        if let name = deviceName {
+        if let name = device.deviceName {
             result["deviceName"] = .string(name)
         }
-        if let battery = batteryPct {
+        if let battery = device.batteryPct {
             result["batteryPercent"] = .int(battery)
         }
         // Phone screen/foreground state (CB07 telemetry): omitted while
         // unknown, like batteryPercent. foregroundApp is the last-resumed
         // package — not visible while screenOn is false.
-        if phoneScreenStateKnown {
-            result["screenOn"] = .bool(isPhoneScreenOn)
+        if notifications.phoneScreenStateKnown {
+            result["screenOn"] = .bool(notifications.isPhoneScreenOn)
         }
-        if let phoneForegroundApp {
+        if let phoneForegroundApp = notifications.phoneForegroundApp {
             result["foregroundApp"] = .string(phoneForegroundApp)
         }
-        if let phonePreviousApp {
+        if let phonePreviousApp = notifications.phonePreviousApp {
             result["previousApp"] = .string(phonePreviousApp)
         }
         if let endpoint {
@@ -42,26 +42,26 @@ extension AppModel {
                 result["serial"] = .string(endpoint.address)
             }
         }
-        if let mountPath = storageMountPath {
+        if let mountPath = storage.storageMountPath {
             result["mountPath"] = .string(mountPath)
         }
-        if isStorageHeadless {
+        if storage.isStorageHeadless {
             result["storageHeadless"] = .bool(true)
         }
-        if let webdavUrl = storageServer?.loopbackURL {
+        if let webdavUrl = storage.storageServer?.loopbackURL {
             result["webdavUrl"] = .string(webdavUrl)
         }
-        if let macMediaState, !macMediaState.track.isEmpty {
+        if let macMediaState = media.macMediaState, !macMediaState.track.isEmpty {
             result["macMedia"] = .string(macMediaState.track)
         }
-        if let activeStreamName {
+        if let activeStreamName = stream.activeStreamName {
             result["streamName"] = .string(activeStreamName)
             result["streaming"] = .bool(true)
         }
-        if let errorText {
+        if let errorText = device.errorText {
             result["lastError"] = .string(errorText)
         }
-        if let transfer {
+        if let transfer = transferStore.transfer {
             // Live transfer snapshot so agents can poll share completion
             // instead of scraping logs. Absent when no transfer has run.
             result["transfer"] = .object(transferSnapshot(transfer))
@@ -71,7 +71,7 @@ extension AppModel {
 
     @MainActor
     func handleAdbFetchPort(id: String, method: String) async -> ControlResponse {
-        guard isGattConnected else {
+        guard link.isGattConnected else {
             return bleFailure(id: id, method: method)
         }
         do {
@@ -91,7 +91,7 @@ extension AppModel {
 
     @MainActor
     func handleAdbConnect(id: String, method: String) async -> ControlResponse {
-        if isAdbConnected, let endpoint, endpoint.hasAdb {
+        if device.isAdbConnected, let endpoint, endpoint.hasAdb {
             return .success(id: id, method: method, result: [
                 "ip": .string(endpoint.ip),
                 "port": .int(endpoint.port),
@@ -99,27 +99,27 @@ extension AppModel {
                 "alreadyConnected": .bool(true)
             ], next: ["adb -s \(endpoint.address) shell <command>"])
         }
-        guard isGattConnected else {
+        guard link.isGattConnected else {
             return bleFailure(id: id, method: method)
         }
 
-        guard !isOnDemandAdbBusy else {
+        guard !onDemand.isOnDemandAdbBusy else {
             return .failure(id: id, method: method, code: "adb_busy", message: "Another ADB session is already opening", exitCode: 1, retryable: true)
         }
 
         do {
-            isAdbConnecting = true
-            errorText = nil
+            device.isAdbConnecting = true
+            device.errorText = nil
             // Shared transport opener: fetch fresh port, connect, one retry
             // on a stale port (same logic on-demand tasks use).
             let active = try await openAdbTransport(
                 label: "cli adb connect",
                 onPhase: { _ in },
-                onStartedAdb: { hasStartedAdb = true }
+                onStartedAdb: { device.hasStartedAdb = true }
             )
-            isAdbConnected = true
-            isAdbConnecting = false
-            lastSync = Date()
+            device.isAdbConnected = true
+            device.isAdbConnecting = false
+            device.lastSync = Date()
             ensureAdbTracking()
             ble.reportAdbConnectionState(true)
             appendLog("adb connected \(active.address)")
@@ -131,9 +131,9 @@ extension AppModel {
                 "alreadyConnected": .bool(false)
             ], next: ["adb -s \(active.address) shell <command>"])
         } catch {
-            isAdbConnected = false
-            isAdbConnecting = false
-            errorText = error.localizedDescription
+            device.isAdbConnected = false
+            device.isAdbConnecting = false
+            device.errorText = error.localizedDescription
             appendLog("adb error · \(error.localizedDescription)")
             return adbControlFailure(id: id, method: method, error: error, fallbackCode: "adb_connect_failed")
         }
@@ -155,7 +155,7 @@ extension AppModel {
                 return .failure(id: id, method: method, code: fallbackCode, message: onDemand.localizedDescription, exitCode: 1)
             }
         }
-        if !isGattConnected {
+        if !link.isGattConnected {
             return bleFailure(id: id, method: method)
         }
         return .failure(id: id, method: method, code: fallbackCode, message: error.localizedDescription, exitCode: 1)

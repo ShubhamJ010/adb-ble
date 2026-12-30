@@ -30,13 +30,13 @@ extension MenuBarView {
                 hostWindow: { hostWindowBox.window }
             )
             telemetryCard
-            if model.isGattConnected {
+            if model.link.isGattConnected {
                 deviceClipboardCard
                 DeviceStorageCard(model: model)
             } else if !model.setup.registry.isEmpty {
                 let cardShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                 DeviceSwitcherView(model: model, showsHeader: true) { record in
-                    model.switchToDevice(record)
+                    model.deviceSwitch.switchToDevice(record)
                 }
                 .padding(14)
                 .background(Color.primary.opacity(0.04), in: cardShape)
@@ -49,7 +49,7 @@ extension MenuBarView {
     }
     var header: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(model.reconnectTargetName ?? "ADB BLE")
+            Text(model.deviceSwitch.reconnectTargetName ?? "ADB BLE")
                 .font(.system(size: 18, weight: .heavy))
                 .foregroundStyle(.white.opacity(0.96))
                 .lineLimit(1)

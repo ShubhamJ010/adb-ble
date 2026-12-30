@@ -146,7 +146,7 @@ extension SettingsWindowView {
             SettingCard {
                 SettingToggle(
                     title: "Mirror Android Media",
-                    subtitle: model.mediaState.map { "Playing: \($0.track)" }
+                    subtitle: model.media.mediaState.map { "Playing: \($0.track)" }
                         ?? "Show phone playback and controls on your Mac",
                     isOn: $model.isPhoneMediaMirrorEnabled
                 )
@@ -161,7 +161,7 @@ extension SettingsWindowView {
                 SettingDivider()
                 SettingToggle(
                     title: "Mirror Mac Media",
-                    subtitle: model.macMediaState.map { "Playing: \($0.track)" }
+                    subtitle: model.media.macMediaState.map { "Playing: \($0.track)" }
                         ?? "Show current track and controls on your phone",
                     isOn: $model.isMacMediaMirrorEnabled
                 )
@@ -186,12 +186,12 @@ extension SettingsWindowView {
                     title: "Forward top apps",
                     subtitle: "Automatically forward your most-used apps. Turn off to forward only pinned apps.",
                     isOn: Binding(
-                        get: { model.isTopAppsNotifEnabled },
+                        get: { model.appList.isTopAppsNotifEnabled },
                         set: { model.setTopAppsNotifEnabled($0) }
                     )
                 )
 
-                if model.isTopAppsNotifEnabled {
+                if model.appList.isTopAppsNotifEnabled {
                     SettingDivider()
 
                     SettingRow(
@@ -200,12 +200,12 @@ extension SettingsWindowView {
                     ) {
                         Stepper(
                             value: Binding(
-                                get: { model.topAppLimit },
+                                get: { model.appList.topAppLimit },
                                 set: { model.setTopAppLimit($0) }
                             ),
                             in: 1...12
                         ) {
-                            Text("\(model.topAppLimit)")
+                            Text("\(model.appList.topAppLimit)")
                                 .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
                         }
@@ -219,7 +219,7 @@ extension SettingsWindowView {
 
                 SettingDivider()
 
-                if !model.topApps.isEmpty {
+                if !model.appList.topApps.isEmpty {
                     HStack {
                         Text("Forwarded apps")
                             .font(.system(size: 12, weight: .semibold))
@@ -235,7 +235,7 @@ extension SettingsWindowView {
 
                     ForwardedAppsList(model: model)
                 } else {
-                    Text(model.isGattConnected
+                    Text(model.link.isGattConnected
                          ? "No Android apps available yet."
                          : "Connect your phone to load its apps.")
                         .font(.system(size: 12))
@@ -258,7 +258,7 @@ extension SettingsWindowView {
                     subtitle: "Two-way sync with sleep and wake handover",
                     isOn: Binding(
                         get: { model.isSmartAutoSync },
-                        set: { model.setSmartAutoSync($0) }
+                        set: { model.link.setSmartAutoSync($0) }
                     )
                 )
 

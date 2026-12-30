@@ -1,55 +1,92 @@
 import AppKit
 import Foundation
+import Observation
 
-extension AppModel {
+/// Mac -> Android video stream handover.
+@Observable
+final class StreamStore {
+    struct Dependencies {
+        let isGattConnected: () -> Bool
+        let isAutoVideoHandoverEnabled: () -> Bool
+        let streamSendResumePos: () -> Bool
+        let streamCancelOnResume: () -> Bool
+        let streamOfferTTLMinutes: () -> Int
+        let streamIdleMinutes: () -> Int
+        let lastMediaInfo: () -> MediaRemoteSource.Info?
+        let fetchMediaInfoOnce: (@escaping (MediaRemoteSource.Info?) -> Void) -> Void
+        let refreshMediaRemote: () -> Void
+        let updateMediaRemoteHelper: () -> Void
+        let writeCommand: (UInt8, [String: Any]?) -> Void
+        let log: (String) -> Void
+    }
 
-    // MARK: - Mac -> Android video stream handover
+    var activeStreamName: String?
+    var activeStreamIsLocal = false
+    @ObservationIgnored var streamServer: MacStreamServer?
+    @ObservationIgnored let mediaWatcher = LocalMediaWatcher()
+    @ObservationIgnored var streamAuto = false
+    @ObservationIgnored var streamOpened = false
+    @ObservationIgnored var lastWebOfferURL: String?
+    @ObservationIgnored var lastWebOfferAt = Date.distantPast
+    @ObservationIgnored var streamIdleWork: DispatchWorkItem?
+    @ObservationIgnored var offerInFlight = false
+    @ObservationIgnored var pendingAutoOfferCheck = false
+    @ObservationIgnored var lastMediaWasPlaying = false
+    @ObservationIgnored private let dependencies: Dependencies
+
+    init(dependencies: Dependencies) {
+        self.dependencies = dependencies
+    }
 
     func applyMediaWatcherState() {
-        if isAutoVideoHandoverEnabled {
+        if dependencies.isAutoVideoHandoverEnabled() {
             mediaWatcher.start()
-            updateMediaRemoteHelper()
+            dependencies.updateMediaRemoteHelper()
             // Already paused: arm a one-shot check for the helper's first
             // emit. Checking lastMediaInfo here misses when the helper was
             // stopped (nil) until it answers.
             pendingAutoOfferCheck = true
-            mediaRemoteSource.refresh()
+            dependencies.refreshMediaRemote()
             return
         } else {
             mediaWatcher.stop()
             // Turning auto off withdraws an untapped auto offer today, not at TTL.
             if streamAuto, !streamOpened { stopStream(sendCancel: true) }
         }
-        updateMediaRemoteHelper()
+        dependencies.updateMediaRemoteHelper()
     }
 
     /// True when the active Now Playing client is a known local video player
     /// (not a browser). Gates the Device tab stream button.
     var isLocalMediaPlaying: Bool {
-        guard let info = lastMediaInfo else { return false }
+        guard let info = dependencies.lastMediaInfo() else { return false }
         return LocalMediaWatcher.isLocalPlayerBundleID(info.bundleID)
     }
 
     /// Manual entry: local player video file only. Browser video links are
     /// handled by the copied-link notification flow instead.
     func streamCurrentVideo(posSec: Int = 0) {
-        mediaRemoteSource.fetchOnce { [weak self] _ in
+        dependencies.fetchMediaInfoOnce { [weak self] _ in
             guard let self else { return }
             self.offerFromPlayer(auto: false, posSec: posSec, logMissing: true)
-            self.updateMediaRemoteHelper()
+            self.dependencies.updateMediaRemoteHelper()
         }
     }
 
     /// Auto entry (playback paused): local player video file only.
     func offerPausedMedia() {
-        guard isAutoVideoHandoverEnabled, !streamOpened else { return }
+        guard dependencies.isAutoVideoHandoverEnabled(), !streamOpened else { return }
         if activeStreamName != nil, streamAuto { return }
-        if let info = lastMediaInfo, LocalMediaWatcher.isBrowserBundleID(info.bundleID) { return }
-        if lastMediaInfo == nil {
-            mediaRemoteSource.fetchOnce { [weak self] info in
+        if let info = dependencies.lastMediaInfo(), LocalMediaWatcher.isBrowserBundleID(info.bundleID) { return }
+        if dependencies.lastMediaInfo() == nil {
+            dependencies.fetchMediaInfoOnce { [weak self] info in
                 guard let self else { return }
                 // nil = no MR origin (local player): offer anyway, pos stays 0.
-                if info != nil { self.offerPausedMedia() } else { self.offerFromPlayer(auto: true, posSec: 0, logMissing: false) }
+                if info != nil {
+                    self.offerPausedMedia()
+                } else {
+                    self.offerFromPlayer(auto: true, posSec: 0, logMissing: false)
+                }
             }
             return
         }
@@ -59,9 +96,9 @@ extension AppModel {
     /// Auto offers recheck at landing: the scan is async, and resume,
     /// toggle-off, or a manual offer in between must win over a stale scan.
     private func autoOfferStillValid() -> Bool {
-        guard isAutoVideoHandoverEnabled, !streamOpened else { return false }
+        guard dependencies.isAutoVideoHandoverEnabled(), !streamOpened else { return false }
         if activeStreamName != nil, !streamAuto { return false }
-        return lastMediaInfo?.playing != true
+        return dependencies.lastMediaInfo()?.playing != true
     }
 
     private func offerFromPlayer(auto: Bool, posSec: Int, logMissing: Bool) {
@@ -71,7 +108,7 @@ extension AppModel {
             guard let self else { return }
             self.offerInFlight = false
             guard let file else {
-                if logMissing { self.appendLog("stream · no local video file playing") }
+                if logMissing { self.dependencies.log("stream · no local video file playing") }
                 return
             }
             if auto, !self.autoOfferStillValid() { return }
@@ -84,10 +121,10 @@ extension AppModel {
     /// Android verifies `preview.title` against `playing.title` before showing
     /// "Resume m:ss" / "Open · m:ss" or adding YouTube `?t=Ns` to the tap intent.
     func stampCopiedLinkIfPlaying(_ text: String, completion: @escaping (String, (url: URL, title: String, posSec: Int)?) -> Void) {
-        guard streamSendResumePos,
+        guard dependencies.streamSendResumePos(),
               let copiedURL = text.singleLinkURL,
               !LocalMediaWatcher.isCallSite(copiedURL),
-              let playing = lastMediaInfo,
+              let playing = dependencies.lastMediaInfo(),
               playing.posSec > 5,
               !playing.title.isEmpty,
               LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
@@ -104,8 +141,8 @@ extension AppModel {
     /// Mac still tracks cooldown / `streamOfferTTLMinutes` locally.
     @discardableResult
     func startWebLink(url: URL, title: String, posSec: Int, auto: Bool) -> Bool {
-        guard isGattConnected else {
-            appendLog("stream · phone BLE not connected")
+        guard dependencies.isGattConnected() else {
+            dependencies.log("stream · phone BLE not connected")
             return false
         }
         var base = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -115,12 +152,13 @@ extension AppModel {
         // 15s not 60s: a deliberate re-pause after checking the phone must
         // re-offer; 15s still eats spacebar-bounce double edges.
         if auto, lastWebOfferURL == baseKey, Date().timeIntervalSince(lastWebOfferAt) < 15 {
-            appendLog("stream · web offer cooldown · \(title)")
+            dependencies.log("stream · web offer cooldown · \(title)")
             return false
         }
         // Resume offset: explicit pos wins, else mirror agrees this tab is what's playing.
         var effectivePos = posSec
-        if effectivePos <= 0, streamSendResumePos, let playing = lastMediaInfo, playing.posSec > 5,
+        if effectivePos <= 0, dependencies.streamSendResumePos(),
+           let playing = dependencies.lastMediaInfo(), playing.posSec > 5,
            LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
             effectivePos = playing.posSec
         }
@@ -129,14 +167,14 @@ extension AppModel {
             target = Self.timestampedURL(url, posSec: effectivePos)
         }
         streamServer?.stop()
-        ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+        dependencies.writeCommand(BleProtocol.streamOpOffer, [
             "url": target.absoluteString, "title": String(title.prefix(60)),
             "pos": max(0, effectivePos), "mime": "text/html"
         ])
         lastWebOfferURL = baseKey
         lastWebOfferAt = Date()
         finishOffer(name: title, auto: auto, isLocal: false)
-        appendLog("stream · offered web \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
+        dependencies.log("stream · offered web \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
         return true
     }
 
@@ -180,12 +218,12 @@ extension AppModel {
 
     @discardableResult
     func startStream(fileURL: URL, posSec: Int, auto: Bool) -> Bool {
-        guard isGattConnected else {
-            appendLog("stream · phone BLE not connected")
+        guard dependencies.isGattConnected() else {
+            dependencies.log("stream · phone BLE not connected")
             return false
         }
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            appendLog("stream · missing \(fileURL.lastPathComponent)")
+            dependencies.log("stream · missing \(fileURL.lastPathComponent)")
             return false
         }
         let server = streamServer ?? MacStreamServer()
@@ -203,11 +241,11 @@ extension AppModel {
         do {
             try server.start(file: fileURL, token: token)
         } catch {
-            appendLog("stream · \(error.localizedDescription)")
+            dependencies.log("stream · \(error.localizedDescription)")
             return false
         }
         guard let url = server.urlString else {
-            appendLog("stream · no LAN URL")
+            dependencies.log("stream · no LAN URL")
             server.stop()
             return false
         }
@@ -217,17 +255,18 @@ extension AppModel {
         // Resume offset: explicit pos wins, else mirror's current position
         // when it agrees this file is what's playing (web path parity).
         var effectivePos = posSec
-        if effectivePos <= 0, streamSendResumePos, let playing = lastMediaInfo, playing.posSec > 5 {
+        if effectivePos <= 0, dependencies.streamSendResumePos(),
+           let playing = dependencies.lastMediaInfo(), playing.posSec > 5 {
             let stem = fileURL.deletingPathExtension().lastPathComponent
             if LocalMediaWatcher.titlesMatch(playing.title, fileName) || LocalMediaWatcher.titlesMatch(playing.title, stem) {
                 effectivePos = playing.posSec
             }
         }
-        ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
+        dependencies.writeCommand(BleProtocol.streamOpOffer, [
             "url": url, "title": title, "pos": max(0, effectivePos), "mime": mime
         ])
         finishOffer(name: fileName, auto: auto, isLocal: true)
-        appendLog("stream · offered \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
+        dependencies.log("stream · offered \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
         return true
     }
 
@@ -236,8 +275,8 @@ extension AppModel {
         streamIdleWork = nil
         guard activeStreamName != nil || streamServer != nil else { return }
         streamServer?.stop()
-        if sendCancel, isGattConnected {
-            ble.writeNotifCommand(opcode: BleProtocol.streamOpCancel)
+        if sendCancel, dependencies.isGattConnected() {
+            dependencies.writeCommand(BleProtocol.streamOpCancel, nil)
         }
         activeStreamName = nil
         activeStreamIsLocal = false
@@ -251,10 +290,10 @@ extension AppModel {
     /// Info, not just title: MR splits series into artist, episode into
     /// title, and the offered tab name carries the series.
     func cancelAutoStreamOffer(matching: MediaRemoteSource.Info? = nil) {
-        guard streamCancelOnResume, streamAuto, !streamOpened, activeStreamName != nil else { return }
+        guard dependencies.streamCancelOnResume(), streamAuto, !streamOpened, activeStreamName != nil else { return }
         if let matching, let name = activeStreamName,
            !LocalMediaWatcher.matchesPreferred(tabTitle: name, title: matching.title, artist: matching.artist) { return }
-        appendLog("stream · auto offer cancelled (Mac resumed)")
+        dependencies.log("stream · auto offer cancelled (Mac resumed)")
         stopStream(sendCancel: true)
     }
 
@@ -262,11 +301,11 @@ extension AppModel {
         streamIdleWork?.cancel()
         // Untapped offer dies after streamOfferTTLMinutes; active stream dies
         // streamIdleMinutes after its last GET (re-armed per GET).
-        let minutes = touched ? streamIdleMinutes : streamOfferTTLMinutes
+        let minutes = touched ? dependencies.streamIdleMinutes() : dependencies.streamOfferTTLMinutes()
         let delay: TimeInterval = TimeInterval(max(1, minutes) * 60)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.appendLog(touched ? "stream · stopped after idle" : "stream · idle offer expired")
+            self.dependencies.log(touched ? "stream · stopped after idle" : "stream · idle offer expired")
             self.stopStream(sendCancel: true)
         }
         streamIdleWork = work

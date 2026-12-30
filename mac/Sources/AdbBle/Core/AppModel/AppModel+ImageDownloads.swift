@@ -137,15 +137,15 @@ extension AppModel {
     }
 
     func downloadPhoneImage(sha256: String, port: Int, psm: Int, recordID: Int64?) {
-        guard sha256 != inFlightImageSha256 else { return }
-        inFlightImageTask?.cancel()
-        inFlightImageSha256 = sha256
+        guard sha256 != clipboard.inFlightImageSha256 else { return }
+        clipboard.inFlightImageTask?.cancel()
+        clipboard.inFlightImageSha256 = sha256
 
         let preferredPsm = psm > 0 ? psm : ble.phoneL2capPsm
-        inFlightImageTask = Task { @MainActor [weak self] in
+        clipboard.inFlightImageTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let fetched = await self.fetchImage(sha: sha256, port: port, psm: preferredPsm)
-            guard !Task.isCancelled, self.inFlightImageSha256 == sha256 else { return }
+            guard !Task.isCancelled, self.clipboard.inFlightImageSha256 == sha256 else { return }
             guard let fetched else {
                 self.finishDownload(sha256, log: "image download failed")
                 return
@@ -164,7 +164,7 @@ extension AppModel {
             }
             let store = self.clipStore
             Task.detached(priority: .utility) { store.prune() }
-            self.inFlightImageSha256 = nil
+            self.clipboard.inFlightImageSha256 = nil
             self.installImage(
                 data: fetched.data,
                 fileURL: fileURL,
@@ -177,8 +177,8 @@ extension AppModel {
     }
 
     func finishDownload(_ sha256: String, log: String) {
-        guard inFlightImageSha256 == sha256 else { return }
-        inFlightImageSha256 = nil
+        guard clipboard.inFlightImageSha256 == sha256 else { return }
+        clipboard.inFlightImageSha256 = nil
         appendLog(log)
     }
 
@@ -191,18 +191,18 @@ extension AppModel {
         via: String
     ) {
         let receivedAt = Date()
-        phoneClipboardImageURL = fileURL
+        clipboard.phoneClipboardImageURL = fileURL
         publishClipboardState()
 
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setData(data, forType: format.pasteboardType)
         ble.markLocalPasteboardChange()
 
-        lastSync = receivedAt
+        device.lastSync = receivedAt
         appendLog("copied image from phone (\(data.count / 1024) KB) via \(via) ✅")
         MacNotificationHub.shared.notifyImage(
             tempFileURL: fileURL,
-            source: deviceName ?? "Phone",
+            source: device.deviceName ?? "Phone",
             sizeBytes: data.count
         )
         loadImageDetails(fileURL, wireSha256: wireSha256, recordID: recordID)
@@ -246,10 +246,10 @@ extension AppModel {
     func ensureThumbnail(for image: ClipFeedImage) {
         let sha = image.id
         guard image.thumbnail == nil,
-              clipThumbFetchTasks[sha] == nil,
+              clipboard.clipThumbFetchTasks[sha] == nil,
               ClipImagePath.isValidSHA(sha)
         else { return }
-        if let current = clipFeedImages.first(where: { $0.id == sha }), current.thumbnail != nil {
+        if let current = clipboard.clipFeedImages.first(where: { $0.id == sha }), current.thumbnail != nil {
             return
         }
 
@@ -259,8 +259,8 @@ extension AppModel {
         let recordID = rec?.id
         let isRemote = rec.map { $0.sourceDeviceID != ClipConstants.localDeviceID } ?? false
 
-        clipThumbFetchTasks[sha] = Task { @MainActor [weak self] in
-            defer { self?.clipThumbFetchTasks[sha] = nil }
+        clipboard.clipThumbFetchTasks[sha] = Task { @MainActor [weak self] in
+            defer { self?.clipboard.clipThumbFetchTasks[sha] = nil }
             let local = await Task.detached(priority: .userInitiated) { () -> (NSImage?, CGSize?) in
                 if let thumbURL = store.existingThumbnailURL(sha: sha),
                    let data = try? Data(contentsOf: thumbURL),
@@ -282,43 +282,43 @@ extension AppModel {
 
             guard let self else { return }
             if let thumb = local.0 {
-                self.clipThumbFailedShas.remove(sha)
+                self.clipboard.clipThumbFailedShas.remove(sha)
                 self.applyThumbnail(thumb, dimensions: local.1, sha: sha, recordID: recordID)
                 return
             }
 
-            guard isRemote, !self.clipThumbFailedShas.contains(sha) else { return }
+            guard isRemote, !self.clipboard.clipThumbFailedShas.contains(sha) else { return }
             self.enqueueRemoteThumbnailFetch(sha: sha, recordID: recordID)
         }
     }
 
     func enqueueRemoteThumbnailFetch(sha: String, recordID: Int64?) {
-        if !clipThumbPendingShas.contains(where: { $0.sha == sha }) {
-            clipThumbPendingShas.append((sha: sha, recordID: recordID))
+        if !clipboard.clipThumbPendingShas.contains(where: { $0.sha == sha }) {
+            clipboard.clipThumbPendingShas.append((sha: sha, recordID: recordID))
         }
         drainRemoteThumbnailQueue()
     }
 
     /// Caps remote `?thumb=1` requests at 2 to match Android's MiniHttpServer pool.
     func drainRemoteThumbnailQueue() {
-        while clipThumbNetworkInFlight < 2, !clipThumbPendingShas.isEmpty {
-            let next = clipThumbPendingShas.removeFirst()
-            clipThumbNetworkInFlight += 1
+        while clipboard.clipThumbNetworkInFlight < 2, !clipboard.clipThumbPendingShas.isEmpty {
+            let next = clipboard.clipThumbPendingShas.removeFirst()
+            clipboard.clipThumbNetworkInFlight += 1
             let store = clipStore
             Task { @MainActor [weak self] in
                 defer {
-                    self?.clipThumbNetworkInFlight -= 1
+                    self?.clipboard.clipThumbNetworkInFlight -= 1
                     self?.drainRemoteThumbnailQueue()
                 }
-                guard let self, self.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
+                guard let self, self.clipboard.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
                 guard let data = await self.fetchPhoneData(
                     path: ClipImagePath.thumbPath(sha: next.sha),
                     maxBytes: 256 * 1024
                 ), let thumb = NSImage(data: data) else {
-                    self.clipThumbFailedShas.insert(next.sha)
+                    self.clipboard.clipThumbFailedShas.insert(next.sha)
                     return
                 }
-                guard self.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
+                guard self.clipboard.clipFeedImages.contains(where: { $0.id == next.sha }) else { return }
                 store.cacheThumbnail(data, sha: next.sha)
                 self.applyThumbnail(thumb, dimensions: nil, sha: next.sha, recordID: next.recordID)
             }

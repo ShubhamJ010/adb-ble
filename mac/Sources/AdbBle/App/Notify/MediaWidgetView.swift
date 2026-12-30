@@ -12,7 +12,7 @@ struct MediaWidgetView: View {
     }
 
     var body: some View {
-        let _ = model.iconCacheEpoch // subscribe to image cache updates
+        let _ = model.appList.iconCacheEpoch // subscribe to image cache updates
         HStack(spacing: 10) {
             albumArtView
 
@@ -95,7 +95,7 @@ struct MediaWidgetView: View {
         .onChange(of: media.artHash, initial: true) { _, _ in
             refreshAlbumArtColor()
         }
-        .onChange(of: model.iconCacheEpoch) { _, _ in
+        .onChange(of: model.appList.iconCacheEpoch) { _, _ in
             refreshAlbumArtColor()
         }
     }
@@ -126,7 +126,7 @@ struct MediaWidgetView: View {
                 .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 1.5)
                 .overlay(alignment: .bottomTrailing) {
                     if media.appHash != 0 {
-                        AppIconBadge(appHash: media.appHash, epoch: model.iconCacheEpoch, size: 13)
+                        AppIconBadge(appHash: media.appHash, epoch: model.appList.iconCacheEpoch, size: 13)
                             .background(
                                 Circle()
                                     .fill(Color(nsColor: .windowBackgroundColor))

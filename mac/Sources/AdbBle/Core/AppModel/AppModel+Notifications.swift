@@ -11,8 +11,8 @@ extension AppModel {
     /// morph, and Accept/Decline all run for real — locally only.
     func simulateCall(state: String) {
         Self.writeStubCallArt() // before activeCall: sync reads artExists synchronously
-        isStubCall = true
-        activeCall = PhoneCallState(
+        notifications.isStubCall = true
+        notifications.activeCall = PhoneCallState(
             state: state,
             name: "Alex Carter",
             number: "+1 (415) 555-0132",
@@ -73,9 +73,9 @@ extension AppModel {
     }
 
     func endStubCall() {
-        guard isStubCall else { return }
-        isStubCall = false
-        activeCall = nil
+        guard notifications.isStubCall else { return }
+        notifications.isStubCall = false
+        notifications.activeCall = nil
     }
     #endif
 

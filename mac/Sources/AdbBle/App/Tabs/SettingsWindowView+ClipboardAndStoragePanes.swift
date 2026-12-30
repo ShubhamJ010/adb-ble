@@ -13,7 +13,7 @@ extension SettingsWindowView {
                     Picker(
                         "",
                         selection: Binding(
-                            get: { min(7, max(1, model.clipRetentionHours / 24)) },
+                            get: { min(7, max(1, model.clipboard.clipRetentionHours / 24)) },
                             set: { model.setClipRetentionHours($0 * 24) }
                         )
                     ) {
@@ -128,7 +128,7 @@ extension SettingsWindowView {
                 .controlSize(.small)
                 .sheet(isPresented: $showAddFolderSync) {
                     AddFolderSyncSheet(
-                        existingIds: showAddFolderSync ? Set(model.folderSyncRules.map(\.id)) : []
+                        existingIds: showAddFolderSync ? Set(model.folderSyncSession.folderSyncRules.map(\.id)) : []
                     ) { rule in
                         model.updateFolderSyncRule(rule)
                     }
@@ -136,7 +136,7 @@ extension SettingsWindowView {
             }
 
             SettingCard {
-                if model.folderSyncRules.isEmpty {
+                if model.folderSyncSession.folderSyncRules.isEmpty {
                     VStack(spacing: 6) {
                         Image(systemName: "folder.badge.plus")
                             .font(.system(size: 20, weight: .medium))
@@ -154,12 +154,12 @@ extension SettingsWindowView {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 18)
                 } else {
-                    ForEach(Array(model.folderSyncRules.enumerated()), id: \.element.id) { index, rule in
+                    ForEach(Array(model.folderSyncSession.folderSyncRules.enumerated()), id: \.element.id) { index, rule in
                         if index > 0 { SettingDivider() }
                         FolderSyncSettingsRow(
                             rule: rule,
-                            isSyncing: model.activeFolderSyncId == rule.id,
-                            canSync: model.isGattConnected && model.activeFolderSyncId == nil,
+                            isSyncing: model.folderSyncSession.activeFolderSyncId == rule.id,
+                            canSync: model.link.isGattConnected && model.folderSyncSession.activeFolderSyncId == nil,
                             onRun: {
                                 Task { await model.runFolderSync(id: rule.id, reason: "manual") }
                             },
@@ -220,14 +220,14 @@ extension SettingsWindowView {
                     .pickerStyle(.menu)
                     .frame(width: 92)
                 }
-                if !model.headlessSyncHistory.isEmpty {
+                if !model.storage.headlessSyncHistory.isEmpty {
                     SettingDivider()
                     SettingRow(
                         title: "Sync history",
-                        subtitle: "\(model.headlessSyncHistory.count) recent session(s)"
+                        subtitle: "\(model.storage.headlessSyncHistory.count) recent session(s)"
                     ) {
                         Button("Clear") {
-                            model.headlessSyncHistory = []
+                            model.storage.headlessSyncHistory = []
                             HeadlessSyncRecord.save([])
                         }
                         .buttonStyle(FlowActionButtonStyle(tint: Color(red: 0.86, green: 0.34, blue: 0.32)))
@@ -306,11 +306,11 @@ extension SettingsWindowView {
                     SettingDivider()
 
                     MacShareEndpointRow(
-                        endpointURL: model.macSharePublicURL,
-                        hostIP: model.macShareBindIP,
-                        errorText: model.macShareLastError,
+                        endpointURL: model.macShare.macSharePublicURL,
+                        hostIP: model.macShare.macShareBindIP,
+                        errorText: model.macShare.macShareLastError,
                         password: model.macShareToken,
-                        isGattConnected: model.isGattConnected,
+                        isGattConnected: model.link.isGattConnected,
                         onSendToPhone: { model.sendMacShareToPhone() })
                 }
             }

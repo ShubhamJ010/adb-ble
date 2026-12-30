@@ -170,9 +170,9 @@ final class BatteryStatusTests: XCTestCase {
 
         model.applyTelemetry(telemetry(80, charging: true), at: t0)
         model.applyTelemetry(telemetry(84, charging: true), at: t0.addingTimeInterval(600))
-        XCTAssertEqual(model.batteryTrend.minutesToFull(pct: 84), 40)
+        XCTAssertEqual(model.device.batteryTrend.minutesToFull(pct: 84), 40)
 
         model.resetTelemetry()
-        XCTAssertTrue(model.batteryTrend.samples.isEmpty)
+        XCTAssertTrue(model.device.batteryTrend.samples.isEmpty)
     }
 }

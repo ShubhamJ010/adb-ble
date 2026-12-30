@@ -3,8 +3,8 @@ import SwiftUI
 
 extension MirrorPanelController {
     func popOutCurrentApp() {
-        guard let serial = model.endpoint?.address, model.isAdbConnected else {
-            if let pkg = MirrorTarget.resolve(foreground: model.phoneForegroundApp, previous: nil) {
+        guard let serial = model.endpoint?.address, model.device.isAdbConnected else {
+            if let pkg = MirrorTarget.resolve(foreground: model.notifications.phoneForegroundApp, previous: nil) {
                 PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> single-app \(pkg)")
                 switchMirrorMode(to: pkg)
             } else {
@@ -20,7 +20,7 @@ extension MirrorPanelController {
             guard let self, !self.isSingleAppMode, !self.isPocketed, self.panel.isVisible else { return }
             let livePkg = output.flatMap(MirrorTarget.foregroundPackage(fromDumpsys:))
             if let pkg = livePkg ?? MirrorTarget.resolve(
-                foreground: self.model.phoneForegroundApp, previous: nil) {
+                foreground: self.model.notifications.phoneForegroundApp, previous: nil) {
                 PersistentLogStore.shared.log("mirror · cmd-ctrl-a -> single-app \(pkg)")
                 self.switchMirrorMode(to: pkg)
             } else {
@@ -54,7 +54,7 @@ extension MirrorPanelController {
             return
         }
         session.requestedSingleAppPackage = package
-        guard model.isAdbConnected else {
+        guard model.device.isAdbConnected else {
             pendingMirrorStart = true
             pendingMirrorStartPackage = package
             model.enableAdb()
@@ -77,13 +77,13 @@ extension MirrorPanelController {
         guard !isObservingPendingAdb else { return }
         isObservingPendingAdb = true
         withObservationTracking {
-            _ = model.isAdbConnected
+            _ = model.device.isAdbConnected
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isObservingPendingAdb = false
                 guard self.pendingMirrorStart else { return }
-                if self.model.isAdbConnected {
+                if self.model.device.isAdbConnected {
                     let package = self.pendingMirrorStartPackage
                     self.pendingMirrorStart = false
                     self.pendingMirrorStartPackage = nil
@@ -161,7 +161,7 @@ extension MirrorPanelController {
         usagePanel.hide()
         panelState.isQuickSettingsOpen = false
         isPocketed = false
-        model.isMirrorPocketed = false
+        model.device.isMirrorPocketed = false
         panel.ignoresMouseEvents = false
         resetPocketLayout()
         appIconTask?.cancel()
@@ -262,7 +262,7 @@ extension MirrorPanelController {
             }
             previousApp = nil
             if session.phase == .live && !isPocketed && session.singleAppPackage == nil
-                && model.isGattConnected && model.isMirrorScreenOffEnabled {
+                && model.link.isGattConnected && model.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false)
             }
             return
@@ -295,9 +295,9 @@ extension MirrorPanelController {
 
     func wakePhoneIfAsleep() {
         guard !isSingleAppMode else { return }
-        if model.phoneScreenStateKnown && !model.isPhoneScreenOn {
+        if model.notifications.phoneScreenStateKnown && !model.notifications.isPhoneScreenOn {
             session.wakeDevice()
-            if model.isGattConnected && model.isMirrorScreenOffEnabled {
+            if model.link.isGattConnected && model.isMirrorScreenOffEnabled {
                 session.setDisplayPower(on: false, after: 0.30)
             }
         }
@@ -307,9 +307,9 @@ extension MirrorPanelController {
         guard !isObservingAutoPocket else { return }
         isObservingAutoPocket = true
         withObservationTracking {
-            _ = model.isGattConnected
-            _ = model.phoneScreenStateKnown
-            _ = model.isPhoneScreenOn
+            _ = model.link.isGattConnected
+            _ = model.notifications.phoneScreenStateKnown
+            _ = model.notifications.isPhoneScreenOn
             _ = model.isMirrorAutoPocketEnabled
             _ = model.mirrorAutoPocketDelay
         } onChange: { [weak self] in

@@ -3,13 +3,13 @@ import Foundation
 
 extension AppModel {
     func resolveClipText(_ displayText: String) -> String {
-        clipRecordLookupByFeedID["text:\(displayText)"]?.textBody ?? displayText
+        clipboard.clipRecordLookupByFeedID["text:\(displayText)"]?.textBody ?? displayText
     }
 
     /// One chronological feed derived from store-backed records + image cache.
     var clipFeed: [ClipFeedItem] {
         let imagesBySHA = Dictionary(
-            clipFeedImages.map { ($0.id, $0) },
+            clipboard.clipFeedImages.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         var items: [ClipFeedItem] = []

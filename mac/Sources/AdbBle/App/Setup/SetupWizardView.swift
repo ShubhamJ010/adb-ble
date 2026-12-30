@@ -25,13 +25,13 @@ struct SetupWizardView: View {
 
     private var linkStatus: SetupLinkStatus {
         SetupLinkStatus(
-            bluetoothOn: model.bluetoothOK,
-            gattConnected: model.isGattConnected,
-            reconnecting: model.smartLinkPhase == .reconnecting,
-            adbReady: model.isAdbConnected,
-            shizukuReady: model.phonePermissions["shizuku"],
+            bluetoothOn: model.link.bluetoothOK,
+            gattConnected: model.link.isGattConnected,
+            reconnecting: model.link.smartLinkPhase == .reconnecting,
+            adbReady: model.device.isAdbConnected,
+            shizukuReady: model.device.phonePermissions["shizuku"],
             endpoint: model.endpoint,
-            phoneName: model.deviceName
+            phoneName: model.device.deviceName
         )
     }
 
@@ -156,7 +156,7 @@ struct SetupWizardView: View {
                 onEnableADB: { model.enableAdb() },
                 onReconnectLink: {
                     guard !model.ble.isProbing else { return }
-                    model.forceReconnectSmartLink()
+                    model.link.forceReconnectSmartLink()
                 }
             )
         case .install:
@@ -178,7 +178,7 @@ struct SetupWizardView: View {
                 link: linkStatus,
                 onReconnectLink: {
                     guard !model.ble.isProbing else { return }
-                    model.forceReconnectSmartLink()
+                    model.link.forceReconnectSmartLink()
                 }
             )
         }

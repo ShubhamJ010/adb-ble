@@ -9,7 +9,7 @@ extension AppModel {
     func toggleStorageMount() {
         // A mount already in flight: a second toggle would start a second
         // listener and a second mount, and only one of them would be tracked.
-        guard !isStorageBusy else { return }
+        guard !storage.isStorageBusy else { return }
         if isStorageServing {
             unmountStorage()
         } else {
@@ -18,17 +18,17 @@ extension AppModel {
     }
 
     func mountStorage(headless: Bool = false) {
-        guard !isStorageBusy, !isStorageServing else { return }
-        guard isGattConnected else {
-            errorText = "Connect to the phone before mounting storage"
+        guard !storage.isStorageBusy, !isStorageServing else { return }
+        guard link.isGattConnected else {
+            device.errorText = "Connect to the phone before mounting storage"
             appendLog("storage mount blocked · phone not connected")
             return
         }
-        isStorageBusy = true
-        storageEpoch += 1
-        let epoch = storageEpoch
-        let previousStorageError = storageError
-        storageError = nil
+        storage.isStorageBusy = true
+        storage.storageEpoch += 1
+        let epoch = storage.storageEpoch
+        let previousStorageError = storage.storageError
+        storage.storageError = nil
         Task { @MainActor in
             await performStorageMount(headless: headless, epoch: epoch, previousStorageError: previousStorageError)
         }
@@ -39,26 +39,26 @@ extension AppModel {
         do {
             let endpoint = try await ble.fsEndpoint()
             guard endpoint.port > 0 else { throw FsError.needsPermission }
-            guard epoch == storageEpoch else { return }
+            guard epoch == storage.storageEpoch else { return }
 
             let fs = PhoneFs(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
             fs.onWake = { [weak self] in await self?.wakeStorageServer() ?? false }
-            let shareName = StorageMount.sanitizedShareName(deviceName)
+            let shareName = StorageMount.sanitizedShareName(device.deviceName)
             let server = makeWebDavServer(fs: fs, shareName: shareName)
             try server.start()
-            guard epoch == storageEpoch else { server.stop(); return }
+            guard epoch == storage.storageEpoch else { server.stop(); return }
 
-            storageServer = server
-            phoneFs = fs
+            storage.storageServer = server
+            storage.phoneFs = fs
             // A mount that never appears, or one a superseded attempt left
             // behind, must not keep a loopback listener or a mount alive.
             defer {
-                if !isStorageServing || epoch != storageEpoch {
-                    storageHostAlias?.stop()
-                    storageHostAlias = nil
+                if !isStorageServing || epoch != storage.storageEpoch {
+                    storage.storageHostAlias?.stop()
+                    storage.storageHostAlias = nil
                     server.stop()
-                    storageServer = nil
-                    phoneFs = nil
+                    storage.storageServer = nil
+                    storage.phoneFs = nil
                 }
             }
 
@@ -70,7 +70,7 @@ extension AppModel {
             if let fallback = setup.fallback {
                 appendLog("storage .local mount fallback (\(fallback))")
             }
-            guard epoch == storageEpoch else {
+            guard epoch == storage.storageEpoch else {
                 setup.alias?.stop()
                 StorageMount.unmount(path: setup.path)
                 return
@@ -78,7 +78,7 @@ extension AppModel {
             completeFinderMount(setup: setup, previousStorageError: previousStorageError)
             await refreshStorageInfo()
         } catch {
-            guard epoch == storageEpoch else { return }
+            guard epoch == storage.storageEpoch else { return }
             handleStorageMountFailure(error, headless: headless)
         }
     }
@@ -90,8 +90,8 @@ extension AppModel {
         server.onActivity = { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.storageLastActivity = Date()
-                if self.isStorageHeadless { self.storageHeadlessAccessed = true }
+                self.storage.storageLastActivity = Date()
+                if self.storage.isStorageHeadless { self.storage.storageHeadlessAccessed = true }
             }
         }
         server.onLog = { [weak self] line in
@@ -138,14 +138,14 @@ extension AppModel {
         // Headless: loopback server only, no Finder mount. rclone (or curl)
         // talks HTTP straight to it, skipping webdavfs_agent.
         resetStorageSync()
-        storageHeadlessAccessed = false
-        storageSyncNotifiedComplete = false
-        isStorageHeadless = true
-        isStorageBusy = false
-        if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
-            errorText = nil
+        storage.storageHeadlessAccessed = false
+        storage.storageSyncNotifiedComplete = false
+        storage.isStorageHeadless = true
+        storage.isStorageBusy = false
+        if device.errorText == FsError.needsPermission.errorDescription || device.errorText == previousStorageError {
+            device.errorText = nil
         }
-        storageLastActivity = Date()
+        storage.storageLastActivity = Date()
         appendLog("storage headless · \(server.loopbackURL ?? "")")
         startStorageIdleWatch()
     }
@@ -155,16 +155,16 @@ extension AppModel {
         setup: (alias: LocalBonjourHost?, path: String, fallback: String?),
         previousStorageError: String?
     ) {
-        storageHostAlias = setup.alias
-        storageMountPath = setup.path
+        storage.storageHostAlias = setup.alias
+        storage.storageMountPath = setup.path
         // `NSWorkspace` is AppKit; keep it on the main thread now that
         // the blocking mount handshake is finished.
         StorageMount.applyPhoneIcon(to: setup.path)
-        storageLastActivity = Date()
-        isStorageMounted = true
-        isStorageBusy = false
-        if errorText == FsError.needsPermission.errorDescription || errorText == previousStorageError {
-            errorText = nil
+        storage.storageLastActivity = Date()
+        storage.isStorageMounted = true
+        storage.isStorageBusy = false
+        if device.errorText == FsError.needsPermission.errorDescription || device.errorText == previousStorageError {
+            device.errorText = nil
         }
         appendLog("storage mounted · \(setup.path)")
         startStorageIdleWatch()
@@ -172,10 +172,10 @@ extension AppModel {
 
     @MainActor
     private func handleStorageMountFailure(_ error: Error, headless: Bool) {
-        isStorageMounted = false
-        isStorageBusy = false
-        storageError = error.localizedDescription
-        errorText = error.localizedDescription
+        storage.isStorageMounted = false
+        storage.isStorageBusy = false
+        storage.storageError = error.localizedDescription
+        device.errorText = error.localizedDescription
         if headless {
             appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: true)
             if isHeadlessSyncNotifyEnabled {
@@ -191,19 +191,19 @@ extension AppModel {
     /// `synchronous: true` only on app termination.
     func unmountStorage(notifyPhone: Bool = true, synchronous: Bool = false) {
         // Invalidates any mount still in flight so it stops its own listener.
-        storageEpoch += 1
-        storageIdleTimer?.invalidate()
-        storageIdleTimer = nil
-        let path = storageMountPath
-        let alias = storageHostAlias
-        let server = storageServer
-        storageMountPath = nil
-        storageHostAlias = nil
-        storageServer = nil
-        phoneFs = nil
+        storage.storageEpoch += 1
+        storage.storageIdleTimer?.invalidate()
+        storage.storageIdleTimer = nil
+        let path = storage.storageMountPath
+        let alias = storage.storageHostAlias
+        let server = storage.storageServer
+        storage.storageMountPath = nil
+        storage.storageHostAlias = nil
+        storage.storageServer = nil
+        storage.phoneFs = nil
 
         if let path, !synchronous {
-            isStorageBusy = true
+            storage.isStorageBusy = true
             Task.detached(priority: .userInitiated) {
                 StorageMount.unmount(path: path)
                 await MainActor.run { [weak self] in
@@ -220,24 +220,24 @@ extension AppModel {
     }
 
     private func finishUnmountCleanup(alias: LocalBonjourHost?, server: WebDavServer?, notifyPhone: Bool) {
-        if isStorageHeadless && !storageSyncNotifiedComplete {
+        if storage.isStorageHeadless && !storage.storageSyncNotifiedComplete {
             flushHeadlessSyncSummary()
         }
         alias?.stop()
         server?.stop()
-        storageInfo = nil
-        storageRootItems = nil
-        storageInfoAt = nil
-        storagePeakKey = nil
-        storagePeakDown = nil
-        storagePeakUp = nil
-        storageHeadlessAccessed = false
-        storageSyncNotifiedComplete = false
+        storage.storageInfo = nil
+        storage.storageRootItems = nil
+        storage.storageInfoAt = nil
+        storage.storagePeakKey = nil
+        storage.storagePeakDown = nil
+        storage.storagePeakUp = nil
+        storage.storageHeadlessAccessed = false
+        storage.storageSyncNotifiedComplete = false
         resetStorageSync()
-        isStorageMounted = false
-        isStorageHeadless = false
-        isStorageBusy = false
-        if notifyPhone, isGattConnected {
+        storage.isStorageMounted = false
+        storage.isStorageHeadless = false
+        storage.isStorageBusy = false
+        if notifyPhone, link.isGattConnected {
             ble.stopFsServer()
         }
         appendLog("storage unmounted")
@@ -248,13 +248,13 @@ extension AppModel {
     /// the phone's file server still idles out and nothing is polled.
     @MainActor
     func refreshStorageInfo() async {
-        guard isStorageMounted, let fs = phoneFs, !isStorageRefreshing else { return }
-        isStorageRefreshing = true
-        defer { isStorageRefreshing = false }
+        guard storage.isStorageMounted, let fs = storage.phoneFs, !storage.isStorageRefreshing else { return }
+        storage.isStorageRefreshing = true
+        defer { storage.isStorageRefreshing = false }
         do {
             let info = try await fs.deviceInfo()
-            storageInfo = info
-            storageInfoAt = Date()
+            storage.storageInfo = info
+            storage.storageInfoAt = Date()
             loadStoragePeak(info, ip: fs.ip)
             if let free = info.free, let total = info.total {
                 appendLog("storage info · \(info.model ?? "phone") · free \(free / 1_000_000) MB of \(total / 1_000_000) MB")
@@ -262,7 +262,7 @@ extension AppModel {
         } catch {
             appendLog("storage info failed · \(error.localizedDescription)")
         }
-        storageRootItems = (try? await fs.list("/"))?.count
+        storage.storageRootItems = (try? await fs.list("/"))?.count
     }
 
     /// Best WebDAV speed for this Wi-Fi + phone, cached in UserDefaults so the
@@ -271,33 +271,33 @@ extension AppModel {
     /// borrowing another link's number.
     private func loadStoragePeak(_ info: PhoneFs.DeviceInfo, ip: String) {
         let key = Self.storageLinkKey(ip: ip, model: info.model)
-        guard key != storagePeakKey else { return }
-        storagePeakKey = key
+        guard key != storage.storagePeakKey else { return }
+        storage.storagePeakKey = key
         let defaults = UserDefaults.standard
-        storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
-        storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
+        storage.storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
+        storage.storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
     }
 
     /// Keeps the highest measured transfer speed for the current link. Peaks
     /// never go down, so hitting refresh cannot make the pill jump around.
     @MainActor
     func recordStoragePeak(_ bytesPerSecond: Double, download: Bool) {
-        guard isStorageMounted, let fs = phoneFs else { return }
-        let key = Self.storageLinkKey(ip: fs.ip, model: storageInfo?.model)
-        if key != storagePeakKey {
-            storagePeakKey = key
+        guard storage.isStorageMounted, let fs = storage.phoneFs else { return }
+        let key = Self.storageLinkKey(ip: fs.ip, model: storage.storageInfo?.model)
+        if key != storage.storagePeakKey {
+            storage.storagePeakKey = key
             let defaults = UserDefaults.standard
-            storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
-            storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
+            storage.storagePeakDown = defaults.object(forKey: "storagePeakDown.\(key)") as? Double
+            storage.storagePeakUp = defaults.object(forKey: "storagePeakUp.\(key)") as? Double
         }
         let defaults = UserDefaults.standard
         if download {
-            guard bytesPerSecond > storagePeakDown ?? 0 else { return }
-            storagePeakDown = bytesPerSecond
+            guard bytesPerSecond > storage.storagePeakDown ?? 0 else { return }
+            storage.storagePeakDown = bytesPerSecond
             defaults.set(bytesPerSecond, forKey: "storagePeakDown.\(key)")
         } else {
-            guard bytesPerSecond > storagePeakUp ?? 0 else { return }
-            storagePeakUp = bytesPerSecond
+            guard bytesPerSecond > storage.storagePeakUp ?? 0 else { return }
+            storage.storagePeakUp = bytesPerSecond
             defaults.set(bytesPerSecond, forKey: "storagePeakUp.\(key)")
         }
     }
@@ -312,47 +312,47 @@ extension AppModel {
     /// folders/directions only widen the byte total (`storageSyncMulti`).
     @MainActor
     func recordStorageSync(folder: String, download: Bool, bytes: Int64, rate: Double?) {
-        guard isStorageHeadless, bytes > 0 else { return }
-        storageLastActivity = Date()
+        guard storage.isStorageHeadless, bytes > 0 else { return }
+        storage.storageLastActivity = Date()
         // Transfer after Done = new session. Old total/rate must not leak in.
-        if storageSyncDone { resetStorageSync() }
-        let started = !storageSyncActive
+        if storage.storageSyncDone { resetStorageSync() }
+        let started = !storage.storageSyncActive
         if started {
-            storageSyncFolder = folder
-            storageSyncDownload = download
-        } else if folder != storageSyncFolder || download != storageSyncDownload {
-            storageSyncMulti = true
+            storage.storageSyncFolder = folder
+            storage.storageSyncDownload = download
+        } else if folder != storage.storageSyncFolder || download != storage.storageSyncDownload {
+            storage.storageSyncMulti = true
         }
-        storageSyncBytes += bytes
-        if let rate { storageSyncRate = rate }
-        storageSyncActive = true
-        storageSyncDone = false
+        storage.storageSyncBytes += bytes
+        if let rate { storage.storageSyncRate = rate }
+        storage.storageSyncActive = true
+        storage.storageSyncDone = false
         if started, isHeadlessSyncNotifyEnabled {
             MacNotificationHub.shared.notifyText(
                 title: "Sync started",
                 body: download ? "\(folder) to this Mac" : "This Mac to \(folder)")
         }
         let settleSeconds = max(1, headlessSettleSeconds)
-        storageSyncSettle?.cancel()
-        storageSyncSettle = Task { @MainActor [weak self] in
+        storage.storageSyncSettle?.cancel()
+        storage.storageSyncSettle = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(settleSeconds))
-            guard !Task.isCancelled, let self, self.isStorageHeadless, self.storageSyncActive else { return }
-            self.storageSyncActive = false
-            self.storageSyncDone = true
-            self.storageSyncNotifiedComplete = true
-            self.appendHeadlessSyncRecord(bytes: self.storageSyncBytes, folder: self.storageSyncFolder, failed: false)
+            guard !Task.isCancelled, let self, self.storage.isStorageHeadless, self.storage.storageSyncActive else { return }
+            self.storage.storageSyncActive = false
+            self.storage.storageSyncDone = true
+            self.storage.storageSyncNotifiedComplete = true
+            self.appendHeadlessSyncRecord(bytes: self.storage.storageSyncBytes, folder: self.storage.storageSyncFolder, failed: false)
             if self.isHeadlessSyncNotifyEnabled {
-                let total = Self.syncBytesText(self.storageSyncBytes)
+                let total = Self.syncBytesText(self.storage.storageSyncBytes)
                 MacNotificationHub.shared.notifyText(
                     title: "Sync complete",
-                    body: self.storageSyncMulti
+                    body: self.storage.storageSyncMulti
                         ? "\(total) copied over headless WebDAV"
                         : (download
                             ? "\(total) copied from \(folder)"
                             : "\(total) copied to \(folder)"))
             }
             try? await Task.sleep(for: .seconds(10))
-            guard !Task.isCancelled, self.isStorageHeadless, self.storageSyncDone else { return }
+            guard !Task.isCancelled, self.storage.isStorageHeadless, self.storage.storageSyncDone else { return }
             self.resetStorageSync()
         }
     }
@@ -362,22 +362,22 @@ extension AppModel {
     private func flushHeadlessSyncSummary() {
         // Folder sync rules emit their own real status/error summary; skipping here
         // avoids a false "up to date" log when a dry-run or failed rule tears down WebDAV.
-        guard activeFolderSyncId == nil else { return }
-        if storageSyncBytes > 0 {
-            let folder = storageSyncFolder ?? "storage"
-            let total = Self.syncBytesText(storageSyncBytes)
-            appendHeadlessSyncRecord(bytes: storageSyncBytes, folder: storageSyncFolder, failed: false)
-            storageSyncNotifiedComplete = true
-            let body = storageSyncMulti
+        guard folderSyncSession.activeFolderSyncId == nil else { return }
+        if storage.storageSyncBytes > 0 {
+            let folder = storage.storageSyncFolder ?? "storage"
+            let total = Self.syncBytesText(storage.storageSyncBytes)
+            appendHeadlessSyncRecord(bytes: storage.storageSyncBytes, folder: storage.storageSyncFolder, failed: false)
+            storage.storageSyncNotifiedComplete = true
+            let body = storage.storageSyncMulti
                 ? "\(total) copied over headless WebDAV"
-                : (storageSyncDownload ? "\(total) copied from \(folder)" : "\(total) copied to \(folder)")
+                : (storage.storageSyncDownload ? "\(total) copied from \(folder)" : "\(total) copied to \(folder)")
             if isHeadlessSyncNotifyEnabled {
                 MacNotificationHub.shared.notifyText(title: "Sync complete", body: body)
             }
             appendLog("headless sync complete · \(body)")
-        } else if storageHeadlessAccessed {
+        } else if storage.storageHeadlessAccessed {
             appendHeadlessSyncRecord(bytes: 0, folder: nil, failed: false)
-            storageSyncNotifiedComplete = true
+            storage.storageSyncNotifiedComplete = true
             if isHeadlessSyncNotifyEnabled {
                 MacNotificationHub.shared.notifyText(title: "Sync checked", body: "Up to date")
             }
@@ -387,8 +387,8 @@ extension AppModel {
 
     func appendHeadlessSyncRecord(bytes: Int64, folder: String?, failed: Bool) {
         let record = HeadlessSyncRecord(date: Date(), bytes: bytes, folder: folder, failed: failed)
-        headlessSyncHistory = HeadlessSyncRecord.append(record, to: headlessSyncHistory)
-        HeadlessSyncRecord.save(headlessSyncHistory)
+        storage.headlessSyncHistory = HeadlessSyncRecord.append(record, to: storage.headlessSyncHistory)
+        HeadlessSyncRecord.save(storage.headlessSyncHistory)
     }
 
     private static func syncBytesText(_ bytes: Int64) -> String {
@@ -399,15 +399,15 @@ extension AppModel {
     }
 
     func resetStorageSync() {
-        storageSyncSettle?.cancel()
-        storageSyncSettle = nil
-        storageSyncFolder = nil
-        storageSyncMulti = false
-        storageSyncDownload = false
-        storageSyncBytes = 0
-        storageSyncRate = nil
-        storageSyncActive = false
-        storageSyncDone = false
+        storage.storageSyncSettle?.cancel()
+        storage.storageSyncSettle = nil
+        storage.storageSyncFolder = nil
+        storage.storageSyncMulti = false
+        storage.storageSyncDownload = false
+        storage.storageSyncBytes = 0
+        storage.storageSyncRate = nil
+        storage.storageSyncActive = false
+        storage.storageSyncDone = false
     }
 
     /// Phone-side idle sleep: the listener closes, the mount stays. The next
@@ -416,11 +416,11 @@ extension AppModel {
     /// touching AppModel state.
     @MainActor
     func wakeStorageServer() async -> Bool {
-        guard isGattConnected else { return false }
+        guard link.isGattConnected else { return false }
         do {
             let endpoint = try await ble.fsEndpoint()
             guard endpoint.port > 0 else { return false }
-            phoneFs?.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
+            storage.phoneFs?.retarget(ip: endpoint.ip, port: endpoint.port, token: endpoint.token)
             appendLog("storage server woken · \(endpoint.ip):\(endpoint.port)")
             return true
         } catch {
@@ -432,12 +432,12 @@ extension AppModel {
     /// Stage 2 hard TTL: Finder mounts expire after 30 idle min; headless
     /// servers use `headlessIdleMinutes`.
     private func startStorageIdleWatch() {
-        storageIdleTimer?.invalidate()
+        storage.storageIdleTimer?.invalidate()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.isStorageServing else { return }
-                let idleMinutes = self.isStorageHeadless ? max(1, self.headlessIdleMinutes) : 30
-                if Date().timeIntervalSince(self.storageLastActivity) > TimeInterval(idleMinutes * 60) {
+                let idleMinutes = self.storage.isStorageHeadless ? max(1, self.headlessIdleMinutes) : 30
+                if Date().timeIntervalSince(self.storage.storageLastActivity) > TimeInterval(idleMinutes * 60) {
                     self.appendLog("storage idle \(idleMinutes) min · unmounting")
                     self.unmountStorage()
                 }
@@ -445,7 +445,7 @@ extension AppModel {
         }
         timer.tolerance = 15
         RunLoop.main.add(timer, forMode: .common)
-        storageIdleTimer = timer
+        storage.storageIdleTimer = timer
     }
 }
 

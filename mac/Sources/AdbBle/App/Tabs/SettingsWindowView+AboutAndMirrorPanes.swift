@@ -156,12 +156,12 @@ extension SettingsWindowView {
                     ) {
                         Stepper(
                             value: Binding(
-                                get: { model.mirrorTopAppLimit },
+                                get: { model.appList.mirrorTopAppLimit },
                                 set: { model.setMirrorTopAppLimit($0) }
                             ),
                             in: 1...12
                         ) {
-                            Text("\(model.mirrorTopAppLimit)")
+                            Text("\(model.appList.mirrorTopAppLimit)")
                                 .font(.system(size: 12, weight: .medium))
                                 .monospacedDigit()
                         }
@@ -183,7 +183,7 @@ extension SettingsWindowView {
                             ForEach(mirroredList) { app in
                                 MirroredAppSettingsRow(
                                     app: app,
-                                    epoch: model.iconCacheEpoch,
+                                    epoch: model.appList.iconCacheEpoch,
                                     onTogglePin: { model.togglePinMirrorApp(app.package) },
                                     onReset: { model.resetMirrorAppStats(app.package) }
                                 )

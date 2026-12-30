@@ -82,7 +82,7 @@ struct MenuBarView: View {
     }
 
     private var isDeviceShadePresented: Bool {
-        mode == .full && !model.isNotificationsPresented && model.isGattConnected
+        mode == .full && !model.isNotificationsPresented && model.link.isGattConnected
     }
 
     private var shadeCollapsedHeight: CGFloat {

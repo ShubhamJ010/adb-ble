@@ -370,7 +370,7 @@ final class ClipSyncTests: XCTestCase {
         XCTAssertEqual(display, secretRecord.maskedText)
         XCTAssertFalse(display.contains("hunter2"))
         XCTAssertEqual(model.resolveClipText(display), "password: hunter2")
-        XCTAssertEqual(model.clipboardHistory, ["password: hunter2"])
+        XCTAssertEqual(model.clipboard.clipboardHistory, ["password: hunter2"])
     }
 
     @MainActor
@@ -382,12 +382,12 @@ final class ClipSyncTests: XCTestCase {
         let model = AppModel(defaults: defaults, startsControlServer: false, clipStore: store)
 
         model.setClipRetentionHours(1)
-        XCTAssertEqual(model.clipRetentionHours, 24)
+        XCTAssertEqual(model.clipboard.clipRetentionHours, 24)
         XCTAssertEqual(defaults.integer(forKey: AppModel.Keys.clipRetentionHours), 24)
         XCTAssertEqual(store.retentionHours, 24)
 
         model.setClipRetentionHours(300)
-        XCTAssertEqual(model.clipRetentionHours, 168)
+        XCTAssertEqual(model.clipboard.clipRetentionHours, 168)
         XCTAssertEqual(defaults.integer(forKey: AppModel.Keys.clipRetentionHours), 168)
         XCTAssertEqual(store.retentionHours, 168)
     }

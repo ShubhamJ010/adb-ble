@@ -149,7 +149,7 @@ extension AppDelegate {
     }
 
     func updateSoundProfileNotice() {
-        guard model.isGattConnected else {
+        guard model.link.isGattConnected else {
             soundNoticeWork?.cancel()
             soundNoticeWork = nil
             activeSoundNotice = nil
@@ -159,7 +159,7 @@ extension AppDelegate {
         }
 
         let dnd = model.isPhoneDndOn
-        let ringer = model.ringerMode
+        let ringer = model.device.ringerMode
 
         var pending: MenuBarIconStyle.SoundNotice?
         if let prevDnd = lastObservedDndOn, prevDnd != dnd {
@@ -307,15 +307,15 @@ extension AppDelegate {
     }
 
     var flightBatteryTint: Color {
-        guard let pct = model.batteryPct else { return .secondary }
-        if model.isCharging { return .green }
+        guard let pct = model.device.batteryPct else { return .secondary }
+        if model.device.isCharging { return .green }
         if pct <= 10 { return .red }
         if pct <= 20 { return .orange }
         return .primary
     }
 
     var canFlyBatteryPct: Bool {
-        model.isGattConnected && model.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.isNotificationsPresented
+        model.link.isGattConnected && model.device.batteryPct != nil && activeSoundNotice == nil && popoverMode == .full && !model.isNotificationsPresented
     }
 
     /// Same as clicking the menu bar icon: show the pane, or close it when open.

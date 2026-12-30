@@ -61,7 +61,7 @@ extension AppModel {
     /// The pill's Finder button: reveal the finished file or batch folder.
     @MainActor
     func revealTransferInFinder() {
-        let target = transfer?.savedURL ?? lastRevealURL ?? Self.downloadsDirectory
+        let target = transferStore.transfer?.savedURL ?? transferStore.lastRevealURL ?? Self.downloadsDirectory
         NSWorkspace.shared.activateFileViewerSelecting([target])
     }
 

@@ -4,10 +4,10 @@ import SwiftUI
 extension DeviceStorageCard {
     @ViewBuilder
     var idleSubtitle: some View {
-        if !model.folderSyncRules.isEmpty {
-            let count = model.folderSyncRules.count
+        if !model.folderSyncSession.folderSyncRules.isEmpty {
+            let count = model.folderSyncSession.folderSyncRules.count
             let folderLabel = count == 1 ? "1 folder" : "\(count) folders"
-            let latestRun = model.folderSyncRules.compactMap(\.lastRunAt).max()
+            let latestRun = model.folderSyncSession.folderSyncRules.compactMap(\.lastRunAt).max()
             let labelText: String = {
                 guard let latestRun else { return folderLabel }
                 let ago = Self.relativeSyncFormatter.localizedString(for: latestRun, relativeTo: Date())
@@ -26,11 +26,11 @@ extension DeviceStorageCard {
             .onHover { syncAnchorHover = $0 }
             .popover(isPresented: $syncListShown, arrowEdge: .bottom) {
                 VStack(spacing: 4) {
-                    ForEach(model.folderSyncRules) { rule in
+                    ForEach(model.folderSyncSession.folderSyncRules) { rule in
                         FolderSyncRow(
                             rule: rule,
-                            isSyncing: model.activeFolderSyncId == rule.id,
-                            canSync: model.isGattConnected && model.activeFolderSyncId == nil,
+                            isSyncing: model.folderSyncSession.activeFolderSyncId == rule.id,
+                            canSync: model.link.isGattConnected && model.folderSyncSession.activeFolderSyncId == nil,
                             onRun: {
                                 syncListShown = false
                                 Task { await model.runFolderSync(id: rule.id, reason: "manual") }
@@ -77,7 +77,7 @@ extension DeviceStorageCard {
             model.toggleStorageMount()
         } label: {
             HStack(spacing: 5) {
-                if model.isStorageBusy {
+                if model.storage.isStorageBusy {
                     ProgressView()
                         .controlSize(.mini)
                         .tint(accentLight)
@@ -104,19 +104,19 @@ extension DeviceStorageCard {
             .liquidGlassID("storageMount", in: glass)
         }
         .buttonStyle(.plain)
-        .disabled(!model.isGattConnected || model.isStorageBusy)
-        .opacity(model.isGattConnected ? 1 : 0.4)
+        .disabled(!model.link.isGattConnected || model.storage.isStorageBusy)
+        .opacity(model.link.isGattConnected ? 1 : 0.4)
         .help(mounted
-            ? (model.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
-            : (model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
+            ? (model.device.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
+            : (model.device.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
         .accessibilityLabel(mounted
-            ? (model.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
-            : (model.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
+            ? (model.device.deviceName.map { "Unmount \($0) storage" } ?? "Unmount Android storage")
+            : (model.device.deviceName.map { "Mount \($0) storage in Finder" } ?? "Mount Android storage in Finder"))
     }
 
     var revealButton: some View {
         Button {
-            guard let path = model.storageMountPath else { return }
+            guard let path = model.storage.storageMountPath else { return }
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         } label: {
             HStack(spacing: 5) {
@@ -137,7 +137,7 @@ extension DeviceStorageCard {
         .buttonStyle(.plain)
         .disabled(!mounted)
         .help("Show in Finder")
-        .accessibilityLabel(model.deviceName.map { "Show \($0) storage in Finder" } ?? "Show Android storage in Finder")
+        .accessibilityLabel(model.device.deviceName.map { "Show \($0) storage in Finder" } ?? "Show Android storage in Finder")
     }
 
     var refreshButton: some View {
@@ -145,7 +145,7 @@ extension DeviceStorageCard {
             Task { await model.refreshStorageInfo() }
         } label: {
             Group {
-                if model.isStorageRefreshing {
+                if model.storage.isStorageRefreshing {
                     ProgressView().controlSize(.mini)
                 } else {
                     Image(systemName: "arrow.clockwise")
@@ -161,7 +161,7 @@ extension DeviceStorageCard {
         .buttonStyle(.plain)
         .disabled(!mounted)
         .help("Refresh capacity")
-        .accessibilityLabel(model.deviceName.map { "Refresh \($0) capacity" } ?? "Refresh Android capacity")
+        .accessibilityLabel(model.device.deviceName.map { "Refresh \($0) capacity" } ?? "Refresh Android capacity")
     }
 
     // MARK: - Formatting

@@ -3,8 +3,8 @@ import Foundation
 
 extension AppModel {
     func setMirrorLive(_ live: Bool) {
-        guard live != isMirrorLive else { return }
-        isMirrorLive = live
+        guard live != device.isMirrorLive else { return }
+        device.isMirrorLive = live
         ble.reportMirrorState(live)
         // Native scrcpy clipboard owns sync while live (ADR-0014); BLE
         // auto-sync pauses and resumes when the mirror stops.
@@ -18,7 +18,7 @@ extension AppModel {
     }
 
     var errorPresentation: ErrorPresentation? {
-        guard let errorText, !errorText.isEmpty else { return nil }
+        guard let errorText = device.errorText, !errorText.isEmpty else { return nil }
         let lower = errorText.lowercased()
 
         if lower.contains("daemon not running")
@@ -65,7 +65,7 @@ extension AppModel {
 
     // MARK: - Published state: Android storage mount
 
-    var isStorageServing: Bool { isStorageMounted || isStorageHeadless }
+    var isStorageServing: Bool { storage.isStorageMounted || storage.isStorageHeadless }
     var usesLiveActivities: Bool {
         #if NO_LIVE_ACTIVITIES
         return false
@@ -153,13 +153,13 @@ extension AppModel {
         case "saver": return true
         case "high": return false
         default:
-            guard let pct = batteryPct else { return false }
-            return !isCharging && pct <= 20
+            guard let pct = device.batteryPct else { return false }
+            return !device.isCharging && pct <= 20
         }
     }
     /// Mac Now Playing mirrored to the phone; nil = nothing to mirror.
     func linkPreview(for url: URL) -> LinkPreview? {
-        _ = linkPreviewEpoch
+        _ = clipboard.linkPreviewEpoch
         guard isLinkPreviewsEnabled else { return nil }
         return LinkPreviewCache.shared.memoryCachedPreview(for: url)
     }
@@ -168,7 +168,7 @@ extension AppModel {
         guard isLinkPreviewsEnabled else { return }
         LinkPreviewCache.shared.ensurePreview(for: url) { [weak self] in
             guard let self, self.isLinkPreviewsEnabled else { return }
-            self.linkPreviewEpoch &+= 1
+            self.clipboard.linkPreviewEpoch &+= 1
             onUpdate?()
         }
     }
@@ -182,13 +182,7 @@ extension AppModel {
     /// Mac and Android. Defaults to ON.
     /// Newest Mac clip waiting for the Android screen to wake. One slot only.
     var isPhoneClipHeldNow: Bool {
-        isClipScreenGateEnabled && !isPhoneScreenOn
-    }
-
-    /// “Auto-Sync Screenshots” — watches Android OEM screenshot folders via MediaStore
-    /// and syncs newly captured screenshots without tapping Copy. Off by default.
-    var wantsLiveLink: Bool {
-        isSmartAutoSync || isClipboardNotifyEnabled || isLinkNotifyEnabled || isNotifForwardEnabled || autoGattConnect
+        isClipScreenGateEnabled && !notifications.isPhoneScreenOn
     }
 
     // MARK: - Published state: Android Notification Forwarding (CB06)
@@ -203,50 +197,50 @@ extension AppModel {
 
     func setMirrorTopAppLimit(_ limit: Int) {
         let clamped = min(12, max(1, limit))
-        guard clamped != mirrorTopAppLimit else { return }
-        mirrorTopAppLimit = clamped
+        guard clamped != appList.mirrorTopAppLimit else { return }
+        appList.mirrorTopAppLimit = clamped
         defaults.set(clamped, forKey: Keys.mirrorTopAppLimit)
     }
 
     func recordMirrorLaunch(_ pkg: String) {
         guard !pkg.isEmpty else { return }
-        mirrorLaunchCounts[pkg, default: 0] += 1
-        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+        appList.mirrorLaunchCounts[pkg, default: 0] += 1
+        defaults.set(appList.mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
     }
 
     func resetMirrorAppStats(_ pkg: String) {
         guard !pkg.isEmpty else { return }
-        mirrorLaunchCounts.removeValue(forKey: pkg)
-        pinnedMirrorPackages.remove(pkg)
-        defaults.set(mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
-        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+        appList.mirrorLaunchCounts.removeValue(forKey: pkg)
+        appList.pinnedMirrorPackages.remove(pkg)
+        defaults.set(appList.mirrorLaunchCounts, forKey: Keys.mirrorLaunchCounts)
+        defaults.set(Array(appList.pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
     }
 
     func togglePinMirrorApp(_ pkg: String) {
         guard !pkg.isEmpty else { return }
-        if pinnedMirrorPackages.contains(pkg) {
-            pinnedMirrorPackages.remove(pkg)
+        if appList.pinnedMirrorPackages.contains(pkg) {
+            appList.pinnedMirrorPackages.remove(pkg)
         } else {
-            pinnedMirrorPackages.insert(pkg)
+            appList.pinnedMirrorPackages.insert(pkg)
         }
-        defaults.set(Array(pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
+        defaults.set(Array(appList.pinnedMirrorPackages), forKey: Keys.pinnedMirrorPackages)
     }
 
     /// Top mirrored apps. Pinned apps are placed first and count inside `limit`.
     func topMirroredApps(limit: Int? = nil) -> [MirroredAppEntry] {
-        let cap = limit ?? mirrorTopAppLimit
+        let cap = limit ?? appList.mirrorTopAppLimit
         guard cap > 0 else { return [] }
-        let allPackages = Set(mirrorLaunchCounts.keys).union(pinnedMirrorPackages)
+        let allPackages = Set(appList.mirrorLaunchCounts.keys).union(appList.pinnedMirrorPackages)
         let entries = allPackages.map { pkg -> MirroredAppEntry in
-            let label = phoneInstalledApps.first(where: { $0.pkg == pkg })?.label
-                ?? topApps.first(where: { $0.pkg == pkg })?.label
-                ?? phoneTopUsedApps.first(where: { $0.package == pkg })?.label
+            let label = appList.phoneInstalledApps.first(where: { $0.pkg == pkg })?.label
+                ?? appList.topApps.first(where: { $0.pkg == pkg })?.label
+                ?? appList.phoneTopUsedApps.first(where: { $0.package == pkg })?.label
                 ?? BatteryStatusText.shortAppName(forPackage: pkg)
             return MirroredAppEntry(
                 package: pkg,
                 label: label,
-                count: mirrorLaunchCounts[pkg] ?? 0,
-                isPinned: pinnedMirrorPackages.contains(pkg)
+                count: appList.mirrorLaunchCounts[pkg] ?? 0,
+                isPinned: appList.pinnedMirrorPackages.contains(pkg)
             )
         }
         let sorted = entries.sorted { a, b in
@@ -258,8 +252,8 @@ extension AppModel {
     }
     var mirrorTargetPackage: String? {
         MirrorTarget.resolve(
-            foreground: phoneForegroundApp,
-            previous: phonePreviousApp)
+            foreground: notifications.phoneForegroundApp,
+            previous: notifications.phonePreviousApp)
     }
     /// Display label for the single-app mirror target (topApps, else short name).
     var mirrorTargetLabel: String? {
@@ -268,21 +262,21 @@ extension AppModel {
 
     /// Human-readable label for a package, checking usage stats and notification apps first.
     func appLabel(forPackage package: String) -> String {
-        phoneTopUsedApps.first(where: { $0.package == package })?.label
-            ?? topApps.first(where: { $0.pkg == package })?.label
+        appList.phoneTopUsedApps.first(where: { $0.package == package })?.label
+            ?? appList.topApps.first(where: { $0.pkg == package })?.label
             ?? BatteryStatusText.shortAppName(forPackage: package)
     }
     var isPhoneDndOn: Bool {
-        phoneDndFilter == 2 || phoneDndFilter == 3 || phoneDndFilter == 4
+        notifications.phoneDndFilter == 2 || notifications.phoneDndFilter == 3 || notifications.phoneDndFilter == 4
     }
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             try LaunchAtLogin.set(enabled)
-            launchAtLogin = LaunchAtLogin.isEnabled
-            appendLog("login item \(launchAtLogin ? "on" : "off")")
+            device.launchAtLogin = LaunchAtLogin.isEnabled
+            appendLog("login item \(device.launchAtLogin ? "on" : "off")")
         } catch {
-            launchAtLogin = LaunchAtLogin.isEnabled
-            errorText = "Login item: \(error.localizedDescription)"
+            device.launchAtLogin = LaunchAtLogin.isEnabled
+            device.errorText = "Login item: \(error.localizedDescription)"
             appendLog("login item error · \(error.localizedDescription)")
         }
     }

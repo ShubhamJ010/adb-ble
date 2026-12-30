@@ -15,12 +15,12 @@ extension AppModel {
         if let failure = validateDomainControlParams(request) { return failure }
         // Already-satisfied idempotent states stay valid with the link down:
         // adb.connect on a live transport, mount on a live mount.
-        let bleExempt = (request.method == "adb.connect" && isAdbConnected && endpoint?.hasAdb == true)
+        let bleExempt = (request.method == "adb.connect" && device.isAdbConnected && endpoint?.hasAdb == true)
             || (request.method == "mount" && isStorageServing)
-        if descriptor.requiresBle, !bleExempt, !isGattConnected {
+        if descriptor.requiresBle, !bleExempt, !link.isGattConnected {
             return bleFailure(id: request.id, method: request.method)
         }
-        if request.method == "caffeinate.on", screenLockedProvider() {
+        if request.method == "caffeinate.on", control.screenLockedProvider() {
             return .failure(id: request.id, method: request.method, code: "screen_locked", message: "Mac screen is locked; unlock before keeping display awake", exitCode: 1)
         }
         return nil
@@ -264,11 +264,11 @@ extension AppModel {
         for attempt in 0..<2 {
             mountStorage(headless: headless)
             let deadline = Date().addingTimeInterval(30)
-            while isStorageBusy && (headless || !isReady()) && Date() < deadline {
+            while storage.isStorageBusy && (headless || !isReady()) && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(250))
             }
-            if (!headless || !isStorageBusy), isReady() { return true }
-            if isStorageBusy { unmountStorage(); break }
+            if (!headless || !storage.isStorageBusy), isReady() { return true }
+            if storage.isStorageBusy { unmountStorage(); break }
             guard attempt == 0 else { break }
             try? await Task.sleep(for: .milliseconds(500))
         }
@@ -277,29 +277,29 @@ extension AppModel {
 
     @MainActor
     private func executeHeadlessMount(_ request: ControlRequest) async -> ControlResponse {
-        if storageServer?.loopbackURL != nil { return headlessMountResult(request, alreadyServing: true) }
-        guard isGattConnected else { return bleFailure(id: request.id, method: request.method) }
-        if await mountWithRetry(headless: true, isReady: { self.storageServer?.loopbackURL != nil }) {
+        if storage.storageServer?.loopbackURL != nil { return headlessMountResult(request, alreadyServing: true) }
+        guard link.isGattConnected else { return bleFailure(id: request.id, method: request.method) }
+        if await mountWithRetry(headless: true, isReady: { self.storage.storageServer?.loopbackURL != nil }) {
             return headlessMountResult(request, alreadyServing: false)
         }
         return .failure(
             id: request.id, method: request.method, code: "mount_failed",
-            message: storageError ?? errorText ?? "Headless storage server did not start", exitCode: 1
+            message: storage.storageError ?? device.errorText ?? "Headless storage server did not start", exitCode: 1
         )
     }
 
     @MainActor
     private func headlessMountResult(_ request: ControlRequest, alreadyServing: Bool) -> ControlResponse {
-        guard let url = storageServer?.loopbackURL, let server = storageServer else {
+        guard let url = storage.storageServer?.loopbackURL, let server = storage.storageServer else {
             return .failure(
                 id: request.id, method: request.method, code: "mount_failed",
-                message: storageError ?? errorText ?? "Headless storage server did not start", exitCode: 1
+                message: storage.storageError ?? device.errorText ?? "Headless storage server did not start", exitCode: 1
             )
         }
-        let mode = isStorageMounted ? "finder" : (isStorageHeadless ? "headless" : "starting")
+        let mode = storage.isStorageMounted ? "finder" : (storage.isStorageHeadless ? "headless" : "starting")
         return .success(id: request.id, method: request.method, result: [
-            "mounted": .bool(isStorageMounted),
-            "headless": .bool(isStorageHeadless),
+            "mounted": .bool(storage.isStorageMounted),
+            "headless": .bool(storage.isStorageHeadless),
             "alreadyMounted": .bool(alreadyServing),
             "alreadyServing": .bool(alreadyServing),
             "servingMode": .string(mode),
@@ -310,26 +310,26 @@ extension AppModel {
 
     @MainActor
     private func executeFinderMount(_ request: ControlRequest) async -> ControlResponse {
-        if isStorageMounted, let mountPath = storageMountPath {
+        if storage.isStorageMounted, let mountPath = storage.storageMountPath {
             return .success(id: request.id, method: request.method, result: [
                 "mounted": .bool(true), "alreadyMounted": .bool(true), "path": .string(mountPath)
             ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
         }
-        guard isGattConnected else { return bleFailure(id: request.id, method: request.method) }
+        guard link.isGattConnected else { return bleFailure(id: request.id, method: request.method) }
         // Headless -> Finder: settle 500ms so the phone file server restart does not lose its race.
-        if isStorageHeadless {
+        if storage.isStorageHeadless {
             unmountStorage()
             try? await Task.sleep(for: .milliseconds(500))
         }
-        if await mountWithRetry(headless: false, isReady: { self.isStorageMounted && self.storageMountPath != nil }),
-           let mountPath = storageMountPath {
+        if await mountWithRetry(headless: false, isReady: { self.storage.isStorageMounted && self.storage.storageMountPath != nil }),
+           let mountPath = storage.storageMountPath {
             return .success(id: request.id, method: request.method, result: [
                 "mounted": .bool(true), "alreadyMounted": .bool(false), "path": .string(mountPath)
             ], next: ["cp '\(mountPath)/<phone-path>' ~/Downloads/"])
         }
         return .failure(
             id: request.id, method: request.method, code: "mount_failed",
-            message: storageError ?? errorText ?? "Storage mount did not complete", exitCode: 1
+            message: storage.storageError ?? device.errorText ?? "Storage mount did not complete", exitCode: 1
         )
     }
 

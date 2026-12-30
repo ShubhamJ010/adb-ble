@@ -7,11 +7,11 @@ struct ForwardedAppsList: View {
     var body: some View {
         GlassGroup(spacing: 12) {
             VStack(spacing: 0) {
-                ForEach(model.topApps) { app in
+                ForEach(model.appList.topApps) { app in
                     ForwardedAppRow(
                         app: app,
                         sound: model.sound(forPkg: app.pkg),
-                        epoch: model.iconCacheEpoch,
+                        epoch: model.appList.iconCacheEpoch,
                         onSoundChange: { model.setSound($0, forPkg: app.pkg) },
                         onTogglePin: { model.pinAppNotifications(pkg: app.pkg, allow: !app.pinned) },
                         onReset: { model.resetTopAppStats(app) }
@@ -19,7 +19,7 @@ struct ForwardedAppsList: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                if model.topApps.isEmpty {
+                if model.appList.topApps.isEmpty {
                     Text("No apps enabled")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -28,7 +28,7 @@ struct ForwardedAppsList: View {
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: model.topApps.map(\.hash))
+        .animation(.easeInOut(duration: 0.18), value: model.appList.topApps.map(\.hash))
     }
 }
 

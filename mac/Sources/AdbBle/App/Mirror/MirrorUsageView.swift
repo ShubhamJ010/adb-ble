@@ -41,7 +41,7 @@ struct MirrorUsageView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var tint: Color {
-        model.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
+        model.device.phoneTheme?.adaptivePrimary(for: colorScheme) ?? .teal
     }
 
     private var shape: RoundedRectangle {

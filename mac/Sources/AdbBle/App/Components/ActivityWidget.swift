@@ -34,28 +34,28 @@ struct ActivityWidget: Identifiable {
             id: "call",
             autoOpen: true,
             isActive: { model in
-                !model.usesLiveActivities && model.activeCall.map { $0.state != "ended" } == true
+                !model.usesLiveActivities && model.notifications.activeCall.map { $0.state != "ended" } == true
             },
             tint: { _ in .green },
             makeView: { model in
                 guard !model.usesLiveActivities,
-                      let call = model.activeCall, call.state != "ended" else { return nil }
+                      let call = model.notifications.activeCall, call.state != "ended" else { return nil }
                 return AnyView(CallWidgetCard(call: call, model: model))
             }
         ),
         ActivityWidget(
             id: "transfer",
             autoOpen: true,
-            isActive: { model in !model.usesLiveActivities && model.transfer != nil },
+            isActive: { model in !model.usesLiveActivities && model.transferStore.transfer != nil },
             tint: { model in
-                switch model.transfer?.phase {
+                switch model.transferStore.transfer?.phase {
                 case .succeeded: return .green
                 case .failed: return .red
                 default: return .accentColor
                 }
             },
             makeView: { model in
-                guard !model.usesLiveActivities, let transfer = model.transfer else { return nil }
+                guard !model.usesLiveActivities, let transfer = model.transferStore.transfer else { return nil }
                 return AnyView(TransferWidgetCard(transfer: transfer, model: model))
             }
         ),
@@ -63,19 +63,19 @@ struct ActivityWidget: Identifiable {
             id: "headlessSync",
             autoOpen: true,
             isActive: { model in
-                model.folderSyncBatch != nil
-                    || (model.isGattConnected
-                        && model.isStorageHeadless
-                        && (model.storageSyncActive || model.storageSyncDone))
+                model.folderSyncSession.folderSyncBatch != nil
+                    || (model.link.isGattConnected
+                        && model.storage.isStorageHeadless
+                        && (model.storage.storageSyncActive || model.storage.storageSyncDone))
             },
             tint: { model in
-                if let batch = model.folderSyncBatch {
+                if let batch = model.folderSyncSession.folderSyncBatch {
                     return Color(nsColor: batch.overallStatus.nsColor)
                 }
-                return model.storageSyncDone ? .green : .teal
+                return model.storage.storageSyncDone ? .green : .teal
             },
             makeView: { model in
-                if let batch = model.folderSyncBatch {
+                if let batch = model.folderSyncSession.folderSyncBatch {
                     return AnyView(
                         FolderSyncBatchCard(
                             batch: batch,
@@ -90,19 +90,19 @@ struct ActivityWidget: Identifiable {
                         .widgetCardSurface(cornerRadius: 16)
                     )
                 }
-                guard model.isGattConnected,
-                      model.isStorageHeadless && (model.storageSyncActive || model.storageSyncDone) else {
+                guard model.link.isGattConnected,
+                      model.storage.isStorageHeadless && (model.storage.storageSyncActive || model.storage.storageSyncDone) else {
                     return nil
                 }
                 return AnyView(
                     HeadlessSyncCard(
-                        bytes: model.storageSyncBytes,
-                        folder: model.storageSyncFolder.map { model.storageSyncMulti ? "\($0)…" : $0 },
-                        download: model.storageSyncDownload,
-                        rate: model.storageSyncRate,
-                        isDone: model.storageSyncDone,
-                        url: model.storageServer?.loopbackURL,
-                        isBusy: model.isStorageBusy,
+                        bytes: model.storage.storageSyncBytes,
+                        folder: model.storage.storageSyncFolder.map { model.storage.storageSyncMulti ? "\($0)…" : $0 },
+                        download: model.storage.storageSyncDownload,
+                        rate: model.storage.storageSyncRate,
+                        isDone: model.storage.storageSyncDone,
+                        url: model.storage.storageServer?.loopbackURL,
+                        isBusy: model.storage.isStorageBusy,
                         onStop: { model.unmountStorage() }
                     )
                     .widgetCardSurface(cornerRadius: 16)
@@ -111,9 +111,9 @@ struct ActivityWidget: Identifiable {
         ),
         ActivityWidget(
             id: "media",
-            isActive: { model in model.isGattConnected && model.mediaState != nil },
+            isActive: { model in model.link.isGattConnected && model.media.mediaState != nil },
             tint: { model in
-                guard let artHash = model.mediaState?.artHash,
+                guard let artHash = model.media.mediaState?.artHash,
                       let art = IconCache.shared.cachedAlbumArtImage(for: artHash),
                       let color = art.dominantBleedColor else {
                     return .accentColor
@@ -121,19 +121,19 @@ struct ActivityWidget: Identifiable {
                 return color
             },
             makeView: { model in
-                guard model.isGattConnected, let media = model.mediaState else { return nil }
+                guard model.link.isGattConnected, let media = model.media.mediaState else { return nil }
                 return AnyView(MediaWidgetView(media: media, model: model))
             }
         ),
         ActivityWidget(
             id: "noticeCaffeinate",
-            isActive: { model in model.caffeinateExpiresAt != nil },
+            isActive: { model in model.caffeinate.isActive },
             tint: { _ in .orange },
             makeView: { model in
-                guard let expiresAt = model.caffeinateExpiresAt else { return nil }
+                guard let expiresAt = model.caffeinate.expiresAt else { return nil }
                 return AnyView(
                     CaffeinateNoticeCard(expiresAt: expiresAt) {
-                        model.stopCaffeinate(reason: "user stop")
+                        model.caffeinate.stop(reason: "user stop")
                     }
                 )
             }
@@ -141,18 +141,18 @@ struct ActivityWidget: Identifiable {
         ActivityWidget(
             id: "noticePhoneUpdate",
             isActive: { model in
-                if case .idle = model.phoneUpdateState { return false }
+                if case .idle = model.onDemand.phoneUpdateState { return false }
                 return true
             },
             tint: { model in
-                switch model.phoneUpdateState {
+                switch model.onDemand.phoneUpdateState {
                 case .updated: return .green
                 case .failed: return .orange
                 default: return .blue
                 }
             },
             makeView: { model in
-                switch model.phoneUpdateState {
+                switch model.onDemand.phoneUpdateState {
                 case .idle:
                     return nil
                 case .updating(let phase):
@@ -172,9 +172,9 @@ struct ActivityWidget: Identifiable {
                             detail: "Version \(SetupConfig.bundledAppVersionName) is now running",
                             symbol: "checkmark.circle.fill",
                             tint: .green,
-                            action: ("Done", { model.phoneUpdateState = .idle }),
+                            action: ("Done", { model.onDemand.phoneUpdateState = .idle }),
                             autoDismissAfter: 5,
-                            onDismiss: { model.phoneUpdateState = .idle }
+                            onDismiss: { model.onDemand.phoneUpdateState = .idle }
                         )
                     )
                 case .failed(let message):
@@ -186,7 +186,7 @@ struct ActivityWidget: Identifiable {
                             tint: .orange,
                             action: ("Retry", { Task { await model.updatePhoneApp() } }),
                             autoDismissAfter: 8,
-                            onDismiss: { model.phoneUpdateState = .idle }
+                            onDismiss: { model.onDemand.phoneUpdateState = .idle }
                         )
                     )
                 }
@@ -205,7 +205,7 @@ struct ActivityWidget: Identifiable {
                         symbol: "exclamationmark.triangle.fill",
                         tint: .orange,
                         autoDismissAfter: 8,
-                        onDismiss: { model.errorText = nil }
+                        onDismiss: { model.device.errorText = nil }
                     )
                 )
             }

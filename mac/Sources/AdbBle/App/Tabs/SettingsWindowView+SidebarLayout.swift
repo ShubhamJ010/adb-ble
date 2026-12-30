@@ -196,7 +196,7 @@ extension SettingsWindowView {
                     title: "Launch at Login",
                     subtitle: "Start in the menu bar when you log in",
                     isOn: Binding(
-                        get: { model.launchAtLogin },
+                        get: { model.device.launchAtLogin },
                         set: { model.setLaunchAtLogin($0) }
                     )
                 )

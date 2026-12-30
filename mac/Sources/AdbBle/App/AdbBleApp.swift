@@ -32,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     lazy var mirrorSession = MirrorSession(
         adb: model.adb,
         serial: { [weak model] in
-            guard let model, model.isAdbConnected else { return nil }
+            guard let model, model.device.isAdbConnected else { return nil }
             return model.endpoint?.address
         },
         lowPower: { [weak model] in
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             model?.isMirrorScreenshotRevealEnabled ?? false
         },
         isLocked: { [weak model] in
-            model?.isPhoneLocked ?? false
+            model?.notifications.isPhoneLocked ?? false
         },
         phoneClipboard: { [weak model] text in
             model?.applyMirrorPhoneClipboard(text)

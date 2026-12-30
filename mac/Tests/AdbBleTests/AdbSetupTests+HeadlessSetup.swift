@@ -247,9 +247,9 @@ extension AdbSetupTests {
             AdbDevice(serial: "192.168.1.80:39959", model: "KB2001", state: "device"),
         ]
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false, adbEndpointCacheURL: tempCacheURL())
-        model.adbPortBleTimeout = 0.2 // no radio in CI: fail the GATT waits fast, don't burn 8s each
+        model.device.adbPortBleTimeout = 0.2 // no radio in CI: fail the GATT waits fast, don't burn 8s each
         model.autoConnect = false
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         model.endpoint = Endpoint(ip: "192.168.1.80", port: 0)
 
         var usedSerial: String?
@@ -259,13 +259,13 @@ extension AdbSetupTests {
 
         XCTAssertEqual(usedSerial, "192.168.1.80:39959")
         XCTAssertEqual(adb.killServerCount, 0)
-        XCTAssertTrue(model.isAdbConnected)
+        XCTAssertTrue(model.device.isAdbConnected)
         XCTAssertEqual(model.endpoint, Endpoint(ip: "192.168.1.80", port: 39959))
         XCTAssertEqual(model.adbNextAction, .disconnect)
 
         model.adbDisconnect()
         try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertFalse(model.isAdbConnected)
+        XCTAssertFalse(model.device.isAdbConnected)
 
         // When no matching IP is connected and BLE CB04 fails before touching adb,
         // on-demand ADB must throw without killing the user's adb server.

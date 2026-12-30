@@ -128,7 +128,7 @@ PersistentLogStore.shared.log(
 } else {
     if wasSoftReleased && relaunchPackage == nil {
         session.setSoftKeyboardVisible(false)
-        if model.isGattConnected && model.isMirrorScreenOffEnabled {
+        if model.link.isGattConnected && model.isMirrorScreenOffEnabled {
             session.setDisplayPower(on: false, after: 0.30)
         }
     }
@@ -172,7 +172,7 @@ PersistentLogStore.shared.log(
             self.panel.maxSize = NSSize(width: 4000, height: 4000)
             self.panel.ignoresMouseEvents = false
             self.isPocketEdgeHidden = false
-            self.model.isMirrorPocketed = true
+            self.model.device.isMirrorPocketed = true
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
             self.hosting?.rootView = self.makeRootView(
@@ -239,7 +239,7 @@ PersistentLogStore.shared.log(
             self.panel.minSize = NSSize(width: 1, height: 1)
             self.panel.maxSize = NSSize(width: 4000, height: 4000)
             self.panel.hasShadow = true
-            self.model.isMirrorPocketed = false
+            self.model.device.isMirrorPocketed = false
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
             let startShift: CGFloat = fadeIn ? (side == .right ? 44 : -44) : 0

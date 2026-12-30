@@ -4,12 +4,12 @@ import SwiftUI
 
 extension AppModel {
     func refreshClipHistory() {
-        guard bluetoothOK, !clipDeltaInFlight, !isRefreshing else { return }
-        clipThumbFailedShas.removeAll()
-        clipDeltaInFlight = true
+        guard link.bluetoothOK, !clipboard.clipDeltaInFlight, !clipboard.isRefreshing else { return }
+        clipboard.clipThumbFailedShas.removeAll()
+        clipboard.clipDeltaInFlight = true
         performDeltaRefresh(isRetry: false, replayAfterReset: true) { [weak self] outcome in
             guard let self else { return }
-            self.clipDeltaInFlight = false
+            self.clipboard.clipDeltaInFlight = false
             if case .success(let count) = outcome, count > 0 {
                 self.appendLog("backfilled \(count) phone clips")
             }
@@ -145,7 +145,7 @@ extension AppModel {
     func handlePhoneClipNotify(_ envelope: ClipTextEnvelope) {
         // Mirror live: native scrcpy clipboard is the only phone -> Mac
         // auto-sync path (ADR-0014); CB01 notifies are dropped, not queued.
-        guard !isMirrorLive else { return }
+        guard !device.isMirrorLive else { return }
         let deviceID = activeClipDeviceID
         let trimmed = envelope.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var record: MacClipRecord?
@@ -176,15 +176,15 @@ extension AppModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard text != currentMacClip else { return }
 
-        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != lastNotifiedClip {
-            lastNotifiedClip = text
+        if (isClipboardNotifyEnabled || isLinkNotifyEnabled), text != clipboard.lastNotifiedClip {
+            clipboard.lastNotifiedClip = text
             notifyClipNotification(text, source: "Android")
         }
         guard isSmartAutoSync else { return }
 
         copyToMacPasteboard(text)
-        clipSyncCount += 1
-        lastSync = Date()
+        clipboard.clipSyncCount += 1
+        device.lastSync = Date()
         let preview = text.count > 25 ? String(text.prefix(25)) + "…" : text
         appendLog("auto-synced from Android: \"\(preview)\"")
     }
@@ -202,15 +202,15 @@ extension AppModel {
     }
 
     func clearClipHistory() {
-        inFlightImageTask?.cancel()
-        inFlightImageSha256 = nil
-        clipThumbFetchTasks.values.forEach { $0.cancel() }
-        clipThumbFetchTasks.removeAll()
-        clipThumbPendingShas.removeAll()
-        clipThumbFailedShas.removeAll()
-        phoneClipboardImageURL = nil
-        lastSyncedImageSha256 = nil
-        lastNotifiedClip = ""
+        clipboard.inFlightImageTask?.cancel()
+        clipboard.inFlightImageSha256 = nil
+        clipboard.clipThumbFetchTasks.values.forEach { $0.cancel() }
+        clipboard.clipThumbFetchTasks.removeAll()
+        clipboard.clipThumbPendingShas.removeAll()
+        clipboard.clipThumbFailedShas.removeAll()
+        clipboard.phoneClipboardImageURL = nil
+        clipboard.lastSyncedImageSha256 = nil
+        clipboard.lastNotifiedClip = ""
         clipStore.clearAll()
         publishClipboardState()
         ble.writeNotifCommand(opcode: 0x06, body: ["clearClipHistory": true])
@@ -219,8 +219,8 @@ extension AppModel {
 
     func setClipRetentionHours(_ hours: Int) {
         let clamped = MacClipStore.clampRetention(hours)
-        guard clamped != clipRetentionHours else { return }
-        clipRetentionHours = clamped
+        guard clamped != clipboard.clipRetentionHours else { return }
+        clipboard.clipRetentionHours = clamped
         defaults.set(clamped, forKey: Keys.clipRetentionHours)
         clipStore.setRetentionHours(clamped)
         publishClipboardState()
@@ -237,7 +237,7 @@ extension AppModel {
     /// Records visible in the connected device's clipboard feed.
     var visibleClipRecords: [MacClipRecord] {
         let deviceID = activeClipDeviceID
-        return clipRecords.filter { record in
+        return clipboard.clipRecords.filter { record in
             guard record.sourceDeviceID == deviceID else { return false }
             if record.origin == ClipOrigin.macPush { return false }
             return true
@@ -247,9 +247,9 @@ extension AppModel {
     /// Rebuilds derived feed/cache state after store mutations.
     func publishClipboardState() {
         let all = clipStore.allRecords()
-        clipRecords = all
+        clipboard.clipRecords = all
         let cachedImages = Dictionary(
-            clipFeedImages.map { ($0.id, $0) },
+            clipboard.clipFeedImages.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
         var lookup: [String: MacClipRecord] = [:]
@@ -274,12 +274,12 @@ extension AppModel {
                 }
             }
         }
-        clipRecordLookupByFeedID = lookup
-        clipFeedImages = images
-        clipboardHistory = texts
-        clipTextDates = dates
-        clipHistoryStamp = Date()
-        phoneClipboard = texts.first ?? ""
+        clipboard.clipRecordLookupByFeedID = lookup
+        clipboard.clipFeedImages = images
+        clipboard.clipboardHistory = texts
+        clipboard.clipTextDates = dates
+        clipboard.clipHistoryStamp = Date()
+        clipboard.phoneClipboard = texts.first ?? ""
     }
 
     func makeFeedImage(_ record: MacClipRecord, sha: String, cached: ClipFeedImage?) -> ClipFeedImage {

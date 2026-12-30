@@ -15,8 +15,8 @@ extension AppDelegate {
         let hosting = NSHostingController(
             rootView: DeviceSwitcherPanel(model: model) { [weak self] record in
                 guard let self else { return }
-                self.model.switchToDevice(record)
-                if self.model.bluetoothOK {
+                self.model.deviceSwitch.switchToDevice(record)
+                if self.model.link.bluetoothOK {
                     self.closeDeviceSwitcher()
                 }
             }

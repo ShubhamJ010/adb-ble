@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -17,11 +18,8 @@ final class AppModel: AppModelState {
     static let headlessIdleOptions = [5, 10, 15, 30, 60]
     static let headlessSettleOptions = [3, 5, 10, 15]
 
-    @ObservationIgnored var inFlightImageTask: Task<Void, Never>?
     static let maxImageBytes = 12 * 1024 * 1024
 
-    /// Slow probe cadence once the back-off chain is exhausted (standby).
-    static let sleepProbeInterval: TimeInterval = 60
     /// Stable per-install Basic Auth password. Random hex, never the Mac
     /// login password, regenerated only if storage is wiped.
     let macShareToken: String
@@ -38,7 +36,78 @@ final class AppModel: AppModelState {
     /// Last phone-reported ADB endpoint, loaded from `adbEndpointCacheURL` at
     /// launch so Connect/Auto ADB can try it before asking the phone again.
     @ObservationIgnored var cachedAdbEndpoint: Endpoint?
+    @ObservationIgnored lazy var link: LinkStore = LinkStore(
+        dependencies: .init(
+            ble: ble,
+            settings: settings,
+            appendLog: { [weak self] in self?.appendLog($0) },
+            setSmartAutoSync: { [weak self] in self?.isSmartAutoSync = $0 },
+            setErrorText: { [weak self] in self?.device.errorText = $0 }
+        )
+    )
+    @ObservationIgnored lazy var caffeinate: CaffeinateStore = CaffeinateStore(
+        isBleConnected: { [weak self] in self?.link.isGattConnected ?? false },
+        isScreenLocked: { [weak self] in self?.control.screenLockedProvider() ?? false },
+        log: { [weak self] text in self?.appendLog(text) }
+    )
+    @ObservationIgnored lazy var stream: StreamStore = StreamStore(
+        dependencies: .init(
+            isGattConnected: { [weak self] in self?.link.isGattConnected ?? false },
+            isAutoVideoHandoverEnabled: { [weak self] in self?.isAutoVideoHandoverEnabled ?? false },
+            streamSendResumePos: { [weak self] in self?.streamSendResumePos ?? false },
+            streamCancelOnResume: { [weak self] in self?.streamCancelOnResume ?? false },
+            streamOfferTTLMinutes: { [weak self] in self?.streamOfferTTLMinutes ?? 2 },
+            streamIdleMinutes: { [weak self] in self?.streamIdleMinutes ?? 5 },
+            lastMediaInfo: { [weak self] in self?.media.lastMediaInfo },
+            fetchMediaInfoOnce: { [weak self] completion in self?.media.mediaRemoteSource.fetchOnce(completion: completion) },
+            refreshMediaRemote: { [weak self] in self?.media.mediaRemoteSource.refresh() },
+            updateMediaRemoteHelper: { [weak self] in self?.updateMediaRemoteHelper() },
+            writeCommand: { [weak self] opcode, body in
+                if let body {
+                    self?.ble.writeNotifCommand(opcode: opcode, body: body)
+                } else {
+                    self?.ble.writeNotifCommand(opcode: opcode)
+                }
+            },
+            log: { [weak self] text in self?.appendLog(text) }
+        )
+    )
+    @ObservationIgnored lazy var deviceSwitch: DeviceSwitchStore = DeviceSwitchStore(
+        dependencies: .init(
+            registry: { [weak self] in self?.setup.registry ?? [] },
+            deviceName: { [weak self] in self?.device.deviceName },
+            endpoint: { [weak self] in self?.endpoint },
+            isConnected: { [weak self] in self?.link.isGattConnected ?? false },
+            isBluetoothOn: { [weak self] in self?.link.bluetoothOK ?? false },
+            timeout: { [weak self] in self?.timeout ?? 0 },
+            setAdvertisementFilter: { [weak self] filter in self?.ble.advertisementFilter = filter },
+            beginSwitchLink: { [weak self] name, probeTimeout in
+                guard let self else { return }
+                self.link.smartLinkPhase = .reconnecting
+                self.ble.stop()
+                if self.link.isGattConnected {
+                    self.ble.disconnectGatt()
+                }
+                self.link.cancelReconnect()
+                self.link.backoffStep = 0
+                if self.link.wantsLiveLink {
+                    self.link.beginLinkSession(reason: "switch to \(name)")
+                } else {
+                    self.link.probeSmartLink(timeout: probeTimeout, successLog: "switched")
+                }
+            },
+            forceReconnect: { [weak self] in self?.link.forceReconnectSmartLink() },
+            log: { [weak self] text in self?.appendLog(text) }
+        )
+    )
     static let maxLogLines = 25
+
+    static func defaultScreenLockedCheck() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        return (dict["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
 
     init(
         adb: AdbRunning = AdbRunner(),
@@ -75,24 +144,23 @@ final class AppModel: AppModelState {
         self.settings = AppModelSettingsStore(defaults: defaults)
         super.init()
         cachedAdbEndpoint = AdbEndpointCache.load(from: adbEndpointCacheURL)
-        phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
+        device.phoneTheme = PhoneTheme.loadCached(from: defaults, key: Keys.phoneTheme)
         let storedLimit = defaults.object(forKey: Keys.topAppLimit) as? Int
-        topAppLimit = min(12, max(1, storedLimit ?? 5))
-        isTopAppsNotifEnabled = defaults.object(forKey: Keys.topAppsNotifEnabled) as? Bool ?? true
+        appList.topAppLimit = min(12, max(1, storedLimit ?? 5))
+        appList.isTopAppsNotifEnabled = defaults.object(forKey: Keys.topAppsNotifEnabled) as? Bool ?? true
         let storedMirrorLimit = defaults.object(forKey: Keys.mirrorTopAppLimit) as? Int
-        mirrorTopAppLimit = min(12, max(1, storedMirrorLimit ?? 10))
-        mirrorLaunchCounts = (defaults.dictionary(forKey: Keys.mirrorLaunchCounts) as? [String: Int]) ?? [:]
-        pinnedMirrorPackages = Set(defaults.stringArray(forKey: Keys.pinnedMirrorPackages) ?? [])
-        clipRetentionHours = initialRetention
+        appList.mirrorTopAppLimit = min(12, max(1, storedMirrorLimit ?? 10))
+        appList.mirrorLaunchCounts = (defaults.dictionary(forKey: Keys.mirrorLaunchCounts) as? [String: Int]) ?? [:]
+        appList.pinnedMirrorPackages = Set(defaults.stringArray(forKey: Keys.pinnedMirrorPackages) ?? [])
+        clipboard.clipRetentionHours = initialRetention
         self.clipStore.setRetentionHours(initialRetention)
-        appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
+        notifications.appSounds = (defaults.dictionary(forKey: Keys.appSounds) as? [String: String]) ?? [:]
         if let histData = defaults.data(forKey: Keys.notifHistory),
            let decoded = try? JSONDecoder().decode([NotifEntry].self, from: histData) {
-            notifHistory = decoded
+            notifications.notifHistory = decoded
         }
         ble.autoGattConnect = defaults.object(forKey: Keys.autoGattConnect) as? Bool ?? true
         configureCallbacks()
         finishInitialization(startsControlServer: startsControlServer)
-
     }
 }

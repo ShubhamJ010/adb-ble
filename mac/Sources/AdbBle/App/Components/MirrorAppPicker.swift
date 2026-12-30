@@ -140,12 +140,12 @@ struct MirrorPocketAppsButton: View {
     @State private var isHovered = false
 
     var body: some View {
-        let palette = MirrorAppPickerPalette(theme: model.phoneTheme, colorScheme: colorScheme)
+        let palette = MirrorAppPickerPalette(theme: model.device.phoneTheme, colorScheme: colorScheme)
         let deepPrimary = palette.deepPrimary
         let containerTint = palette.containerTint
         let symbolFrame = palette.symbolFrame
         let symbolDots = palette.symbolDots
-        let isEnabled = model.isAdbConnected
+        let isEnabled = model.device.isAdbConnected
 
         Button {
             isPresented.toggle()
@@ -198,7 +198,7 @@ struct MirrorPocketAppsButton: View {
                 pinnedPackage: model.mirrorTargetPackage,
                 pinnedLabel: model.mirrorTargetLabel,
                 mirroredApps: model.isMirrorTopAppsEnabled ? model.topMirroredApps() : [],
-                iconEpoch: model.iconCacheEpoch,
+                iconEpoch: model.appList.iconCacheEpoch,
                 onPick: { package in
                     isPresented = false
                     onPick(package)

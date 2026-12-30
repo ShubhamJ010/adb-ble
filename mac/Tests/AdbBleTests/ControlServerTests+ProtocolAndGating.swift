@@ -69,7 +69,7 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let model = AppModel(defaults: defaults)
         model.aiAgentControlEnabled = true
-        model.isGattConnected = true
+        model.link.isGattConnected = true
 
         let mount = await model.handleControlRequest(
             ControlRequest(method: "mount", params: ["headless": .bool(true)], dryRun: true), caller: "test")
@@ -92,7 +92,7 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let adb = MockAdbRunner()
         let model = AppModel(adb: adb, defaults: defaults, startsControlServer: false)
-        defer { model.controlServer?.stop() }
+        defer { model.control.controlServer?.stop() }
         model.aiAgentControlEnabled = true
 
         let descriptor = ControlCommandSchema.descriptor(for: "setup")
@@ -167,7 +167,7 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let model = AppModel(defaults: defaults)
-        defer { model.controlServer?.stop() }
+        defer { model.control.controlServer?.stop() }
 
         XCTAssertTrue(model.aiAgentControlEnabled)
         model.aiAgentControlEnabled = false
@@ -219,11 +219,11 @@ extension ControlServerTests {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let model = AppModel(defaults: defaults)
-        defer { model.controlServer?.stop() }
+        defer { model.control.controlServer?.stop() }
         model.aiAgentControlEnabled = true
-        model.isGattConnected = true
-        model.screenLockedProvider = { false }
-        model.caffeinateAssertionProvider = { 4242 }
+        model.link.isGattConnected = true
+        model.control.screenLockedProvider = { false }
+        model.caffeinate.assertionProvider = { 4242 }
 
         // files.* are read-tier schema entries.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.mutating, false)
@@ -253,7 +253,7 @@ extension ControlServerTests {
             ControlRequest(method: "caffeinate.on", dryRun: true), caller: "test")
         XCTAssertTrue(dryOn.ok)
         XCTAssertEqual(dryOn.result?["dryRun"]?.boolValue, true)
-        XCTAssertFalse(model.isCaffeinateActive)
+        XCTAssertFalse(model.caffeinate.isActive)
 
         let dryMissing = await model.handleControlRequest(
             ControlRequest(method: "files.upload", params: ["paths": .array([.string("/nonexistent/adbble-test-file")] )], dryRun: true),
@@ -294,18 +294,18 @@ extension ControlServerTests {
         // Re-assert linked state at point of use: on CI runners the real
         // CBCentralManager state callback (never poweredOn, reports false)
         // lands async during the awaits above and flips the manual flag.
-        model.isGattConnected = true
+        model.link.isGattConnected = true
         let first = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(first.ok)
-        XCTAssertTrue(model.isCaffeinateActive)
-        model.stopCaffeinate(reason: "test")
+        XCTAssertTrue(model.caffeinate.isActive)
+        model.caffeinate.stop(reason: "test")
 
         let replay = await model.handleControlRequest(
             ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(replay.ok)
         XCTAssertEqual(replay.result?["ttlSeconds"]?.intValue, first.result?["ttlSeconds"]?.intValue)
-        XCTAssertFalse(model.isCaffeinateActive)
+        XCTAssertFalse(model.caffeinate.isActive)
     }
 
 }

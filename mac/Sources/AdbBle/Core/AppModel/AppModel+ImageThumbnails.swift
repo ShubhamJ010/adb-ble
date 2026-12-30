@@ -10,14 +10,14 @@ extension AppModel {
                 height: Int(dimensions.height)
             )
         }
-        guard let index = clipFeedImages.firstIndex(where: { $0.id == sha }) else { return }
+        guard let index = clipboard.clipFeedImages.firstIndex(where: { $0.id == sha }) else { return }
         if let thumbnail {
-            clipFeedImages[index].thumbnail = thumbnail
+            clipboard.clipFeedImages[index].thumbnail = thumbnail
         }
         if let dimensions {
-            clipFeedImages[index].dimensions = dimensions
-            clipFeedImages[index].width = Int(dimensions.width)
-            clipFeedImages[index].height = Int(dimensions.height)
+            clipboard.clipFeedImages[index].dimensions = dimensions
+            clipboard.clipFeedImages[index].width = Int(dimensions.width)
+            clipboard.clipFeedImages[index].height = Int(dimensions.height)
         }
     }
 
@@ -71,8 +71,8 @@ extension AppModel {
             let sha256 = Self.sha256Hex(data)
             DispatchQueue.main.async {
                 guard let self else { return }
-                if !ignoreShaMatch, sha256 == self.lastSyncedImageSha256 { return }
-                self.lastSyncedImageSha256 = sha256
+                if !ignoreShaMatch, sha256 == self.clipboard.lastSyncedImageSha256 { return }
+                self.clipboard.lastSyncedImageSha256 = sha256
                 let app = NSWorkspace.shared.frontmostApplication?.localizedName
                 if self.clipStore.recordLocalImage(
                     data: data,
@@ -98,16 +98,16 @@ extension AppModel {
             guard let self else { return }
             for route in await self.uploadRoutes() {
                 guard await self.sendImage(route, data: data, format: format) else { continue }
-                self.lastSyncedImageSha256 = sha256
-                self.lastSync = Date()
+                self.clipboard.lastSyncedImageSha256 = sha256
+                self.device.lastSync = Date()
                 self.appendLog("pushed image to phone (\(data.count / 1024) KB) via \(route.label) ✅")
                 return
             }
             self.appendLog("failed uploading image")
             if isRetry {
-                self.errorText = "Image upload failed"
+                self.device.errorText = "Image upload failed"
             } else {
-                self.retryAfterReconnect { [weak self] in
+                self.link.retryAfterReconnect { [weak self] in
                     self?.pushImageToPhone(data, format: format, sha256: sha256, isRetry: true)
                 }
             }
@@ -198,7 +198,7 @@ extension AppModel {
         if let id = image.recordID, let record = clipStore.recordByID(id) {
             return record
         }
-        return clipRecords.first { $0.isImage && $0.sha256 == image.id }
+        return clipboard.clipRecords.first { $0.isImage && $0.sha256 == image.id }
     }
 
     /// Returns the local content-addressed file for an image, lazily fetching
@@ -219,7 +219,7 @@ extension AppModel {
               ClipImagePath.isValidSHA(image.id)
         else { return nil }
 
-        if let inFlight = clipImageFetchTasks[image.id] {
+        if let inFlight = clipboard.clipImageFetchTasks[image.id] {
             await inFlight.value
             return clipStore.existingImageURL(sha: image.id)
         }
@@ -227,9 +227,9 @@ extension AppModel {
             guard let self else { return }
             await self.downloadRemoteImageForCache(sha: image.id, recordID: record.id)
         }
-        clipImageFetchTasks[image.id] = task
+        clipboard.clipImageFetchTasks[image.id] = task
         await task.value
-        clipImageFetchTasks[image.id] = nil
+        clipboard.clipImageFetchTasks[image.id] = nil
         return clipStore.existingImageURL(sha: image.id)
     }
 
@@ -259,7 +259,7 @@ extension AppModel {
             guard let url = await self.ensureImageFile(for: image),
                   let data = try? Data(contentsOf: url)
             else {
-                self.errorText = "Image unavailable"
+                self.device.errorText = "Image unavailable"
                 return
             }
             self.copyImageData(data)
@@ -274,14 +274,14 @@ extension AppModel {
     }
 
     func saveImageToDownloads() {
-        guard let url = phoneClipboardImageURL else {
-            errorText = "No image to save"
+        guard let url = clipboard.phoneClipboardImageURL else {
+            device.errorText = "No image to save"
             return
         }
         if FileManager.default.fileExists(atPath: url.path) {
             saveImage(at: url)
         } else {
-            errorText = "No image to save"
+            device.errorText = "No image to save"
         }
     }
 
@@ -293,7 +293,7 @@ extension AppModel {
         Task { @MainActor [weak self] in
             guard let self else { return }
             guard let url = await self.ensureImageFile(for: image) else {
-                self.errorText = "No image to save"
+                self.device.errorText = "No image to save"
                 return
             }
             self.saveImage(at: url)
@@ -302,7 +302,7 @@ extension AppModel {
 
     func saveImage(at url: URL) {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            errorText = "No image to save"
+            device.errorText = "No image to save"
             return
         }
         let formatter = DateFormatter()
@@ -320,7 +320,7 @@ extension AppModel {
     }
 
     func openImageInPreview() {
-        guard let url = phoneClipboardImageURL else { return }
+        guard let url = clipboard.phoneClipboardImageURL else { return }
         openImage(at: url)
     }
 

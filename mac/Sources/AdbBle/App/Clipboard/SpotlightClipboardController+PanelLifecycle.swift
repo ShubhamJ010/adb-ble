@@ -237,7 +237,7 @@ extension SpotlightClipboardController {
 
         installGlobalClickMonitor()
         // Nothing cached yet: ask the phone for its history once on open.
-        if count == 0, model.bluetoothOK, !model.isClipOperating {
+        if count == 0, model.link.bluetoothOK, !model.clipboard.isClipOperating {
             model.refreshClipboard()
         }
     }

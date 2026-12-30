@@ -75,9 +75,9 @@ extension AppDelegate {
             openMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
             return
         }
-        guard model.isAdbConnected else {
+        guard model.device.isAdbConnected else {
             guard !mirrorAfterAdb else { return }
-            model.mirrorErrorText = nil
+            model.device.mirrorErrorText = nil
             mirrorPendingTarget = targetPackage
             mirrorPendingPocketed = wantsPocket
             mirrorAfterAdb = true
@@ -89,8 +89,8 @@ extension AppDelegate {
                 self.mirrorAfterAdb = false
                 self.mirrorPendingTarget = nil
                 self.mirrorPendingPocketed = false
-                if !self.model.isAdbConnected {
-                    self.model.mirrorErrorText = "ADB did not connect in 30s"
+                if !self.model.device.isAdbConnected {
+                    self.model.device.mirrorErrorText = "ADB did not connect in 30s"
                 }
             }
             return
@@ -106,8 +106,8 @@ extension AppDelegate {
             mirrorSession.stop()
         }
         if targetPackage == nil, model.isMirrorPocketAlwaysEnabled {
-            if mirrorPanel?.isVisible == true || model.isMirrorLive
-                || model.isMirrorLaunching || mirrorAfterAdb {
+            if mirrorPanel?.isVisible == true || model.device.isMirrorLive
+                || model.device.isMirrorLaunching || mirrorAfterAdb {
                 removePocketMirror()
             } else {
                 showMirrorWindow(targetPackage: nil, pocketed: true, idlePocket: true)
@@ -125,14 +125,14 @@ extension AppDelegate {
             mirrorSession.stop()
             return
         }
-        guard model.isAdbConnected else {
+        guard model.device.isAdbConnected else {
             model.enableAdb()
-            model.mirrorErrorText = "Connect ADB, then click audio only"
+            model.device.mirrorErrorText = "Connect ADB, then click audio only"
             return
         }
         if model.isMirrorPocketAlwaysEnabled {
             if mirrorPanel?.isVisible == true {
-                if !model.isMirrorPocketed {
+                if !model.device.isMirrorPocketed {
                     mirrorPanel?.setPocketed(true)
                 }
             }
@@ -156,7 +156,7 @@ extension AppDelegate {
         mirrorPendingTarget = nil
         mirrorPendingPocketed = false
         mirrorPanel?.hide()
-        model.isMirrorPocketed = false
+        model.device.isMirrorPocketed = false
     }
 
     /// Live follow of "Always on pocket mode": on opens/pockets the mirror,
@@ -187,16 +187,16 @@ extension AppDelegate {
     func syncMirrorLaunchState() {
         let phase = mirrorSession.phase
         let isAudioOnly = mirrorSession.isAudioOnly
-        model.isAudioOnlyActive = isAudioOnly && (phase == .live || phase == .starting || phase == .checking)
+        model.device.isAudioOnlyActive = isAudioOnly && (phase == .live || phase == .starting || phase == .checking)
         model.setMirrorLive(phase == .live && !isAudioOnly)
-        model.isMirrorLaunching = !isAudioOnly && (mirrorAfterAdb || phase == .checking || phase == .starting)
+        model.device.isMirrorLaunching = !isAudioOnly && (mirrorAfterAdb || phase == .checking || phase == .starting)
         switch phase {
         case .failed(let message):
-            model.mirrorErrorText = message
+            model.device.mirrorErrorText = message
         case .needsScrcpy:
-            model.mirrorErrorText = "scrcpy is missing — brew install scrcpy"
+            model.device.mirrorErrorText = "scrcpy is missing — brew install scrcpy"
         case .starting, .live:
-            model.mirrorErrorText = nil
+            model.device.mirrorErrorText = nil
         case .checking, .idle:
             break
         }
@@ -221,12 +221,12 @@ extension AppDelegate {
         guard !mirrorAdbObservationArmed else { return }
         mirrorAdbObservationArmed = true
         withObservationTracking {
-            _ = model.isAdbConnected
+            _ = model.device.isAdbConnected
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.mirrorAdbObservationArmed = false
-                if self.model.isAdbConnected {
+                if self.model.device.isAdbConnected {
                     self.mirrorSession.restorePendingDeviceState()
                     if self.mirrorAfterAdb {
                         self.mirrorAfterAdb = false

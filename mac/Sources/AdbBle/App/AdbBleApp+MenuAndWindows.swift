@@ -197,7 +197,7 @@ extension AppDelegate {
         }
         #endif
         if mirrorSession.hasPendingDeviceRestore {
-            if model.isAdbConnected {
+            if model.device.isAdbConnected {
                 mirrorSession.restorePendingDeviceState()
             } else {
                 observeMirrorAdb()
@@ -250,7 +250,7 @@ extension AppDelegate {
         model.setup.onDismiss = { [weak self] in
             self?.hideSetupWindow()
         }
-        model.mirrorWindowRequest = { [weak self] request in
+        model.device.mirrorWindowRequest = { [weak self] request in
             guard let self else { return }
             if request.open {
                 self.showMirrorWindow(targetPackage: request.targetPackage)
@@ -260,15 +260,15 @@ extension AppDelegate {
         }
         IconCache.shared.onAppIconStored = { [weak model] pkg in
             guard let model, model.isSpotlightAppsEnabled,
-                  let installed = model.phoneInstalledApps.first(where: { $0.pkg == pkg })
+                  let installed = model.appList.phoneInstalledApps.first(where: { $0.pkg == pkg })
             else { return }
-            SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: model.deviceName ?? "Android")
+            SpotlightAppIndexer.shared.updateIcon(for: installed, deviceName: model.device.deviceName ?? "Android")
         }
-        model.onMirrorDisplayPower = { [weak self] on, delay in
+        model.device.onMirrorDisplayPower = { [weak self] on, delay in
             self?.mirrorSession.setDisplayPower(on: on, after: delay)
         }
         // Mac copies while mirror-live route native (ADR-0014).
-        model.onMirrorMacClip = { [weak self] text in
+        model.device.onMirrorMacClip = { [weak self] text in
             self?.mirrorSession.sendMacClipboard(text)
         }
     }
