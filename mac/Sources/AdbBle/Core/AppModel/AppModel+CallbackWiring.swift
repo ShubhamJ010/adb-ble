@@ -361,7 +361,6 @@ extension AppModel {
             notifications: { [weak self] in self?.notifications },
             media: { [weak self] in self?.media },
             stream: { [weak self] in self?.stream },
-            caffeinate: { [weak self] in self?.caffeinate },
             setup: { [weak self] in self?.setup },
             folderSyncSession: { [weak self] in self?.folderSyncSession },
             log: { [weak self] in self?.appendLog($0) }

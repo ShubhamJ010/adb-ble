@@ -28,21 +28,6 @@ extension ControlStore {
     @MainActor
     func executeControlMedia(_ request: ControlRequest) async -> ControlResponse {
         switch request.method {
-        case "caffeinate.on":
-            let requestedTTL = request.params["ttl"]?.intValue
-            switch caffeinate.start(requestedTTL: requestedTTL) {
-            case .success(let grant):
-                let iso = ISO8601DateFormatter().string(from: grant.expiresAt)
-                return .success(id: request.id, method: request.method, result: [
-                    "active": .bool(true),
-                    "expiresAt": .string(iso),
-                    "ttlSeconds": .int(grant.ttlSeconds),
-                    "clamped": .bool(grant.clamped)
-                ])
-            case .failure(let err):
-                return ControlResponse(id: request.id, ok: false, result: nil, error: err.controlError, meta: ControlMeta(method: request.method))
-            }
-
         case "stream":
             let rawPath = request.params["path"]?.stringValue ?? ""
             if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://"),
@@ -80,12 +65,6 @@ extension ControlStore {
         case "stream.stop":
             stream.stopStream(sendCancel: true)
             return .success(id: request.id, method: request.method, result: ["streaming": .bool(false)])
-
-        case "caffeinate.off":
-            caffeinate.stop(reason: "cli")
-            return .success(id: request.id, method: request.method, result: [
-                "active": .bool(false)
-            ])
 
         default:
             return .failure(id: request.id, method: request.method, code: "unknown_method", message: "Unknown method '\(request.method)'", exitCode: 1)

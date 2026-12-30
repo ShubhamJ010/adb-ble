@@ -9,14 +9,14 @@ public enum ControlCommandSchema {
             cli: "adbble status",
             summary: "Return BLE, ADB, storage mount, pending share, and phone screen/foreground-app state",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?} — screenOn/foregroundApp/previousApp omitted while unknown (no telemetry yet / no phone Usage Access); foregroundApp = frontmost (last-resumed) package, previousApp = distinct package before it; not visible while screenOn=false"
+            result: "{bleConnected, adbConnected, serial?, mountPath?, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?} — screenOn/foregroundApp/previousApp omitted while unknown (no telemetry yet / no phone Usage Access); foregroundApp = frontmost (last-resumed) package, previousApp = distinct package before it; not visible while screenOn=false"
         ),
         ControlCommandDescriptor(
             method: "doctor",
             cli: "adbble doctor",
             summary: "Setup check: CLI verifies socket file locally, then calls this method for app/BLE/ADB state (same payload as status)",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?}",
+            result: "{bleConnected, adbConnected, serial?, mountPath?, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?}",
             since: "0.0.58"
         ),
         ControlCommandDescriptor(
@@ -209,24 +209,6 @@ public enum ControlCommandSchema {
             ],
             result: "{started:true, count, dest, transferId?, transfer?}",
             since: "0.0.59"
-        ),
-        ControlCommandDescriptor(
-            method: "caffeinate.on",
-            cli: "adbble caffeinate [--ttl N]",
-            summary: "Keep Mac display awake while BLE is connected",
-            mutating: true,
-            requiresBle: true,
-            params: [
-                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped with clamped:true)", defaultValue: .int(600), minValue: 1, maxValue: 1800, clamps: true)
-            ],
-            result: "{active:true, expiresAt, ttlSeconds, clamped}"
-        ),
-        ControlCommandDescriptor(
-            method: "caffeinate.off",
-            cli: "adbble caffeinate off",
-            summary: "Release display-awake assertion (idempotent)",
-            mutating: true,
-            result: "{active:false}"
         ),
         ControlCommandDescriptor(
             method: "stream",

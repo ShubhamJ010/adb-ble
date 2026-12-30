@@ -5,74 +5,6 @@ import XCTest
 
 extension ControlServerTests {
     @MainActor
-    func testCaffeinateLifecycleAndSafetyGuards() async {
-        let suiteName = "ControlServerTests-Caffeinate-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let model = AppModel(defaults: defaults)
-        defer {
-            model.caffeinate.stop()
-            model.control.controlServer?.stop()
-        }
-        model.settings.aiAgentControlEnabled = true
-        model.control.screenLockedProvider = { false }
-        model.caffeinate.assertionProvider = { 4242 }
-
-        // 1. BLE disconnected -> fail fast with exitCode 3
-        let bleDown = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
-        XCTAssertFalse(bleDown.ok)
-        XCTAssertEqual(bleDown.error?.code, "ble_disconnected")
-        XCTAssertEqual(bleDown.error?.exitCode, 3)
-
-        // 2. Screen locked -> fail fast with screen_locked
-        model.link.isGattConnected = true
-        model.control.screenLockedProvider = { true }
-        let locked = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
-        XCTAssertFalse(locked.ok)
-        XCTAssertEqual(locked.error?.code, "screen_locked")
-        XCTAssertEqual(locked.error?.exitCode, 1)
-
-        // 3. Acquire with TTL > 1800 -> clamped to 1800
-        model.control.screenLockedProvider = { false }
-        model.caffeinate.assertionProvider = { 4242 }
-        let acquired = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(9999)]),
-            caller: "test"
-        )
-        XCTAssertTrue(acquired.ok)
-        XCTAssertEqual(acquired.result?["active"]?.boolValue, true)
-        XCTAssertEqual(acquired.result?["ttlSeconds"]?.intValue, 1800)
-        XCTAssertEqual(acquired.result?["clamped"]?.boolValue, true)
-        XCTAssertTrue(model.caffeinate.isActive)
-
-        let status = await model.control.handleControlRequest(ControlRequest(method: "status"), caller: "test")
-        XCTAssertEqual(status.result?["caffeinateActive"]?.boolValue, true)
-
-        // 4. BLE disconnect drops caffeinate automatically
-        model.link.handleGattStatus(false)
-        XCTAssertFalse(model.caffeinate.isActive)
-        XCTAssertEqual(model.caffeinate.assertionID, 0)
-
-        // 5. Re-acquire then disable AI agent control -> drops caffeinate
-        model.link.isGattConnected = true
-        let reacquired = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.on"), caller: "test")
-        XCTAssertTrue(reacquired.ok)
-        XCTAssertEqual(reacquired.result?["ttlSeconds"]?.intValue, 600)
-        XCTAssertEqual(reacquired.result?["clamped"]?.boolValue, false)
-
-        model.settings.aiAgentControlEnabled = false
-        XCTAssertFalse(model.caffeinate.isActive)
-        XCTAssertEqual(model.caffeinate.assertionID, 0)
-
-        // 6. Explicit caffeinate.off is idempotent
-        model.settings.aiAgentControlEnabled = true
-        let offResp = await model.control.handleControlRequest(ControlRequest(method: "caffeinate.off"), caller: "test")
-        XCTAssertTrue(offResp.ok)
-        XCTAssertEqual(offResp.result?["active"]?.boolValue, false)
-    }
-
-    @MainActor
     func testHintsDoctorDownloadAndIdempotencyBinding() async {
         let suiteName = "ControlServerTests-Hardening2-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -87,33 +19,28 @@ extension ControlServerTests {
         // Idempotency: same key + same params replays; same key + changed
         // params conflicts instead of silently replaying.
         model.link.isGattConnected = true
-        model.control.screenLockedProvider = { false }
-        model.caffeinate.assertionProvider = { 4242 }
         let first = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
+            ControlRequest(method: "stream.stop", idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(first.ok)
-        model.caffeinate.stop(reason: "test")
         let replay = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], idempotencyKey: "bind-k"), caller: "test")
+            ControlRequest(method: "stream.stop", idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(replay.ok)
-        XCTAssertFalse(model.caffeinate.isActive)
         let conflict = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(300)], idempotencyKey: "bind-k"), caller: "test")
+            ControlRequest(method: "stream.stop", params: ["extra": .bool(true)], idempotencyKey: "bind-k"), caller: "test")
         XCTAssertFalse(conflict.ok)
         XCTAssertEqual(conflict.error?.code, "idempotency_conflict")
         XCTAssertEqual(conflict.error?.retryable, false)
-        XCTAssertFalse(model.caffeinate.isActive)
 
         // Dry-run never replays a real execution under the same key: it
         // validates and reports dryRun instead of the stored response.
         let dryAfterReal = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], dryRun: true, idempotencyKey: "bind-k"), caller: "test")
+            ControlRequest(method: "stream.stop", dryRun: true, idempotencyKey: "bind-k"), caller: "test")
         XCTAssertTrue(dryAfterReal.ok)
         XCTAssertEqual(dryAfterReal.result?["dryRun"]?.boolValue, true)
 
         // `wait` is part of the fingerprint: same key + flipped wait conflicts.
         let waitConflict = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", params: ["ttl": .int(120)], wait: true, idempotencyKey: "bind-k"), caller: "test")
+            ControlRequest(method: "stream.stop", wait: true, idempotencyKey: "bind-k"), caller: "test")
         XCTAssertFalse(waitConflict.ok)
         XCTAssertEqual(waitConflict.error?.code, "idempotency_conflict")
 

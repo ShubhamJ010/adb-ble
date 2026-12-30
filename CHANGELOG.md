@@ -4,6 +4,10 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+1. **Remove caffeinate**: Unship `adbble caffeinate`, `caffeinate.on`/`off`, `CaffeinateStore`, notice card, and status fields. Use macOS `caffeinate` or adb instead.
+
 ### Features
 
 1. **Folder Sync UI**: Shared settings primitives, hover row actions, card add form, green Android Sync tag, folder count and last sync time, hover-to-open list, fixed Two-way sync/From truncation.
@@ -14,9 +18,8 @@ All notable changes to ADB BLE are documented in this file.
 
 1. **Idle background**: Stop MediaRemote helper unless media is on; when disconnected or forwarding is off, skip Android clipboard, notification capture/removal, media hooks, prefs, and Mac frames.
 2. **Android accept-loop CPU spin**: Guard `MiniHttpServer` and `L2capAssetServer` accept loops with a restart generation token and error cap, and make `FsServer` transfer count atomic.
-3. **Mac footprint and cleanup**: Use an 8 MB Python MediaRemote helper instead of the 61 MB Swift helper, `strip -x` release binaries, and delete unused Mac views and helpers (23 MB -> 11 MB).
+3. **Mac footprint and cleanup**: Use an 8 MB Python MediaRemote helper instead of the 61 MB Swift helper, `strip -x` release binaries, and delete unused Mac views/helpers.
 4. **Folder Sync bisync errors**: Raise `--max-delete` from 25 to 50 to match rclone default for app chunk rotation, and strip rclone timestamp prefixes from error banners.
-5. **Dev snapshot tools**: Gate Mac snapshot generators, fixtures, and the Live Activity showcase behind `#if DEBUG` so release builds omit them.
 
 ## 0.1.1 (27 Dec 2026)
 

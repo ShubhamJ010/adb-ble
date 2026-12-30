@@ -40,16 +40,9 @@ extension LinkStore {
         // A mount across sleep would answer Finder with a dead Wi-Fi route.
         center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.caffeinate.stop(reason: "Mac sleep")
                 self?.storage.unmountStorage(notifyPhone: false)
                 self?.macShare.stopMacShare()
             }
-        }
-        center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.caffeinate.stop(reason: "display sleep") }
-        }
-        center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.caffeinate.stop(reason: "session inactive") }
         }
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"),
@@ -57,7 +50,6 @@ extension LinkStore {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.caffeinate.stop(reason: "screen locked")
                 self?.macShare.setMacShareScreenLocked(true)
             }
         }

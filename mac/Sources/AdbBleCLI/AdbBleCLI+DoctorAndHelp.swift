@@ -234,7 +234,6 @@ extension AdbBleCLI {
           unmount         Unmount phone storage (destructive: --yes)
           files           List, search, stat, download, upload phone storage (list, find, stat, download, upload)
           logs            Read recent AdbBle logs (--tail N [default: 40, max: 200])
-          caffeinate      Keep display awake while BLE connected (--ttl N [default: 600, max: 1800] | off)
           stream          Stream a local Mac video to the phone (--pos SEC; `stream stop` ends it)
           mirror          Open the native phone mirror window; trackpad scroll over it drives the phone (`--app <pkg>` shows only that app on a virtual display; `mirror --close` stops it)
           --setup         Set up, update, or reinstall the Android app over ADB (alias: `setup`); guides with next[] when the phone needs connection or approval (`--shizuku` also installs and starts Shizuku)
