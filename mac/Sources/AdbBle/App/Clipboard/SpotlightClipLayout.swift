@@ -18,7 +18,7 @@ enum SpotlightClipLayout {
     // Open: header enters first, body follows 60ms later.
     // Close: body retracts first, header follows 50ms later.
     static let bodyOpenDelay: TimeInterval = 0.06
-    static let headerCloseDuration: TimeInterval = 0.18
+    static let headerCloseDuration: TimeInterval = 0.24
     static let headerCloseDelay: TimeInterval = 0.05
     static let totalCloseDuration: TimeInterval = headerCloseDelay + headerCloseDuration + 0.04
     static let resizeDuration: TimeInterval = 0.24

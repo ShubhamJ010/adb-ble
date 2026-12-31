@@ -23,6 +23,7 @@ final class MenuBarPanelController: NSObject {
     /// Split-glyph morph layers (Variant A: digits + independent `%` scale/baseline).
     let flightGlyphs = MenuBarFlightGlyphLayers()
     let flightState: MenuBarBatteryFlightState
+    let shadeState: ShadeAnimationState
 
     let onStatusTitleHidden: (Bool) -> Void
     let onRevealProgress: (CGFloat) -> Void
@@ -44,12 +45,15 @@ final class MenuBarPanelController: NSObject {
     var menuObservers: [NSObjectProtocol] = []
     var globalClickMonitor: Any?
     var localKeyMonitor: Any?
+    var rawOverscroll: Double = 0
+    var scrollResetWork: DispatchWorkItem?
 
     var displayLink: CADisplayLink?
     var displayLinkProxy: MenuBarDisplayLinkProxy?
     var lastFrameTime: CFTimeInterval?
     var panelMotion = MenuBarRevealMotion()
     var glyphMotion = MenuBarGlyphMotion()
+    var stretchMotion = MenuBarStretchMotion()
     var flightIsActive = false
     var flightNeedsOrderFront = false
     var flightStartScreenRect: CGRect = .zero
@@ -62,9 +66,12 @@ final class MenuBarPanelController: NSObject {
     /// Distance from the menu bar bottom to the tip of the popover arrow.
     static let panelGap: CGFloat = 2
     static let screenMargin: CGFloat = 8
-    static let cornerRadius: CGFloat = 18
-    /// Portal's macOS menu-bar reveal scales the card out of its top anchor.
-    static let closedPanelScale: CGFloat = 0.06
+    static let cornerRadius: CGFloat = 34
+    /// Invisible bottom space inside the borderless panel so downward bounce and
+    /// overscroll stretch never clip the rounded corners at the WindowServer edge.
+    static let bottomBleed: CGFloat = 28
+    /// Start scale large enough that the rounded corners and arrow never collapse into a box.
+    static let closedPanelScale: CGFloat = 0.22
     static let flightHandoffFadeDuration: CFTimeInterval = 0.05
 
     init(
@@ -81,16 +88,17 @@ final class MenuBarPanelController: NSObject {
         self.edgeHosting = PanelPassThroughHostingView(
             rootView: DeviceShadeEdgeOverlay(state: shadeState)
         )
-        self.rootContainer = MenuBarPanelClipView(frame: NSRect(x: 0, y: 0, width: 360, height: 460))
-        self.clipView = MenuBarPanelClipView(frame: NSRect(x: 0, y: 0, width: 360, height: 460))
+        self.rootContainer = MenuBarPanelClipView(frame: NSRect(x: 0, y: 0, width: 334, height: 460))
+        self.clipView = MenuBarPanelClipView(frame: NSRect(x: 0, y: 0, width: 334, height: 460))
         self.flightState = flightState
+        self.shadeState = shadeState
         self.anchorButton = anchorButton
         self.onStatusTitleHidden = onStatusTitleHidden
         self.onRevealProgress = onRevealProgress
         self.onDidClose = onDidClose
 
         self.panel = MenuBarFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 334, height: 460),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -108,10 +116,27 @@ final class MenuBarPanelController: NSObject {
         configurePanel()
         configureFlightWindow()
         installObservers()
+        shadeState.onOverscroll = { [weak self] delta in
+            self?.handleShadeOverscroll(delta)
+        }
+        shadeState.onSpringBounce = { [weak self] stretch in
+            guard let self, self.isShownState, !self.isClosing, !self.isAnimatingOpen,
+                  !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+            if self.displayLink == nil, stretch != 0 {
+                self.setClipAnchor(width: self.panel.frame.width)
+            }
+            self.stretchMotion.setTarget(stretch)
+            if !self.stretchMotion.isSettled {
+                self.startDisplayLink()
+            }
+        }
     }
 
     deinit {
         pendingShowWork?.cancel()
+        scrollResetWork?.cancel()
+        shadeState.onOverscroll = nil
+        shadeState.onSpringBounce = nil
         removeMonitors()
         stopDisplayLink()
         flightFadeGeneration &+= 1

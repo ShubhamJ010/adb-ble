@@ -225,12 +225,12 @@ extension SpotlightClipboardController {
     }
 
     private func animateOpen(currentID: Int) {
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
             state.isHeaderPresented = true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
             guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.76)) {
                 self.state.isBodyPresented = true
             }
         }
@@ -254,7 +254,7 @@ extension SpotlightClipboardController {
         }
 
         // Exact mirror of open: body retracts up first, then header 50ms later.
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.90)) {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
             state.isBodyPresented = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.headerCloseDelay) { [weak self] in

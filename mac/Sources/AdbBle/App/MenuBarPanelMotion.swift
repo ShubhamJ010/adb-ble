@@ -3,10 +3,15 @@ import CoreGraphics
 import QuartzCore
 import SwiftUI
 
-/// Critically damped playhead for the menu-bar panel reveal.
-/// Motion model and return curve follow Portal's macOS menu-bar example
-/// (https://github.com/Aeastr/Portal, MIT License, Copyright (c) 2025 Aether).
+/// Underdamped spring playhead for the menu-bar panel reveal.
+/// Open uses a slight overshoot (zeta ~0.72) for Droppy-like bounce;
+/// close uses a tighter, faster return (zeta ~0.86).
 struct MenuBarRevealMotion: Equatable {
+    var openOmega: Double = 13.5
+    var openZeta: Double = 0.76
+    var closeOmega: Double = 19.0
+    var closeZeta: Double = 0.88
+
     private(set) var value: Double = 0
     private(set) var target: Double = 0
     private(set) var velocity: Double = 0
@@ -19,30 +24,94 @@ struct MenuBarRevealMotion: Equatable {
         velocity = 0
     }
 
-    mutating func animate(to newTarget: Double) {
+    mutating func animate(to newTarget: Double, initialVelocity: Double? = nil) {
         target = newTarget
-        // A reversal keeps momentum but may not overshoot past the new stop.
-        let limit = abs(newTarget - value) * 20
-        velocity = max(-limit, min(limit, velocity))
+        let rawVelocity = initialVelocity ?? velocity
+        let limit = max(6.0, abs(newTarget - value) * 24)
+        velocity = max(-limit, min(limit, rawVelocity))
     }
 
     mutating func tick(_ dt: Double) {
         guard !isSettled else { return }
-        let rate = target == 0 ? 24.0 : 22.0
-        let distance = value - target
-        let slope = velocity + rate * distance
-        let decay = exp(-rate * dt)
-        value = target + (distance + slope * dt) * decay
-        velocity = (velocity - rate * slope * dt) * decay
-        if abs(value - target) < (target == 0 ? 0.002 : 0.001) && abs(velocity) < 0.03 {
+        let omega = target == 0 ? closeOmega : openOmega
+        let zeta = target == 0 ? closeZeta : openZeta
+        (value, velocity) = stepUnderdampedSpring(
+            value: value, target: target, velocity: velocity,
+            omega: omega, zeta: zeta, dt: dt
+        )
+        let eps = target == 0 ? 0.002 : 0.001
+        if abs(value - target) < eps && abs(velocity) < 0.025 {
             value = target
             velocity = 0
         }
     }
 }
 
-/// Progress of the flying percentage readout. Shares the panel's critically
-/// damped spring so the glyph and card stay locked together on both open and close.
+private func stepUnderdampedSpring(
+    value: Double,
+    target: Double,
+    velocity: Double,
+    omega: Double,
+    zeta: Double,
+    dt: Double
+) -> (Double, Double) {
+    let alpha = omega * zeta
+    let omegaD = omega * sqrt(max(0.0001, 1 - zeta * zeta))
+    let distance = value - target
+    let decay = exp(-alpha * dt)
+    let cosT = cos(omegaD * dt)
+    let sinT = sin(omegaD * dt)
+    let bCoeff = (velocity + alpha * distance) / omegaD
+    let nextValue = target + decay * (distance * cosT + bCoeff * sinT)
+    let nextVelocity = decay * (
+        (bCoeff * omegaD - alpha * distance) * cosT
+            - (distance * omegaD + alpha * bCoeff) * sinT
+    )
+    return (nextValue, nextVelocity)
+}
+
+/// Spring-backed rubber-band stretch scalar for overscroll / boundary pull.
+struct MenuBarStretchMotion: Equatable {
+    private(set) var value: Double = 0
+    private(set) var target: Double = 0
+    private(set) var velocity: Double = 0
+
+    var isSettled: Bool { value == target && velocity == 0 }
+
+    mutating func reset() {
+        value = 0
+        target = 0
+        velocity = 0
+    }
+
+    mutating func setTarget(_ newTarget: Double) {
+        target = max(-0.08, min(0.08, newTarget))
+    }
+
+    mutating func tick(_ dt: Double) {
+        guard !isSettled else { return }
+        // Fast tracking while actively pulling; bouncy snap-back when released.
+        let omega = target == 0 ? 22.0 : 34.0
+        let zeta = target == 0 ? 0.62 : 0.90
+        (value, velocity) = stepUnderdampedSpring(
+            value: value, target: target, velocity: velocity,
+            omega: omega, zeta: zeta, dt: dt
+        )
+        if abs(value - target) < 0.0008 && abs(velocity) < 0.01 {
+            value = target
+            velocity = 0
+        }
+    }
+
+    /// Nonlinear rubber-band damping (approaches `±limit` asymptotically).
+    static func rubberBand(delta: Double, limit: Double = 0.065, scale: Double = 140) -> Double {
+        let sign = delta >= 0 ? 1.0 : -1.0
+        return sign * limit * (1.0 - exp(-abs(delta) / scale))
+    }
+}
+
+/// Progress of the flying percentage readout. Shares the panel's underdamped
+/// spring so the glyph and card stay locked together on both open and close.
 struct MenuBarGlyphMotion {
     private var spring = MenuBarRevealMotion()
 

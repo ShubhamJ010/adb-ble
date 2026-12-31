@@ -114,7 +114,13 @@ extension MenuBarPanelController {
             ) { [weak self] _ in
                 guard let self, self.isShownState, !self.isClosing, self.menuTrackingCount == 0 else { return }
                 let mouse = NSEvent.mouseLocation
-                if self.panel.frame.contains(mouse) { return }
+                let visibleFrame = NSRect(
+                    x: self.panel.frame.minX,
+                    y: self.panel.frame.minY + Self.bottomBleed,
+                    width: self.panel.frame.width,
+                    height: max(0, self.panel.frame.height - Self.bottomBleed)
+                )
+                if visibleFrame.contains(mouse) { return }
                 if let button = self.anchorButton,
                    let btnWin = button.window,
                    btnWin.convertToScreen(button.convert(button.bounds, to: nil)).contains(mouse) {
@@ -141,6 +147,43 @@ extension MenuBarPanelController {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
         }
+        scrollResetWork?.cancel()
+        scrollResetWork = nil
+        rawOverscroll = 0
+    }
+
+    func handleShadeOverscroll(_ delta: Double?) {
+        guard isShownState, !isClosing, !isAnimatingOpen,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard let delta else {
+            releaseOverscroll()
+            return
+        }
+        if displayLink == nil {
+            setClipAnchor(width: panel.frame.width)
+        }
+        rawOverscroll = max(-420, min(420, rawOverscroll + delta * 1.4))
+        stretchMotion.setTarget(MenuBarStretchMotion.rubberBand(delta: rawOverscroll))
+        startDisplayLink()
+        scheduleOverscrollRelease()
+    }
+
+    private func scheduleOverscrollRelease() {
+        scrollResetWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseOverscroll()
+        }
+        scrollResetWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func releaseOverscroll() {
+        scrollResetWork?.cancel()
+        scrollResetWork = nil
+        rawOverscroll = 0
+        guard stretchMotion.target != 0 || !stretchMotion.isSettled else { return }
+        stretchMotion.setTarget(0)
+        startDisplayLink()
     }
 
     // MARK: - Open / Resize / Close
@@ -165,6 +208,8 @@ extension MenuBarPanelController {
         flightState.isFlightHidden = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
+        stretchMotion.reset()
+        rawOverscroll = 0
 
         guard let button = anchorButton else { return }
 
@@ -190,7 +235,7 @@ extension MenuBarPanelController {
         let fallbackSize = preferredHostingSize()
         let provisionalFrame = computePanelFrame(for: fallbackSize, relativeTo: button)
         panel.setFrame(provisionalFrame, display: false)
-        syncClipSize(provisionalFrame.size)
+        syncClipSize(fallbackSize)
         layoutHostingView()
         applyArrowShape(for: provisionalFrame, relativeTo: button)
         panel.orderFrontRegardless()
@@ -227,13 +272,15 @@ extension MenuBarPanelController {
         guard let button = anchorButton else { return }
 
         rootContainer.layoutSubtreeIfNeeded()
-        let targetHeight = panel.frame.height > 0 ? panel.frame.height : preferredHostingSize().height
-        let width = panel.frame.width > 0 ? panel.frame.width : 360
-        let finalFrame = computePanelFrame(for: NSSize(width: width, height: ceil(targetHeight)), relativeTo: button)
+        let visibleHeight = max(0, panel.frame.height - Self.bottomBleed)
+        let targetHeight = visibleHeight > 0 ? visibleHeight : preferredHostingSize().height
+        let width = panel.frame.width > 0 ? panel.frame.width : 334
+        let visibleSize = NSSize(width: width, height: ceil(targetHeight))
+        let finalFrame = computePanelFrame(for: visibleSize, relativeTo: button)
         panelTopY = finalFrame.maxY
 
         panel.setFrame(finalFrame, display: true)
-        syncClipSize(finalFrame.size)
+        syncClipSize(visibleSize)
         layoutHostingView()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -264,17 +311,16 @@ extension MenuBarPanelController {
         // Pill frame already settled during show()'s invisible layout window.
         applyArrowShape(for: finalFrame, relativeTo: button)
 
-        // Portal's macOS menu-bar reveal scales the card out of its arrow tip.
-        let anchorX = min(0.88, max(0.12, currentArrowX / finalFrame.width))
+        // Start invisible and fade window + layer together so WindowServer never
+        // flashes a dark shadow rectangle before the rounded arrow scales up.
+        setClipAnchor(width: finalFrame.width)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.anchorPoint = CGPoint(x: anchorX, y: 0)
-        layer.position = CGPoint(x: finalFrame.width * anchorX, y: 0)
         layer.transform = CATransform3DMakeScale(Self.closedPanelScale, Self.closedPanelScale, 1)
         layer.opacity = 0
         CATransaction.commit()
 
-        panel.alphaValue = 1
+        panel.alphaValue = 0
         panel.makeKey()
 
         var flightReady = false
@@ -304,6 +350,8 @@ extension MenuBarPanelController {
 
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
+        stretchMotion.reset()
+        rawOverscroll = 0
         renderFrame()
         panelMotion.animate(to: 1)
         glyphMotion.open()

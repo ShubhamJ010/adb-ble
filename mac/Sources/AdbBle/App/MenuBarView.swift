@@ -41,16 +41,18 @@ struct MenuBarView: View {
     @State private var shadeSnapDisplayLink: CADisplayLink?
     @State private var shadeSnapProxy: ShadeDisplayLinkProxy?
     @State private var shadeSnapTimer: Timer?
-    @State private var shadeSnapStartProgress: CGFloat = 0
-    @State private var shadeSnapTargetProgress: CGFloat = 0
-    @State private var shadeSnapStartTime: TimeInterval = 0
-    @State private var shadeSnapDuration: TimeInterval = 0.34
+    @State private var shadeSpring = MenuBarRevealMotion(
+        openOmega: 19.0,
+        openZeta: 0.74,
+        closeOmega: 24.0,
+        closeZeta: 0.86
+    )
+    @State private var shadeSnapLastTime: TimeInterval = 0
     @State var hostWindowBox = WeakWindowBox()
     @State private var shadeScrollMonitor: Any?
     @State private var shadeSettleWork: DispatchWorkItem?
     @State private var lastShadeScrollTime: TimeInterval = 0
     @State private var shadeScrollVelocity: CGFloat = 0
-    @State private var shadeSnapEaseOut = false
     @State private var didHapticFullOpen = false
     @State private var didHapticFullClose = true
     @State private var didHapticDetent = false
@@ -109,10 +111,10 @@ struct MenuBarView: View {
                 menuContent
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 14)
-        .frame(width: 360, alignment: .top)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 16)
+        .frame(width: 334, alignment: .top)
         .coordinateSpace(name: "menuRoot")
         .fixedSize(horizontal: false, vertical: true)
         .background(.ultraThinMaterial)
@@ -231,7 +233,7 @@ struct MenuBarView: View {
         if reduceMotion {
             model.settings.isNotificationsPresented = presented
         } else {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.80)) {
                 model.settings.isNotificationsPresented = presented
             }
         }
@@ -253,6 +255,7 @@ struct MenuBarView: View {
 
             if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
                 isShadeDragging = false
+                shadeState.onOverscroll?(nil)
                 finishShadeSwipe()
                 return event
             }
@@ -295,7 +298,17 @@ struct MenuBarView: View {
             lastShadeScrollTime = now
 
             let deltaProgress = signedDelta / shadeSwipeDistance
-            setShadeProgress(shadeState.progress + deltaProgress)
+            let nextProgress = shadeState.progress + deltaProgress
+            if nextProgress > 1 {
+                setShadeProgress(1)
+                shadeState.onOverscroll?(Double(signedDelta))
+            } else if nextProgress < 0 {
+                setShadeProgress(0)
+                shadeState.onOverscroll?(Double(signedDelta))
+            } else {
+                shadeState.onOverscroll?(nil)
+                setShadeProgress(nextProgress)
+            }
 
             if event.phase.isEmpty {
                 scheduleShadeSettle()
@@ -336,18 +349,17 @@ struct MenuBarView: View {
         lastShadeScrollTime = 0
         shadeScrollVelocity = 0
         isShadeDragging = false
+        shadeState.onOverscroll?(nil)
 
         if abs(velocity) >= shadeFlickVelocityThreshold {
             let target: CGFloat = velocity > 0 ? 1 : 0
-            let speedFactor = min(1, (abs(velocity) - shadeFlickVelocityThreshold) / 1400)
-            let duration = 0.28 - 0.08 * speedFactor
             if abs(target - shadeState.progress) > 0.04 {
                 haptic(.levelChange)
             }
-            animateShade(to: target, duration: duration, easeOut: true)
+            animateShade(to: target, velocity: velocity / shadeSwipeDistance)
         } else {
             let target: CGFloat = shadeState.progress >= 0.45 ? 1 : 0
-            animateShade(to: target, duration: 0.34, easeOut: false)
+            animateShade(to: target, velocity: velocity / shadeSwipeDistance)
         }
     }
 
@@ -428,40 +440,44 @@ struct MenuBarView: View {
 }
 
 extension MenuBarView {
-    private func animateShade(to target: CGFloat, duration: TimeInterval = 0.34, easeOut: Bool = false) {
+    private func animateShade(to target: CGFloat, velocity: CGFloat = 0) {
+        let clampedTarget = min(1, max(0, target))
+        let keepMomentum = shadeSnapDisplayLink != nil || shadeSnapTimer != nil
         cancelShadeSnap()
         let start = shadeState.progress
-        let clampedTarget = min(1, max(0, target))
-        guard abs(clampedTarget - start) > 0.001 else {
+        guard abs(clampedTarget - start) > 0.001 || abs(velocity) > 0.2 else {
             setShadeProgress(clampedTarget)
+            shadeState.onSpringBounce?(0)
             return
         }
         guard !reduceMotion else {
             setShadeProgress(clampedTarget)
+            shadeState.onSpringBounce?(0)
             return
         }
-        shadeSnapStartProgress = start
-        shadeSnapTargetProgress = clampedTarget
-        shadeSnapStartTime = ProcessInfo.processInfo.systemUptime
-        shadeSnapDuration = duration
-        shadeSnapEaseOut = easeOut
+        if !keepMomentum {
+            shadeSpring.reset(to: Double(start))
+        }
+        shadeSpring.animate(
+            to: Double(clampedTarget),
+            initialVelocity: keepMomentum ? shadeSpring.velocity : Double(velocity)
+        )
+        shadeSnapLastTime = ProcessInfo.processInfo.systemUptime
         let step: () -> Void = {
-            let elapsed = ProcessInfo.processInfo.systemUptime - shadeSnapStartTime
-            let t = min(1, max(0, elapsed / shadeSnapDuration))
-            let eased: CGFloat
-            if shadeSnapEaseOut {
-                eased = 1 - pow(1 - t, 3)
-            } else {
-                eased = t < 0.5
-                    ? 4 * t * t * t
-                    : 1 - pow(-2 * t + 2, 3) / 2
-            }
-            let progress = shadeSnapStartProgress
-                + (shadeSnapTargetProgress - shadeSnapStartProgress) * eased
-            setShadeProgress(progress)
-            if t >= 1 {
+            let now = ProcessInfo.processInfo.systemUptime
+            let dt = min(0.05, max(0.001, now - shadeSnapLastTime))
+            shadeSnapLastTime = now
+            shadeSpring.tick(dt)
+            let value = shadeSpring.value
+            setShadeProgress(CGFloat(value))
+            let bounce = value > 1.0
+                ? min(0.055, (value - 1.0) * 0.85)
+                : (value < 0.0 ? max(-0.045, value * 0.65) : 0)
+            shadeState.onSpringBounce?(bounce)
+            if shadeSpring.isSettled {
                 cancelShadeSnap()
-                setShadeProgress(shadeSnapTargetProgress)
+                setShadeProgress(clampedTarget)
+                shadeState.onSpringBounce?(0)
             }
         }
         if let window = hostWindowBox.window {
