@@ -17,6 +17,8 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     /// and whether the gesture began in the top glass bezel strip.
     var onTwoFingerSwipe: ((CGFloat, CGFloat, Bool) -> Void)?
     var onDragMoved: (() -> Void)?
+    var canAcceptImageDrop: (() -> Bool)?
+    var onImageDropped: ((Data, String) -> Void)?
     /// While pocketed, restricts hit-testing to the visible tilted wedge so
     /// transparent space around it passes clicks through to apps behind.
     var pocketWedgeHitTest: ((NSPoint) -> Bool)?
@@ -27,6 +29,7 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     required init(rootView: MirrorWindowView) {
         super.init(rootView: rootView)
         allowedTouchTypes = [.indirect]
+        registerForDraggedTypes([.fileURL, .png, .tiff])
     }
 
     @available(*, unavailable)
@@ -235,5 +238,22 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard canAcceptImageDrop?() == true,
+              MirrorSession.pasteboardImage(from: sender.draggingPasteboard) != nil else {
+            return []
+        }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard canAcceptImageDrop?() == true,
+              let (data, mime) = MirrorSession.pasteboardImage(from: sender.draggingPasteboard) else {
+            return false
+        }
+        onImageDropped?(data, mime)
+        return true
     }
 }

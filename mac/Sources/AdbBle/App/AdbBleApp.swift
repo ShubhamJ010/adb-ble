@@ -58,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         },
         phoneClipboard: { [weak model] text in
             model?.clipboard.applyMirrorPhoneClipboard(text)
+        },
+        onPasteImage: { [weak model] data, mime in
+            guard let model else { return false }
+            return await model.clipboard.pushImageNow(data, mimeType: mime)
         }
     )
 

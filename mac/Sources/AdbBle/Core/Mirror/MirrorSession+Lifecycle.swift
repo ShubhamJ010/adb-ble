@@ -86,6 +86,55 @@ extension MirrorSession {
         engine.sendClipboard(text: text, paste: paste)
     }
 
+    static func pasteboardImage(from pasteboard: NSPasteboard) -> (Data, String)? {
+        if let data = pasteboard.data(forType: .png), !data.isEmpty {
+            return (data, "image/png")
+        }
+        if let data = pasteboard.data(forType: .tiff), !data.isEmpty {
+            return (data, "image/tiff")
+        }
+        if let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] {
+            for url in urls {
+                if let image = imageFileData(from: url) { return image }
+            }
+        }
+        return nil
+    }
+
+    static func imageFileData(from url: URL) -> (Data, String)? {
+        let ext = url.pathExtension.lowercased()
+        let mime: String
+        switch ext {
+        case "png": mime = "image/png"
+        case "jpg", "jpeg": mime = "image/jpeg"
+        case "webp": mime = "image/webp"
+        case "gif": mime = "image/gif"
+        case "tif", "tiff": mime = "image/tiff"
+        case "heic", "heif": mime = "image/heic"
+        default: return nil
+        }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        return (data, mime)
+    }
+
+    func pasteImage(_ data: Data, mimeType: String) {
+        guard phase == .live, let engine else { return }
+        let upload = onPasteImage
+        Task { @MainActor [weak self, weak engine] in
+            guard await upload(data, mimeType), let self, self.phase == .live, let engine else { return }
+            // shortcut: server returns 200 before ioExecutor finishes setPrimaryClip; wait briefly for clip write.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard self.phase == .live else { return }
+            // Ctrl+V (KEYCODE_V + META_CTRL_ON | META_CTRL_LEFT_ON): WhatsApp ignores bare KEYCODE_PASTE (279) for image clips.
+            let ctrl: Int32 = 0x1000 | 0x2000
+            engine.sendKey(action: 0, keycode: 50, repeatCount: 0, metaState: ctrl)
+            engine.sendKey(action: 1, keycode: 50, repeatCount: 0, metaState: ctrl)
+        }
+    }
+
     // MARK: - Trackpad input
 
     /// What one trackpad event means: a two-finger gesture is replayed as a
@@ -213,10 +262,15 @@ extension MirrorSession {
         // copy made <1 poll ago still lands. No HID Ctrl+V is sent.
         if isDown, !isRepeat, macKeyCode == 0x09, modifiers.contains(.command),
            !modifiers.contains(.shift), !modifiers.contains(.control),
-           !modifiers.contains(.option),
-           let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
-            sendMacClipboard(text, paste: true)
-            return
+           !modifiers.contains(.option) {
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                sendMacClipboard(text, paste: true)
+                return
+            }
+            if let (data, mime) = Self.pasteboardImage(from: .general) {
+                pasteImage(data, mimeType: mime)
+                return
+            }
         }
         guard let usage = MirrorKeyboard.hidUsage(
             for: macKeyCode, commandHeld: modifiers.contains(.command)) else { return }

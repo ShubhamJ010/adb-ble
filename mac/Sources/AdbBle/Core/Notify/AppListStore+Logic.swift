@@ -219,7 +219,8 @@ extension AppListStore {
     /// Human-readable label for a package, checking usage stats and notification apps first.
 
     func appLabel(forPackage package: String) -> String {
-        phoneTopUsedApps.first(where: { $0.package == package })?.label
+        phoneInstalledApps.first(where: { $0.pkg == package })?.label
+            ?? phoneTopUsedApps.first(where: { $0.package == package })?.label
             ?? topApps.first(where: { $0.pkg == package })?.label
             ?? BatteryStatusText.shortAppName(forPackage: package)
     }

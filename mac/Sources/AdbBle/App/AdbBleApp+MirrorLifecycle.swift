@@ -261,7 +261,7 @@ extension AppDelegate {
             self?.showSettingsWindow(initialPane: .mirror)
         }
         mirrorPanel = controller
-        if !idlePocket, let targetPackage, !targetPackage.isEmpty {
+        if !idlePocket && !pocketed, let targetPackage, !targetPackage.isEmpty {
             model.appList.recordMirrorLaunch(targetPackage)
         }
         controller.show(

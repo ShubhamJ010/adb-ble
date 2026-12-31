@@ -93,6 +93,27 @@ extension ClipboardStore {
         pushMacClipImage(rawData, mimeType: mimeType, ignoreShaMatch: false)
     }
 
+    func pushImageNow(_ rawData: Data, mimeType: String) async -> Bool {
+        let png = mimeType == "image/tiff" ? ClipboardStore.convertToPNG(rawData) : nil
+        let data = png ?? rawData
+        let format = png == nil ? ImageFormat(mimeType: mimeType) : .png
+        guard !data.isEmpty, data.count <= AppModel.maxImageBytes else {
+            appendLog("skipped oversized image (\(data.count / 1024) KB)")
+            return false
+        }
+        let sha256 = ClipboardStore.sha256Hex(data)
+        appendLog("pushing mirror image to phone (\(data.count / 1024) KB)…")
+        for route in await uploadRoutes() {
+            guard await sendImage(route, data: data, format: format) else { continue }
+            lastSyncedImageSha256 = sha256
+            device.lastSync = Date()
+            appendLog("pushed mirror image to phone (\(data.count / 1024) KB) via \(route.label) ✅")
+            return true
+        }
+        appendLog("failed uploading mirror image")
+        return false
+    }
+
     func pushImageToPhone(_ data: Data, format: ImageFormat, sha256: String, isRetry: Bool = false) {
         Task { @MainActor [weak self] in
             guard let self else { return }
