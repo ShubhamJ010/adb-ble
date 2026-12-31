@@ -220,7 +220,7 @@ struct MirrorAppPickerList: View {
     var onTogglePin: ((String) -> Void)? = nil
 
     private var topMirroredRows: [AppListStore.MirroredAppEntry] {
-        mirroredApps.filter { $0.package != pinnedPackage || $0.isPinned }
+        mirroredApps.filter { $0.package != pinnedPackage }
     }
 
     var body: some View {

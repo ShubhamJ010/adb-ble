@@ -40,6 +40,9 @@ extension MirrorPanelController {
         }
         let current = session.singleAppPackage ?? session.requestedSingleAppPackage
         guard current != targetPackage else { return }
+        if let targetPackage, !targetPackage.isEmpty {
+            model.appList.recordMirrorLaunch(targetPackage)
+        }
         session.stop()
         startMirrorWhenReady(package: targetPackage)
     }
