@@ -74,6 +74,8 @@ final class MirrorSession {
     @ObservationIgnored let isLocked: () -> Bool
     /// Native-clipboard phone -> Mac sink (AppModel applies + logs it).
     @ObservationIgnored let phoneClipboard: (String) -> Void
+    /// Pushes a Mac image (⌘V / drop) to the Android clipboard before KEYCODE_PASTE.
+    @ObservationIgnored let onPasteImage: (Data, String) async -> Bool
     /// Echo guards: last text sent to / received from the phone this run.
     @ObservationIgnored var mirrorClipSent = ""
     @ObservationIgnored var mirrorClipReceived = ""
@@ -127,7 +129,8 @@ final class MirrorSession {
         screenshotDirectory: @escaping () -> URL = { MirrorSession.macScreenshotDirectory() },
         screenshotReveal: @escaping () -> Bool = { false },
         isLocked: @escaping () -> Bool = { false },
-        phoneClipboard: @escaping (String) -> Void = { _ in }
+        phoneClipboard: @escaping (String) -> Void = { _ in },
+        onPasteImage: @escaping (Data, String) async -> Bool = { _, _ in false }
     ) {
         self.adb = adb
         self.defaults = defaults
@@ -140,6 +143,7 @@ final class MirrorSession {
         self.screenshotReveal = screenshotReveal
         self.isLocked = isLocked
         self.phoneClipboard = phoneClipboard
+        self.onPasteImage = onPasteImage
     }
 
     @ObservationIgnored var forcedRotation: Int?

@@ -155,6 +155,13 @@ final class MirrorPanelController: NSObject {
         }
         hosting.onHoverChanged = { [weak self] inside in self?.handleHover(inside) }
         hosting.onDragMoved = { [weak self] in self?.hasUserMoved = true }
+        hosting.canAcceptImageDrop = { [weak self] in
+            guard let self else { return false }
+            return self.session.phase == .live && !self.isPocketed
+        }
+        hosting.onImageDropped = { [weak self] data, mime in
+            self?.session.pasteImage(data, mimeType: mime)
+        }
         hosting.onThreeFingerTap = { [weak self] in
             guard let self else { return }
             self.setPocketed(!self.isPocketed)

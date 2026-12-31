@@ -131,7 +131,8 @@ extension MirrorPanelController {
         keyMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.keyDown, .keyUp, .flagsChanged]
         ) { [weak self] event in
-            self?.handleMonitoredKeyEvent(event) ?? event
+            guard let self else { return event }
+            return self.handleMonitoredKeyEvent(event)
         }
     }
 
