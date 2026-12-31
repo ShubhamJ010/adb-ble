@@ -222,8 +222,6 @@ extension ControlServerTests {
         defer { model.control.controlServer?.stop() }
         model.settings.aiAgentControlEnabled = true
         model.link.isGattConnected = true
-        model.control.screenLockedProvider = { false }
-        model.caffeinate.assertionProvider = { 4242 }
 
         // files.* are read-tier schema entries.
         XCTAssertEqual(ControlCommandSchema.descriptor(for: "files.find")?.mutating, false)
@@ -250,10 +248,9 @@ extension ControlServerTests {
 
         // Dry-run validates without executing.
         let dryOn = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", dryRun: true), caller: "test")
+            ControlRequest(method: "stream.stop", dryRun: true), caller: "test")
         XCTAssertTrue(dryOn.ok)
         XCTAssertEqual(dryOn.result?["dryRun"]?.boolValue, true)
-        XCTAssertFalse(model.caffeinate.isActive)
 
         let dryMissing = await model.control.handleControlRequest(
             ControlRequest(method: "files.upload", params: ["paths": .array([.string("/nonexistent/adbble-test-file")] )], dryRun: true),
@@ -291,21 +288,15 @@ extension ControlServerTests {
         XCTAssertTrue(confirmed.ok)
 
         // Idempotency: same key replays the stored result, no re-execution.
-        // Re-assert linked state at point of use: on CI runners the real
-        // CBCentralManager state callback (never poweredOn, reports false)
-        // lands async during the awaits above and flips the manual flag.
         model.link.isGattConnected = true
         let first = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
+            ControlRequest(method: "stream.stop", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(first.ok)
-        XCTAssertTrue(model.caffeinate.isActive)
-        model.caffeinate.stop(reason: "test")
 
         let replay = await model.control.handleControlRequest(
-            ControlRequest(method: "caffeinate.on", idempotencyKey: "k1"), caller: "test")
+            ControlRequest(method: "stream.stop", idempotencyKey: "k1"), caller: "test")
         XCTAssertTrue(replay.ok)
-        XCTAssertEqual(replay.result?["ttlSeconds"]?.intValue, first.result?["ttlSeconds"]?.intValue)
-        XCTAssertFalse(model.caffeinate.isActive)
+        XCTAssertEqual(replay.result?["streaming"]?.boolValue, first.result?["streaming"]?.boolValue)
     }
 
 }

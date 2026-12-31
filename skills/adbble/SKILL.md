@@ -5,7 +5,7 @@ description: Controls paired Android phone via local adbble CLI (wireless ADB, a
 
 # adbble — ADB Rescue + Phone Control
 
-Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`/`next[]`; retry only if `retryable:true`. `--dry-run` (mutating): validates params/BLE/paths, never executes/wakes. Files preview: stat only if serving (4s cap; HTTP 404 = `missing`, other = `phoneCheckError` + no verdict); mount preview +`headless`/`alreadyServing`/`url`/`path`. `--idempotency-key K` required on retries (upload/download/caffeinate/disconnect): replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on read = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, never prompts; `-q`/`--quiet` suppresses text warnings; `--no-color` accepted (never colors).
+Same-UID `0600` socket to `AdbBle.app`. Non-TTY stdout = JSON: parse `ok`/`result`/`error.{code,message,exitCode,retryable,hint?}`/`next[]`; retry only if `retryable:true`. `--dry-run` (mutating): validates params/BLE/paths, never executes/wakes. Files preview: stat only if serving (4s cap; HTTP 404 = `missing`, other = `phoneCheckError` + no verdict); mount preview +`headless`/`alreadyServing`/`url`/`path`. `--idempotency-key K` required on retries (upload/download/disconnect): replays same key+params+`--wait` 10 min (`idempotency_conflict` if any differ); key on read = `invalid_params`. `--output json|text` aliases `--format` (`table`=`text`); `--no-input` accepted, never prompts; `-q`/`--quiet` suppresses text warnings; `--no-color` accepted (never colors).
 
 ## Self-Activation — Don't Wait To Be Named
 
@@ -19,7 +19,6 @@ Run rescue **unprompted**, mid-task, any Android app, on: `device offline`/`unau
    - BLE down (exit `3`)/ADB down, phone reachable → `adbble adb connect --idempotency-key rescue-1` (idempotent; BLE CB04 `0x01` wakes wireless ADB, waits screen-on, retries once).
    - Phone `Dozing`/`Asleep`, ADB up → step 3.
    - `unauthorized`/Shizuku stopped/no-perm/`NO_WIFI`/wireless debugging off → human tap (name it); retry never fixes.
-   - `screen_locked` (from `caffeinate`) → human unlocks Mac; retry never fixes.
    - `No route to host` → one `adb kill-server` **only if** TCP probe to phone port answers (stale route); else same-network error. Never `adbble adb disconnect`/kill-server loop: disconnect disables phone wireless ADB.
 3. **Wake + stay awake (warned tier)** mutates settings, bypasses dry-run/audit; step 5 restore mandatory. Save state **before** any `put`; abort on bad reads; existing state = restore first, never overwrite:
    ```bash
@@ -28,10 +27,9 @@ Run rescue **unprompted**, mid-task, any Android app, on: `device offline`/`unau
    [ -n "$S" ] || { echo "no serial; classify per step 2 first"; exit 1; }
    STATE="$HOME/.local/state/adbble/wake-restore.env"
    [ ! -f "$STATE" ] || { echo "prior rescue state exists ($STATE): restore via step 5 before starting a new one"; exit 1; }
-   adbble caffeinate --ttl 1800  # max 1800s
    ORIG_TIMEOUT=$(adb -s "$S" shell settings get system screen_off_timeout)
    ORIG_STAYON=$(adb -s "$S" shell settings get global stay_on_while_plugged_in)
-   [[ "$ORIG_TIMEOUT" =~ ^[0-9]+$ && "$ORIG_STAYON" =~ ^[0-9]+$ ]] || { echo "bad/empty reads ($ORIG_TIMEOUT/$ORIG_STAYON); aborting before any put"; adbble caffeinate off; exit 1; }
+   [[ "$ORIG_TIMEOUT" =~ ^[0-9]+$ && "$ORIG_STAYON" =~ ^[0-9]+$ ]] || { echo "bad/empty reads ($ORIG_TIMEOUT/$ORIG_STAYON); aborting before any put"; exit 1; }
    mkdir -p "$(dirname "$STATE")"; chmod 700 "$(dirname "$STATE")"
    (umask 077; printf 'ORIG_TIMEOUT=%s\nORIG_STAYON=%s\nSERIAL=%s\n' "$ORIG_TIMEOUT" "$ORIG_STAYON" "$S" > "$STATE")
    adb -s "$S" shell input keyevent 224  # -> Awake
@@ -46,7 +44,7 @@ Run rescue **unprompted**, mid-task, any Android app, on: `device offline`/`unau
    adb -s "$SERIAL" shell settings put global stay_on_while_plugged_in "$ORIG_STAYON"
    adb -s "$SERIAL" shell settings get system screen_off_timeout  # == $ORIG_TIMEOUT?
    adb -s "$SERIAL" shell settings get global stay_on_while_plugged_in  # == $ORIG_STAYON?
-   rm -f "$STATE"; adbble caffeinate off
+   rm -f "$STATE"
    ```
    Exact values only; `svc power stayon false` zeroes, not restore. State missing/settings changed → report + manual commands; never claim unverified restore. Report changes/restores.
 
@@ -102,7 +100,6 @@ Wireless ADB wake needs Shizuku (or Sui) running and allowed on the phone. BLE w
 | `adbble status` / `doctor` | Link/setup; +`screenOn`, `foregroundApp` (frontmost/last-resumed), `previousApp` if known (omit = unknown/no Usage Access; hidden if `screenOn:false`) |
 | `adbble adb fetch-port` | Wake wireless ADB via BLE CB04 `0x01` → `ip`+`port` |
 | `adbble adb connect` | Idempotent fetch-if-needed + connect → `serial` |
-| `adbble caffeinate [--ttl N]` / `off` | Mac awake (def 600s, max 1800s, clamped+signaled) / release |
 | `adbble mount [--headless]` | Mount `/sdcard`; `--headless` = loopback WebDAV URL only (rclone) → Folder Sync |
 | `adbble files list <path> [--refresh]` | List dir (5-min cache) |
 | `adbble files find [pat] [--root P] [--ext jpg,pdf]` | Metadata search (`--type/--min-size/--modified-after/--depth/--max-results/--timeout`) |
@@ -116,7 +113,7 @@ Wireless ADB wake needs Shizuku (or Sui) running and allowed on the phone. BLE w
 | `adbble --setup [--intent add\|update\|reinstall]` | Setup wizard for agents: install/update/reinstall app, link, apply settings, register phone; `--serial`, `--pair`/`--code`/`--connect`, `--shizuku`; reinstall needs `--yes`; returns `next[]` guidance |
 | `adbble shizuku [--serial <serial>]` | Install (recommended thedjchi fork) and/or start Shizuku over ADB; grants AdbBle access; `next[]` if the service needs a manual start |
 
-**Tiers:** read=status/doctor/schema/logs/files.list|find|stat · write=fetch-port/connect/caffeinate/mount/download/upload/stream/stop/setup(add|update)/shizuku · destructive=unmount/disconnect/setup reinstall (gated `--yes`), rclone `sync`/`bisync`. mount/unmount idempotent, no key.
+**Tiers:** read=status/doctor/schema/logs/files.list|find|stat · write=fetch-port/connect/mount/download/upload/stream/stop/setup(add|update)/shizuku · destructive=unmount/disconnect/setup reinstall (gated `--yes`), rclone `sync`/`bisync`. mount/unmount idempotent, no key.
 
 ## Folder Sync (rclone)
 

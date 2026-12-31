@@ -288,6 +288,36 @@ extension MirrorGateTests {
             NSPoint(x: visible.maxX, y: visible.maxY + 10), side: .right, visibleFrame: visible))
     }
 
+    func testPocketWedgeHitTest() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 306, height: 660)
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        let right = MirrorPanelController.pocketLayout(phoneSize: size, side: .right, visibleFrame: visible)
+        let left = MirrorPanelController.pocketLayout(phoneSize: size, side: .left, visibleFrame: visible)
+        let rightClipped = MirrorPanelController.pocketClippedFrame(layout: right, visibleFrame: visible)
+        let leftClipped = MirrorPanelController.pocketClippedFrame(layout: left, visibleFrame: visible)
+        let rightCornerY = right.frame.midY
+            - (size.width / 2) * sin(radians)
+            + (size.height / 2) * cos(radians)
+
+        // Only the tilted visible corner wedge is clickable; empty transparent
+        // space at the middle/bottom of the clipped bounding box passes through.
+        let rightWedgePoint = NSPoint(x: visible.maxX - 10, y: rightCornerY - 30)
+        XCTAssertTrue(MirrorPanelController.isPointInPocketWedge(
+            rightWedgePoint, phoneSize: size, side: .right, visibleFrame: visible))
+        let rightTransparentBottom = NSPoint(x: visible.maxX - 24, y: rightClipped.minY + 16)
+        XCTAssertTrue(rightClipped.contains(rightTransparentBottom))
+        XCTAssertFalse(MirrorPanelController.isPointInPocketWedge(
+            rightTransparentBottom, phoneSize: size, side: .right, visibleFrame: visible))
+        let leftWedgePoint = NSPoint(x: visible.minX + 10, y: rightCornerY - 30)
+        XCTAssertTrue(MirrorPanelController.isPointInPocketWedge(
+            leftWedgePoint, phoneSize: size, side: .left, visibleFrame: visible))
+        let leftTransparentBottom = NSPoint(x: visible.minX + 24, y: leftClipped.minY + 16)
+        XCTAssertTrue(leftClipped.contains(leftTransparentBottom))
+        XCTAssertFalse(MirrorPanelController.isPointInPocketWedge(
+            leftTransparentBottom, phoneSize: size, side: .left, visibleFrame: visible))
+    }
+
     func testMirrorSettingsDefaultsAndQualitySizeMapping() {
         let suite = UserDefaults(suiteName: "MirrorGateTests.\(UUID().uuidString)")!
         let model = AppModel(adb: MockAdbRunner(), defaults: suite, startsControlServer: false)
@@ -326,6 +356,93 @@ extension MirrorGateTests {
         XCTAssertTrue(reloaded.settings.isMirrorPocketAlwaysEnabled)
         XCTAssertFalse(reloaded.settings.isMirrorPocketAutoHideEnabled)
         XCTAssertEqual(reloaded.settings.mirrorPocketAutoHideDelay, 15)
+    }
+
+    func testMediaRemoteInfoCurrentPosSecExtrapolation() {
+        let base = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 0, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 1.0, sampleTimestamp: 1000)
+        XCTAssertEqual(base.currentPosSec(at: 1457), 457)
+        XCTAssertEqual(base.currentPosSec(at: 2000), 600)
+
+        let doubleSpeed = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 10, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 2.0, sampleTimestamp: 1000)
+        XCTAssertEqual(doubleSpeed.currentPosSec(at: 1020), 50)
+
+        let paused = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: false,
+            posSec: 120, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 0, sampleTimestamp: 1000)
+        XCTAssertEqual(paused.currentPosSec(at: 1500), 120)
+
+        let fractional = MediaRemoteSource.Info(
+            title: "Video", artist: "Channel", playing: true,
+            posSec: 10, durSec: 600, bundleID: "net.imput.helium",
+            sampleRate: 1.0, sampleTimestamp: 1000, samplePos: 10.8)
+        XCTAssertEqual(fractional.currentPosSec(at: 1000.3), 11)
+    }
+
+    func testStreamHoldSleepAssertionLifecycle() {
+        var holdEnabled = false
+        var created = 0
+        var released: [UInt32] = []
+        let store = StreamStore(dependencies: .init(
+            isGattConnected: { true },
+            isAutoVideoHandoverEnabled: { false },
+            streamSendResumePos: { false },
+            streamCancelOnResume: { false },
+            streamOfferTTLMinutes: { 2 },
+            streamIdleMinutes: { 5 },
+            streamHoldSleep: { holdEnabled },
+            lastMediaInfo: { nil },
+            fetchMediaInfoOnce: { $0(nil) },
+            refreshMediaRemote: {},
+            updateMediaRemoteHelper: {},
+            writeCommand: { _, _ in },
+            log: { _ in }
+        ))
+        store.sleepAssertionProvider = {
+            created += 1
+            return UInt32(42 + created)
+        }
+        store.sleepAssertionReleaser = { released.append($0) }
+
+        // Default off: never acquires.
+        store.activeStreamName = "movie.mp4"
+        store.activeStreamIsLocal = true
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 0)
+        XCTAssertEqual(store.sleepAssertionID, 0)
+
+        // Web-link offer never acquires even when toggle is on.
+        holdEnabled = true
+        store.activeStreamIsLocal = false
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 0)
+
+        // Active local stream acquires once (idempotent).
+        store.activeStreamIsLocal = true
+        store.syncSleepAssertion()
+        store.syncSleepAssertion()
+        XCTAssertEqual(created, 1)
+        XCTAssertEqual(store.sleepAssertionID, 43)
+
+        // Toggle off releases immediately.
+        holdEnabled = false
+        store.syncSleepAssertion()
+        XCTAssertEqual(released, [43])
+        XCTAssertEqual(store.sleepAssertionID, 0)
+
+        // stopStream releases held assertion.
+        holdEnabled = true
+        store.syncSleepAssertion()
+        XCTAssertEqual(store.sleepAssertionID, 44)
+        store.stopStream(sendCancel: false)
+        XCTAssertEqual(released, [43, 44])
+        XCTAssertEqual(store.sleepAssertionID, 0)
     }
 
     /// Rotation resize: the long side stays 540 in both orientations

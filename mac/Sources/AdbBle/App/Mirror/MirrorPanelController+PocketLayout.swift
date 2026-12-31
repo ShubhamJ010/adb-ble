@@ -69,6 +69,43 @@ extension MirrorPanelController {
         return NSPoint(x: x, y: y)
     }
 
+    /// True when a screen point lands inside the visible tilted phone wedge
+    /// (not the empty transparent area of the rotated bounding box).
+    static func isPointInPocketWedge(
+        _ point: NSPoint,
+        phoneSize: NSSize,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        peek: CGFloat = pocketPeekWidth
+    ) -> Bool {
+        let layout = pocketLayout(
+            phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, peek: peek)
+        let clipped = pocketClippedFrame(layout: layout, visibleFrame: visibleFrame)
+        guard clipped.contains(point) else { return false }
+        let dx = point.x - layout.frame.midX
+        let dy = point.y - layout.frame.midY
+        let radians = -layout.rotation * .pi / 180
+        let localX = dx * cos(radians) - dy * sin(radians)
+        let localY = dx * sin(radians) + dy * cos(radians)
+        let rect = CGRect(
+            x: -phoneSize.width / 2,
+            y: -phoneSize.height / 2,
+            width: phoneSize.width,
+            height: phoneSize.height)
+        let radius = min(22, min(phoneSize.width, phoneSize.height) / 2)
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            .contains(CGPoint(x: localX, y: localY))
+    }
+
+    func isCursorOverPocketWedge(_ screenPoint: NSPoint) -> Bool {
+        guard isPocketed, !isPocketEdgeHidden, let screen = panel.screen ?? activeScreen() else {
+            return false
+        }
+        let phoneSize = pocketPhoneSize ?? panel.frame.size
+        return Self.isPointInPocketWedge(
+            screenPoint, phoneSize: phoneSize, side: pocketSide, visibleFrame: screen.visibleFrame)
+    }
+
     /// True when the cursor is close to the screen edge holding the pocket wedge.
     static func isCursorNearPocketEdge(
         _ point: NSPoint,
@@ -200,7 +237,7 @@ extension MirrorPanelController {
             }
             return
         }
-        let overEdge = panel.frame.contains(mouse)
+        let overEdge = isCursorOverPocketWedge(mouse)
         let overButton = pocketAppsPanel?.frame.contains(mouse) ?? false
         isHovering = overEdge
         if overEdge || overButton {

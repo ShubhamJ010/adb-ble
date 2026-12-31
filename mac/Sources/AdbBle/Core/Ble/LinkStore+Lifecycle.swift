@@ -90,7 +90,6 @@ extension LinkStore {
 
     private func prepareForDisconnect(wasConnected: Bool) {
         stream.stopStream(sendCancel: false)
-        caffeinate.stop(reason: "BLE disconnected")
         device.adbRefreshTimeoutWork?.cancel()
         device.adbRefreshTimeoutWork = nil
         device.isAdbRefreshing = false

@@ -61,7 +61,7 @@ All configuration, routing, TTLs, and programmability live on the Mac in `EventS
   - `phone.locked` / `phone.unlocked`
   - `phone.battery` (`{pct, chg}`)
   State-transition automations therefore need no external polling or extra BLE frames.
-- **In-process built-in actions (zero subprocess fork):** rules accept `--action <method>` to dispatch directly into `ControlStore` (`caffeinate.on`, `caffeinate.off`, `adb.connect`, `adb.disconnect`, `mount`, `unmount`), reusing `ADR-009` safety and TTL handling in-process.
+- **In-process built-in actions (zero subprocess fork):** rules accept `--action <method>` to dispatch directly into `ControlStore` (`adb.connect`, `adb.disconnect`, `mount`, `unmount`), reusing `ADR-009` safety in-process.
 - **External argv execution:** rules also accept `--exec <cmd>` invoked via `Process` argv (never shell-interpolated) with `ADBBLE_EVENT_TOPIC`, `ADBBLE_EVENT_PAYLOAD`, and `ADBBLE_EVENT_DIR` env vars.
 - **Edge-triggered TTL safety:** rules support `--ttl <sec>` plus `--on-expire-action` / `--on-expire-exec`. Active TTL timers re-arm on repeated match, expire if no subsequent event clears them, and are cancelled/expired on `ble.disconnected`.
 - **Rule persistence:** rules persist in `UserDefaults` (`Keys.eventBridgeRules`) across app relaunches; active TTL timers are runtime-only and cleared on disconnect.

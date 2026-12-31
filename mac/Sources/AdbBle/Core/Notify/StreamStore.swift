@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit.pwr_mgt
 import Observation
 
 /// Mac -> Android video stream handover.
@@ -12,6 +13,7 @@ final class StreamStore {
         let streamCancelOnResume: () -> Bool
         let streamOfferTTLMinutes: () -> Int
         let streamIdleMinutes: () -> Int
+        let streamHoldSleep: () -> Bool
         let lastMediaInfo: () -> MediaRemoteSource.Info?
         let fetchMediaInfoOnce: (@escaping (MediaRemoteSource.Info?) -> Void) -> Void
         let refreshMediaRemote: () -> Void
@@ -32,13 +34,72 @@ final class StreamStore {
     @ObservationIgnored var offerInFlight = false
     @ObservationIgnored var pendingAutoOfferCheck = false
     @ObservationIgnored var lastMediaWasPlaying = false
+    /// Hard wall-clock cap so a stuck/polling client can never prevent sleep forever.
+    static let maxSleepHoldSeconds: TimeInterval = 4 * 3600
+    @ObservationIgnored var sleepAssertionID: IOPMAssertionID = 0
+    @ObservationIgnored var sleepCapWork: DispatchWorkItem?
+    @ObservationIgnored var sleepAssertionProvider: () -> IOPMAssertionID? = StreamStore.defaultSleepAssertion
+    @ObservationIgnored var sleepAssertionReleaser: (IOPMAssertionID) -> Void = { IOPMAssertionRelease($0) }
     @ObservationIgnored private let dependencies: Dependencies
 
     init(dependencies: Dependencies) {
         self.dependencies = dependencies
     }
 
+    deinit {
+        releaseSleepAssertion(reason: nil)
+    }
+
+    private static func defaultSleepAssertion() -> IOPMAssertionID? {
+        var id: IOPMAssertionID = 0
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "AdbBle active video stream" as CFString,
+            &id
+        )
+        return status == kIOReturnSuccess ? id : nil
+    }
+
+    func syncSleepAssertion() {
+        if dependencies.streamHoldSleep(), isLocalStreamActive {
+            acquireSleepAssertionIfNeeded()
+        } else {
+            releaseSleepAssertion(reason: "stream inactive or toggle off")
+        }
+    }
+
+    private func acquireSleepAssertionIfNeeded() {
+        guard sleepAssertionID == 0 else { return }
+        guard let id = sleepAssertionProvider() else {
+            dependencies.log("stream · sleep assertion failed")
+            return
+        }
+        sleepAssertionID = id
+        sleepCapWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseSleepAssertion(reason: "4h hard cap")
+        }
+        sleepCapWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxSleepHoldSeconds, execute: work)
+        dependencies.log("stream · holding system sleep (4h max)")
+    }
+
+    func releaseSleepAssertion(reason: String?) {
+        let wasHeld = sleepAssertionID != 0 || sleepCapWork != nil
+        sleepCapWork?.cancel()
+        sleepCapWork = nil
+        if sleepAssertionID != 0 {
+            sleepAssertionReleaser(sleepAssertionID)
+            sleepAssertionID = 0
+        }
+        if wasHeld, let reason {
+            dependencies.log("stream · sleep hold released (\(reason))")
+        }
+    }
+
     func applyMediaWatcherState() {
+        syncSleepAssertion()
         if dependencies.isAutoVideoHandoverEnabled() {
             mediaWatcher.start()
             dependencies.updateMediaRemoteHelper()
@@ -124,15 +185,31 @@ final class StreamStore {
         guard dependencies.streamSendResumePos(),
               let copiedURL = text.singleLinkURL,
               !LocalMediaWatcher.isCallSite(copiedURL),
-              let playing = dependencies.lastMediaInfo(),
-              playing.posSec > 5,
-              !playing.title.isEmpty,
-              LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
-              NSWorkspace.shared.frontmostApplication?.bundleIdentifier == playing.bundleID else {
+              let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+              LocalMediaWatcher.isBrowserBundleID(frontmost) else {
             completion(text, nil)
             return
         }
-        completion(text, (copiedURL, playing.title, playing.posSec))
+        let finish: (MediaRemoteSource.Info?) -> Void = { playing in
+            guard let playing else {
+                completion(text, nil)
+                return
+            }
+            let posSec = playing.currentPosSec()
+            guard posSec > 5,
+                  !playing.title.isEmpty,
+                  LocalMediaWatcher.isBrowserBundleID(playing.bundleID),
+                  frontmost == playing.bundleID else {
+                completion(text, nil)
+                return
+            }
+            completion(text, (copiedURL, playing.title, posSec))
+        }
+        if let cached = dependencies.lastMediaInfo(), cached.bundleID == frontmost {
+            finish(cached)
+        } else {
+            dependencies.fetchMediaInfoOnce(finish)
+        }
     }
 
     /// Web-page variant of the stream offer: no LAN server, phone opens the
@@ -158,9 +235,10 @@ final class StreamStore {
         // Resume offset: explicit pos wins, else mirror agrees this tab is what's playing.
         var effectivePos = posSec
         if effectivePos <= 0, dependencies.streamSendResumePos(),
-           let playing = dependencies.lastMediaInfo(), playing.posSec > 5,
+           let playing = dependencies.lastMediaInfo(),
+           case let livePos = playing.currentPosSec(), livePos > 5,
            LocalMediaWatcher.matchesPreferred(tabTitle: title, title: playing.title, artist: playing.artist) {
-            effectivePos = playing.posSec
+            effectivePos = livePos
         }
         var target = url
         if effectivePos > 5, Self.isTimestampableWebURL(url) {
@@ -256,16 +334,18 @@ final class StreamStore {
         // when it agrees this file is what's playing (web path parity).
         var effectivePos = posSec
         if effectivePos <= 0, dependencies.streamSendResumePos(),
-           let playing = dependencies.lastMediaInfo(), playing.posSec > 5 {
+           let playing = dependencies.lastMediaInfo(),
+           case let livePos = playing.currentPosSec(), livePos > 5 {
             let stem = fileURL.deletingPathExtension().lastPathComponent
             if LocalMediaWatcher.titlesMatch(playing.title, fileName) || LocalMediaWatcher.titlesMatch(playing.title, stem) {
-                effectivePos = playing.posSec
+                effectivePos = livePos
             }
         }
         dependencies.writeCommand(BleProtocol.streamOpOffer, [
             "url": url, "title": title, "pos": max(0, effectivePos), "mime": mime
         ])
         finishOffer(name: fileName, auto: auto, isLocal: true)
+        syncSleepAssertion()
         dependencies.log("stream · offered \(title) pos=\(effectivePos) \(auto ? "(auto)" : "")")
         return true
     }
@@ -273,6 +353,7 @@ final class StreamStore {
     func stopStream(sendCancel: Bool = true) {
         streamIdleWork?.cancel()
         streamIdleWork = nil
+        releaseSleepAssertion(reason: "stream stopped")
         guard activeStreamName != nil || streamServer != nil else { return }
         streamServer?.stop()
         if sendCancel, dependencies.isGattConnected() {

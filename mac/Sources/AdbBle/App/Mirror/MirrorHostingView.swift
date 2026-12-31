@@ -17,6 +17,9 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     /// and whether the gesture began in the top glass bezel strip.
     var onTwoFingerSwipe: ((CGFloat, CGFloat, Bool) -> Void)?
     var onDragMoved: (() -> Void)?
+    /// While pocketed, restricts hit-testing to the visible tilted wedge so
+    /// transparent space around it passes clicks through to apps behind.
+    var pocketWedgeHitTest: ((NSPoint) -> Bool)?
     var hoverTrackingArea: NSTrackingArea?
     var isDragging: Bool { dragStart != nil }
 
@@ -84,7 +87,10 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        isFrameStrip(point) ? self : super.hitTest(point)
+        if let pocketWedgeHitTest {
+            return pocketWedgeHitTest(point) ? self : nil
+        }
+        return isFrameStrip(point) ? self : super.hitTest(point)
     }
 
     override func mouseDown(with event: NSEvent) {

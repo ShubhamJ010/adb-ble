@@ -131,7 +131,7 @@ extension SettingsWindowView {
 
     var streamMediaIntro: some View {
         SettingCard {
-            Text("Pause a local video on Mac and your phone offers to stream it over Wi-Fi. Browser video links aren’t streamed — copy one and its notification includes the timestamp (YouTube opens there; other sites show where to start). Video calls are skipped.")
+            Text("Pause a local video on Mac to stream it to your phone over Wi-Fi.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -47,9 +47,7 @@ final class HandoverNotificationsPosting {
                 String ogTitle = preview.title;
                 String host = HandoverNotificationsPreview.displayHost(url);
                 // SPAs often return the bare site name as og:title on every route; treat it as uninformative.
-                boolean genericTitle = HandoverNotificationsSupport.blank(ogTitle)
-                        || (preview.siteName != null && ogTitle.trim().equalsIgnoreCase(preview.siteName.trim()))
-                        || (host != null && ogTitle.trim().equalsIgnoreCase(host));
+                boolean genericTitle = isGenericOgTitle(ogTitle, preview.siteName, host);
                 boolean matched = HandoverNotificationsSupport.blank(title)
                         || genericTitle
                         || HandoverNotificationsSupport.titlesMatch(ogTitle, title);
@@ -66,6 +64,18 @@ final class HandoverNotificationsPosting {
         previewHelper.post(previewHelper.streamBanner(url, title, mime, posSec, macName, null),
                 HandoverNotificationsSupport.STREAM_ID, "stream");
     }
+    private static boolean isGenericOgTitle(String ogTitle, String siteName, String host) {
+        if (HandoverNotificationsSupport.blank(ogTitle)) return true;
+        String normalized = ogTitle.trim().toLowerCase(Locale.US);
+        if (siteName != null && normalized.equals(siteName.trim().toLowerCase(Locale.US))) return true;
+        if (host == null || host.isEmpty()) return false;
+        String hostLower = host.trim().toLowerCase(Locale.US);
+        if (normalized.equals(hostLower)) return true;
+        // SPAs often return bare brand name ("Miruro") without og:site_name ("miruro.cx").
+        int dot = hostLower.indexOf('.');
+        return dot > 0 && normalized.equals(hostLower.substring(0, dot));
+    }
+
     static String clipped(String text) {
         return text.length() > HandoverNotificationsSupport.CLIP_PREVIEW_CHARS
                 ? text.substring(0, HandoverNotificationsSupport.CLIP_PREVIEW_CHARS) + "…" : text;

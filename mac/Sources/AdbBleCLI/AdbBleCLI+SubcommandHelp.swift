@@ -29,8 +29,6 @@ extension AdbBleCLI {
                 filtered = ControlCommandSchema.all.filter { $0.method == "doctor" }
             case "adb":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("adb.") }
-            case "caffeinate":
-                filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("caffeinate.") }
             case "files":
                 filtered = ControlCommandSchema.all.filter { $0.method.hasPrefix("files.") }
             case "sync":
@@ -96,13 +94,6 @@ extension AdbBleCLI {
               adbble adb disconnect   Disconnect ADB, stop daemon, disable phone wireless ADB (destructive: --yes)
             """)
             return true
-        case "caffeinate":
-            print("""
-            USAGE:
-              adbble caffeinate [--ttl N]   Keep display awake while BLE is connected (default 600s, max 1800s)
-              adbble caffeinate off         Release display-awake assertion
-            """)
-            return true
         case "files":
             printFilesHelp()
             return true
@@ -160,7 +151,7 @@ extension AdbBleCLI {
         case "status":
             print("""
             USAGE:
-              adbble status   BLE, ADB, mount, caffeinate, and pending-share state (serial for adb -s)
+              adbble status   BLE, ADB, mount, and pending-share state (serial for adb -s)
             """)
             return true
         case "logs":

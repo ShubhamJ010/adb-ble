@@ -20,9 +20,6 @@ extension ControlStore {
         if descriptor.requiresBle, !bleExempt, !link.isGattConnected {
             return bleFailure(id: request.id, method: request.method)
         }
-        if request.method == "caffeinate.on", screenLockedProvider() {
-            return .failure(id: request.id, method: request.method, code: "screen_locked", message: "Mac screen is locked; unlock before keeping display awake", exitCode: 1)
-        }
         return nil
     }
 
@@ -143,7 +140,7 @@ extension ControlStore {
         case "sync.list", "sync.add", "sync.run", "sync.pause", "sync.resume", "sync.remove":
             return await executeControlSync(request)
         case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
-        case "caffeinate.on", "stream", "stream.stop", "caffeinate.off": return await executeControlMedia(request)
+        case "stream", "stream.stop": return await executeControlMedia(request)
         case "event.schema", "event.config.get", "event.config.set", "event.token", "event.snippet",
              "event.emit", "event.test", "event.sub", "event.unsub", "event.ls", "event.watch":
             return await executeControlEvent(request)

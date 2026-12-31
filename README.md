@@ -55,7 +55,7 @@ The Mac owns settings, clipboard policy, link state and retries. The phone runs 
 - **Stream from Mac**: send local or browser video to the phone, resume where you paused, and control Mac playback from the phone notification. Works in Safari, Chromium and Gecko without AppleScript.
 - **Notifications and calls**: reply, mark read or dismiss from the Mac, with pinned apps, a view-only All list, DND sync, quiet hours and unified activity widgets. Live Activities for calls and transfers on macOS 27.3+.
 - **APK install from Finder**: Space shows icon, version and permissions; double-click installs over the local link, with or without wireless ADB.
-- **Agent CLI (`adbble`)**: opt-in `0600` JSON socket for file search and transfer, headless mounts, stream offers, ADB and caffeinate.
+- **Agent CLI (`adbble`)**: opt-in `0600` JSON socket for file search and transfer, headless mounts, stream offers, and ADB.
 - **Low power**: passive advertising, no polling, idle threads exit after 60 s. About 1.4 mAh over 11 hours ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 ## Requirements
@@ -256,7 +256,7 @@ Mirror the phone in a borderless Mac window, or open one app on a virtual displa
 - **Send to Android**: share files from Finder or drag them onto the menu bar icon. Share Sheet batches on the phone land in `~/Downloads`.
 - **Mac Drive for Phone**: optional BLE-gated WebDAV on the phone (curated, home or custom scope; read-only by default; locked while the screen is off) with one-tap `Send to Phone` credentials.
 - **APK Quick Look**: Space on an `.apk` shows icon, version and permissions. Double-click installs via the local transfer link; AdbBle checks installed versionCode and SHA-256 first and opens the app in single-app mirror when the build is current or newer.
-- **Agent CLI**: enable Local Agent Control in Settings → General → AI Agentic to expose `adbble` over a `0600` JSON socket. It covers file search and transfer, headless mounts, stream offers, ADB and caffeinate. The bundled [skill](skills/adbble/SKILL.md) documents it.
+- **Agent CLI**: enable Local Agent Control in Settings → General → AI Agentic to expose `adbble` over a `0600` JSON socket. It covers file search and transfer, headless mounts, stream offers, and ADB. The bundled [skill](skills/adbble/SKILL.md) documents it.
 
 ### ADB over Wi-Fi
 
@@ -311,6 +311,8 @@ Raw `rclone` commands, exact-case matching and mandatory flags are covered in [d
 ## Credits
 
 - [Portal](https://github.com/Aeastr/Portal) by Aether (MIT): the macOS menu bar reveal, battery readout flight, and handoff motion are adapted from Portal's menu bar example. Full notice: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [Loop](https://github.com/MrKai77/Loop) by MrKai77: the macOS Settings layout and visual design are adapted from Loop.
+- [AndroMeld](https://andromeld.catchingnow.com): inspiration for bridging Android and macOS.
 
 ## Docs and development
 

@@ -203,35 +203,17 @@ extension SpotlightClipboardController {
         } else if wasVisible {
             panel.makeKeyAndOrderFront(nil)
             state.focusToken += 1
-            withAnimation(.smooth(duration: SpotlightClipLayout.headerOpenDuration)) {
-                state.isHeaderPresented = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
-                guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
-                withAnimation(.smooth(duration: SpotlightClipLayout.bodyOpenDuration)) {
-                    self.state.isBodyPresented = true
-                }
-            }
+            animateOpen(currentID: currentID)
         } else {
-            // Order in with both surfaces absent, then conditionally insert
-            // header and body inside GlassEffectContainer so native
-            // `.glassEffectTransition(.materialize)` runs cleanly with zero
-            // opacity/scale fighting the backdrop layer.
+            // Order in with both surfaces absent, then insert them on the next
+            // tick so header and body transitions run cleanly after window show.
             state.isHeaderPresented = false
             state.isBodyPresented = false
             panel.makeKeyAndOrderFront(nil)
             state.focusToken += 1
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
-                withAnimation(.smooth(duration: SpotlightClipLayout.headerOpenDuration)) {
-                    self.state.isHeaderPresented = true
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
-                guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
-                withAnimation(.smooth(duration: SpotlightClipLayout.bodyOpenDuration)) {
-                    self.state.isBodyPresented = true
-                }
+                self.animateOpen(currentID: currentID)
             }
         }
 
@@ -239,6 +221,18 @@ extension SpotlightClipboardController {
         // Nothing cached yet: ask the phone for its history once on open.
         if count == 0, model.link.bluetoothOK, !model.clipboard.isClipOperating {
             model.clipboard.refreshClipboard()
+        }
+    }
+
+    private func animateOpen(currentID: Int) {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+            state.isHeaderPresented = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.bodyOpenDelay) { [weak self] in
+            guard let self, self.presentationID == currentID, self.panel.isVisible else { return }
+            withAnimation(.spring(response: 0.44, dampingFraction: 0.76)) {
+                self.state.isBodyPresented = true
+            }
         }
     }
 
@@ -259,13 +253,13 @@ extension SpotlightClipboardController {
             return
         }
 
-        // Exact mirror of open: body dematerializes first, then header 50ms later.
-        withAnimation(.smooth(duration: SpotlightClipLayout.bodyCloseDuration)) {
+        // Exact mirror of open: body retracts up first, then header 50ms later.
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
             state.isBodyPresented = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + SpotlightClipLayout.headerCloseDelay) { [weak self] in
             guard let self, self.presentationID == currentID else { return }
-            withAnimation(.smooth(duration: SpotlightClipLayout.headerCloseDuration)) {
+            withAnimation(.easeIn(duration: SpotlightClipLayout.headerCloseDuration)) {
                 self.state.isHeaderPresented = false
             }
         }

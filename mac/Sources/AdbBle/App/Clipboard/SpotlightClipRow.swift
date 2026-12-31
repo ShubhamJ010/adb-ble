@@ -35,10 +35,10 @@ struct SpotlightClipRow: View {
 
                 Text(row.subtitle)
                     .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(.white.opacity(0.78))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .shadow(color: .black.opacity(0.30), radius: 1, x: 0, y: 0.5)
+                    .shadow(color: .black.opacity(0.32), radius: 1, x: 0, y: 0.5)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -46,15 +46,11 @@ struct SpotlightClipRow: View {
                 if let onSaveButton {
                     Button(action: onSaveButton) {
                         Image(systemName: isSaved ? "checkmark" : "arrow.down.to.line")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
                             .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 32, height: 32)
-                            .background(
-                                Circle()
-                                    .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
-                                    .background(Circle().fill(Color.black.opacity(0.28)))
-                            )
+                            .frame(width: 26, height: 26)
+                            .spotlightActionCircle(isSelected: isSelected)
                             .contentShape(Circle())
                             .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isSaved)
                     }
@@ -68,14 +64,10 @@ struct SpotlightClipRow: View {
                         NSWorkspace.shared.open(linkURL)
                     } label: {
                         Image(systemName: "arrow.up.right")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
-                            .frame(width: 32, height: 32)
-                            .background(
-                                Circle()
-                                    .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
-                                    .background(Circle().fill(Color.black.opacity(0.28)))
-                            )
+                            .frame(width: 26, height: 26)
+                            .spotlightActionCircle(isSelected: isSelected)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -84,16 +76,12 @@ struct SpotlightClipRow: View {
                 }
 
                 Button(action: onCopyButton) {
-                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc.fill")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Circle()
-                                .fill(Color.white.opacity(isSelected ? 0.28 : 0.20))
-                                .background(Circle().fill(Color.black.opacity(0.28)))
-                        )
+                        .frame(width: 26, height: 26)
+                        .spotlightActionCircle(isSelected: isSelected)
                         .contentShape(Circle())
                         .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: isCopied)
                 }
@@ -106,7 +94,7 @@ struct SpotlightClipRow: View {
         .frame(height: SpotlightClipLayout.rowHeight)
         .background(
             highlightShape.fill(
-                Color.white.opacity(isSelected ? 0.14 : 0)
+                Color.white.opacity(isSelected ? 0.16 : 0)
             )
         )
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
@@ -172,5 +160,13 @@ struct SpotlightClipRow: View {
             }
         }
         .frame(width: 40, height: 40)
+    }
+}
+
+private extension View {
+    func spotlightActionCircle(isSelected: Bool) -> some View {
+        self.background(
+            Circle().fill(Color.white.opacity(isSelected ? 0.28 : 0.18))
+        )
     }
 }

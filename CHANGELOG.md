@@ -4,19 +4,22 @@ All notable changes to ADB BLE are documented in this file.
 
 ## [Unreleased]
 
+### Breaking changes
+
+1. **Remove caffeinate**: Unship `adbble caffeinate`, `caffeinate.on`/`off`, `CaffeinateStore`, notice card, and status fields. Use macOS `caffeinate` or adb instead.
+
 ### Features
 
 1. **Folder Sync UI**: Shared settings primitives, hover row actions, card add form, green Android Sync tag, folder count and last sync time, hover-to-open list, fixed Two-way sync/From truncation.
 2. **Menu bar reveal**: Scale the panel from its arrow tip with a phase-locked battery readout flight adapted from Portal, with Portal credited in About, README and notices.
-3. **BLE range**: Add an off-by-default "Extended BLE range" setting that raises the phone's passive beacon TX power for better range through walls.
+3. **BLE range**: Add a `Room` / `House` segmented switch (`House` raises beacon TX power through walls) with details in the `?` popover.
 4. **Event bridge**: Add opt-in CB06 topic events (`EVENT_EMIT`/`EVENT_RECEIVED`) with token auth, sync ack, coalescing, `CB04`/`CB07` synthesis, and `adbble event` CLI rules (ADR-019).
 
 ### Fixes
 
 1. **Idle background**: Stop MediaRemote helper unless media is on; when disconnected or forwarding is off, skip Android clipboard, notification capture/removal, media hooks, prefs, and Mac frames.
 2. **Android accept-loop CPU spin**: Guard `MiniHttpServer` and `L2capAssetServer` accept loops with a restart generation token and error cap, and make `FsServer` transfer count atomic.
-3. **Mac footprint and dev tools**: Use an 8 MB Python MediaRemote helper, `strip -x`, delete unused Mac code (23 MB -> 11 MB), and gate snapshot/showcase code behind `#if DEBUG`.
-4. **Folder Sync bisync errors**: Raise `--max-delete` from 25 to 50 to match rclone default for app chunk rotation, and strip rclone timestamp prefixes from error banners.
+3. **Mac footprint and sync**: 8 MB Python MediaRemote helper, `strip -x`, dead-code cleanup, rclone `--max-delete` 50, and stripped sync error timestamps.
 
 ## 0.1.1 (27 Dec 2026)
 

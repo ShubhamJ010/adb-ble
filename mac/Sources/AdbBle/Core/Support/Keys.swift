@@ -69,6 +69,7 @@ enum Keys {
     static let streamIdleMinutes = "streamIdleMinutes"
     static let streamCancelOnResume = "streamCancelOnResume"
     static let streamSendResumePos = "streamSendResumePos"
+    static let streamHoldSleep = "streamHoldSleep"
     static let macMediaMirror = "macMediaMirrorEnabled"
     static let phoneMediaMirror = "phoneMediaMirrorEnabled"
     static let phoneNowPlayingBridge = "phoneNowPlayingBridgeEnabled"

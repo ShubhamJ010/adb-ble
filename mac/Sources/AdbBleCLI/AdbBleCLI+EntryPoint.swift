@@ -40,7 +40,7 @@ extension AdbBleCLI {
             handleEventCommand(parsed)
         case "stream", "mirror":
             handleStreamCommand(first, parsed)
-        case "caffeinate", "--setup", "setup", "shizuku":
+        case "--setup", "setup", "shizuku":
             handleFeatureCommand(first, parsed)
         default:
             failLocal(code: "unknown_command", message: "Unknown command '\(first)'. Run 'adbble --help'.", format: parsed.format, exitCode: 1)
@@ -311,26 +311,6 @@ extension AdbBleCLI {
 
     private static func handleFeatureCommand(_ first: String, _ parsed: ParsedCLI) {
         switch first {
-        case "caffeinate":
-            let rest = Array(parsed.args.dropFirst())
-            if let firstSub = rest.first, firstSub == "--help" || firstSub == "-h" {
-                printSubcommandHelp("caffeinate", format: parsed.format)
-                exit(0)
-            }
-            if rest.first == "off" {
-                runRequest(ControlRequest(method: "caffeinate.off"), parsed: parsed)
-            }
-            var params: [String: JSONValue] = [:]
-            if let idx = rest.firstIndex(of: "--ttl") {
-                guard idx == 0, rest.count == 2, let ttl = Int(rest[1]), ttl > 0 else {
-                    failLocal(code: "invalid_params", message: "--ttl requires a positive integer (seconds, max 1800) and no other arguments", format: parsed.format, exitCode: 1)
-                }
-                params["ttl"] = .int(ttl)
-            } else if let extra = rest.first {
-                failLocal(code: "unknown_command", message: "Unknown caffeinate argument '\(extra)'. Use 'adbble caffeinate [--ttl N]' or 'adbble caffeinate off'.", format: parsed.format, exitCode: 1)
-            }
-            runRequest(ControlRequest(method: "caffeinate.on", params: params), parsed: parsed)
-
         case "--setup", "setup":
             runSetup(Array(parsed.args.dropFirst()), parsed: parsed)
 

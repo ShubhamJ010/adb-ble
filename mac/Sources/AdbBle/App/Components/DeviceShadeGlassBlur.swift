@@ -6,6 +6,10 @@ import SwiftUI
 final class ShadeAnimationState {
     var progress: CGFloat = 0
     var isVisible: Bool = false
+    /// Forwarded when scrolling past closed (negative) or open (positive); `nil` releases back to rest.
+    @ObservationIgnored var onOverscroll: ((Double?) -> Void)?
+    /// Direct non-accumulating stretch target driven by shade snap spring overshoot.
+    @ObservationIgnored var onSpringBounce: ((Double) -> Void)?
 }
 
 enum ShadeEdgeMetrics {

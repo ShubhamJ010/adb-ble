@@ -17,8 +17,6 @@ public enum EventBridgeContract {
 
     /// In-process `ControlServer` methods allowed as rule `--action` / `--on-expire-action`.
     public static let builtinActions: [String] = [
-        "caffeinate.on",
-        "caffeinate.off",
         "adb.connect",
         "adb.disconnect",
         "mount",
