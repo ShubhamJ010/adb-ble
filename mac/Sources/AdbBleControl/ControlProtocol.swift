@@ -9,14 +9,14 @@ public enum ControlCommandSchema {
             cli: "adbble status",
             summary: "Return BLE, ADB, storage mount, pending share, and phone screen/foreground-app state",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?} — screenOn/foregroundApp/previousApp omitted while unknown (no telemetry yet / no phone Usage Access); foregroundApp = frontmost (last-resumed) package, previousApp = distinct package before it; not visible while screenOn=false"
+            result: "{bleConnected, adbConnected, serial?, mountPath?, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?} — screenOn/foregroundApp/previousApp omitted while unknown (no telemetry yet / no phone Usage Access); foregroundApp = frontmost (last-resumed) package, previousApp = distinct package before it; not visible while screenOn=false"
         ),
         ControlCommandDescriptor(
             method: "doctor",
             cli: "adbble doctor",
             summary: "Setup check: CLI verifies socket file locally, then calls this method for app/BLE/ADB state (same payload as status)",
             mutating: false,
-            result: "{bleConnected, adbConnected, serial?, mountPath?, caffeinateActive, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?}",
+            result: "{bleConnected, adbConnected, serial?, mountPath?, screenOn?, foregroundApp?, previousApp?, transfer?, lastError?}",
             since: "0.0.58"
         ),
         ControlCommandDescriptor(
@@ -211,24 +211,6 @@ public enum ControlCommandSchema {
             since: "0.0.59"
         ),
         ControlCommandDescriptor(
-            method: "caffeinate.on",
-            cli: "adbble caffeinate [--ttl N]",
-            summary: "Keep Mac display awake while BLE is connected",
-            mutating: true,
-            requiresBle: true,
-            params: [
-                ControlCommandParam(name: "ttl", type: "int", required: false, summary: "Seconds (1...1800, default 600, clamped with clamped:true)", defaultValue: .int(600), minValue: 1, maxValue: 1800, clamps: true)
-            ],
-            result: "{active:true, expiresAt, ttlSeconds, clamped}"
-        ),
-        ControlCommandDescriptor(
-            method: "caffeinate.off",
-            cli: "adbble caffeinate off",
-            summary: "Release display-awake assertion (idempotent)",
-            mutating: true,
-            result: "{active:false}"
-        ),
-        ControlCommandDescriptor(
             method: "stream",
             cli: "adbble stream <path> [--pos SEC]",
             summary: "Stream a local Mac video file (or web URL with mime=text/html) to the phone: local files get a token-guarded LAN HTTP Range server; web links open natively on the phone. Posts a tap-to-stream notification (zero copy)",
@@ -273,7 +255,7 @@ public enum ControlCommandSchema {
                 ControlCommandParam(name: "suppressCopiedPopup", type: "bool", required: false, summary: "Silence Android's copied-toast (hides other System UI toasts too)", defaultValue: .bool(false)),
                 ControlCommandParam(name: "notificationAccess", type: "bool", required: false, summary: "Grant notification listener access (default true)", defaultValue: .bool(true)),
                 ControlCommandParam(name: "batteryWhitelist", type: "bool", required: false, summary: "Whitelist AdbBle from battery saver (default true)", defaultValue: .bool(true)),
-                ControlCommandParam(name: "pinQuickTile", type: "bool", required: false, summary: "Add the AdbBle tile to Quick Settings (default true)", defaultValue: .bool(true)),
+                ControlCommandParam(name: "pinQuickTile", type: "bool", required: false, summary: "Add the AdbBle tile to Quick Settings (default false)", defaultValue: .bool(false)),
                 ControlCommandParam(name: "shizuku", type: "bool", required: false, summary: "Also install and start the recommended Shizuku fork (thedjchi) for wireless ADB wake", defaultValue: .bool(false))
             ],
             result: "{completed, step, intent, device{serial,name,model,identity,registered}, installed, versionCode, versionName, permissionsFailed[], preferences{option:applied|already_pinned|skipped|failed}, shizuku?, warnings[], message, next[]}; failures carry error.code and next[] user steps",

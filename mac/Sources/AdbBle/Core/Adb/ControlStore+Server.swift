@@ -22,7 +22,6 @@ extension ControlStore {
             scheduleControlEnsureTimer()
         } else {
             cancelControlEnsureTimer()
-            caffeinate.stop(reason: "agent control disabled")
             controlServer?.stop()
             controlServer = nil
         }
@@ -33,13 +32,13 @@ extension ControlStore {
     /// without touching the toggle state. No-op while disabled. Called on
     /// system wake, app activation, and the periodic health check below.
     /// Unlike `applyControlServerState()`'s disabled branch, this never
-    /// stops caffeinate or tears the server down.
+    /// tears the server down.
     func ensureControlServer() {
         guard aiAgentControlEnabled else { return }
         applyControlServerState()
     }
 
-    /// Self-rescheduling health check (caffeinate-timer pattern): each fire
+    /// Self-rescheduling health check: each fire
     /// re-enters `applyControlServerState()`, which re-arms the next one.
     /// Runs only while agent control is enabled; the disabled branch and
     /// `stopControlEnsureTimer()` cancel it.

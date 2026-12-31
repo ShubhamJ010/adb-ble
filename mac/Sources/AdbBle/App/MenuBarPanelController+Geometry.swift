@@ -4,7 +4,7 @@ extension MenuBarPanelController {
     func preferredHostingSize() -> NSSize {
         let preferred = hosting.preferredContentSize
         let fitting = hosting.view.fittingSize
-        let width = preferred.width > 0 ? preferred.width : (fitting.width > 0 ? fitting.width : 360)
+        let width = preferred.width > 0 ? preferred.width : (fitting.width > 0 ? fitting.width : 334)
         let height = preferred.height > 0 ? preferred.height : (fitting.height > 0 ? fitting.height : 460)
         return NSSize(width: width, height: ceil(height) + Self.arrowHeight)
     }
@@ -15,14 +15,15 @@ extension MenuBarPanelController {
             ?? NSScreen.screens.first { $0.frame.intersects(btnRect) }
             ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let totalHeight = size.height + Self.bottomBleed
 
         let x = min(
             max((btnRect.midX - size.width / 2).rounded(), visible.minX + Self.screenMargin),
             visible.maxX - size.width - Self.screenMargin
         )
         let top = min(btnRect.minY - Self.panelGap, visible.maxY - Self.panelGap).rounded()
-        let y = max(top - size.height, visible.minY + Self.screenMargin)
-        return NSRect(x: x, y: y, width: size.width, height: size.height)
+        let y = max(top - totalHeight, visible.minY + Self.screenMargin - Self.bottomBleed)
+        return NSRect(x: x, y: y, width: size.width, height: totalHeight)
     }
 
     func buttonScreenFrame(_ button: NSStatusBarButton) -> NSRect {
@@ -64,8 +65,9 @@ extension MenuBarPanelController {
     func syncClipSize(_ size: NSSize) {
         guard size.height > 0 else { return }
         let targetFrame = NSRect(origin: .zero, size: size)
-        if rootContainer.frame != targetFrame {
-            rootContainer.frame = targetFrame
+        let rootFrame = NSRect(x: 0, y: 0, width: size.width, height: size.height + Self.bottomBleed)
+        if rootContainer.frame != rootFrame {
+            rootContainer.frame = rootFrame
         }
         if abs(clipView.frame.width - size.width) > 0.5 || abs(clipView.frame.height - size.height) > 0.5 {
             clipView.frame = targetFrame
@@ -77,7 +79,7 @@ extension MenuBarPanelController {
     }
 
     func layoutHostingView() {
-        let width = clipView.bounds.width > 0 ? clipView.bounds.width : 360
+        let width = clipView.bounds.width > 0 ? clipView.bounds.width : 334
         let fitting = hosting.preferredContentSize.height > 0
             ? hosting.preferredContentSize.height
             : hosting.view.fittingSize.height

@@ -11,12 +11,8 @@ extension ControlStore {
             "storageMounted": .bool(storage.isStorageMounted),
             "storageBusy": .bool(storage.isStorageBusy),
             "pendingShares": .int(transferStore.phoneShareCount),
-            "caffeinateActive": .bool(caffeinate.isActive),
             "socketPath": .string(ControlSocketConfig.socketURL.path)
         ]
-        if let expiresAt = caffeinate.expiresAt {
-            result["caffeinateExpiresAt"] = .string(ISO8601DateFormatter().string(from: expiresAt))
-        }
         if let name = device.deviceName {
             result["deviceName"] = .string(name)
         }

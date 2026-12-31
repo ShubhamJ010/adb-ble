@@ -65,9 +65,9 @@ extension AppModel {
             self?.clipboard.handleAutoWriteFailed(text: text, error: err)
         }
         ble.prepareOutgoingClip = { [weak self] text, done in
-            guard let self else { done(text); return }
-            self.stream.stampCopiedLinkIfPlaying(text) { [weak self] outgoing, linkHint in
-                done(outgoing)
+            done(text)
+            guard let self else { return }
+            self.stream.stampCopiedLinkIfPlaying(text) { [weak self] _, linkHint in
                 if let self, let hint = linkHint, self.link.isGattConnected {
                     self.ble.writeNotifCommand(opcode: BleProtocol.streamOpOffer, body: [
                         "url": hint.url.absoluteString,
@@ -361,7 +361,6 @@ extension AppModel {
             notifications: { [weak self] in self?.notifications },
             media: { [weak self] in self?.media },
             stream: { [weak self] in self?.stream },
-            caffeinate: { [weak self] in self?.caffeinate },
             setup: { [weak self] in self?.setup },
             folderSyncSession: { [weak self] in self?.folderSyncSession },
             log: { [weak self] in self?.appendLog($0) }

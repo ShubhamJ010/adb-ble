@@ -298,8 +298,12 @@ extension MirrorPanelController {
         ) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
             if event.type == .rightMouseDown {
-                // Pocketed: no phone input; secondary click does nothing.
-                if self.isPocketed { return nil }
+                // Pocketed: no phone input; ignore secondary click inside wedge, pass through outside.
+                if self.isPocketed {
+                    let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
+                        ?? NSEvent.mouseLocation
+                    return self.isCursorOverPocketWedge(screenPoint) ? nil : event
+                }
                 // Two-finger tap/click (synthetic secondary click) triggers
                 // Android long-press at the pointer.
                 if let view = self.panel.contentView {
@@ -309,9 +313,15 @@ extension MirrorPanelController {
                 return nil
             }
             if self.isPocketed {
-                // Click on the peek wedge brings the mirror back (no phone tap).
-                if event.type == .leftMouseDown { self.setPocketed(false) }
-                return nil
+                // Click on the visible peek wedge brings the mirror back (no phone tap).
+                let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
+                    ?? NSEvent.mouseLocation
+                let overWedge = self.isCursorOverPocketWedge(screenPoint)
+                if event.type == .leftMouseDown, overWedge {
+                    self.setPocketed(false)
+                    return nil
+                }
+                return overWedge ? nil : event
             }
             if self.panelState.isQuickSettingsOpen {
                 // Let SwiftUI handle quick settings controls and backdrop dismissal.

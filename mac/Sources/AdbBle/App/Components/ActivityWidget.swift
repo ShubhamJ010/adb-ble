@@ -126,19 +126,6 @@ struct ActivityWidget: Identifiable {
             }
         ),
         ActivityWidget(
-            id: "noticeCaffeinate",
-            isActive: { model in model.caffeinate.isActive },
-            tint: { _ in .orange },
-            makeView: { model in
-                guard let expiresAt = model.caffeinate.expiresAt else { return nil }
-                return AnyView(
-                    CaffeinateNoticeCard(expiresAt: expiresAt) {
-                        model.caffeinate.stop(reason: "user stop")
-                    }
-                )
-            }
-        ),
-        ActivityWidget(
             id: "noticePhoneUpdate",
             isActive: { model in
                 if case .idle = model.onDemand.phoneUpdateState { return false }

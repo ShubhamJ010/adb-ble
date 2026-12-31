@@ -25,7 +25,7 @@ extension SetupCoordinator {
         var notificationAccess = true
         var batteryWhitelist = true
 
-        var pinQuickTile = true
+        var pinQuickTile = false
 
         func isEnabled(_ option: PhoneOption) -> Bool {
             switch option {

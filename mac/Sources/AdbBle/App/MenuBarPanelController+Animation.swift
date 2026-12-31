@@ -7,6 +7,7 @@ extension MenuBarPanelController {
         stopDisplayLink()
         isAnimatingOpen = false
         flightState.isFlightHidden = false
+        panel.alphaValue = 1
         resetClipLayer()
         if let anchorButton {
             applyArrowShape(for: panel.frame, relativeTo: anchorButton)
@@ -33,18 +34,19 @@ extension MenuBarPanelController {
         if contentHeight > 0, abs(contentHeight - self.contentHeight) > 0.5 {
             self.contentHeight = contentHeight
         }
-        let targetHeight = ceil(height) + Self.arrowHeight
-        let width = panel.frame.width > 0 ? panel.frame.width : 360
+        let visibleHeight = ceil(height) + Self.arrowHeight
+        let targetHeight = visibleHeight + Self.bottomBleed
+        let width = panel.frame.width > 0 ? panel.frame.width : 334
 
         let top = panelTopY > 0
             ? panelTopY
-            : (anchorButton.map { computePanelFrame(for: NSSize(width: width, height: targetHeight), relativeTo: $0).maxY } ?? panel.frame.maxY)
+            : (anchorButton.map { computePanelFrame(for: NSSize(width: width, height: visibleHeight), relativeTo: $0).maxY } ?? panel.frame.maxY)
         panelTopY = top
 
         guard abs(panel.frame.height - targetHeight) > 0.5 || abs(panel.frame.maxY - top) > 0.5 else { return }
         let centeredX: CGFloat
         if let anchorButton {
-            centeredX = computePanelFrame(for: NSSize(width: width, height: targetHeight), relativeTo: anchorButton).minX
+            centeredX = computePanelFrame(for: NSSize(width: width, height: visibleHeight), relativeTo: anchorButton).minX
         } else {
             centeredX = panel.frame.minX
         }
@@ -53,13 +55,13 @@ extension MenuBarPanelController {
             || abs(panel.frame.height - newFrame.height) > 0.25
         let minXChanged = abs(panel.frame.minX - newFrame.minX) > 0.25
         panel.setFrame(newFrame, display: false)
-        syncClipSize(newFrame.size)
+        syncClipSize(NSSize(width: width, height: visibleHeight))
         layoutHostingView()
         if sizeChanged || minXChanged {
             if let anchorButton {
                 applyArrowShape(for: newFrame, relativeTo: anchorButton)
             } else {
-                applyClipMask(for: newFrame.size, arrowX: currentArrowX)
+                applyClipMask(for: NSSize(width: width, height: visibleHeight), arrowX: currentArrowX)
             }
         }
 
@@ -161,6 +163,10 @@ extension MenuBarPanelController {
         flightNeedsOrderFront = false
         panelMotion.reset(to: 0)
         glyphMotion.reset(to: 0)
+        stretchMotion.reset()
+        rawOverscroll = 0
+        scrollResetWork?.cancel()
+        scrollResetWork = nil
         finishClose()
     }
 
@@ -170,6 +176,8 @@ extension MenuBarPanelController {
         // opacity 1 / identity transform, preventing the 1-frame flash on close.
         panel.alphaValue = 0
         panel.orderOut(nil)
+        stretchMotion.reset()
+        rawOverscroll = 0
         resetClipLayer()
         // Hide via CoreAnimation layer opacity on the same commit as restoring the
         // menu bar title, then order out next turn so WindowServer never stacks both.
@@ -201,7 +209,7 @@ extension MenuBarPanelController {
         let maxArrowX = max(minArrowX, panelFrame.width - Self.cornerRadius - Self.arrowWidth / 2 - 4)
         let arrowX = min(max(btnRect.midX - panelFrame.minX, minArrowX), maxArrowX)
         currentArrowX = arrowX
-        applyClipMask(for: panelFrame.size, arrowX: arrowX)
+        applyClipMask(for: clipView.bounds.size, arrowX: arrowX)
     }
 
     func applyClipMask(for size: NSSize, arrowX: CGFloat) {
@@ -267,8 +275,9 @@ extension MenuBarPanelController {
         lastFrameTime = now
         panelMotion.tick(dt)
         glyphMotion.tick(dt)
+        stretchMotion.tick(dt)
         renderFrame()
-        guard panelMotion.isSettled, glyphMotion.isSettled else { return }
+        guard panelMotion.isSettled, glyphMotion.isSettled, stretchMotion.isSettled else { return }
         stopDisplayLink()
         if isClosing {
             finishClose()
@@ -277,29 +286,50 @@ extension MenuBarPanelController {
         }
     }
 
-    /// Renders one frame of the Portal-style reveal: the panel card grows from
-    /// its arrow tip while the same glyph rect interpolates between endpoints.
+    func setClipAnchor(width: CGFloat) {
+        guard width > 0, let layer = clipView.layer else { return }
+        let anchorX = min(0.88, max(0.12, currentArrowX / width))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.anchorPoint = CGPoint(x: anchorX, y: 0)
+        layer.position = CGPoint(x: width * anchorX, y: 0)
+        CATransaction.commit()
+    }
+
+    /// Renders one frame of the Portal-style reveal with bounce and top-anchored
+    /// squash-and-stretch expanding smoothly into `bottomBleed` (no clipped corners).
     func renderFrame() {
-        let progress = CGFloat(min(1, max(0, panelMotion.value)))
-        let scale = Self.closedPanelScale + (1 - Self.closedPanelScale) * progress
+        let rawProgress = CGFloat(max(0, panelMotion.value))
+        let clampedProgress = min(1, rawProgress)
+        let baseScale = Self.closedPanelScale + (1 - Self.closedPanelScale) * clampedProgress
+        let overshoot = max(0, rawProgress - 1)
+        let stretch = min(0.06, max(-0.07, overshoot * 0.85 + CGFloat(stretchMotion.value)))
+        let scaleY = max(0.12, baseScale * (1 + stretch))
+        let scaleX = max(0.12, baseScale * (1 - stretch * 0.32))
+        let alpha = min(1, max(0, rawProgress * 1.45))
         if let layer = clipView.layer {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            layer.transform = CATransform3DMakeScale(scale, scale, 1)
-            layer.opacity = Float(min(1, progress * 1.35))
+            layer.transform = CATransform3DMakeScale(scaleX, scaleY, 1)
+            layer.opacity = Float(alpha)
             CATransaction.commit()
         }
+        // Keep window alpha in sync so WindowServer never draws a dark shadow box at scale 0.22.
+        if abs(panel.alphaValue - alpha) > 0.01 {
+            panel.alphaValue = alpha
+        }
         if flightIsActive {
+            let glyphScale = min(1.06, scaleY)
             updateFlightOverlay(
                 progress: CGFloat(min(1, max(0, glyphMotion.value))),
-                panelScale: scale
+                panelScale: glyphScale
             )
             if flightNeedsOrderFront {
                 flightNeedsOrderFront = false
                 flightWindow.orderFrontRegardless()
             }
         }
-        onRevealProgress(progress)
+        onRevealProgress(clampedProgress)
     }
 
     /// Sets up the click-through flight window covering both endpoints.

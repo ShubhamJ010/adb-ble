@@ -70,18 +70,12 @@ final class AppModel {
             folderSyncSession: { [weak self] in self?.folderSyncSession },
             storage: { [weak self] in self?.storage },
             stream: { [weak self] in self?.stream },
-            caffeinate: { [weak self] in self?.caffeinate },
             macShare: { [weak self] in self?.macShare },
             ensureControlServer: { [weak self] in self?.control.ensureControlServer() },
             appendLog: { [weak self] in self?.appendLog($0) },
             setSmartAutoSync: { [weak self] in self?.settings.isSmartAutoSync = $0 },
             setErrorText: { [weak self] in self?.device.errorText = $0 }
         )
-    )
-    @ObservationIgnored lazy var caffeinate: CaffeinateStore = CaffeinateStore(
-        isBleConnected: { [weak self] in self?.link.isGattConnected ?? false },
-        isScreenLocked: { [weak self] in self?.control.screenLockedProvider() ?? false },
-        log: { [weak self] text in self?.appendLog(text) }
     )
     @ObservationIgnored lazy var stream: StreamStore = StreamStore(
         dependencies: .init(
@@ -91,6 +85,7 @@ final class AppModel {
             streamCancelOnResume: { [weak self] in self?.settings.streamCancelOnResume ?? false },
             streamOfferTTLMinutes: { [weak self] in self?.settings.streamOfferTTLMinutes ?? 2 },
             streamIdleMinutes: { [weak self] in self?.settings.streamIdleMinutes ?? 5 },
+            streamHoldSleep: { [weak self] in self?.settings.streamHoldSleep ?? false },
             lastMediaInfo: { [weak self] in self?.media.lastMediaInfo },
             fetchMediaInfoOnce: { [weak self] completion in self?.media.mediaRemoteSource.fetchOnce(completion: completion) },
             refreshMediaRemote: { [weak self] in self?.media.mediaRemoteSource.refresh() },
@@ -245,7 +240,6 @@ final class AppModel {
             queue: .main
         ) { [weak self] _ in
             // Drop the mount while the GATT link can still tell the Android to stop.
-            self?.caffeinate.stop(reason: "app quit")
             self?.control.cancelControlEnsureTimer()
             self?.control.controlServer?.stop()
             self?.media.mediaRemoteSource.stop()

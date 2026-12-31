@@ -81,6 +81,11 @@ if isSingleAppMode {
 pocketPhoneSize = size
 isPocketed = true
 isPocketEdgeHidden = false
+hosting?.pocketWedgeHitTest = { [weak self] point in
+    guard let self else { return false }
+    let screenPoint = self.panel.convertPoint(toScreen: point)
+    return self.isCursorOverPocketWedge(screenPoint)
+}
 cancelAutoPocketWork()
 cancelPocketAutoHideWork()
 pendingMirrorStart = false
@@ -111,6 +116,7 @@ PersistentLogStore.shared.log(
         cancelPocketAutoHideWork()
         isPocketed = false
         pocketPhoneSize = nil
+        hosting?.pocketWedgeHitTest = nil
         hidePocketAppsButton()
         panel.ignoresMouseEvents = false
         let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
@@ -290,6 +296,7 @@ PersistentLogStore.shared.log(
     /// Put the panel and phone view back to normal size/orientation before
     /// hiding, without animation.
     func resetPocketLayout() {
+        hosting?.pocketWedgeHitTest = nil
         guard let phoneSize = pocketPhoneSize else { return }
         pocketPhoneSize = nil
         pocketAnimationGeneration &+= 1

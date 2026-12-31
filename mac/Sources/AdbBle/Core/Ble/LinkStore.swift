@@ -18,7 +18,6 @@ final class LinkStore: SettingsAccessing {
         let folderSyncSession: () -> FolderSyncSessionStore?
         let storage: () -> StorageStore?
         let stream: () -> StreamStore?
-        let caffeinate: () -> CaffeinateStore?
         let macShare: () -> MacShareStore?
         let ensureControlServer: () -> Void
         let appendLog: (String) -> Void
@@ -61,7 +60,6 @@ final class LinkStore: SettingsAccessing {
     var folderSyncSession: FolderSyncSessionStore { dependencies.folderSyncSession()! }
     var storage: StorageStore { dependencies.storage()! }
     var stream: StreamStore { dependencies.stream()! }
-    var caffeinate: CaffeinateStore { dependencies.caffeinate()! }
     var macShare: MacShareStore { dependencies.macShare()! }
     var appendLog: (String) -> Void { dependencies.appendLog }
     var setErrorText: (String?) -> Void { dependencies.setErrorText }

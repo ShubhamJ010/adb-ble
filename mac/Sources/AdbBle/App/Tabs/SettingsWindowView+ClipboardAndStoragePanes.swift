@@ -73,11 +73,20 @@ extension SettingsWindowView {
 
                 SettingDivider()
 
-                SettingToggle(
-                    title: "Extended BLE range",
-                    subtitle: "Higher beacon TX power through walls; uses slightly more battery",
-                    isOn: Binding(get: { model.settings.isBleHighTxPowerEnabled }, set: { model.settings.isBleHighTxPowerEnabled = $0 })
-                )
+                SettingRow(
+                    title: "BLE range",
+                    tooltip: "Room uses standard beacon TX power. House raises beacon TX power through walls and uses slightly more battery."
+                ) {
+                    Picker("", selection: Binding(get: { model.settings.isBleHighTxPowerEnabled }, set: { model.settings.isBleHighTxPowerEnabled = $0 })) {
+                        Text("Room").tag(false)
+                        Text("House").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 124)
+                    .accessibilityLabel("BLE range")
+                }
             }
         }
     }

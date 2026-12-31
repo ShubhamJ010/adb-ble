@@ -21,14 +21,14 @@ import android.widget.Toast;
 /**
  * Quick Settings tile: a glanceable on/off mirror of the Mac connection.
  *
- * Label is the Mac computer name when known, otherwise "Mac". The tile is
+ * Label is the Mac computer name when known, otherwise "Mac Status". The tile is
  * display-only: it never starts a BLE wake burst, never starts ADB, and never
  * shows the ADB port. Tap refreshes and confirms state, and is the only
  * recovery tap when the background job is not running.
  */
 public class AdbTileService extends TileService {
     private static final String TAG = "AdbTileService";
-    private static final String FALLBACK_LABEL = "Mac";
+    private static final String FALLBACK_LABEL = "Mac Status";
     private static final long START_TIMEOUT_MS = 3000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());

@@ -27,6 +27,11 @@ extension AppModelSettingsStore {
         defaults.set(streamSendResumePos, forKey: Keys.streamSendResumePos)
     }
 
+    func streamHoldSleepDidChange() {
+        defaults.set(streamHoldSleep, forKey: Keys.streamHoldSleep)
+        dependencies?.streamApplyMediaWatcherState()
+    }
+
     func isAutoVideoHandoverEnabledDidChange() {
         defaults.set(isAutoVideoHandoverEnabled, forKey: Keys.autoVideoHandover)
         dependencies?.streamApplyMediaWatcherState()
