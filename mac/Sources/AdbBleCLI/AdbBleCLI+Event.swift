@@ -41,8 +41,8 @@ extension AdbBleCLI {
             runRequest(ControlRequest(method: "event.snippet", params: params, dryRun: parsed.dryRun), parsed: parsed)
 
         case "emit":
-            let usage = "adbble event emit <topic> [--json JSON]"
-            let (payload, r1) = valueFlag(tail, name: "--json", usage: usage, format: parsed.format)
+            let usage = "adbble event emit <topic> [--payload JSON]"
+            let (payload, r1) = valueFlag(tail, name: "--payload", usage: usage, format: parsed.format)
             guard let topic = r1.first else {
                 failLocal(code: "invalid_params", message: "Missing topic. Usage: \(usage)", format: parsed.format, exitCode: 1)
             }

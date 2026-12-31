@@ -72,7 +72,7 @@ All configuration, routing, TTLs, and programmability live on the Mac in `EventS
 Inherits `ADR-009` stdout/stderr/exit-code rules (`0` ok, `1` command error, `2` disabled/unreachable, `3` BLE disconnected):
 
 - **Discovery (read):** `adbble event --help`, `adbble event schema`, `adbble event ls`, `adbble event watch [glob] [--since SEQ]`, `adbble event config get` (token redacted).
-- **Mutate (`--dry-run`):** `adbble event emit <topic> [--json JSON]`, `adbble event test`, `adbble event sub <glob> [--action METHOD | --exec CMD] [--ttl SEC] [--on-expire-action METHOD] [--id ID]`, `adbble event unsub <id>`, `adbble event config set [--enabled true|false] [--target-pkg PKG]`.
+- **Mutate (`--dry-run`):** `adbble event emit <topic> [--payload JSON]`, `adbble event test`, `adbble event sub <glob> [--action METHOD | --exec CMD] [--ttl SEC] [--on-expire-action METHOD] [--id ID]`, `adbble event unsub <id>`, `adbble event config set [--enabled true|false] [--target-pkg PKG]`.
 - **Sensitive:** `adbble event token [--rotate --yes]` (`--yes` required when rotating), `adbble event snippet [--topic T] [--payload JSON]` (explicit reveal of pre-filled `am broadcast` command).
 - **Single source of truth:** `EventBridgeContract` defines intent actions, extras, topic regex, byte cap, rate limit, `builtinActions`, `systemTopics`, and `amBroadcastSnippet`.
 

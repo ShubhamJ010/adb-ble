@@ -15,6 +15,15 @@ public enum EventBridgeContract {
     public static let rateLimitMs = 1000
     public static let topicPattern = "^[a-z0-9][a-z0-9._-]{0,63}$"
 
+    /// Generic setup prompt copied from Settings UI (never contains the secret token).
+    public static let setupPrompt = """
+    Set up generic Android <-> Mac events with `adbble event` (run `adbble event schema` for the full contract).
+    - Phone -> Mac (requires token): send broadcast `\(actionEmit)` to package `\(packageName)` with extras `\(extraToken)`, `\(extraTopic)`, optional `\(extraPayload)`. Run `adbble event sub <glob> --action <method> | --exec <cmd>` on Mac.
+    - Mac -> Phone (no token): run `adbble event emit <topic> [--payload JSON]`. Catch broadcast `\(actionReceived)` on Android with extra `\(extraTopic)`.
+    - Optional target lock: `adbble event config set --target-pkg <android.package.name>`.
+    - Get the token separately with `adbble event token` (rotate with `--rotate --yes`).
+    """
+
     /// In-process `ControlServer` methods allowed as rule `--action` / `--on-expire-action`.
     public static let builtinActions: [String] = [
         "adb.connect",
@@ -145,7 +154,7 @@ public enum EventBridgeContract {
         ),
         ControlCommandDescriptor(
             method: "event.emit",
-            cli: "adbble event emit <topic> [--json JSON]",
+            cli: "adbble event emit <topic> [--payload JSON]",
             summary: "Send a generic event over CB06 0x1D to broadcast EVENT_RECEIVED on Android",
             mutating: true,
             requiresBle: true,

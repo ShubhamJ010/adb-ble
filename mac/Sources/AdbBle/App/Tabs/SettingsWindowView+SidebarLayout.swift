@@ -100,6 +100,7 @@ extension SettingsWindowView {
             phonesCategory
             systemCategory
             AIAgenticSection(isEnabled: Binding(get: { model.settings.aiAgentControlEnabled }, set: { model.settings.aiAgentControlEnabled = $0 }))
+            EventBridgeSection(events: model.events)
         case .shortcuts:
             shortcutsCategory
         case .about:
