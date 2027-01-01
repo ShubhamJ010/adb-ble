@@ -7,7 +7,7 @@ Accepted. Burst triggers superseded: tile display-only, no burst. Bursts service
 2026-11-26
 
 ## Context
-[PERFORMANCE.md](../PERFORMANCE.md) profiling: continuous Android probe scan (`0xADB2`, hardware-filtered `SCAN_MODE_BALANCED`) = `9.14 mAh` (`93.9%`) of `in.sj010.adbble`, ~4h 49m, though `AdbPortService` needs discovery only with no Mac connected.
+[PERFORMANCE_V2.md](../PERFORMANCE_V2.md) profiling: continuous Android probe scan (`0xADB2`, hardware-filtered `SCAN_MODE_BALANCED`) = `9.14 mAh` (`93.9%`) of `in.sj010.adbble`, ~4h 49m, though `AdbPortService` needs discovery only with no Mac connected.
 
 Overheads:
 1. Two-way discovery: Mac peripheral advertises `0xADB2` (`BleProtocol.probe` + `probeName`). Phone `BluetoothLeScanner` continuous, replies `0xADB0` beacons with Wi-Fi IPv4 + ADB port.
@@ -63,4 +63,4 @@ Faster repeat `/app/icon`, no respawn cost. PNG arrays + idle JVM threads reside
 - Cold discovery waits `ADVERTISE_MODE_LOW_POWER`. Timeout `4 s`→`10 s`. Zeroed `0.0.0.0:0` beacon: IP/port learned post-GATT via `CB04`.
 - Dismiss/eviction from `pending*` LRU (`32`/`32`/`16`) before fetch: `null`, no pre-encoded file.
 - Telemetry, forwarding, screenshot observer, HTTP/L2CAP servers, unforced refreshes strictly follow `isMacConnected`. Disconnected background work needs explicit opt-out.
-- Docs resolved. [PERFORMANCE.md](../PERFORMANCE.md): passive `0xADB0` baseline, 2-worker `ClipImageServer`, on-demand encoding. Future profiling should compare against that baseline, because the original two-way probe scan cost no longer applies to disconnected idle periods on the phone during normal overnight use.
+- Docs resolved. [PERFORMANCE_V2.md](../PERFORMANCE_V2.md): passive `0xADB0` baseline, 2-worker `ClipImageServer`, on-demand encoding. Future profiling should compare against that baseline, because the original two-way probe scan cost no longer applies to disconnected idle periods on the phone during normal overnight use.

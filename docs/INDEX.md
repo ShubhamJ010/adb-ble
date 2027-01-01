@@ -5,7 +5,7 @@
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Roles/reliability/modules/state |
 | [FLOWS.md](FLOWS.md) | Discovery/keepalive/states/ADB/clipboard/images/widgets/notifications |
 | [PROTOCOL.md](PROTOCOL.md) | UUIDs/CB01-CB07/opcodes/telemetry/token |
-| [PERFORMANCE.md](PERFORMANCE.md) | Size/memory/CPU/battery/latency |
+| [PERFORMANCE_V2.md](PERFORMANCE_V2.md) | Size/memory/CPU/battery/latency |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Link/ADB/clipboard/notifications/build |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Build/targets/checks/versioning/links |
 | [RCLONE-SYNC.md](RCLONE-SYNC.md) | Headless WebDAV/rclone, music example |

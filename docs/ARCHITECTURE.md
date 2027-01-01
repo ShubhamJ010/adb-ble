@@ -81,7 +81,7 @@ Connect: telemetry on, clipboard monitor Mac-connected, image servers evaluated,
 | Stream offer | 1 max (local video files only); TTL/idle/resume/timestamp configurable (`streamOfferTTLMinutes`, `streamIdleMinutes`, `streamCancelOnResume`, `streamSendResumePos`). `pos`: playback (explicit/mirror), `position`/`title` extras + `#t=`. Device button shown for local players only (`isLocalMediaPlaying` / `isLocalStreamActive`). Copied browser video links use `LINK_ID` notifications (`0x18` `mime=text/html` carries `playing.title` + `posSec`; Android verifies against Open Graph title before showing `"Resume m:ss"` / `"Open · m:ss"` / YouTube `?t=Ns`). No AppleScript — works on Safari, Chromium, and Gecko (Firefox/Zen/LibreWolf/Waterfox) | No listener/banner post-death |
 | Media mirror | MediaRemote events only; helper on iff mirror/auto-handover | No polling. Phone media unforwarded (no echo). Bridge echoes gated from mirror/handover |
 
-Costs: [PERFORMANCE.md](PERFORMANCE.md).
+Costs: [PERFORMANCE_V2.md](PERFORMANCE_V2.md).
 
 ## Module map
 
