@@ -21,21 +21,36 @@ final class ForwarderConfigApplier {
     }
 
     void apply(Map<String, Object> map) {
-        NotificationForwarder nf = NotificationForwarder.getInstance();
+        applyForwarderFlags(map);
+        applyLimitsAndHistory(map);
+        BleAdbSettings.applyMacConfig(context, map, host.bleServer());
+        EventBridge.applyMacConfig(context, map);
+        applyEventBridgeSetup(map);
+        if (Boolean.TRUE.equals(map.get("clearClipHistory")) && host.history() != null) {
+            host.clearHistoryAsync();
+        }
+    }
+
+    private void applyForwarderFlags(Map<String, Object> map) {
         if (map.get("forwarding") instanceof Boolean) {
             // Explicit Mac intent: stop/start forwarding here, in addition to
             // the CB06 subscription gate.
             host.setNotifForwardingRequested((Boolean) map.get("forwarding"));
             host.applyForwardingGate(true);
         }
-        if (nf != null) {
-            if (map.get("screenGate") instanceof Boolean) {
-                nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
-            }
-            if (map.get("dndSync") instanceof Boolean) {
-                nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
-            }
+        NotificationForwarder nf = NotificationForwarder.getInstance();
+        if (nf == null) {
+            return;
         }
+        if (map.get("screenGate") instanceof Boolean) {
+            nf.setScreenGateEnabled((Boolean) map.get("screenGate"));
+        }
+        if (map.get("dndSync") instanceof Boolean) {
+            nf.setDndSyncEnabled((Boolean) map.get("dndSync"));
+        }
+    }
+
+    private void applyLimitsAndHistory(Map<String, Object> map) {
         UsageTracker usage = host.usageTracker();
         if (map.get("maxApps") instanceof Number && usage != null) {
             int maxApps = ((Number) map.get("maxApps")).intValue();
@@ -50,18 +65,17 @@ final class ForwarderConfigApplier {
                     .putInt(AdbBleService.KEY_CLIP_RETENTION_HOURS, history.getRetentionHours())
                     .apply();
         }
-        BleAdbSettings.applyMacConfig(context, map, host.bleServer());
-        EventBridge.applyMacConfig(context, map);
-        if (Boolean.TRUE.equals(map.get("eventNotify")) && Boolean.TRUE.equals(map.get("eventEnabled"))) {
-            HandoverNotifications hn = host.handoverNotifications();
-            Object tokenObj = map.get("eventToken");
-            String eventToken = tokenObj instanceof String ? (String) tokenObj : "";
-            if (hn != null && !eventToken.isEmpty()) {
-                hn.postEventBridgeSetup(eventToken);
-            }
+    }
+
+    private void applyEventBridgeSetup(Map<String, Object> map) {
+        if (!Boolean.TRUE.equals(map.get("eventNotify")) || !Boolean.TRUE.equals(map.get("eventEnabled"))) {
+            return;
         }
-        if (Boolean.TRUE.equals(map.get("clearClipHistory")) && history != null) {
-            host.clearHistoryAsync();
+        HandoverNotifications hn = host.handoverNotifications();
+        Object tokenObj = map.get("eventToken");
+        String eventToken = tokenObj instanceof String ? (String) tokenObj : "";
+        if (hn != null && !eventToken.isEmpty()) {
+            hn.postEventBridgeSetup(eventToken);
         }
     }
 }
