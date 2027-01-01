@@ -82,10 +82,32 @@ final class NotificationForwarderRemoval {
         m.put("nk", key);
         state.emitFrame(NotificationForwarderState.MSG_CALL, m);
     }
+    private StatusBarNotification findActiveSbn(String notifKey) {
+        if (!state.listenerConnected) return null;
+        try {
+            StatusBarNotification[] active = state.service.getActiveNotifications();
+            if (active == null) return null;
+            for (StatusBarNotification sbn : active) {
+                if (notifKey.equals(sbn.getKey())) return sbn;
+            }
+        } catch (Throwable t) {
+            Log.w(NotificationForwarderState.TAG, "getActiveNotifications failed", t);
+        }
+        return null;
+    }
     void executeInlineReply(String notifKey, String replyText) {
         ActiveNotifRecord rec = state.activeNotifs.get(notifKey);
-        if (rec == null || rec.replyAction == null || rec.replyAction.actionIntent == null) return;
-        RemoteInput[] inputs = rec.replyAction.getRemoteInputs();
+        String pkg = rec != null ? rec.pkg : null;
+        Notification.Action replyAction = rec != null ? rec.replyAction : null;
+        if (rec == null) {
+            StatusBarNotification sbn = findActiveSbn(notifKey);
+            if (sbn != null && sbn.getNotification() != null) {
+                pkg = sbn.getPackageName();
+                replyAction = NotificationMeta.findReplyAction(sbn.getNotification());
+            }
+        }
+        if (replyAction == null || replyAction.actionIntent == null) return;
+        RemoteInput[] inputs = replyAction.getRemoteInputs();
         if (inputs == null || inputs.length == 0) return;
 
         try {
@@ -95,8 +117,8 @@ final class NotificationForwarderRemoval {
                 results.putCharSequence(ri.getResultKey(), replyText);
             }
             RemoteInput.addResultsToIntent(inputs, fill, results);
-            rec.replyAction.actionIntent.send(state.service, 0, fill);
-            routing.recordInteractionAndMaybePush(AdbBleService.getInstance(), rec.pkg, 6);
+            replyAction.actionIntent.send(state.service, 0, fill);
+            routing.recordInteractionAndMaybePush(AdbBleService.getInstance(), pkg, 6);
             Log.i(NotificationForwarderState.TAG, "Sent inline reply via RemoteInput for key=" + notifKey);
         } catch (Throwable t) {
             Log.w(NotificationForwarderState.TAG, "Failed sending RemoteInput reply", t);
@@ -105,9 +127,17 @@ final class NotificationForwarderRemoval {
     void executeMarkRead(String notifKey) {
         ActiveNotifRecord rec = state.activeNotifs.get(notifKey);
         String pkg = rec != null ? rec.pkg : state.seenNotifPkgs.get(notifKey);
-        if (rec != null && rec.markReadAction != null && rec.markReadAction.actionIntent != null) {
+        Notification.Action markReadAction = rec != null ? rec.markReadAction : null;
+        if (rec == null) {
+            StatusBarNotification sbn = findActiveSbn(notifKey);
+            if (sbn != null && sbn.getNotification() != null) {
+                if (pkg == null) pkg = sbn.getPackageName();
+                markReadAction = NotificationMeta.findMarkReadAction(sbn.getNotification());
+            }
+        }
+        if (markReadAction != null && markReadAction.actionIntent != null) {
             try {
-                rec.markReadAction.actionIntent.send(state.service, 0, null);
+                markReadAction.actionIntent.send(state.service, 0, null);
                 state.activeNotifs.remove(notifKey);
                 routing.recordInteractionAndMaybePush(AdbBleService.getInstance(), pkg, 4);
                 Log.i(NotificationForwarderState.TAG, "Fired mark-read action for key=" + notifKey);
@@ -131,9 +161,16 @@ final class NotificationForwarderRemoval {
     // the foreground open is credited by UsageTracker itself.
     void executeOpenNotification(String notifKey) {
         ActiveNotifRecord rec = state.activeNotifs.get(notifKey);
-        if (rec == null || rec.contentIntent == null) return;
+        android.app.PendingIntent contentIntent = rec != null ? rec.contentIntent : null;
+        if (rec == null) {
+            StatusBarNotification sbn = findActiveSbn(notifKey);
+            if (sbn != null && sbn.getNotification() != null) {
+                contentIntent = sbn.getNotification().contentIntent;
+            }
+        }
+        if (contentIntent == null) return;
         try {
-            rec.contentIntent.send(state.service, 0, null);
+            contentIntent.send(state.service, 0, null);
             Log.i(NotificationForwarderState.TAG, "Fired notification content intent for key=" + notifKey);
         } catch (Throwable t) {
             Log.w(NotificationForwarderState.TAG, "Content intent send failed", t);

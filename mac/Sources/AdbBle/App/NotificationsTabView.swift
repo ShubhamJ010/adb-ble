@@ -27,8 +27,9 @@ struct NotificationsTabView: View {
                 permissionStrip
             }
             topAppsStrip
-            historyHeader
-            historyList
+            let items = model.notifications.filteredNotifHistory
+            historyHeader(hasItems: !items.isEmpty)
+            historyList(items)
         }
         .overlay(alignment: .top) {
             pullRefreshBanner
@@ -174,14 +175,14 @@ struct NotificationsTabView: View {
                             .buttonStyle(.plain)
                         }
 
-                        // Last tab: lazily fetches active non-top notifications (muted, view-only).
+                        // Last tab: lazily fetches active non-top notifications.
                         Button {
                             model.notifications.setNotifShowAll(!model.notifications.notifShowAll)
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "tray")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                Text("All")
+                                Text("Others")
                                     .font(.system(size: 10, weight: model.notifications.notifShowAll ? .semibold : .medium))
                                     .lineLimit(1)
                             }
@@ -199,7 +200,7 @@ struct NotificationsTabView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("Show active notifications from other apps (muted, view only)")
+                        .help("Show active notifications from other apps")
                     }
                 }
             }
@@ -221,7 +222,7 @@ struct NotificationsTabView: View {
 
     // MARK: - History
 
-    private var historyHeader: some View {
+    private func historyHeader(hasItems: Bool) -> some View {
         HStack(spacing: 6) {
             Text("NOTIFICATIONS")
                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -242,7 +243,7 @@ struct NotificationsTabView: View {
                     trigger: badge.icon
                 )
             }
-            if !model.notifications.notifHistory.isEmpty {
+            if hasItems {
                 ClearAllIconButton {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
                         model.notifications.clearNotifHistory()
@@ -252,9 +253,8 @@ struct NotificationsTabView: View {
         }
     }
 
-    private var historyList: some View {
-        let items = model.notifications.filteredNotifHistory
-        return Group {
+    private func historyList(_ items: [NotifEntry]) -> some View {
+        Group {
             if items.isEmpty {
                 VStack(spacing: 4) {
                     Image(systemName: "bell.slash")
@@ -274,9 +274,11 @@ struct NotificationsTabView: View {
                                 NotifHistoryRow(
                                     entry: entry,
                                     epoch: model.appList.iconCacheEpoch,
-                                    viewOnly: model.notifications.isOtherActiveNotif(entry.notifKey),
                                     isReplying: replyingKey == entry.notifKey,
                                     replyDraft: $replyDraft,
+                                    onOpen: {
+                                        model.notifications.openNotifApp(notifKey: entry.notifKey, pkg: entry.pkg)
+                                    },
                                     onToggleReply: {
                                         if replyingKey == entry.notifKey {
                                             replyingKey = nil
