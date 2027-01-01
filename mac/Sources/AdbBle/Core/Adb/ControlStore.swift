@@ -15,6 +15,7 @@ final class ControlStore: SettingsAccessing {
         let notifications: () -> NotificationStore?
         let media: () -> MediaStore?
         let stream: () -> StreamStore?
+        let events: () -> EventStore?
         let setup: () -> SetupCoordinator?
         let folderSyncSession: () -> FolderSyncSessionStore?
         let log: (String) -> Void
@@ -49,6 +50,7 @@ final class ControlStore: SettingsAccessing {
     var notifications: NotificationStore { dependencies!.notifications()! }
     var media: MediaStore { dependencies!.media()! }
     var stream: StreamStore { dependencies!.stream()! }
+    var events: EventStore { dependencies!.events()! }
     var setup: SetupCoordinator { dependencies!.setup()! }
     var folderSyncSession: FolderSyncSessionStore { dependencies!.folderSyncSession()! }
 

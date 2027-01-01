@@ -102,7 +102,7 @@ Mac to phone:
 | `0x03` | Refresh-top-apps + foreground-app (`CB07`); broadcast-config |
 | `0x04` | Reset stats for one app |
 | `0x05` | Pin/unpin one app (`{h, pkg, pin}`); pinned apps count outside top-N |
-| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage`/`bleHighTxPower` |
+| `0x06` | Update-config flags incl. `forwarding`/`clipRetentionHours`/`clearClipHistory`/`autoCopySharedImage`/`bleHighTxPower`/`eventEnabled`/`eventToken`/`eventTargetPkg` |
 | `0x14` | Grant-permissions (Shizuku/Android-settings) |
 | `0x15` | Clear active notifications |
 | `0x16` | Report screen state |
@@ -112,6 +112,7 @@ Mac to phone:
 | `0x1A` | Mac-media-state mirror (`track/artist/playing/pos/dur`/`clear`); Mac extrapolates `pos`→send-time, phone anchors playback-state at receive-time (clock-skew-safe) |
 | `0x1B` | Send phone→Mac WebDAV endpoint (`ip/port/user/pass`, ADR-010); phone posts Copy-Host/Copy-Pass notification |
 | `0x1C` | Tap notification (`nk`): phone fires the notification's `contentIntent` (opens app/chat, e.g. WhatsApp conversation) then cancels it, mimicking a shade tap. Mac pairs it with single-app mirror open for the same package |
+| `0x1D` | Generic event bridge (`{t, d?}`, ADR-019): phone broadcasts `in.sj010.adbble.EVENT_RECEIVED` (scoped to `eventTargetPkg` if set; never includes `eventToken`) |
 
 Phone to Mac:
 
@@ -127,6 +128,7 @@ Phone to Mac:
 | `0x0C` | Low battery |
 | `0x0E` | Mac-media transport (`cmd`=play/pause/next/prev) |
 | `0x0F` | Opened-on-phone for local stream offers (Mac stops resume-cancel). Web link hints (`mime=text/html`) update `LINK_ID` directly and do not send `0x0F` |
+| `0x10` | Generic event bridge emit (`{t, d?}`, ADR-019): relayed from `in.sj010.adbble.EVENT_EMIT` after enabled/token/topic/size/rate-limit checks |
 | `0x20` | Config map |
 
 ## LAN HTTP routes

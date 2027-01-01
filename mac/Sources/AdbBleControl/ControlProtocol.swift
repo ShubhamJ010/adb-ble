@@ -282,7 +282,7 @@ public enum ControlCommandSchema {
             ],
             result: "{schemaVersion, commands[]}"
         ),
-    ]
+    ] + EventBridgeContract.commands
 
     public static func descriptor(for method: String) -> ControlCommandDescriptor? {
         all.first { $0.method == method }

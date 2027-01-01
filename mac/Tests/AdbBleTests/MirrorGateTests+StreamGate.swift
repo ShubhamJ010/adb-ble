@@ -249,20 +249,21 @@ extension MirrorGateTests {
             MirrorPanelController.pocketSide(origin: NSPoint(x: 20, y: 100), size: size, visibleFrame: visible),
             .left)
 
-        // Compact Apps button sits upright above the peeking top corner on both edges.
-        let buttonSize = MirrorPanelController.pocketAppsPanelSize
-        let rightApps = MirrorPanelController.pocketAppsOrigin(
-            phoneSize: size, side: .right, visibleFrame: visible)
-        let leftApps = MirrorPanelController.pocketAppsOrigin(
-            phoneSize: size, side: .left, visibleFrame: visible)
-        XCTAssertEqual(rightApps.x, visible.maxX - buttonSize - 2, accuracy: 0.5)
-        XCTAssertEqual(leftApps.x, visible.minX + 2, accuracy: 0.5)
-        XCTAssertEqual(rightApps.y, leftApps.y, accuracy: 0.5)
-        let rightCornerY = right.frame.midY
-            - (size.width / 2) * sin(radians)
-            + (size.height / 2) * cos(radians)
-        XCTAssertGreaterThan(rightApps.y, rightCornerY)
-        XCTAssertLessThanOrEqual(rightApps.y + buttonSize, visible.maxY)
+        // Settled pocket panel adds the inward reach margin for the edge tab
+        // while keeping the mirror slice glued to the screen edge.
+        let reach = MirrorPanelController.pocketEdgeTabReach
+        let rightPanel = MirrorPanelController.pocketPanelFrame(
+            layout: right, side: .right, visibleFrame: visible)
+        let leftPanel = MirrorPanelController.pocketPanelFrame(
+            layout: left, side: .left, visibleFrame: visible)
+        XCTAssertEqual(rightPanel.width, peek + reach, accuracy: 0.5)
+        XCTAssertEqual(rightPanel.maxX, visible.maxX, accuracy: 0.5)
+        XCTAssertEqual(rightPanel.minX, visible.maxX - peek - reach, accuracy: 0.5)
+        XCTAssertEqual(rightPanel.minY, rightClipped.minY, accuracy: 0.5)
+        XCTAssertEqual(rightPanel.height, rightClipped.height, accuracy: 0.5)
+        XCTAssertEqual(leftPanel.width, peek + reach, accuracy: 0.5)
+        XCTAssertEqual(leftPanel.minX, visible.minX, accuracy: 0.5)
+        XCTAssertEqual(leftPanel.minY, leftClipped.minY, accuracy: 0.5)
 
         // Sleep flow: 15 s asleep -> pocket, then 15 s pocketed -> hard release.
         XCTAssertEqual(MirrorPanelController.autoPocketDelay, 15)
@@ -286,6 +287,69 @@ extension MirrorGateTests {
             NSPoint(x: visible.minX + edge + 1, y: visible.midY), side: .left, visibleFrame: visible))
         XCTAssertFalse(MirrorPanelController.isCursorNearPocketEdge(
             NSPoint(x: visible.maxX, y: visible.maxY + 10), side: .right, visibleFrame: visible))
+    }
+
+    /// Edge tab seats diagonally on the mirror's rounded top corner with 6pt
+    /// overlap, blooming from that corner while staying inside the panel.
+    func testPocketEdgeTabGeometry() {
+        let visible = NSRect(x: 0, y: 0, width: 1470, height: 922)
+        let size = NSSize(width: 306, height: 660)
+        let peek = MirrorPanelController.pocketPeekWidth
+        let reach = MirrorPanelController.pocketEdgeTabReach
+        let grip = MirrorPanelController.pocketEdgeTabGrip
+        let tabSize = MirrorPanelController.pocketEdgeTabSize
+        let hitPad = MirrorPanelController.pocketEdgeTabHitPadding
+        let cornerRadius = MirrorPanelController.pocketMirrorCornerRadius
+        let outset = MirrorPanelController.pocketEdgeTabCornerOutset
+        let rightPanel = MirrorPanelController.pocketPanelFrame(
+            layout: MirrorPanelController.pocketLayout(
+                phoneSize: size, side: .right, visibleFrame: visible),
+            side: .right, visibleFrame: visible)
+        let leftPanel = MirrorPanelController.pocketPanelFrame(
+            layout: MirrorPanelController.pocketLayout(
+                phoneSize: size, side: .left, visibleFrame: visible),
+            side: .left, visibleFrame: visible)
+        XCTAssertEqual(rightPanel.width, peek + reach, accuracy: 0.5)
+        XCTAssertEqual(leftPanel.width, peek + reach, accuracy: 0.5)
+        let radians = MirrorPanelController.pocketAngleDegrees * .pi / 180
+        let cornerY = size.width * sin(radians)
+        let rightCorner = NSPoint(x: rightPanel.maxX - peek, y: rightPanel.maxY - cornerY)
+        let leftCorner = NSPoint(x: leftPanel.minX + peek, y: leftPanel.maxY - cornerY)
+        let rightOpen = MirrorPanelController.pocketEdgeTabRect(
+            phoneSize: size, side: .right, visibleFrame: visible,
+            includeHitPadding: false)
+        let leftOpen = MirrorPanelController.pocketEdgeTabRect(
+            phoneSize: size, side: .left, visibleFrame: visible,
+            includeHitPadding: false)
+        XCTAssertEqual(rightOpen.width, tabSize, accuracy: 0.5)
+        XCTAssertEqual(rightOpen.height, tabSize, accuracy: 0.5)
+        XCTAssertEqual(rightOpen.midX, rightCorner.x - 0.866_025_403_8 * outset, accuracy: 0.5)
+        XCTAssertEqual(rightOpen.midY, rightCorner.y + 0.5 * outset, accuracy: 0.5)
+        XCTAssertEqual(leftOpen.width, tabSize, accuracy: 0.5)
+        XCTAssertEqual(leftOpen.height, tabSize, accuracy: 0.5)
+        XCTAssertEqual(leftOpen.midX, leftCorner.x + 0.866_025_403_8 * outset, accuracy: 0.5)
+        XCTAssertEqual(leftOpen.midY, leftCorner.y + 0.5 * outset, accuracy: 0.5)
+        // Circle and rounded mirror corner overlap by exactly the grip along
+        // the corner diagonal.
+        let cornerCenterOffset = cornerRadius * sqrt(2)
+        let rightCornerArc = NSPoint(
+            x: rightCorner.x + 0.866_025_403_8 * cornerCenterOffset,
+            y: rightCorner.y - 0.5 * cornerCenterOffset)
+        let rightDistance = hypot(rightOpen.midX - rightCornerArc.x, rightOpen.midY - rightCornerArc.y)
+        XCTAssertEqual(rightDistance, cornerRadius + tabSize / 2 - grip, accuracy: 0.5)
+        let leftCornerArc = NSPoint(
+            x: leftCorner.x - 0.866_025_403_8 * cornerCenterOffset,
+            y: leftCorner.y - 0.5 * cornerCenterOffset)
+        let leftDistance = hypot(leftOpen.midX - leftCornerArc.x, leftOpen.midY - leftCornerArc.y)
+        XCTAssertEqual(leftDistance, cornerRadius + tabSize / 2 - grip, accuracy: 0.5)
+        XCTAssertTrue(rightPanel.contains(rightOpen))
+        XCTAssertTrue(leftPanel.contains(leftOpen))
+        let padded = MirrorPanelController.pocketEdgeTabRect(
+            phoneSize: size, side: .right, visibleFrame: visible)
+        XCTAssertEqual(padded.width, tabSize + 2 * hitPad, accuracy: 0.5)
+        XCTAssertEqual(padded.height, tabSize + 2 * hitPad, accuracy: 0.5)
+        XCTAssertEqual(padded.midX, rightOpen.midX, accuracy: 0.5)
+        XCTAssertEqual(padded.midY, rightOpen.midY, accuracy: 0.5)
     }
 
     func testPocketWedgeHitTest() {

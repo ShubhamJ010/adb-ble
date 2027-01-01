@@ -7,6 +7,7 @@ import SwiftUI
 @Observable
 final class MirrorPanelState {
     var isQuickSettingsOpen = false
+    var isPocketAppsRevealed = false
     var snapSide: MirrorPanelController.SnapSide = .right
 }
 

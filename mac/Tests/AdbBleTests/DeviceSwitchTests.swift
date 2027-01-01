@@ -121,7 +121,10 @@ final class DeviceSwitchTests: XCTestCase {
         XCTAssertEqual(model.deviceSwitch.activeBlePairedDevice?.identity, onePlus.identity)
 
         model.device.adbDisconnect()
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        let deadline = Date().addingTimeInterval(2.0)
+        while model.device.isAdbConnected && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
         XCTAssertFalse(model.device.isAdbConnected)
         XCTAssertEqual(adb.killServerCount, 0)
         XCTAssertEqual(adb.disconnectedEndpoints, [Endpoint(ip: "192.168.1.80", port: 38003)])

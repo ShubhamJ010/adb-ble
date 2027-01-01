@@ -145,7 +145,7 @@ struct AIAgenticSection: View {
     }
 }
 
-private struct AgentGlassButtonStyle: ButtonStyle {
+struct AgentGlassButtonStyle: ButtonStyle {
     let isCopied: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -166,7 +166,7 @@ private struct AgentGlassButtonStyle: ButtonStyle {
     }
 }
 
-private struct AgentGlassIconButtonStyle: ButtonStyle {
+struct AgentGlassIconButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {

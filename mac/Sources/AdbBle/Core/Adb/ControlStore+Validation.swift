@@ -141,6 +141,9 @@ extension ControlStore {
             return await executeControlSync(request)
         case "files.list", "files.find", "files.stat", "files.download", "files.upload": return await executeControlFiles(request)
         case "stream", "stream.stop": return await executeControlMedia(request)
+        case "event.schema", "event.config.get", "event.config.set", "event.token", "event.snippet",
+             "event.emit", "event.test", "event.sub", "event.unsub", "event.ls", "event.watch":
+            return await executeControlEvent(request)
         case "mirror": return executeControlMirror(request)
         case "setup": return await executeControlSetup(request)
         case "shizuku.setup": return await executeControlShizuku(request)

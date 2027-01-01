@@ -56,7 +56,7 @@ The Mac owns settings, clipboard policy, link state and retries. The phone runs 
 - **Notifications and calls**: reply, mark read or dismiss from the Mac, with pinned apps, a view-only All list, DND sync, quiet hours and unified activity widgets. Live Activities for calls and transfers on macOS 27.3+.
 - **APK install from Finder**: Space shows icon, version and permissions; double-click installs over the local link, with or without wireless ADB.
 - **Agent CLI (`adbble`)**: opt-in `0600` JSON socket for file search and transfer, headless mounts, stream offers, and ADB.
-- **Low power**: passive advertising, no polling, idle threads exit after 60 s. About 1.4 mAh over 11 hours ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- **Low power**: passive advertising, no polling, idle threads exit after 60 s. About 1.4 mAh over 11 hours ([docs/PERFORMANCE_V2.md](docs/PERFORMANCE_V2.md)).
 
 ## Requirements
 

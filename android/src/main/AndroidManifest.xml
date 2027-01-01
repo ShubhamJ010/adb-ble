@@ -152,6 +152,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- Generic Event Bridge (ADR-019); gated off by default + eventToken check -->
+        <receiver
+            android:name=".receiver.EventBridgeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="in.sj010.adbble.EVENT_EMIT" />
+            </intent-filter>
+        </receiver>
+
         <!-- Image Clip File Provider for sharing/pasting images -->
         <provider
             android:name=".provider.ClipFileProvider"

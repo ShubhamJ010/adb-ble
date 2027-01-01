@@ -76,6 +76,7 @@ public class AdbBleService extends Service {
     public static final byte MSG_MAC_MEDIA_CMD = 0x0E;
     /** CB06 frame: stream offer opened on the phone (phone -> Mac). */
     public static final byte MSG_STREAM_OPENED = 0x0F;
+    public static final byte MSG_EVENT_EMIT = 0x10;
     public static final String ACTION_STREAM_OPEN = "in.sj010.adbble.STREAM_OPEN";
     public static final String EXTRA_STREAM_URL = "url";
     public static final String EXTRA_STREAM_MIME = "mime";

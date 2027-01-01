@@ -81,10 +81,17 @@ if isSingleAppMode {
 pocketPhoneSize = size
 isPocketed = true
 isPocketEdgeHidden = false
+pocketAppsVisible = false
+panelState.isPocketAppsRevealed = false
 hosting?.pocketWedgeHitTest = { [weak self] point in
     guard let self else { return false }
     let screenPoint = self.panel.convertPoint(toScreen: point)
     return self.isCursorOverPocketWedge(screenPoint)
+}
+hosting?.pocketControlHitTest = { [weak self] point in
+    guard let self else { return false }
+    let screenPoint = self.panel.convertPoint(toScreen: point)
+    return self.isCursorOverPocketControl(screenPoint)
 }
 cancelAutoPocketWork()
 cancelPocketAutoHideWork()
@@ -117,6 +124,7 @@ PersistentLogStore.shared.log(
         isPocketed = false
         pocketPhoneSize = nil
         hosting?.pocketWedgeHitTest = nil
+        hosting?.pocketControlHitTest = nil
         hidePocketAppsButton()
         panel.ignoresMouseEvents = false
         let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
@@ -163,14 +171,15 @@ PersistentLogStore.shared.log(
         animated: Bool
     ) {
         let layout = Self.pocketLayout(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
-        let clippedFrame = Self.pocketClippedFrame(layout: layout, visibleFrame: visibleFrame)
+        let panelFrame = Self.pocketPanelFrame(
+            layout: layout, side: side, visibleFrame: visibleFrame)
         pocketPhoneSize = phoneSize
         pocketAnimationGeneration &+= 1
         let generation = pocketAnimationGeneration
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let offEdgeOriginX: CGFloat = side == .right
             ? visibleFrame.maxX
-            : visibleFrame.minX - clippedFrame.width
+            : visibleFrame.minX - panelFrame.width
 
         let showWedge = { [weak self] (fadeIn: Bool) in
             guard let self, self.pocketAnimationGeneration == generation, self.isPocketed else { return }
@@ -188,20 +197,20 @@ PersistentLogStore.shared.log(
             )
             self.panel.hasShadow = false
             let startFrame = fadeIn
-                ? NSRect(x: offEdgeOriginX, y: clippedFrame.minY,
-                         width: clippedFrame.width, height: clippedFrame.height)
-                : clippedFrame
+                ? NSRect(x: offEdgeOriginX, y: panelFrame.minY,
+                         width: panelFrame.width, height: panelFrame.height)
+                : panelFrame
             self.panel.setFrame(startFrame, display: true, animate: false)
-            self.hosting?.frame = NSRect(origin: .zero, size: clippedFrame.size)
-            self.panel.minSize = clippedFrame.size
-            self.panel.maxSize = clippedFrame.size
+            self.hosting?.frame = NSRect(origin: .zero, size: panelFrame.size)
+            self.panel.minSize = panelFrame.size
+            self.panel.maxSize = panelFrame.size
             if fadeIn {
                 self.panel.alphaValue = 0
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.16
                     context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     context.allowsImplicitAnimation = true
-                    self.panel.animator().setFrame(clippedFrame, display: true)
+                    self.panel.animator().setFrame(panelFrame, display: true)
                     self.panel.animator().alphaValue = 1
                 }
             } else {
@@ -227,7 +236,7 @@ PersistentLogStore.shared.log(
         } else {
             showWedge(false)
         }
-        showPocketAppsButton(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
+        installPocketMouseMonitor()
     }
 
     /// Leave the pocket wedge and smoothly slide/fade the upright panel back
@@ -297,6 +306,7 @@ PersistentLogStore.shared.log(
     /// hiding, without animation.
     func resetPocketLayout() {
         hosting?.pocketWedgeHitTest = nil
+        hosting?.pocketControlHitTest = nil
         guard let phoneSize = pocketPhoneSize else { return }
         pocketPhoneSize = nil
         pocketAnimationGeneration &+= 1

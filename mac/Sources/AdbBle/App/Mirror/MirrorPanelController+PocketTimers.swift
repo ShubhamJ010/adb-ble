@@ -100,7 +100,6 @@ extension MirrorPanelController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.panel.level = self.model.settings.isMirrorAlwaysOnTop ? .floating : .normal
-                self.pocketAppsPanel?.level = self.panel.level
                 if self.panel.isVisible {
                     await self.fitToDevice(animated: !self.isPocketed)
                 }

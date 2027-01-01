@@ -79,7 +79,7 @@ Fastest, cleanest POSIX/Finder. Heavy from-scratch protocol or Go/Rust binary. R
 - Mac peak write `37.6%` CPU/`281 MB` RSS. Read `72.8%`/`118 MB`.
 - Android: write `19–22%` one core, idle `0%`. Battery/temp unchanged (77%, `27.1 °C`). No wake lock (`DOZE_WAKE_LOCK` = system `dream:doze`).
 - FsServer stops unmount, 5 min idle. Port closed after.
-- Report: [docs/PERFORMANCE.md](../PERFORMANCE.md#loopback-webdav-storage-mount-webdavserver-over-wi-fi).
+- Report: [docs/PERFORMANCE_V2.md](../PERFORMANCE_V2.md).
 
 ### Known limitations
 - Unprivileged mount named by host: `/Volumes/127.0.0.1`. WebDAV `diskutil rename` refuses. Needs privileged helper.

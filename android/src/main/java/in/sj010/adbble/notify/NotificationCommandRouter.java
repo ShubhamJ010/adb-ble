@@ -3,6 +3,7 @@ package in.sj010.adbble.notify;
 import in.sj010.adbble.ble.BleAdbServer;
 import in.sj010.adbble.clipboard.ClipboardHistory;
 import in.sj010.adbble.protocol.CborCodec;
+import in.sj010.adbble.receiver.EventBridge;
 import in.sj010.adbble.service.AdbBleService;
 import in.sj010.adbble.usage.DeviceTelemetryMonitor;
 import in.sj010.adbble.usage.UsageTracker;
@@ -45,12 +46,14 @@ public final class NotificationCommandRouter {
     }
 
     final Host host;
+    private final Context context;
     private final ExecutorService ioExecutor;
     private final HandoverCommandHandler handover;
     private final ForwarderConfigApplier forwarderConfig;
 
     public NotificationCommandRouter(Context context, ExecutorService ioExecutor,
                                      ExecutorService handoverExecutor, Host host) {
+        this.context = context;
         this.ioExecutor = ioExecutor;
         this.host = host;
         this.handover = new HandoverCommandHandler(host, handoverExecutor);
@@ -92,6 +95,9 @@ public final class NotificationCommandRouter {
                 return true;
             case 0x16:
                 reportScreenStateCommand();
+                return true;
+            case EventBridge.OP_EVENT_FROM_MAC:
+                EventBridge.handleFromMac(context, map);
                 return true;
             default:
                 return false;
