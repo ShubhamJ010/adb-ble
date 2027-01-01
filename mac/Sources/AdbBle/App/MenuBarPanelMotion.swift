@@ -457,7 +457,7 @@ enum MenuBarPanelGeometry {
         let tipX = min(max(arrowX, r + half), w - r - half)
         let leftBaseX = tipX - half
         let rightBaseX = tipX + half
-        let tipRadius: CGFloat = 2.0
+        let tipRadius: CGFloat = 2.6
 
         let path = CGMutablePath()
         path.move(to: CGPoint(x: r, y: top))

@@ -19,11 +19,6 @@ extension NotificationStore {
         }
     }
 
-    func isOtherActiveNotif(_ notifKey: String) -> Bool {
-        !notifHistory.contains { $0.notifKey == notifKey }
-            && otherActiveNotifs.contains { $0.notifKey == notifKey }
-    }
-
     func setNotifShowAll(_ enabled: Bool) {
         if enabled {
             notifFilterAppHash = nil
@@ -42,7 +37,7 @@ extension NotificationStore {
         otherActiveNotifs = []
     }
 
-    /// One-shot lazy fetch of currently active non-top notifications (muted, view-only, in-memory only).
+    /// One-shot lazy fetch of currently active non-top notifications (in-memory only).
 
     func fetchOtherActiveNotifs() {
         guard link.isGattConnected else {
@@ -100,6 +95,8 @@ extension NotificationStore {
                 let body = (dict["b"] as? String) ?? ""
                 let tsSec = (dict["ts"] as? Int64) ?? Int64(Date().timeIntervalSince1970)
                 let sender = (dict["sn"] as? String) ?? title
+                let canReply = (dict["ri"] as? Bool) ?? false
+                let canMarkRead = (dict["mr"] as? Bool) ?? false
                 return NotifEntry(
                     id: UUID(),
                     notifKey: nk,
@@ -111,8 +108,8 @@ extension NotificationStore {
                     senderName: sender,
                     category: "generic",
                     priority: 0,
-                    canReply: false,
-                    canMarkRead: false,
+                    canReply: canReply,
+                    canMarkRead: canMarkRead,
                     imageKey: nil,
                     contactHash: nil,
                     timestamp: Date(timeIntervalSince1970: TimeInterval(tsSec))
@@ -184,6 +181,7 @@ extension NotificationStore {
     func removeNotifLocally(notifKey: String) {
         let before = notifHistory.count
         notifHistory.removeAll { $0.notifKey == notifKey }
+        otherActiveNotifs.removeAll { $0.notifKey == notifKey }
         if notifHistory.count != before {
             persistNotifHistory()
         }
@@ -222,7 +220,9 @@ extension NotificationStore {
 
     func openNotifApp(notifKey: String, pkg: String?) {
         ble.writeNotifCommand(opcode: BleProtocol.notifOpTap, body: ["nk": notifKey])
-        let target = pkg ?? notifHistory.first { $0.notifKey == notifKey }?.pkg
+        let target = pkg
+            ?? notifHistory.first { $0.notifKey == notifKey }?.pkg
+            ?? otherActiveNotifs.first { $0.notifKey == notifKey }?.pkg
         guard let target, MirrorTarget.isValidPackageName(target) else { return }
         appendLog("notification tap · open \(target) in single-app mirror")
         dependencies?.openMirrorForNotification(target)
@@ -230,6 +230,7 @@ extension NotificationStore {
 
     func clearNotifHistory() {
         notifHistory.removeAll()
+        otherActiveNotifs.removeAll()
         persistNotifHistory()
         clearMenuBarNotifications()
     }

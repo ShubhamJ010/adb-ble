@@ -46,8 +46,7 @@ final class NotificationForwarderSnapshot {
     }
     /**
      * On-demand snapshot of currently visible active notifications for apps NOT
-     * already covered by pinned/top forwarding. Read-only: no banners, no images,
-     * no reply/mark-read metadata.
+     * already covered by pinned/top forwarding.
      */
     byte[] snapshotNonAllowedActiveCbor(UsageTracker tracker) {
         List<Map<String, Object>> out = new ArrayList<>();
@@ -97,6 +96,8 @@ final class NotificationForwarderSnapshot {
         CharSequence rawText = bigText != null ? bigText : extras.getCharSequence(Notification.EXTRA_TEXT);
         String body = NotificationMeta.clamp(NotificationMeta.safeStr(rawText), 600);
         String sender = NotificationMeta.extractSenderName(extras, title);
+        boolean hasRemoteInput = NotificationMeta.findReplyAction(n) != null;
+        boolean hasMarkRead = NotificationMeta.findMarkReadAction(n) != null;
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("nk", sbn.getKey());
         m.put("pkg", pkg);
@@ -105,6 +106,8 @@ final class NotificationForwarderSnapshot {
         m.put("t", title);
         m.put("b", body);
         m.put("ts", sbn.getPostTime() / 1000L);
+        m.put("ri", hasRemoteInput);
+        m.put("mr", hasMarkRead);
         if (!sender.isEmpty()) m.put("sn", NotificationMeta.clamp(sender, 64));
         return m;
     }

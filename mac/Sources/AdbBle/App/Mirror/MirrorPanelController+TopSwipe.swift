@@ -86,6 +86,11 @@ hosting?.pocketWedgeHitTest = { [weak self] point in
     let screenPoint = self.panel.convertPoint(toScreen: point)
     return self.isCursorOverPocketWedge(screenPoint)
 }
+hosting?.pocketTabHitTest = { [weak self] point in
+    guard let self, self.panelState.isPocketTabRevealed else { return false }
+    let screenPoint = self.panel.convertPoint(toScreen: point)
+    return self.isCursorOverPocketTab(screenPoint)
+}
 cancelAutoPocketWork()
 cancelPocketAutoHideWork()
 pendingMirrorStart = false
@@ -117,6 +122,7 @@ PersistentLogStore.shared.log(
         isPocketed = false
         pocketPhoneSize = nil
         hosting?.pocketWedgeHitTest = nil
+        hosting?.pocketTabHitTest = nil
         hidePocketAppsButton()
         panel.ignoresMouseEvents = false
         let origin = Self.snapOrigin(size: size, side: pocketSide, visibleFrame: visible)
@@ -181,6 +187,7 @@ PersistentLogStore.shared.log(
             self.model.device.isMirrorPocketed = true
             self.hosting?.autoresizingMask = [.width, .height]
             self.hosting?.layer?.masksToBounds = true
+            self.pocketAppsVisible = false
             self.hosting?.rootView = self.makeRootView(
                 pocketSide: side,
                 pocketPhoneSize: phoneSize,
@@ -227,7 +234,7 @@ PersistentLogStore.shared.log(
         } else {
             showWedge(false)
         }
-        showPocketAppsButton(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame)
+        installPocketMouseMonitor()
     }
 
     /// Leave the pocket wedge and smoothly slide/fade the upright panel back
@@ -297,6 +304,7 @@ PersistentLogStore.shared.log(
     /// hiding, without animation.
     func resetPocketLayout() {
         hosting?.pocketWedgeHitTest = nil
+        hosting?.pocketTabHitTest = nil
         guard let phoneSize = pocketPhoneSize else { return }
         pocketPhoneSize = nil
         pocketAnimationGeneration &+= 1

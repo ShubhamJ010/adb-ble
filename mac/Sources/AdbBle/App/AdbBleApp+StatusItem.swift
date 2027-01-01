@@ -107,8 +107,6 @@ extension AppDelegate {
             let v = PassthroughView()
             v.wantsLayer = true
             v.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
-            v.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-            v.layer?.borderWidth = 0.5
             v.layer?.cornerRadius = 11
             if #available(macOS 10.15, *) {
                 v.layer?.cornerCurve = .continuous
@@ -118,7 +116,7 @@ extension AppDelegate {
             pill = v
         }
         let bounds = button.bounds
-        let pillHeight = min(22, max(18, bounds.height - 2))
+        let pillHeight = min(24, max(20, bounds.height - 2))
         let pillFrame = NSRect(
             x: 1,
             y: (bounds.height - pillHeight) / 2,

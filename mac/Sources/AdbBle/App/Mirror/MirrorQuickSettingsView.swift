@@ -8,6 +8,8 @@ import SwiftUI
 final class MirrorPanelState {
     var isQuickSettingsOpen = false
     var snapSide: MirrorPanelController.SnapSide = .right
+    /// Pocket edge Apps tab revealed state (drives the Liquid Glass morph).
+    var isPocketTabRevealed = false
 }
 
 /// Bundled callbacks for `MirrorQuickSettingsSheet` so `MirrorWindowView`

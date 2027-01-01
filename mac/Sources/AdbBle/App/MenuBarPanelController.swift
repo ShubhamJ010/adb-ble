@@ -61,10 +61,10 @@ final class MenuBarPanelController: NSObject {
     var flightLabelSize: CGSize = .zero
     var flightFadeGeneration = 0
 
-    static let arrowHeight: CGFloat = 8
-    static let arrowWidth: CGFloat = 22
+    static let arrowHeight: CGFloat = 10
+    static let arrowWidth: CGFloat = 26
     /// Distance from the menu bar bottom to the tip of the popover arrow.
-    static let panelGap: CGFloat = 2
+    static let panelGap: CGFloat = 0
     static let screenMargin: CGFloat = 8
     static let cornerRadius: CGFloat = 34
     /// Invisible bottom space inside the borderless panel so downward bounce and
