@@ -237,9 +237,10 @@ extension MirrorGateTests {
             layout: right, visibleFrame: visible)
         let leftClipped = MirrorPanelController.pocketClippedFrame(
             layout: left, visibleFrame: visible)
-        XCTAssertEqual(rightClipped.width, peek, accuracy: 0.5)
+        let windowWidth = MirrorPanelController.pocketWindowWidth
+        XCTAssertEqual(rightClipped.width, windowWidth, accuracy: 0.5)
         XCTAssertEqual(rightClipped.maxX, visible.maxX, accuracy: 0.5)
-        XCTAssertEqual(leftClipped.width, peek, accuracy: 0.5)
+        XCTAssertEqual(leftClipped.width, windowWidth, accuracy: 0.5)
         XCTAssertEqual(leftClipped.minX, visible.minX, accuracy: 0.5)
 
         XCTAssertEqual(

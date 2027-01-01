@@ -22,6 +22,8 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     /// While pocketed, restricts hit-testing to the visible tilted wedge so
     /// transparent space around it passes clicks through to apps behind.
     var pocketWedgeHitTest: ((NSPoint) -> Bool)?
+    /// Revealed pocket Apps tab: lets clicks reach the SwiftUI button.
+    var pocketTabHitTest: ((NSPoint) -> Bool)?
     var hoverTrackingArea: NSTrackingArea?
     var isDragging: Bool { dragStart != nil }
 
@@ -90,6 +92,9 @@ final class MirrorHostingView: NSHostingView<MirrorWindowView> {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let pocketTabHitTest, pocketTabHitTest(point) {
+            return super.hitTest(point)
+        }
         if let pocketWedgeHitTest {
             return pocketWedgeHitTest(point) ? self : nil
         }

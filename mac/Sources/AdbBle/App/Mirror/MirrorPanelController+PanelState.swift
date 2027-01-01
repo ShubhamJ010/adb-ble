@@ -83,6 +83,17 @@ extension MirrorPanelController {
                     self?.setQuickSettingsOpen(false)
                     self?.onOpenMirrorSettings?()
                 }
+            ),
+            pocketTabActions: MirrorPocketTabActions(
+                onPick: { [weak self] package in
+                    self?.openAppFromPocket(package)
+                },
+                onHoverChanged: { [weak self] hovering in
+                    self?.handlePocketTabHover(hovering)
+                },
+                onPopoverChanged: { [weak self] open in
+                    self?.handlePocketTabPopover(open)
+                }
             )
         )
     }
@@ -225,7 +236,6 @@ extension MirrorPanelController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPocketed, self.panel.isVisible else { return }
                 self.panel.orderFrontRegardless()
-                self.pocketAppsPanel?.orderFrontRegardless()
             }
         }
         Task { @MainActor [weak self] in
@@ -316,6 +326,9 @@ extension MirrorPanelController {
                 // Click on the visible peek wedge brings the mirror back (no phone tap).
                 let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
                     ?? NSEvent.mouseLocation
+                if self.isCursorOverPocketTab(screenPoint) {
+                    return event
+                }
                 let overWedge = self.isCursorOverPocketWedge(screenPoint)
                 if event.type == .leftMouseDown, overWedge {
                     self.setPocketed(false)

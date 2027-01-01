@@ -124,72 +124,53 @@ struct MirrorAppPickerButton: View {
     }
 }
 
+/// Callbacks from the pocket edge tab so `MirrorWindowView` needs no
+/// controller reference.
+struct MirrorPocketTabActions {
+    var onPick: (String) -> Void = { _ in }
+    var onHoverChanged: (Bool) -> Void = { _ in }
+    var onPopoverChanged: (Bool) -> Void = { _ in }
+}
+
 /// Compact circular Apps button shown above the peeking corner of a pocketed
-/// mirror. Reuses the exact MD3 glass styling and `MirrorAppPickerList` popover.
-struct MirrorPocketAppsButton: View {
+/// mirror. Reuses the MD3 styling and `MirrorAppPickerList` popover. Glass is
+/// attached by the caller so it can sit inside the mirror's shared
+/// `GlassEffectContainer` and morph out of the mirror corner.
+struct MirrorPocketTabButton: View {
     @Bindable var model: AppModel
     let side: MirrorPanelController.SnapSide
-    let isRevealed: Bool
-    let onHoverChanged: (Bool) -> Void
-    let onPopoverChanged: (Bool) -> Void
-    let onPick: (String) -> Void
+    let actions: MirrorPocketTabActions
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPresented = false
-    @State private var isHovered = false
 
     var body: some View {
         let palette = MirrorAppPickerPalette(theme: model.device.phoneTheme, colorScheme: colorScheme)
-        let deepPrimary = palette.deepPrimary
-        let containerTint = palette.containerTint
-        let symbolFrame = palette.symbolFrame
-        let symbolDots = palette.symbolDots
         let isEnabled = model.device.isAdbConnected
-
         Button {
             isPresented.toggle()
         } label: {
             Image(systemName: "apps.iphone")
-                .font(.system(size: 13.7, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(
-                    isEnabled ? symbolFrame : Color.secondary,
-                    isEnabled ? symbolDots : Color.secondary.opacity(0.7)
+                    isEnabled ? palette.symbolFrame : Color.secondary,
+                    isEnabled ? palette.symbolDots : Color.secondary.opacity(0.7)
                 )
-                .frame(width: 36, height: 36)
-                .liquidGlass(
-                    tint: containerTint,
-                    tintOpacity: isHovered ? 0.34 : 0.22,
-                    interactive: true,
-                    clear: true,
-                    in: Circle()
-                )
-                .shadow(
-                    color: deepPrimary.opacity(isHovered ? 0.26 : 0.12),
-                    radius: isHovered ? 6 : 3, y: 1)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            isHovered = hovering
-            onHoverChanged(hovering)
+            actions.onHoverChanged(hovering)
         }
         .onChange(of: isPresented) { _, presented in
             if presented { model.appList.refreshTopApps() }
-            onPopoverChanged(presented)
+            actions.onPopoverChanged(presented)
         }
         .help("Choose an app to open from pocket")
         .opacity(isEnabled ? 1 : 0.48)
         .accessibilityLabel("Choose app to mirror")
-        .scaleEffect(isRevealed ? 1.0 : 0.42, anchor: .bottom)
-        .offset(y: isRevealed ? 0 : 18)
-        .opacity(isRevealed ? 1.0 : 0.0)
-        .allowsHitTesting(isRevealed)
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.72),
-            value: isRevealed
-        )
         .popover(
             isPresented: $isPresented,
             arrowEdge: side == .right ? .trailing : .leading
@@ -201,7 +182,7 @@ struct MirrorPocketAppsButton: View {
                 iconEpoch: model.appList.iconCacheEpoch,
                 onPick: { package in
                     isPresented = false
-                    onPick(package)
+                    actions.onPick(package)
                 },
                 onTogglePin: { pkg in
                     model.appList.togglePinMirrorApp(pkg)

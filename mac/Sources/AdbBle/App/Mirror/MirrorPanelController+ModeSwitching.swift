@@ -237,14 +237,7 @@ extension MirrorPanelController {
 
     func handleHover(_ inside: Bool) {
         guard !isPocketed else {
-            isHovering = inside
-            if inside {
-                cancelPocketAutoHideWork()
-                revealPocketAppsButton()
-            } else {
-                schedulePocketAppsHideIfNeeded()
-                schedulePocketAutoHideIfNeeded()
-            }
+            updatePocketHoverFromCursor()
             return
         }
         hoverWork?.cancel()

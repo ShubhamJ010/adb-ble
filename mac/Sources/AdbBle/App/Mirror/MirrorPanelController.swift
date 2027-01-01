@@ -59,6 +59,10 @@ final class MirrorPanelController: NSObject {
     var pocketAnimationGeneration = 0
     /// Depth of the visible corner wedge and phone tilt while pocketed.
     static let pocketPeekWidth: CGFloat = 48
+    /// Extra transparent window margin inside the peek slice so the pocket
+    /// Apps tab can straddle the mirror edge and stick out over the desktop.
+    static let pocketTabOverhang: CGFloat = 26
+    static let pocketWindowWidth: CGFloat = pocketPeekWidth + pocketTabOverhang
     static let pocketAngleDegrees: CGFloat = 15
     /// Cursor distance from the pocketed screen edge that reveals a hidden wedge.
     static let pocketEdgeRevealDistance: CGFloat = 12
@@ -78,8 +82,12 @@ final class MirrorPanelController: NSObject {
     /// Single-app package captured on pocket so hard-release reopen
     /// relaunches only that app, never the whole mirror.
     var pocketSingleAppPackage: String?
-    var pocketAppsPanel: NSPanel?
-    var pocketAppsVisible = false
+    /// Pocket edge Apps tab visibility, mirrored into `panelState` so the
+    /// SwiftUI glass morph animates in place.
+    var pocketAppsVisible: Bool {
+        get { panelState.isPocketTabRevealed }
+        set { panelState.isPocketTabRevealed = newValue }
+    }
     var isHoveringPocketApps = false
     var isPocketAppsPopoverOpen = false
     var pocketMouseMonitor: Any?
