@@ -256,8 +256,6 @@ struct MirrorWindowView: View {
         let windowSize = CGSize(width: MirrorPanelController.pocketWindowWidth, height: windowHeight)
         let tabCenter = MirrorPanelController.pocketTabCenter(
             phoneSize: pocketPhoneSize ?? .zero, side: pocketSide)
-        let hiddenTabCenter = MirrorPanelController.pocketHiddenTabCenter(
-            phoneSize: pocketPhoneSize ?? .zero, side: pocketSide)
         let isRevealed = panelState.isPocketTabRevealed
 
         ZStack {
@@ -269,7 +267,6 @@ struct MirrorWindowView: View {
                     tint: tint,
                     tintOpacity: glassOpacity,
                     tabCenter: tabCenter,
-                    hiddenTabCenter: hiddenTabCenter,
                     isRevealed: isRevealed,
                     side: pocketSide,
                     actions: pocketTabActions)

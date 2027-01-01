@@ -37,7 +37,6 @@ struct MirrorPocketGlassLayer: View {
     let tint: Color
     let tintOpacity: Double
     let tabCenter: CGPoint
-    let hiddenTabCenter: CGPoint
     let isRevealed: Bool
     let side: MirrorPanelController.SnapSide
     let actions: MirrorPocketTabActions
@@ -80,7 +79,8 @@ struct MirrorPocketGlassLayer: View {
                     progress = 1
                 } else {
                     if !wasMounted { progress = 0 }
-                    Task { @MainActor in
+                    unmountTask = Task { @MainActor in
+                        guard !Task.isCancelled, isRevealed else { return }
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.74)) {
                             progress = 1
                         }

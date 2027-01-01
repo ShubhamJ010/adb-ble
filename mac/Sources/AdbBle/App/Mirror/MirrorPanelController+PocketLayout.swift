@@ -99,21 +99,6 @@ extension MirrorPanelController {
         return CGPoint(x: x, y: cornerFromTop - 3)
     }
 
-    /// Resting spot for the hidden tab: a tiny droplet tucked diagonally
-    /// inside the mirror's rounded top corner so revealing grows outward
-    /// along the corner normal (up-left on right edge, up-right on left edge).
-    static func pocketHiddenTabCenter(
-        phoneSize: NSSize,
-        side: SnapSide,
-        panelSize: CGFloat = pocketAppsPanelSize
-    ) -> CGPoint {
-        let center = pocketTabCenter(phoneSize: phoneSize, side: side, panelSize: panelSize)
-        let tuckX: CGFloat = 18
-        let tuckY: CGFloat = 15
-        let x = side == .right ? center.x + tuckX : center.x - tuckX
-        return CGPoint(x: x, y: center.y + tuckY)
-    }
-
     /// True when a screen point lands inside the visible tilted phone wedge
     /// (not the empty transparent area of the rotated bounding box).
     static func isPointInPocketWedge(
