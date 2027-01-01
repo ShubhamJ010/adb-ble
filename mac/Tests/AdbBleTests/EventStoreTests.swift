@@ -118,6 +118,68 @@ final class EventStoreTests: XCTestCase {
         XCTAssertEqual(actions, ["mount", "unmount"])
     }
 
+    func testDeduplicatedCountsSavedEventsAndQuickToggle() {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertFalse(store.showQuickEvents)
+        store.setShowQuickEvents(true)
+        XCTAssertTrue(store.showQuickEvents)
+
+        // Setup notification must not fire when bridge is disabled.
+        var pushed: [[String: Any]] = []
+        store.isBleConnected = { true }
+        store.sendConfig = { pushed.append($0) }
+        store.sendSetupNotificationToPhone()
+        XCTAssertTrue(pushed.isEmpty)
+
+        XCTAssertTrue(store.addSavedEvent(topic: "door.open", payload: "{\"room\":\"studio\"}", showInMenuBar: true))
+        XCTAssertFalse(store.addSavedEvent(topic: "INVALID TOPIC"))
+        XCTAssertEqual(store.menuBarEvents.count, 1)
+        XCTAssertEqual(store.menuBarEvents.first?.payload, "{\"room\":\"studio\"}")
+
+        store.setSavedEventInMenuBar(topic: "door.open", show: false)
+        XCTAssertTrue(store.menuBarEvents.isEmpty)
+        store.removeSavedEvent(topic: "door.open")
+        XCTAssertTrue(store.savedEvents.isEmpty)
+
+        store.emitToPhone(topic: "event.test", payload: nil)
+        XCTAssertTrue(store.savedEvents.isEmpty)
+        store.emitToPhone(topic: "bt.earbuds.reconnect", payload: nil)
+        XCTAssertEqual(store.savedEvents.map(\.topic), ["bt.earbuds.reconnect"])
+        XCTAssertFalse(store.savedEvents[0].showInMenuBar)
+
+        store.handleIncoming(topic: "bt.earbuds.connect", payload: nil)
+        store.handleIncoming(topic: "bt.earbuds.connect", payload: "{\"ok\":true}")
+        store.handleIncoming(topic: "termux.ping", payload: nil)
+
+        XCTAssertEqual(store.aggregatedReceived.count, 2)
+        XCTAssertEqual(store.aggregatedReceived[0].topic, "termux.ping")
+        XCTAssertEqual(store.aggregatedReceived[0].count, 1)
+        XCTAssertEqual(store.aggregatedReceived[1].topic, "bt.earbuds.connect")
+        XCTAssertEqual(store.aggregatedReceived[1].count, 2)
+        XCTAssertEqual(store.aggregatedReceived[1].payload, "{\"ok\":true}")
+
+        // Built-in filter syncs via visibleReceived.
+        store.recordBleStatus(connected: true)
+        XCTAssertTrue(store.hideBuiltinEvents)
+        XCTAssertEqual(store.visibleReceived.count, 2)
+        store.setHideBuiltinEvents(false)
+        XCTAssertEqual(store.visibleReceived.count, 3)
+
+        XCTAssertEqual(EventStore.compactCount(1), "1")
+        XCTAssertEqual(EventStore.compactCount(999), "999")
+        XCTAssertEqual(EventStore.compactCount(1_000), "1K")
+        XCTAssertEqual(EventStore.compactCount(1_400), "1.4K")
+        XCTAssertEqual(EventStore.compactCount(1_000_000), "1M")
+
+        let now = Date()
+        XCTAssertEqual(EventStore.compactAge(now.addingTimeInterval(-2), relativeTo: now), "now")
+        XCTAssertEqual(EventStore.compactAge(now.addingTimeInterval(-25), relativeTo: now), "25s")
+        XCTAssertEqual(EventStore.compactAge(now.addingTimeInterval(-23 * 60), relativeTo: now), "23m")
+        XCTAssertEqual(EventStore.compactAge(now.addingTimeInterval(-3 * 3600), relativeTo: now), "3h")
+    }
+
     func testConfigSummaryRedactsTokenAndSnippetIncludesIt() {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }

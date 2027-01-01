@@ -39,6 +39,24 @@ struct EventRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Saved quick-run send event configured in Settings and optionally pinned to menu bar.
+struct SavedEvent: Codable, Equatable, Identifiable, Sendable {
+    var topic: String
+    var payload: String?
+    var showInMenuBar: Bool
+    var id: String { topic }
+}
+
+/// Deduplicated view of a received/system event topic with cumulative count.
+struct AggregatedEvent: Equatable, Identifiable, Sendable {
+    var topic: String
+    var payload: String?
+    var count: Int
+    var lastDate: Date
+    var isSystem: Bool
+    var id: String { topic }
+}
+
 /// Mac-side owner for the generic CB06 event bridge (ADR-019):
 /// - config + revocable `eventToken` pushed over existing `CB06` `0x06`
 /// - synthesized lifecycle/telemetry events from `CB04` and `CB07`
@@ -46,8 +64,10 @@ struct EventRecord: Codable, Equatable, Sendable {
 @Observable
 final class EventStore {
     static let maxHistory = 50
+    static let maxSavedEvents = 20
+    private static let isoFormatter = ISO8601DateFormatter()
 
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     @ObservationIgnored var sendConfig: (([String: Any]) -> Void)?
     @ObservationIgnored var sendEventFrame: (([String: Any]) -> Void)?
     @ObservationIgnored var isBleConnected: () -> Bool = { false }
@@ -58,10 +78,15 @@ final class EventStore {
     private(set) var enabled: Bool
     private(set) var targetPkg: String
     private(set) var rules: [EventRule]
+    var showQuickEvents: Bool
+    var hideBuiltinEvents: Bool
+    var savedEvents: [SavedEvent]
+    private(set) var aggregatedReceived: [AggregatedEvent] = []
     private(set) var history: [EventRecord] = []
     private(set) var lastIn: EventRecord?
     private(set) var lastOut: EventRecord?
 
+    @ObservationIgnored private var topicCounts: [String: Int]
     @ObservationIgnored private var token: String
     @ObservationIgnored private var nextSeq = 1
     @ObservationIgnored private var activeTTLWork: [String: DispatchWorkItem] = [:]
@@ -79,6 +104,24 @@ final class EventStore {
         self.enabled = defaults.bool(forKey: Keys.eventBridgeEnabled)
         self.targetPkg = defaults.string(forKey: Keys.eventBridgeTargetPkg) ?? ""
         self.token = defaults.string(forKey: Keys.eventBridgeToken) ?? ""
+        self.showQuickEvents = defaults.bool(forKey: Keys.eventBridgeShowQuickEvents)
+        if defaults.object(forKey: Keys.eventBridgeHideBuiltinEvents) == nil {
+            self.hideBuiltinEvents = true
+        } else {
+            self.hideBuiltinEvents = defaults.bool(forKey: Keys.eventBridgeHideBuiltinEvents)
+        }
+        if let data = defaults.data(forKey: Keys.eventBridgeSavedEvents),
+           let decoded = try? JSONDecoder().decode([SavedEvent].self, from: data) {
+            self.savedEvents = decoded
+        } else {
+            self.savedEvents = []
+        }
+        if let data = defaults.data(forKey: Keys.eventBridgeTopicCounts),
+           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
+            self.topicCounts = decoded
+        } else {
+            self.topicCounts = [:]
+        }
         if let data = defaults.data(forKey: Keys.eventBridgeRules),
            let decoded = try? JSONDecoder().decode([EventRule].self, from: data) {
             self.rules = decoded
@@ -147,6 +190,23 @@ final class EventStore {
         sendConfig?(body)
     }
 
+    /// Push Event bridge setup card to phone over existing CB06 0x06 (no new opcode).
+    /// Phone shows a sticky notification with Copy Token / Copy Send / Copy Receive actions.
+    func sendSetupNotificationToPhone() {
+        guard enabled, isBleConnected() else { return }
+        if token.isEmpty {
+            token = Self.generateToken()
+            defaults.set(token, forKey: Keys.eventBridgeToken)
+        }
+        sendConfig?([
+            "eventEnabled": enabled,
+            "eventTargetPkg": targetPkg,
+            "eventToken": token,
+            "eventNotify": true
+        ])
+        log("event · setup card sent to phone")
+    }
+
     // MARK: - Wire & Synthesized Events
 
     func handleIncoming(topic: String, payload: String?) {
@@ -163,6 +223,9 @@ final class EventStore {
             body["d"] = payload
         }
         sendEventFrame?(body)
+        if topic != "event.test" {
+            addSavedEvent(topic: topic, payload: payload)
+        }
         let record = appendRecord(dir: "out", topic: topic, payload: payload)
         lastOut = record
         log("event · out \(topic)")
@@ -324,17 +387,39 @@ final class EventStore {
     }
 
     private func appendRecord(dir: String, topic: String, payload: String?) -> EventRecord {
+        let now = Date()
         let record = EventRecord(
             seq: nextSeq,
             dir: dir,
             topic: topic,
             payload: payload,
-            timestamp: ISO8601DateFormatter().string(from: Date())
+            timestamp: Self.isoFormatter.string(from: now)
         )
         nextSeq += 1
         history.append(record)
         if history.count > Self.maxHistory {
             history.removeFirst(history.count - Self.maxHistory)
+        }
+        if dir == "in" || dir == "sys" {
+            let count = (topicCounts[topic] ?? 0) + 1
+            topicCounts[topic] = count
+            if dir == "in", let data = try? JSONEncoder().encode(topicCounts) {
+                defaults.set(data, forKey: Keys.eventBridgeTopicCounts)
+            }
+            aggregatedReceived.removeAll { $0.topic == topic }
+            aggregatedReceived.insert(
+                AggregatedEvent(
+                    topic: topic,
+                    payload: payload,
+                    count: count,
+                    lastDate: now,
+                    isSystem: dir == "sys"
+                ),
+                at: 0
+            )
+            if aggregatedReceived.count > Self.maxHistory {
+                aggregatedReceived.removeLast(aggregatedReceived.count - Self.maxHistory)
+            }
         }
         return record
     }

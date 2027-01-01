@@ -22,6 +22,7 @@ final class HandoverNotificationsSupport {
     static final int STREAM_ID = 2004;
     static final int MAC_SHARE_ID = 2006;
     static final int INSTALLED_ID = 2007;
+    static final int EVENT_BRIDGE_ID = 2008;
     static final String TAG = "HandoverNotifications";
     static final String HTML = "text/html";
     static final String VIDEO = "video/*";

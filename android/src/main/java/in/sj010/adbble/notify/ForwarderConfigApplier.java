@@ -52,6 +52,14 @@ final class ForwarderConfigApplier {
         }
         BleAdbSettings.applyMacConfig(context, map, host.bleServer());
         EventBridge.applyMacConfig(context, map);
+        if (Boolean.TRUE.equals(map.get("eventNotify")) && Boolean.TRUE.equals(map.get("eventEnabled"))) {
+            HandoverNotifications hn = host.handoverNotifications();
+            Object tokenObj = map.get("eventToken");
+            String eventToken = tokenObj instanceof String ? (String) tokenObj : "";
+            if (hn != null && !eventToken.isEmpty()) {
+                hn.postEventBridgeSetup(eventToken);
+            }
+        }
         if (Boolean.TRUE.equals(map.get("clearClipHistory")) && history != null) {
             host.clearHistoryAsync();
         }

@@ -33,6 +33,10 @@ extension MenuBarView {
             if model.link.isGattConnected {
                 let storageReveal = shadeReveal(start: 0.24, span: 0.76)
                 deviceClipboardCard
+                if model.events.enabled && model.events.showQuickEvents {
+                    QuickEventsCard(events: model.events)
+                        .modifier(ShadeCardRevealModifier(reveal: storageReveal))
+                }
                 DeviceStorageCard(model: model)
                     .modifier(ShadeCardRevealModifier(reveal: storageReveal))
             } else if !model.setup.registry.isEmpty {

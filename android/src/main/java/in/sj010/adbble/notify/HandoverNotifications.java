@@ -126,6 +126,24 @@ public final class HandoverNotifications {
         }
         preview.post(banner, HandoverNotificationsSupport.MAC_SHARE_ID, "mac-share");
     }
+
+    /** Sticky Event Bridge setup card; raw token never appears in visible text. */
+    public void postEventBridgeSetup(String token) {
+        if (token == null || token.isEmpty()) return;
+        String detail = "Receive (no token): in.sj010.adbble.EVENT_RECEIVED\n"
+                + "Send (needs token): in.sj010.adbble.EVENT_EMIT\n"
+                + "Package: in.sj010.adbble\n"
+                + "Use Copy Token for Send Intent only.";
+        HandoverNotificationsPreview.Banner banner = new HandoverNotificationsPreview.Banner(
+                "Event bridge ready",
+                "Tap actions to copy setup values",
+                detail)
+                .sticky()
+                .action("Copy Token", copyPendingIntent(token, "Token copied", 203))
+                .action("Copy Send", copyPendingIntent("in.sj010.adbble.EVENT_EMIT", "Send action copied", 204))
+                .action("Copy Receive", copyPendingIntent("in.sj010.adbble.EVENT_RECEIVED", "Receive action copied", 205));
+        preview.post(banner, HandoverNotificationsSupport.EVENT_BRIDGE_ID, "event-bridge");
+    }
     /** Banner-sized bitmap from a staged clip image. */
     static Bitmap decodeFile(File file) {
         try {
