@@ -14,6 +14,7 @@ struct MirrorWindowView: View {
     var pocketedPackage: String? = nil
     var onExitSingleApp: (() -> Void)? = nil
     var quickSettingsActions: MirrorQuickSettingsActions = .init()
+    var pocketActions: MirrorPocketActions = .init()
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.appearsActive) var appearsActive
@@ -34,12 +35,30 @@ struct MirrorWindowView: View {
         )
     }
 
-    /// Horizontal shift aligning the inner edge of the rotated bounding box
-    /// with the inner edge of the `pocketPeekWidth`-wide clipped window.
+    /// Settled pocket panel width: the screen-edge mirror slice plus the
+    /// inward margin that holds the edge-attached Apps tab.
+    var pocketPanelWidth: CGFloat {
+        MirrorPanelController.pocketPeekWidth + MirrorPanelController.pocketEdgeTabReach
+    }
+
+    /// Horizontal shift aligning the rotated phone so its visible slice stays
+    /// glued to the screen edge while the inward edge-tab margin stays clear.
     var pocketClippedOffsetX: CGFloat {
         guard let rotW = pocketRotatedSize?.width else { return 0 }
-        let shift = (rotW - MirrorPanelController.pocketPeekWidth) / 2
+        let reach = MirrorPanelController.pocketEdgeTabReach
+        let shift = (rotW - MirrorPanelController.pocketPeekWidth + reach) / 2
         return pocketSide == .right ? shift : -shift
+    }
+
+    /// Center of the tab seated on the wedge's rounded top corner, in the
+    /// pocket panel's flipped (top-left origin) coordinates.
+    var pocketEdgeTabAnchor: CGPoint? {
+        guard model.device.isMirrorPocketed, let phoneSize = pocketPhoneSize else { return nil }
+        return MirrorPanelController.pocketEdgeTabCenterLocal(
+            phoneSize: phoneSize,
+            side: pocketSide,
+            panelWidth: pocketPanelWidth
+        )
     }
 
     var videoShape: RoundedRectangle {
@@ -261,7 +280,24 @@ struct MirrorWindowView: View {
             height: isPocketed ? pocketRotatedSize?.height : nil
         )
         .offset(x: isPocketed ? pocketClippedOffsetX : 0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(
+            width: isPocketed ? pocketPanelWidth : nil,
+            height: isPocketed ? pocketRotatedSize?.height : nil
+        )
+        .frame(maxWidth: isPocketed ? nil : .infinity, maxHeight: isPocketed ? nil : .infinity)
+        .overlay {
+            if let anchor = pocketEdgeTabAnchor {
+                GeometryReader { _ in
+                    MirrorPocketEdgeTab(
+                        model: model,
+                        state: panelState,
+                        side: pocketSide,
+                        anchor: anchor,
+                        actions: pocketActions
+                    )
+                }
+            }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: appearsActive)
         .accessibilityLabel("Phone mirror")
     }

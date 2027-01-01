@@ -43,30 +43,80 @@ extension MirrorPanelController {
         )
     }
 
-    /// Screen origin for the compact circular Apps button above the peeking
-    /// top corner of the tilted pocketed phone.
-    static func pocketAppsOrigin(
+    /// Settled pocket panel frame: the screen-edge wedge slice plus an inward
+    /// margin (`pocketEdgeTabReach`) that holds the edge-attached Apps tab.
+    /// The mirror itself stays glued to the screen edge.
+    static func pocketPanelFrame(
+        layout: PocketLayout,
+        side: SnapSide,
+        visibleFrame: NSRect,
+        reach: CGFloat = pocketEdgeTabReach
+    ) -> NSRect {
+        let clipped = pocketClippedFrame(layout: layout, visibleFrame: visibleFrame)
+        let margin = min(reach, max(0, visibleFrame.width - clipped.width))
+        switch side {
+        case .right:
+            return NSRect(
+                x: clipped.minX - margin,
+                y: clipped.minY,
+                width: clipped.width + margin,
+                height: clipped.height
+            )
+        case .left:
+            return NSRect(
+                x: clipped.minX,
+                y: clipped.minY,
+                width: clipped.width + margin,
+                height: clipped.height
+            )
+        }
+    }
+
+    /// Center of the edge tab inside the pocket panel's top-left-origin
+    /// coordinates, seated diagonally on the wedge's rounded top corner.
+    static func pocketEdgeTabCenterLocal(
+        phoneSize: NSSize,
+        side: SnapSide,
+        panelWidth: CGFloat = pocketPeekWidth + pocketEdgeTabReach,
+        peek: CGFloat = pocketPeekWidth
+    ) -> CGPoint {
+        let radians = pocketAngleDegrees * .pi / 180
+        let cornerX = side == .right ? panelWidth - peek : peek
+        let cornerY = phoneSize.width * sin(radians)
+        let outwardX: CGFloat = side == .right ? -0.866_025_403_8 : 0.866_025_403_8
+        let outwardY: CGFloat = -0.5
+        let outset = pocketEdgeTabCornerOutset
+        return CGPoint(
+            x: cornerX + outwardX * outset,
+            y: cornerY + outwardY * outset
+        )
+    }
+
+    /// Screen rect of the revealed edge-attached Apps tab, optionally expanded
+    /// by its invisible hit padding.
+    static func pocketEdgeTabRect(
         phoneSize: NSSize,
         side: SnapSide,
         visibleFrame: NSRect,
-        panelSize: CGFloat = pocketAppsPanelSize,
+        includeHitPadding: Bool = true,
         peek: CGFloat = pocketPeekWidth
-    ) -> NSPoint {
-        let layout = pocketLayout(
-            phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, peek: peek)
-        let radians = pocketAngleDegrees * .pi / 180
-        let cornerY = layout.frame.midY
-            - (phoneSize.width / 2) * sin(radians)
-            + (phoneSize.height / 2) * cos(radians)
-        let x: CGFloat
-        switch side {
-        case .right:
-            x = visibleFrame.maxX - panelSize - 2
-        case .left:
-            x = visibleFrame.minX + 2
-        }
-        let y = min(max(cornerY + 3, visibleFrame.minY + 4), visibleFrame.maxY - panelSize - 4)
-        return NSPoint(x: x, y: y)
+    ) -> NSRect {
+        let layout = pocketLayout(phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, peek: peek)
+        let panelFrame = pocketPanelFrame(
+            layout: layout, side: side, visibleFrame: visibleFrame, reach: pocketEdgeTabReach)
+        let centerLocal = pocketEdgeTabCenterLocal(
+            phoneSize: phoneSize, side: side, panelWidth: panelFrame.width, peek: peek)
+        let tabWidth = pocketEdgeTabSize
+        let tabHeight = pocketEdgeTabSize
+        let centerX = panelFrame.minX + centerLocal.x
+        let centerY = panelFrame.maxY - centerLocal.y
+        let pad = includeHitPadding ? pocketEdgeTabHitPadding : 0
+        return NSRect(
+            x: centerX - tabWidth / 2 - pad,
+            y: centerY - tabHeight / 2 - pad,
+            width: tabWidth + 2 * pad,
+            height: tabHeight + 2 * pad
+        )
     }
 
     /// True when a screen point lands inside the visible tilted phone wedge
@@ -106,6 +156,20 @@ extension MirrorPanelController {
             screenPoint, phoneSize: phoneSize, side: pocketSide, visibleFrame: screen.visibleFrame)
     }
 
+    func isCursorOverPocketControl(_ screenPoint: NSPoint) -> Bool {
+        guard isPocketed, !isPocketEdgeHidden, pocketAppsVisible,
+              let screen = panel.screen ?? activeScreen() else {
+            return false
+        }
+        let phoneSize = pocketPhoneSize ?? panel.frame.size
+        let rect = Self.pocketEdgeTabRect(
+            phoneSize: phoneSize,
+            side: pocketSide,
+            visibleFrame: screen.visibleFrame
+        )
+        return rect.contains(screenPoint)
+    }
+
     /// True when the cursor is close to the screen edge holding the pocket wedge.
     static func isCursorNearPocketEdge(
         _ point: NSPoint,
@@ -130,15 +194,15 @@ extension MirrorPanelController {
         let visible = screen.visibleFrame
         let phoneSize = pocketPhoneSize ?? panel.frame.size
         let layout = Self.pocketLayout(phoneSize: phoneSize, side: pocketSide, visibleFrame: visible)
-        let clippedFrame = Self.pocketClippedFrame(layout: layout, visibleFrame: visible)
+        let panelFrame = Self.pocketPanelFrame(layout: layout, side: pocketSide, visibleFrame: visible)
         let hiddenOriginX: CGFloat = pocketSide == .right
             ? visible.maxX
-            : visible.minX - clippedFrame.width
+            : visible.minX - panelFrame.width
         let hiddenFrame = NSRect(
             x: hiddenOriginX,
-            y: clippedFrame.minY,
-            width: clippedFrame.width,
-            height: clippedFrame.height
+            y: panelFrame.minY,
+            width: panelFrame.width,
+            height: panelFrame.height
         )
         isPocketEdgeHidden = hidden
         pocketAnimationGeneration &+= 1
@@ -147,11 +211,7 @@ extension MirrorPanelController {
         if hidden {
             cancelPocketAutoHideWork()
             pocketAppsVisible = false
-            if let buttonPanel = pocketAppsPanel {
-                updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
-                buttonPanel.ignoresMouseEvents = true
-                buttonPanel.alphaValue = 0
-            }
+            panelState.isPocketAppsRevealed = false
             panel.ignoresMouseEvents = true
             if animated && !reduceMotion {
                 NSAnimationContext.runAnimationGroup { context in
@@ -167,42 +227,21 @@ extension MirrorPanelController {
             }
         } else {
             panel.ignoresMouseEvents = false
-            pocketAppsPanel?.ignoresMouseEvents = false
-            pocketAppsPanel?.alphaValue = 1
             if animated && !reduceMotion {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.18
                     context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     context.allowsImplicitAnimation = true
-                    panel.animator().setFrame(clippedFrame, display: true)
+                    panel.animator().setFrame(panelFrame, display: true)
                     panel.animator().alphaValue = 1
                 }
             } else {
-                panel.setFrame(clippedFrame, display: true, animate: false)
+                panel.setFrame(panelFrame, display: true, animate: false)
                 panel.alphaValue = 1
             }
             PersistentLogStore.shared.log(
                 "mirror · pocket edge revealed side=\(pocketSide == .left ? "left" : "right")")
         }
-    }
-
-    func showPocketAppsButton(
-        phoneSize: NSSize,
-        side: SnapSide,
-        visibleFrame: NSRect
-    ) {
-        let size = Self.pocketAppsPanelSize
-        let buttonPanel = pocketAppsPanel ?? makePocketAppsPanel(size: size)
-        pocketAppsPanel = buttonPanel
-        buttonPanel.alphaValue = 1
-        buttonPanel.ignoresMouseEvents = false
-        updatePocketAppsRootView(on: buttonPanel, side: side)
-        buttonPanel.level = panel.level
-        let origin = Self.pocketAppsOrigin(
-            phoneSize: phoneSize, side: side, visibleFrame: visibleFrame, panelSize: size)
-        buttonPanel.setFrame(NSRect(origin: origin, size: NSSize(width: size, height: size)), display: true)
-        buttonPanel.orderFrontRegardless()
-        installPocketMouseMonitor()
     }
 
     func installPocketMouseMonitor() {
@@ -238,9 +277,9 @@ extension MirrorPanelController {
             return
         }
         let overEdge = isCursorOverPocketWedge(mouse)
-        let overButton = pocketAppsPanel?.frame.contains(mouse) ?? false
+        let overControl = isCursorOverPocketControl(mouse)
         isHovering = overEdge
-        if overEdge || overButton {
+        if overEdge || overControl {
             cancelPocketAutoHideWork()
             revealPocketAppsButton()
         } else {
@@ -253,80 +292,25 @@ extension MirrorPanelController {
         }
     }
 
-    func updatePocketAppsRootView(on buttonPanel: NSPanel, side: SnapSide) {
-        let root = MirrorPocketAppsButton(
-            model: model,
-            side: side,
-            isRevealed: pocketAppsVisible,
-            onHoverChanged: { [weak self] hovering in
-                guard let self else { return }
-                self.isHoveringPocketApps = hovering
-                if hovering {
-                    self.cancelPocketAutoHideWork()
-                    self.revealPocketAppsButton()
-                } else {
-                    self.schedulePocketAppsHideIfNeeded()
-                    self.schedulePocketAutoHideIfNeeded()
-                }
-            },
-            onPopoverChanged: { [weak self] open in
-                guard let self else { return }
-                self.isPocketAppsPopoverOpen = open
-                if open {
-                    self.cancelPocketAutoHideWork()
-                } else {
-                    self.schedulePocketAppsHideIfNeeded()
-                    self.schedulePocketAutoHideIfNeeded()
-                }
-            },
-            onPick: { [weak self] package in
-                self?.openAppFromPocket(package)
-            }
-        )
-        if let host = buttonPanel.contentView as? NSHostingView<MirrorPocketAppsButton> {
-            host.rootView = root
-        } else {
-            buttonPanel.contentView = NSHostingView(rootView: root)
-        }
-    }
-
     func revealPocketAppsButton() {
-        guard isPocketed, !pocketAppsVisible, let buttonPanel = pocketAppsPanel else { return }
+        guard isPocketed, !isPocketEdgeHidden, !pocketAppsVisible else { return }
         pocketAppsVisible = true
-        updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
+        panelState.isPocketAppsRevealed = true
     }
 
     func schedulePocketAppsHideIfNeeded() {
         guard isPocketed, pocketAppsVisible,
-              !isHovering, !isHoveringPocketApps, !isPocketAppsPopoverOpen,
-              let buttonPanel = pocketAppsPanel else { return }
+              !isHovering, !isHoveringPocketApps, !isPocketAppsPopoverOpen else { return }
         pocketAppsVisible = false
-        updatePocketAppsRootView(on: buttonPanel, side: pocketSide)
-    }
-
-    func makePocketAppsPanel(size: CGFloat) -> NSPanel {
-        let buttonPanel = MirrorPanel(
-            contentRect: NSRect(x: 0, y: 0, width: size, height: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        buttonPanel.isOpaque = false
-        buttonPanel.backgroundColor = .clear
-        buttonPanel.hasShadow = false
-        buttonPanel.hidesOnDeactivate = false
-        buttonPanel.isReleasedWhenClosed = false
-        buttonPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        buttonPanel.level = panel.level
-        return buttonPanel
+        panelState.isPocketAppsRevealed = false
     }
 
     func hidePocketAppsButton() {
         removePocketMouseMonitor()
         pocketAppsVisible = false
+        panelState.isPocketAppsRevealed = false
         isHoveringPocketApps = false
         isPocketAppsPopoverOpen = false
-        pocketAppsPanel?.orderOut(nil)
     }
 
     func openAppFromPocket(_ package: String) {

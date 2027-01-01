@@ -62,8 +62,24 @@ final class MirrorPanelController: NSObject {
     static let pocketAngleDegrees: CGFloat = 15
     /// Cursor distance from the pocketed screen edge that reveals a hidden wedge.
     static let pocketEdgeRevealDistance: CGFloat = 12
-    /// Compact upright Apps button shown above the peeking pocket corner.
-    static let pocketAppsPanelSize: CGFloat = 46
+    /// Extra inward window width in pocket mode that holds the edge-attached
+    /// Apps tab while it blooms out of the mirror edge.
+    static let pocketEdgeTabReach: CGFloat = 52
+    /// Revealed circle size for the edge tab.
+    static let pocketEdgeTabSize: CGFloat = 44
+    /// How far the tab overlaps the mirror corner so it reads as one piece.
+    static let pocketEdgeTabGrip: CGFloat = 6
+    /// Corner radius of the pocket mirror glass matching `MirrorWindowView.shape`.
+    static let pocketMirrorCornerRadius: CGFloat = 22
+    /// How far the tab center sits outward from the wedge's sharp top corner,
+    /// keeping `pocketEdgeTabGrip` overlap with the rounded mirror corner.
+    static var pocketEdgeTabCornerOutset: CGFloat {
+        let radius = pocketEdgeTabSize / 2
+        let cornerInset = pocketMirrorCornerRadius * (sqrt(2) - 1)
+        return max(0, radius - pocketEdgeTabGrip - cornerInset)
+    }
+    /// Invisible hit padding around the tab glass.
+    static let pocketEdgeTabHitPadding: CGFloat = 6
     /// Shared smooth, quick motion for pocket, snap and resize.
     static let motionDuration: TimeInterval = 0.24
     /// Top glass bezel strip (matches `.padding(8)` outside the video) that
@@ -78,7 +94,6 @@ final class MirrorPanelController: NSObject {
     /// Single-app package captured on pocket so hard-release reopen
     /// relaunches only that app, never the whole mirror.
     var pocketSingleAppPackage: String?
-    var pocketAppsPanel: NSPanel?
     var pocketAppsVisible = false
     var isHoveringPocketApps = false
     var isPocketAppsPopoverOpen = false

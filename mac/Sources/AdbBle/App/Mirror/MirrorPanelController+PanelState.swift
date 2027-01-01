@@ -83,6 +83,32 @@ extension MirrorPanelController {
                     self?.setQuickSettingsOpen(false)
                     self?.onOpenMirrorSettings?()
                 }
+            ),
+            pocketActions: MirrorPocketActions(
+                onTabHoverChanged: { [weak self] hovering in
+                    guard let self else { return }
+                    self.isHoveringPocketApps = hovering
+                    if hovering {
+                        self.cancelPocketAutoHideWork()
+                        self.revealPocketAppsButton()
+                    } else {
+                        self.schedulePocketAppsHideIfNeeded()
+                        self.schedulePocketAutoHideIfNeeded()
+                    }
+                },
+                onPopoverChanged: { [weak self] open in
+                    guard let self else { return }
+                    self.isPocketAppsPopoverOpen = open
+                    if open {
+                        self.cancelPocketAutoHideWork()
+                    } else {
+                        self.schedulePocketAppsHideIfNeeded()
+                        self.schedulePocketAutoHideIfNeeded()
+                    }
+                },
+                onPick: { [weak self] package in
+                    self?.openAppFromPocket(package)
+                }
             )
         )
     }
@@ -225,7 +251,6 @@ extension MirrorPanelController {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isPocketed, self.panel.isVisible else { return }
                 self.panel.orderFrontRegardless()
-                self.pocketAppsPanel?.orderFrontRegardless()
             }
         }
         Task { @MainActor [weak self] in
@@ -302,6 +327,7 @@ extension MirrorPanelController {
                 if self.isPocketed {
                     let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
                         ?? NSEvent.mouseLocation
+                    if self.isCursorOverPocketControl(screenPoint) { return event }
                     return self.isCursorOverPocketWedge(screenPoint) ? nil : event
                 }
                 // Two-finger tap/click (synthetic secondary click) triggers
@@ -314,8 +340,12 @@ extension MirrorPanelController {
             }
             if self.isPocketed {
                 // Click on the visible peek wedge brings the mirror back (no phone tap).
+                // Clicks on the edge-attached Apps tab go to SwiftUI instead.
                 let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow)
                     ?? NSEvent.mouseLocation
+                if self.isCursorOverPocketControl(screenPoint) {
+                    return event
+                }
                 let overWedge = self.isCursorOverPocketWedge(screenPoint)
                 if event.type == .leftMouseDown, overWedge {
                     self.setPocketed(false)

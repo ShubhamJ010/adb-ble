@@ -124,90 +124,136 @@ struct MirrorAppPickerButton: View {
     }
 }
 
-/// Compact circular Apps button shown above the peeking corner of a pocketed
-/// mirror. Reuses the exact MD3 glass styling and `MirrorAppPickerList` popover.
-struct MirrorPocketAppsButton: View {
+/// Bundled callbacks for the edge-attached Apps tab so the mirror view does
+/// not need to know how the pocket controller tracks hover and popovers.
+struct MirrorPocketActions {
+    var onTabHoverChanged: (Bool) -> Void = { _ in }
+    var onPopoverChanged: (Bool) -> Void = { _ in }
+    var onPick: (String) -> Void = { _ in }
+}
+
+/// Edge-attached Liquid Glass Apps tab for a pocketed mirror. Hidden at rest;
+/// on hover it blooms out of the mirror seam into a round glass button. It
+/// lives inside the mirror panel so the glass samples the mirror and shares
+/// its edge instead of floating as a detached panel.
+struct MirrorPocketEdgeTab: View {
     @Bindable var model: AppModel
+    @Bindable var state: MirrorPanelState
     let side: MirrorPanelController.SnapSide
-    let isRevealed: Bool
-    let onHoverChanged: (Bool) -> Void
-    let onPopoverChanged: (Bool) -> Void
-    let onPick: (String) -> Void
+    /// Tab center on the mirror corner, in the panel's flipped view coordinates.
+    let anchor: CGPoint
+    let actions: MirrorPocketActions
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glassNamespace
     @State private var isPresented = false
     @State private var isHovered = false
 
+    private var isRevealed: Bool { state.isPocketAppsRevealed }
+    private var isEnabled: Bool { model.device.isAdbConnected }
+
+    private var tabSize: CGSize {
+        let side = MirrorPanelController.pocketEdgeTabSize
+        return CGSize(width: side, height: side)
+    }
+
+    private var tabShape: Circle {
+        Circle()
+    }
+
+    private var morphAnimation: Animation {
+        isRevealed
+            ? .timingCurve(0.32, 0.72, 0, 1, duration: 0.28)
+            : .timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
+    }
+
     var body: some View {
         let palette = MirrorAppPickerPalette(theme: model.device.phoneTheme, colorScheme: colorScheme)
-        let deepPrimary = palette.deepPrimary
-        let containerTint = palette.containerTint
-        let symbolFrame = palette.symbolFrame
-        let symbolDots = palette.symbolDots
-        let isEnabled = model.device.isAdbConnected
+        let size = tabSize
+        let hitPadding = MirrorPanelController.pocketEdgeTabHitPadding
 
-        Button {
-            isPresented.toggle()
-        } label: {
-            Image(systemName: "apps.iphone")
-                .font(.system(size: 13.7, weight: .semibold))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(
-                    isEnabled ? symbolFrame : Color.secondary,
-                    isEnabled ? symbolDots : Color.secondary.opacity(0.7)
+        GlassGroup(spacing: 18) {
+            Button {
+                isPresented.toggle()
+            } label: {
+                Image(systemName: "apps.iphone")
+                    .font(.system(size: 17, weight: .semibold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(
+                        isEnabled ? palette.symbolFrame : Color.secondary,
+                        isEnabled ? palette.symbolDots : Color.secondary.opacity(0.7)
+                    )
+                    .frame(width: size.width, height: size.height)
+                    .liquidGlass(
+                        tint: palette.containerTint,
+                        tintOpacity: isHovered ? 0.32 : 0.20,
+                        interactive: true,
+                        clear: true,
+                        in: tabShape
+                    )
+                    .liquidGlassID("pocket-edge-apps", in: glassNamespace)
+                    .overlay(
+                        tabShape.strokeBorder(
+                            palette.rimColor.opacity(isHovered ? 0.46 : 0.24),
+                            lineWidth: isHovered ? 0.9 : 0.7
+                        )
+                    )
+                    .padding(hitPadding)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PocketEdgeTabButtonStyle())
+            .onHover { hovering in
+                isHovered = hovering
+                actions.onTabHoverChanged(hovering)
+            }
+            .onChange(of: isPresented) { _, presented in
+                if presented { model.appList.refreshTopApps() }
+                actions.onPopoverChanged(presented)
+            }
+            .help("Choose an app to open from pocket")
+            .opacity(isEnabled ? 1 : 0.48)
+            .accessibilityLabel("Choose app to mirror")
+            .popover(
+                isPresented: $isPresented,
+                arrowEdge: side == .right ? .trailing : .leading
+            ) {
+                MirrorAppPickerList(
+                    pinnedPackage: model.appList.mirrorTargetPackage,
+                    pinnedLabel: model.appList.mirrorTargetLabel,
+                    mirroredApps: model.settings.isMirrorTopAppsEnabled
+                        ? model.appList.topMirroredApps() : [],
+                    iconEpoch: model.appList.iconCacheEpoch,
+                    onPick: { package in
+                        isPresented = false
+                        actions.onPick(package)
+                    },
+                    onTogglePin: { pkg in
+                        model.appList.togglePinMirrorApp(pkg)
+                    }
                 )
-                .frame(width: 36, height: 36)
-                .liquidGlass(
-                    tint: containerTint,
-                    tintOpacity: isHovered ? 0.34 : 0.22,
-                    interactive: true,
-                    clear: true,
-                    in: Circle()
-                )
-                .shadow(
-                    color: deepPrimary.opacity(isHovered ? 0.26 : 0.12),
-                    radius: isHovered ? 6 : 3, y: 1)
-                .contentShape(Circle())
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-            onHoverChanged(hovering)
-        }
-        .onChange(of: isPresented) { _, presented in
-            if presented { model.appList.refreshTopApps() }
-            onPopoverChanged(presented)
-        }
-        .help("Choose an app to open from pocket")
-        .opacity(isEnabled ? 1 : 0.48)
-        .accessibilityLabel("Choose app to mirror")
-        .scaleEffect(isRevealed ? 1.0 : 0.42, anchor: .bottom)
-        .offset(y: isRevealed ? 0 : 18)
-        .opacity(isRevealed ? 1.0 : 0.0)
-        .allowsHitTesting(isRevealed)
-        .animation(
-            reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.72),
-            value: isRevealed
+        .scaleEffect(
+            isRevealed ? 1 : 0.08,
+            anchor: UnitPoint(x: side == .right ? 0.84 : 0.16, y: 0.70)
         )
-        .popover(
-            isPresented: $isPresented,
-            arrowEdge: side == .right ? .trailing : .leading
-        ) {
-            MirrorAppPickerList(
-                pinnedPackage: model.appList.mirrorTargetPackage,
-                pinnedLabel: model.appList.mirrorTargetLabel,
-                mirroredApps: model.settings.isMirrorTopAppsEnabled ? model.appList.topMirroredApps() : [],
-                iconEpoch: model.appList.iconCacheEpoch,
-                onPick: { package in
-                    isPresented = false
-                    onPick(package)
-                },
-                onTogglePin: { pkg in
-                    model.appList.togglePinMirrorApp(pkg)
-                }
+        .opacity(isRevealed ? 1 : 0)
+        .allowsHitTesting(isRevealed)
+        .position(x: anchor.x, y: anchor.y)
+        .animation(reduceMotion ? nil : morphAnimation, value: isRevealed)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
+    }
+}
+
+private struct PocketEdgeTabButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(
+                .timingCurve(0.23, 1, 0.32, 1, duration: 0.12),
+                value: configuration.isPressed
             )
-        }
     }
 }
 
